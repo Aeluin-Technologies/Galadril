@@ -352,7 +352,20 @@ impl SpiceDb {
         )
         .await;
         let code = match result {
-            Ok(Ok(response)) => return Some(response.into_inner()),
+            Ok(Ok(response)) => {
+                let response = response.into_inner();
+                if let Some(signal) = decision::check_signal(&rpc, &response) {
+                    tracing::warn!(
+                        event.name = "gol.relationship.check",
+                        consistency = signal.consistency,
+                        permission = signal.permission,
+                        permissionship = signal.permissionship,
+                        checked_at_present = signal.checked_at_present,
+                        snapshot_match = signal.snapshot_match,
+                    );
+                }
+                return Some(response);
+            },
             Ok(Err(AuthError::SpiceDbStatus { status, .. })) => status.code(),
             Ok(Err(_)) => tonic::Code::Unknown,
             Err(_) => tonic::Code::DeadlineExceeded,

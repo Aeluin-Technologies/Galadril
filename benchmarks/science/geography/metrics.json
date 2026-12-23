@@ -1,0 +1,132 @@
+{
+  "identity": {
+    "exact_xy": {
+      "f1": 1.0,
+      "fn": 0,
+      "fp": 0,
+      "precision": 1.0,
+      "recall": 1.0,
+      "tp": 42
+    },
+    "local_alias": {
+      "f1": 0.0,
+      "fn": 42,
+      "fp": 42,
+      "precision": 0.0,
+      "recall": 0.0,
+      "tp": 0
+    },
+    "records": 708
+  },
+  "input_sha256": "3a021d2bc18ae398f4f70b1aaa43f52bc9f87fd6f55d32d8ebf5cfd44fb269fa",
+  "matched_129": {
+    "east": {
+      "AUROC": 0.501036596358392,
+      "Individual AUROC": 0.501937984496124,
+      "Max Acc": 0.6666666666666666,
+      "Max Acc thresh": 409.48666425992826,
+      "Max F1": 0.5180722891566265,
+      "Max F1 thresh": 83.12755860468391,
+      "Max individual Acc": 0.6666666666666666,
+      "Max individual Acc thresh": 12.416336298191734,
+      "Max individual F1": 0.5568475452196382,
+      "Max individual F1 thresh": 12.46521743466884,
+      "Null AUROC": 0.5,
+      "Null Acc": 0.6666666666666666,
+      "Null F1": 0.5
+    },
+    "flood": {
+      "AUROC": 0.501036596358392,
+      "Individual AUROC": 0.501937984496124,
+      "Max Acc": 0.6666666666666666,
+      "Max Acc thresh": 409.48666425992826,
+      "Max F1": 0.5180722891566265,
+      "Max F1 thresh": 83.12755860468391,
+      "Max individual Acc": 0.6666666666666666,
+      "Max individual Acc thresh": 12.416336298191734,
+      "Max individual F1": 0.5568475452196382,
+      "Max individual F1 thresh": 12.46521743466884,
+      "Null AUROC": 0.5,
+      "Null Acc": 0.6666666666666666,
+      "Null F1": 0.5
+    }
+  },
+  "pilot": {
+    "east:confounder_3:0": {
+      "AUROC": 0.25,
+      "Individual AUROC": 0.25,
+      "Max Acc": 0.6666666666666666,
+      "Max Acc thresh": 9.68694723091934,
+      "Max F1": 0.5,
+      "Max F1 thresh": 9.637402588819992,
+      "Max individual Acc": 0.6666666666666666,
+      "Max individual Acc thresh": 9.68694723091934,
+      "Max individual F1": 0.5,
+      "Max individual F1 thresh": 9.637402588819992,
+      "Null AUROC": 0.5,
+      "Null Acc": 0.6666666666666666,
+      "Null F1": 0.5
+    },
+    "east:random_3:0": {
+      "AUROC": 0.5,
+      "Individual AUROC": 0.5,
+      "Max Acc": 0.6666666666666666,
+      "Max Acc thresh": 10.498291643683203,
+      "Max F1": 0.5,
+      "Max F1 thresh": 4.9140323332250055,
+      "Max individual Acc": 0.6666666666666666,
+      "Max individual Acc thresh": 10.498291643683203,
+      "Max individual F1": 0.5,
+      "Max individual F1 thresh": 4.9140323332250055,
+      "Null AUROC": 0.5,
+      "Null Acc": 0.6666666666666666,
+      "Null F1": 0.5
+    },
+    "east:random_3:68": {
+      "AUROC": 0.75,
+      "Individual AUROC": 0.75,
+      "Max Acc": 0.6666666666666666,
+      "Max Acc thresh": 3.0561666014740942,
+      "Max F1": 0.6666666666666666,
+      "Max F1 thresh": 3.6269146119262894,
+      "Max individual Acc": 0.6666666666666666,
+      "Max individual Acc thresh": 3.0561666014740942,
+      "Max individual F1": 0.6666666666666666,
+      "Max individual F1 thresh": 3.6269146119262894,
+      "Null AUROC": 0.5,
+      "Null Acc": 0.6666666666666666,
+      "Null F1": 0.5
+    },
+    "flood:confounder_3:0": {
+      "AUROC": 0.25,
+      "Individual AUROC": 0.25,
+      "Max Acc": 0.6666666666666666,
+      "Max Acc thresh": 409.4866642599284,
+      "Max F1": 0.5,
+      "Max F1 thresh": 409.48666425992826,
+      "Max individual Acc": 0.6666666666666666,
+      "Max individual Acc thresh": 409.4866642599284,
+      "Max individual F1": 0.5,
+      "Max individual F1 thresh": 409.48666425992826,
+      "Null AUROC": 0.5,
+      "Null Acc": 0.6666666666666666,
+      "Null F1": 0.5
+    },
+    "flood:random_3:0": {
+      "AUROC": 0.75,
+      "Individual AUROC": 0.75,
+      "Max Acc": 0.6666666666666666,
+      "Max Acc thresh": 3.0561666014740942,
+      "Max F1": 0.6666666666666666,
+      "Max F1 thresh": 3.6269146119262894,
+      "Max individual Acc": 0.6666666666666666,
+      "Max individual Acc thresh": 3.0561666014740942,
+      "Max individual F1": 0.6666666666666666,
+      "Max individual F1 thresh": 3.6269146119262894,
+      "Null AUROC": 0.5,
+      "Null Acc": 0.6666666666666666,
+      "Null F1": 0.5
+    }
+  },
+  "prediction_sha256": "0de1e8b6fbf8eebe4873799e07f3f2086f736b637d2b597d473f8dcbcc0922b9"
+}

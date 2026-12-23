@@ -1,0 +1,99 @@
+load("@rules_java//java:defs.bzl", "java_binary", "java_test")
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
+load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//build:testing.bzl", "DOCKER_TEST_EXEC_PROPERTIES")
+
+py_library(
+    name = "transport",
+    srcs = ["__init__.py", "batches.py", "peers.py"],
+    visibility = ["//benchmarks:__subpackages__", "//tests/e2e:__subpackages__"],
+    deps = ["//benchmarks/science:contracts"],
+)
+
+py_test(
+    name = "transport_test",
+    size = "small",
+    srcs = ["transport_test.py"],
+    deps = [":transport", "//benchmarks/science:contracts"],
+)
+
+_SOURCES = ["Replay.java", "Retained.java"]
+
+_MAIN = "galadril.acquisition.Replay"
+
+_DEPS = [
+    "//services/intake/acquisition/testing:acquisition",
+    "@maven//:org_apache_camel_camel_api",
+    "@maven//:org_apache_camel_camel_base_engine",
+    "@maven//:org_apache_camel_camel_core_engine",
+    "@maven//:org_apache_camel_camel_core_model",
+]
+
+_RUNTIME = ["@maven//:org_apache_camel_camel_core_languages"]
+
+java_binary(
+    name = "replay",
+    testonly = True,
+    srcs = _SOURCES,
+    jvm_flags = ["-Djava.util.logging.manager=org.jboss.logmanager.LogManager"],
+    main_class = _MAIN,
+    runtime_deps = _RUNTIME,
+    deps = _DEPS,
+)
+
+java_test(
+    name = "camel_test",
+    size = "small",
+    srcs = _SOURCES,
+    args = ["--fixture"],
+    jvm_flags = ["-Djava.util.logging.manager=org.jboss.logmanager.LogManager"],
+    main_class = _MAIN,
+    use_testrunner = False,
+    runtime_deps = _RUNTIME,
+    deps = _DEPS,
+)
+
+java_binary(
+    name = "clients",
+    testonly = True,
+    srcs = _SOURCES + ["Servers.java"],
+    jvm_flags = ["-Djava.util.logging.manager=org.jboss.logmanager.LogManager"],
+    main_class = "galadril.acquisition.Servers",
+    runtime_deps = _RUNTIME,
+    deps = _DEPS + ["@maven//:org_apache_kafka_kafka_clients"],
+)
+
+sh_binary(
+    name = "servers",
+    testonly = True,
+    srcs = ["servers.sh"],
+    args = ["$(rootpath :clients)"],
+    data = [":clients"],
+)
+
+# The opt-in file is a disposable, approved projection in a private runner
+# checkout. Missing input must fail expansion rather than fall back to a fixture.
+config_setting(
+    name = "projected_input",
+    define_values = {"science_transport_input": "projected"},
+)
+
+filegroup(
+    name = "snapshot",
+    testonly = True,
+    srcs = select({
+        ":projected_input": glob(["private/projected.csv"], allow_empty = True),
+        "//conditions:default": ["fixture.csv"],
+    }),
+)
+
+sh_test(
+    name = "servers_test",
+    size = "large",
+    srcs = ["servers.sh"],
+    args = ["$(rootpath :clients)", "$(rootpath :snapshot)"],
+    data = [":clients", ":snapshot"],
+    exec_properties = DOCKER_TEST_EXEC_PROPERTIES,
+    tags = ["manual", "integration", "no-cache", "no-sandbox", "requires-docker"],
+)

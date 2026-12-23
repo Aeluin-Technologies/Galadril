@@ -17,9 +17,9 @@ use super::super::runtime::{
     RelatedResourceRequest,
 };
 use super::{
-    Dependency, DependencyAuthority, EffectBatch, GolService,
-    MAX_DEPENDENCIES, Operation, Permission, RuntimeError, Worker,
-    ingress_floor, verify_channel_key, worker_runtime_failure,
+    Dependency, DependencyAuthority, EffectBatch, GolService, Operation,
+    Permission, RuntimeError, Worker, ingress_floor, verify_channel_key,
+    worker_runtime_failure,
 };
 use crate::domain::upload::Session;
 
@@ -323,19 +323,11 @@ impl GolService {
         };
         worker.admission.context.include_input(&floor)?;
 
-        let retained = {
-            let mut history = worker
-                .dependencies
-                .lock()
-                .map_err(|_| RuntimeError::Unavailable)?;
-            ensure!(
-                history.len() < MAX_DEPENDENCIES ||
-                    history.contains(&dependency),
-                RuntimeError::Denied
-            );
-            history.insert(dependency.clone());
-            history.clone()
-        };
+        let retained = worker
+            .retain_dependencies(std::collections::BTreeSet::from([
+                dependency.clone(),
+            ]))?
+            .clone();
 
         // Reauthorize retained inputs at the new label with the same fresh
         // actor that owns this effect boundary.

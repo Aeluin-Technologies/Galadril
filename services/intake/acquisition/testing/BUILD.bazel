@@ -1,0 +1,14 @@
+load("@rules_java//java:defs.bzl", "java_library")
+
+# Keep the real route and worker accessible only to the scoped test harness.
+java_library(
+    name = "acquisition",
+    testonly = True,
+    visibility = ["//benchmarks/science/transport:__pkg__"],
+    exports = [
+        "//services/intake/acquisition/api",
+        "//services/intake/acquisition/camel:routes",
+        "//services/intake/acquisition/worker",
+        "//services/intake/acquisition/worker:profiles",
+    ],
+)

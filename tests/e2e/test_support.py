@@ -1634,6 +1634,26 @@ def test_causal_result_requires_the_same_command_and_analysis(
             "causal: effect denied",
         ),
         (
+            lambda: e2e_clients.read_causal_state(
+                "entity_one",
+                correlation_id=str(uuid4()),
+                scope=e2e_clients.CausalScope(
+                    revision="pinned", step="discover"
+                ),
+            ),
+            [
+                (
+                    "discover",
+                    "failed",
+                    Failure(
+                        code=ErrorCode.ACCESS_DENIED, phase=VisionPhase.HANDLER
+                    ).model_dump_json(),
+                    None,
+                )
+            ],
+            "discover: access_denied phase=handler",
+        ),
+        (
             lambda: e2e_clients.read_trial_states(24),
             [(0,), ("empirical_resolve", "failed", "effect denied")],
             "empirical_resolve: effect denied states=0/24 authz_outbox=0",
@@ -2369,6 +2389,193 @@ def test_camel_bootstrap_and_avro_are_isolated_from_other_workloads() -> None:
             assert bundle.getmember(path).mode & 0o004
 
 
+@pytest.mark.parametrize("fail_stop", [False, True])
+def test_science_switch_fences_workers_before_ray(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, fail_stop: bool
+) -> None:
+    """Replace only the three worker lanes, once and on unchanged revisions."""
+    monkeypatch.setenv("GALADRIL_E2E_SCIENTIFIC", "1")
+    monkeypatch.setenv("GALADRIL_E2E_VISION_CPU_MODE", "rust-local")
+    monkeypatch.setenv(
+        "GALADRIL_E2E_IMAGES",
+        "intake_jvm vision_postgres_admin vision_native_local_fixture vision_native_ray_cpu_fixture",
+    )
+    revisions = {"debug_tenant": "a" * 40, "isolated_e2e_tenant": "b" * 40}
+    services = e2e_environment.scientific_configuration(
+        revisions, VisionCpuMode.LOCAL
+    ).services
+    ingress, *lanes = services
+    old = tuple(str(i) * 64 for i in range(1, 4))
+    ids = {ingress: "a" * 64, **dict(zip(lanes, old, strict=True))}
+    events: list[str] = []
+    schema = tmp_path / "schema.sql"
+    schema.write_bytes(b"fixture")
+
+    def fixture_file(name: str) -> Path:
+        return schema if name.endswith(".sql") else Path(name)
+
+    monkeypatch.setattr(e2e_environment, "runfile", fixture_file)
+
+    async def ready(*_args: object) -> bool:
+        return True
+
+    async def journal(**parameters: object) -> None:
+        assert parameters["schema"] == b"fixture"
+        events.append("journal")
+
+    async def command(args: tuple[str, ...], **_kwargs: object) -> str:
+        if "ps" in args:
+            return ids[args[-1]]
+        if args[:2] == ("docker", "inspect"):
+            if args[3] == "{{.Config.Image}}":
+                profile = "local" if args[-1] in old else "ray-cpu"
+                return f"local/galadril-vision-native-{profile}-fixture:e2e"
+            return "running 0 3000000000 4294967296"
+        if args[:2] == ("docker", "stop"):
+            assert args[-3:] == old
+            events.append("stop")
+            if fail_stop:
+                raise CommandFailure("stop failed")
+        if args[:2] == ("docker", "rm"):
+            assert args[2:] == old
+            events.append("remove")
+        if "--no-deps" in args and "up" in args:
+            assert args[-3:] == tuple(lanes)
+            assert ingress not in args and "vision-authz-relay" not in args
+            events.append("ray")
+            for i, lane in enumerate(lanes, 4):
+                ids[lane] = str(i) * 64
+        return ""
+
+    monkeypatch.setattr(e2e_environment, "_run", command)
+    monkeypatch.setattr(e2e_environment, "prepare_ray_journal", journal)
+    monkeypatch.setattr(e2e_environment, "vision_runtime_ready", ready)
+    monkeypatch.setattr(
+        ComposeEnvironment, "streaming_vision_ingress_ready", ready
+    )
+
+    async def exercise() -> None:
+        environment = ComposeEnvironment()
+        with pytest.raises(ValueError):
+            await environment.switch_scientific_to_ray(revisions)
+        local = await environment.start_scientific_vision(revisions)
+        with pytest.raises(ValueError):
+            await environment.switch_scientific_to_ray(
+                {**revisions, "debug_tenant": "c" * 40}
+            )
+        assert events == []
+        if fail_stop:
+            with pytest.raises(CommandFailure):
+                await environment.switch_scientific_to_ray(revisions)
+        else:
+            ray = await environment.switch_scientific_to_ray(revisions)
+            assert local.native.profiles == ray.native.profiles
+        with pytest.raises(ValueError):
+            await environment.switch_scientific_to_ray(revisions)
+        with pytest.raises(ValueError):
+            await environment.start_scientific_vision(revisions)
+
+    asyncio.run(exercise())
+    assert events == (
+        ["stop"] if fail_stop else ["stop", "remove", "journal", "ray"]
+    )
+
+
+def test_science_protects_only_derived_modules_under_a_new_revision() -> None:
+    def authority(payload: bytes) -> dict[str, object]:
+        with tarfile.open(fileobj=io.BytesIO(payload)) as archive:
+            stream = archive.extractfile("application/gol-authorities.json")
+            assert stream is not None
+            return _json_object(stream.read(), "GOL authority")
+
+    original = authority(configuration_archive())
+    assert (
+        authority(configuration_archive(scientific=True, science_denial=True))
+        == original
+    )
+    with pytest.raises(ValueError):
+        configuration_archive(science_denial=True)
+    scoped = authority(configuration_archive(scientific=True))
+    assert scoped == authority(configuration_archive(scientific=True))
+    revision = scoped.pop("revision")
+    assert revision != original.pop("revision")
+    floors = require_mapping(scoped["module_floors"], "floors")
+    for module in ("science.machine", "science.river"):
+        assert floors.pop(module) == dict(
+            classification="Restricted",
+            compartments=[],
+            purposes=None,
+            destinations=None,
+        )
+    assert scoped == original
+
+
+def test_science_mount_and_classification_are_opt_in() -> None:
+    override = runfile("tests/e2e/environment/scientific.yaml").read_text()
+    assert "scientific-policy:/run/acquisition:ro" in override
+    assert (
+        "GALADRIL_ACQUISITION_POLICY_FILE: /run/acquisition/policy.json"
+        in override
+    )
+
+    def floors(scientific: bool) -> dict[str, object]:
+        data = configuration_archive(scientific=scientific)
+        with tarfile.open(fileobj=io.BytesIO(data)) as archive:
+            runtime = archive.extractfile("application/gol-runtime.json")
+            assert runtime is not None
+            body = _json_object(runtime.read(), "GOL runtime")
+            return require_mapping(body["ingress_floors"], "source floors")
+
+    original = floors(False)
+    extended = floors(True)
+    for tenant in ("debug_tenant", "isolated_e2e_tenant"):
+        floor = require_mapping(
+            extended.pop(f"{tenant}/science"), "science floor"
+        )
+        assert floor["classification"] == "Restricted"
+    assert extended == original
+
+
+@pytest.mark.parametrize("mode", list(VisionCpuMode))
+def test_science_publications_pin_both_tenants(mode: VisionCpuMode) -> None:
+    revisions = {"debug_tenant": "a" * 40, "isolated_e2e_tenant": "b" * 40}
+    config = e2e_environment.scientific_configuration(revisions, mode)
+    assert (config.ray_journal is not None) == (mode is VisionCpuMode.RAY)
+    native = config.native
+    assert native.ingress["tenants"] == list(revisions)
+    expected = {
+        f"{tenant}-{step}"
+        for tenant in revisions
+        for step in ("infer", "resolve", "sink", "discover")
+    }
+    assert set(native.profiles) == expected
+    for worker in (native.worker, native.command_worker, native.causal_worker):
+        assert worker is not None
+        for binding in require_sequence(worker["publications"], "publications"):
+            item = require_mapping(binding, "binding")
+            tenant, step = item["tenant"], item["step"]
+            assert isinstance(tenant, str)
+            alias = f"{tenant}-{step}"
+            expected.remove(alias)
+            assert item["profile"] == alias
+            assert item["revision"] == revisions[tenant]
+            assert native.profiles[alias] == {
+                "pipeline_id": "observations",
+                "tenant_id": tenant,
+                "step_id": step,
+                "revision_id": revisions[tenant],
+            }
+    assert not expected
+    with pytest.raises(ValueError):
+        e2e_environment.scientific_configuration(
+            {"debug_tenant": "a" * 40}, mode
+        )
+    with pytest.raises(ValueError):
+        e2e_environment.scientific_configuration(
+            {**revisions, "debug_tenant": "HEAD"}, mode
+        )
+
+
 @pytest.mark.parametrize("engine", ["jvm", "native"])
 def test_intake_engine_provisions_one_notification_group(
     monkeypatch: pytest.MonkeyPatch, engine: str
@@ -2450,6 +2657,30 @@ def test_cpu_vision_provisions_input_and_result_topics_before_starting(
     assert "pipeline.results.v1" in create_topics
     assert "pipeline.lineage.v1" in create_topics
     assert startup[-2:] == ("vision-cpu-ingress", "vision-cpu-worker")
+
+
+def test_science_progress_retains_both_lanes_without_payloads() -> None:
+    query = e2e_environment.SCIENCE_EXECUTION_PROGRESS
+    for marker in (
+        "debug_tenant",
+        "isolated_e2e_tenant",
+        "retry_pending",
+        "crossed_hour",
+        "sink_effect_committed",
+        "prepared_admission_sha256 IS NOT NULL",
+        "LIMIT 96",
+    ):
+        assert marker in query
+    assert "GROUP BY" in query
+    for private in (
+        "command_id",
+        "correlation_id",
+        "error",
+        "payload",
+        "result",
+        "receipt",
+    ):
+        assert private not in query
 
 
 def test_failure_artifact_keeps_pipeline_progress_without_payloads(
@@ -3103,11 +3334,24 @@ def _stub_collector_log(
         ("conflict", "gateway pinned_policy"),
         ("dependency", "gateway dependencies Relationship"),
         ("invariant", "gateway write_invariant Relationship"),
+        (
+            "write-down",
+            "gateway write_invariant Flow WriteDown symbol identity_state fresh same_generation",
+        ),
+        ("bad-proposal", "gateway write_proposal_validation InvalidJson"),
+        ("private-proposal", "gateway write_proposal_validation"),
+        ("other-proposal", "gateway write_proposal_validation"),
+        ("foreign-write", "gateway write_invariant Flow"),
+        ("conflict-write", "gateway write_invariant Flow"),
+        ("unknown-write", "gateway write_invariant Flow"),
         ("read-snapshot", "gateway relationship_revision"),
         ("unknown-stage", "gateway"),
         ("foreign-stage", "gateway write_invariant"),
         ("late-policy", "gateway pinned_policy Transfer Relationship"),
         ("late-owner", None),
+        ("checkpoint", "gateway checkpoint"),
+        ("resume", "gateway resume"),
+        ("open", "gateway open"),
     ],
 )
 def test_trial_denial_requires_exact_gateway_evidence(
@@ -3165,6 +3409,62 @@ def test_trial_denial_requires_exact_gateway_evidence(
             },
         ),
     ]
+    if case in {"checkpoint", "resume", "open"}:
+        entries[1] = event(
+            "", span, {"event.name": f"gol.worker.{case}.denied"}
+        )
+    if case.endswith("-proposal"):
+        entries[0] = event(
+            "",
+            "02" * 8 if case == "other-proposal" else span,
+            {
+                "event.name": "gol.worker.write_contract.denied",
+                "reason": "private value"
+                if case == "private-proposal"
+                else "InvalidJson",
+            },
+        )
+        entries[1] = event(
+            "",
+            span,
+            {
+                "event.name": "gol.worker.effect.denied",
+                "phase": "write_proposal_validation",
+            },
+        )
+    if case == "write-down" or case.endswith("-write"):
+        entries[0] = event(
+            "",
+            span,
+            {
+                "event.name": "gol.worker.invariant.denied",
+                "reason": "Flow",
+                "write_scope": "identity_state",
+                "input_receipt": "fresh",
+                "reader": "same_generation",
+            },
+        )
+        entries[1] = event(
+            "",
+            span,
+            {
+                "event.name": "gol.worker.effect.denied",
+                "phase": "write_invariant",
+            },
+        )
+        detail = {
+            "event.name": "gol.authorization.write.denied",
+            "reason": "private name"
+            if case == "unknown-write"
+            else "WriteDown",
+            "operation": "Write",
+            "target_kind": "symbol",
+        }
+        entries.append(
+            event("", "02" * 8 if case == "foreign-write" else span, detail)
+        )
+        if case == "conflict-write":
+            entries.append(event("", span, {**detail, "reason": "Restriction"}))
     if case == "wrong-trace":
         entries[0]["traceId"] = "cd" * 16
     if case == "conflict":
@@ -3209,6 +3509,39 @@ def test_trial_denial_requires_exact_gateway_evidence(
         cleared = asyncio.run(environment.failure_artifact())
         assert "trial_decision" not in cleared
         assert asyncio.run(environment.trial_denial(failure)) is None
+
+
+def test_science_denial_requires_one_end_to_end_occurrence() -> None:
+    """No parallel delivery, missing parent or scheduled retry proves a decision."""
+    failure = Failure(code=ErrorCode.ACCESS_DENIED, phase=VisionPhase.HANDLER)
+    worker = e2e_environment.PipelineFailureEvent(
+        event=e2e_environment.EVENT_GOL_WORKER_FAILED,
+        code=failure.code,
+        occurrence_id=str(failure.occurrence_id),
+        trace_id="ab" * 16,
+    )
+    handler = e2e_environment.PipelineFailureEvent(
+        event=e2e_environment.EVENT_VISION_STEP_FAILED,
+        code=failure.code,
+        occurrence_id=str(failure.occurrence_id),
+        trace_id="ab" * 16,
+        phase=VisionPhase.HANDLER,
+        attempt=0,
+    )
+    result = handler.copy()
+    result.update(phase=VisionPhase.RESULT, retry_scheduled=False)
+    foreign = worker.copy()
+    foreign["occurrence_id"] = str(uuid4())
+    matches = e2e_environment.resolution_trace_matches
+    assert matches([result, worker, handler, foreign], failure)
+    assert not matches([worker, handler], failure)
+    assert not matches([foreign, handler, result], failure)
+    assert not matches([worker, worker, handler, result], failure)
+    worker["trace_id"] = "cd" * 16
+    assert not matches([worker, handler, result], failure)
+    worker["trace_id"] = "ab" * 16
+    result["retry_scheduled"] = True
+    assert not matches([worker, handler, result], failure)
 
 
 def test_pipeline_diagnostics_retain_only_structured_failure_details(

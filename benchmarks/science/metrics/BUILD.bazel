@@ -1,0 +1,23 @@
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
+
+py_library(
+    name = "metrics",
+    srcs = [
+        "__init__.py",
+        "comparison.py",
+        "predictions.py",
+        "relations.py",
+    ],
+    visibility = ["//benchmarks:__subpackages__"],
+    deps = ["//benchmarks/science:contracts"],
+)
+
+py_test(
+    name = "metrics_test",
+    size = "small",
+    srcs = ["metrics_test.py"],
+    deps = [
+        ":metrics",
+        "//benchmarks/science:contracts",
+    ],
+)

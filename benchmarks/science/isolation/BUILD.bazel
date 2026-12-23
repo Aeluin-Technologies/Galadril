@@ -1,0 +1,53 @@
+load("@rules_python//python:defs.bzl", "py_binary", "py_library", "py_test")
+
+py_library(
+    name = "isolation",
+    srcs = [
+        "__init__.py",
+        "model.py",
+        "run.py",
+    ],
+    imports = ["../.."],
+    visibility = ["//visibility:public"],
+)
+
+py_library(
+    name = "driver",
+    srcs = ["driver.py"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":isolation",
+        "@pip//pydantic",
+    ],
+)
+
+py_binary(
+    name = "challenge",
+    srcs = ["challenge.py"],
+    deps = [
+        ":driver",
+        ":isolation",
+        "@pip//pydantic",
+    ],
+)
+
+py_test(
+    name = "test_isolation",
+    size = "small",
+    srcs = ["test_isolation.py"],
+    deps = [":isolation"],
+)
+
+py_test(
+    name = "test_driver",
+    size = "small",
+    srcs = [
+        "test_driver.py",
+        "test_isolation.py",
+    ],
+    precompile = "disabled",
+    deps = [
+        ":driver",
+        ":isolation",
+    ],
+)

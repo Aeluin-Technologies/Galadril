@@ -11,6 +11,8 @@ def main() -> None:
     registry.discover()
     if (
         not sys.flags.isolated
+        or registry.get("science_machine").meta().version != "1.0.0"
+        or registry.get("science_river").meta().version != "1.0.0"
         or registry.get("e2e_siglip2").meta().version != "2.1.0"
     ):
         raise RuntimeError(

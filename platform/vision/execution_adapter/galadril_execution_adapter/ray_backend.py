@@ -18,6 +18,7 @@ from ray import get_runtime_context
 from ray.actor import exit_actor
 from ray.exceptions import (
     ActorDiedError,
+    GetTimeoutError,
     PendingCallsLimitExceeded,
     RayTaskError,
 )
@@ -78,6 +79,7 @@ class TerminationEvidence(Enum):
     """What the driver could establish during an exact actor retirement."""
 
     DRAIN_UNCONFIRMED = "drain_unconfirmed"
+    DRAIN_ACCEPTED = "drain_accepted"
     STOP_UNCONFIRMED = "stop_unconfirmed"
     STOP_CONFIRMED = "stop_confirmed"
 
@@ -373,11 +375,11 @@ class RayBridge:
 
         evidence = slot.actor.terminate()
         if evidence is not TerminationEvidence.STOP_CONFIRMED:
-            # A recovered actor can be reattached by its exact locator until
-            # stop is attempted. After that, retain its stop reference even
-            # if the actor has already disappeared from named lookup.
+            # Recovered actors retain accepted drain and stop references.
+            # An unreachable orphan without either reference must leave
+            # room for independent retirements through the same bridge.
             if (
-                evidence is TerminationEvidence.STOP_UNCONFIRMED
+                evidence is not TerminationEvidence.DRAIN_UNCONFIRMED
                 or worker in self._slots
             ):
                 self._slots[worker] = slot
@@ -545,6 +547,7 @@ class RayActor:
         self._timeout_seconds = timeout_seconds
         self._drained = False
         self._identity: RayActorIdentity | None = None
+        self._drain_ref: object | None = None
         self._exit_ref: object | None = None
         self._execution_ref: object | None = None
 
@@ -572,13 +575,8 @@ class RayActor:
                     raise
         return method.remote(*args)
 
-    def _resolve(self, ref: object, *, deadline: float | None = None) -> object:
-        timeout = (
-            self._timeout_seconds
-            if deadline is None
-            else max(0.0, deadline - monotonic())
-        )
-        return self._runtime.get(ref, timeout=timeout)
+    def _resolve(self, ref: object, *, deadline: float) -> object:
+        return self._runtime.get(ref, timeout=max(0.0, deadline - monotonic()))
 
     def _call(self, name: str, *args: object) -> object:
         deadline = monotonic() + self._timeout_seconds
@@ -621,8 +619,14 @@ class RayActor:
         self, entrypoint: str, payload: dict[str, JsonValue]
     ) -> dict[str, JsonValue]:
         """Wait for and validate the remote scientific output object."""
-        output = self._call("execute", entrypoint, payload)
-        return Result.model_validate({"output": output}).output
+        deadline = monotonic() + self._timeout_seconds
+        self.begin(entrypoint, payload)
+        output = self._collect(deadline)
+        if output is None:
+            # Synchronous callers cannot poll. Quarantine while keeping the
+            # accepted reference for reconciliation before drain.
+            raise BackendUnavailable("Ray execution wait expired")
+        return output
 
     def begin(self, entrypoint: str, payload: dict[str, JsonValue]) -> None:
         """Retain the public Ray ObjectRef for this generation's only call."""
@@ -638,18 +642,26 @@ class RayActor:
 
     def poll(self) -> dict[str, JsonValue] | None:
         """Collect scientific output only after Ray reports the reference ready."""
+        return self._collect(None)
+
+    def _collect(self, deadline: float | None) -> dict[str, JsonValue] | None:
         reference = self._execution_ref
         if reference is None:
             raise BackendUnavailable("Missing actor execution reference")
 
         try:
-            ready, _waiting = self._runtime.wait([reference], timeout=0)
-            if not ready:
-                return None
-            output = self._resolve(reference)
+            if deadline is None:
+                ready, _waiting = self._runtime.wait([reference], timeout=0)
+                if not ready:
+                    return None
+                deadline = monotonic()
+            output = self._resolve(reference, deadline=deadline)
         except RayTaskError:
             self._execution_ref = None
             raise WorkerFailure("Worker operation failed") from None
+        except GetTimeoutError:
+            # The SDK wait elapsed. Only Rust owns the computation deadline.
+            return None
         except Exception:
             raise BackendUnavailable(
                 "Ray execution outcome is unknown"
@@ -660,17 +672,40 @@ class RayActor:
 
     def terminate(self) -> TerminationEvidence:
         """Drain first, then wait for the public stop call's actor-death signal."""
-        if not self._drained:
+        if self._execution_ref is not None:
             try:
-                self._drained = self._record_identity(self._call("drain"))
-            except (BackendUnavailable, WorkerFailure):
+                if self.poll() is None:
+                    return TerminationEvidence.DRAIN_UNCONFIRMED
+            except (WorkerFailure, ValidationError):
+                # The call settled. Retirement cannot publish its output.
+                pass
+            except BackendUnavailable:
                 return TerminationEvidence.DRAIN_UNCONFIRMED
+
+        if not self._drained:
+            self._drained = self._confirm_drain()
             if not self._drained:
+                if self._drain_ref is not None:
+                    return TerminationEvidence.DRAIN_ACCEPTED
                 return TerminationEvidence.DRAIN_UNCONFIRMED
 
         if self._confirm_exit():
             return TerminationEvidence.STOP_CONFIRMED
         return TerminationEvidence.STOP_UNCONFIRMED
+
+    def _confirm_drain(self) -> bool:
+        deadline = monotonic() + self._timeout_seconds
+        try:
+            if self._drain_ref is None:
+                self._drain_ref = self._submit("drain", deadline=deadline)
+            identity = self._resolve(self._drain_ref, deadline=deadline)
+        except RayTaskError:
+            # A completed failed drain may be retried by reconciliation.
+            self._drain_ref = None
+            return False
+        except Exception:
+            return False
+        return self._record_identity(identity)
 
     def _confirm_exit(self) -> bool:
         deadline = monotonic() + self._timeout_seconds

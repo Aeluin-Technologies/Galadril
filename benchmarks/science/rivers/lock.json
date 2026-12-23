@@ -1,0 +1,14 @@
+{
+  "dataset": "rivers",
+  "version": "First_release",
+  "source": "https://github.com/CausalRivers/causalrivers/releases/tag/First_release",
+  "license": "dl-de/by-2-0",
+  "artifacts": [
+    {
+      "key": "product.zip",
+      "url": "https://github.com/CausalRivers/causalrivers/releases/download/First_release/product.zip",
+      "size": 133228548,
+      "sha256": "4f779fa9222653af092046eacba39a955cc65638bfb70fb7e31a32d9d8373b55"
+    }
+  ]
+}

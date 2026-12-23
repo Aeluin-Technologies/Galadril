@@ -1,0 +1,51 @@
+load("@rules_python//python:defs.bzl", "py_binary", "py_library", "py_test")
+
+# gazelle:ignore
+py_library(
+    name = "river_eval",
+    srcs = [
+        "__init__.py",
+        "inputs.py",
+        "reference.py",
+    ],
+    imports = ["../.."],
+    visibility = ["//benchmarks:__subpackages__"],
+    deps = [
+        "//benchmarks/science:files",
+        "@pip//numpy",
+        "@pip//omegaconf",
+        "@pip//pandas",
+        "@pip//pydantic",
+        "@pip//scikit_learn",
+        "@pip//statsmodels",
+    ],
+)
+
+py_test(
+    name = "test_river_eval",
+    size = "small",
+    srcs = ["test_river_eval.py"],
+    deps = [
+        ":river_eval",
+        "@pip//pydantic",
+    ],
+)
+
+py_binary(
+    name = "cli",
+    srcs = ["cli.py"],
+    deps = [":river_eval"],
+)
+
+py_binary(
+    name = "cohort",
+    srcs = ["cohort.py"],
+    deps = [
+        ":river_eval",
+        "//benchmarks/science:files",
+        "//benchmarks/science/rivers",
+        "@pip//pydantic",
+    ],
+)
+
+exports_files(["smoke.sha256"])

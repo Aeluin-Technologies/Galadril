@@ -1,0 +1,29 @@
+# gazelle:ignore
+load("@rules_python//python:defs.bzl", "py_binary", "py_library", "py_test")
+
+py_library(
+    name = "method",
+    srcs = ["__init__.py", "method.py"],
+    imports = ["../.."],
+    deps = ["@pip//pydantic"],
+)
+
+py_binary(
+    name = "coordinator",
+    srcs = ["coordinator.py"],
+    data = ["//benchmarks/science/rivers:lock.json"],
+    deps = [
+        ":method",
+        "//benchmarks/science:store",
+        "//benchmarks/science/metrics",
+        "//benchmarks/science/river_eval",
+        "//benchmarks/science/rivers",
+    ],
+)
+
+py_test(
+    name = "geography_test",
+    size = "small",
+    srcs = ["geography_test.py"],
+    deps = [":method", "@pip//pydantic"],
+)

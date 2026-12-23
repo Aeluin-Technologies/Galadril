@@ -19,8 +19,8 @@ use self::resolution::{Evidence, RawOrigin, Resolution};
 use super::super::runtime::{PartitionRead, PartitionRequest};
 use super::sources::{ModelInput, StoredSource};
 use super::{
-    Dependency, GolService, Lease, MAX_DEPENDENCIES, Operation, Permission,
-    RuntimeError, Worker, ingress_floor,
+    Dependency, GolService, Lease, Operation, Permission, RuntimeError,
+    Worker, ingress_floor,
 };
 
 const MAX_OBJECT: usize = 1_572_864;
@@ -460,18 +460,13 @@ impl Evidence for Admitted<'_> {
                 "Observation digest mismatch"
             );
         }
-        let mut deps = worker
-            .dependencies
-            .lock()
-            .map_err(|_| RuntimeError::Unavailable)?;
-        deps.insert(Dependency {
+        drop(worker.retain_dependencies(BTreeSet::from([Dependency {
             ontology: String::new(),
             target: String::new(),
             instance_id: format!("raw:{key}"),
             revision,
             operation: Operation::Read,
-        });
-        ensure!(deps.len() <= MAX_DEPENDENCIES, "Dependency limit");
+        }]))?);
         Ok(serde_json::from_slice(&data)?)
     }
 

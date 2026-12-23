@@ -1,0 +1,32 @@
+load("@rules_python//python:defs.bzl", "py_binary", "py_library", "py_test")
+
+exports_files(["lock.json"])
+
+py_library(
+    name = "rivers",
+    srcs = [
+        "__init__.py",
+        "graph.py",
+        "projection.py",
+    ],
+    visibility = ["//benchmarks:__subpackages__"],
+    deps = ["//benchmarks/science:contracts", "@pip//pydantic"],
+)
+
+py_test(
+    name = "rivers_test",
+    size = "small",
+    srcs = ["rivers_test.py"],
+    deps = [":rivers"],
+)
+
+py_binary(
+    name = "audit",
+    srcs = ["audit.py"],
+    data = ["lock.json"],
+    deps = [
+        ":rivers",
+        "//benchmarks/science:contracts",
+        "//benchmarks/science:store",
+    ],
+)

@@ -13,8 +13,8 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::{
-    Actor, Dependency, GolService, LineageOrigin, MAX_DEPENDENCIES,
-    Permission, QueryContext, Worker, reference_key,
+    Actor, Dependency, GolService, LineageOrigin, Permission, QueryContext,
+    Worker, reference_key,
 };
 use crate::application::ports::search_store::{
     ObservationKind, StoredObservation,
@@ -146,23 +146,6 @@ fn pin(target: &str, id: &str, revision: String) -> Dependency {
         revision,
         operation: Operation::Read,
     }
-}
-
-fn retain(worker: &Worker, additions: BTreeSet<Dependency>) -> Result<()> {
-    let mut retained = worker
-        .dependencies
-        .lock()
-        .map_err(|_| anyhow::anyhow!("Unavailable provenance"))?;
-    ensure!(
-        retained
-            .union(&additions)
-            .take(MAX_DEPENDENCIES + 1)
-            .count() <=
-            MAX_DEPENDENCIES,
-        "Dependency budget exhausted"
-    );
-    retained.extend(additions);
-    Ok(())
 }
 
 fn instance_digest(context: &Value) -> Result<String> {
@@ -391,7 +374,7 @@ impl GolService {
             );
             additions.insert(read.clone());
         }
-        retain(worker, additions)
+        worker.retain_dependencies(additions).map(drop)
     }
 
     /// Resolve a preregistered graph under the worker's actual subject.
@@ -705,10 +688,9 @@ impl GolService {
                         installation,
                         instance_digest(&context)?,
                     ))?;
-                    retain(
-                        worker,
-                        BTreeSet::from([pin("instance", id, revision)]),
-                    )?;
+                    drop(worker.retain_dependencies(BTreeSet::from([
+                        pin("instance", id, revision),
+                    ]))?);
                     let selection = self
                         .scope_instances()?
                         .observation_fields(

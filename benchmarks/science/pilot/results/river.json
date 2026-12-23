@@ -1,0 +1,484 @@
+[
+  {
+    "key": "east:confounder_3:0",
+    "rows": 0,
+    "status": "incomplete_input",
+    "task": "discovery"
+  },
+  {
+    "channels": [
+      "x0",
+      "x1",
+      "x2"
+    ],
+    "edges": [
+      {
+        "lag": 1,
+        "source": "x1",
+        "target": "x2"
+      }
+    ],
+    "input_sha256": "2ea8d8027ccda4661475a714ed82a8f17c6848bdc1ef9d145e98239031e3939c",
+    "key": "east:random_3:0",
+    "official": {
+      "AUROC": 0.375,
+      "Individual AUROC": 0.375,
+      "Max Acc": 0.6666666666666666,
+      "Max Acc thresh": 1.000001,
+      "Max F1": 0.5,
+      "Max F1 thresh": 1.0,
+      "Max individual Acc": 0.6666666666666666,
+      "Max individual Acc thresh": 1.000001,
+      "Max individual F1": 0.5,
+      "Max individual F1 thresh": 1.0,
+      "Null AUROC": 0.5,
+      "Null Acc": 0.6666666666666666,
+      "Null F1": 0.5
+    },
+    "prediction_sha256": "382c3c56cb4f7076618d63330ee258f9bdd333ee79cabf77bdb8d81e46ea4914",
+    "rows": 65,
+    "shd": 2,
+    "status": "measured",
+    "task": "discovery",
+    "topology": {
+      "f1": 0.0,
+      "fn": 2,
+      "fp": 1,
+      "precision": 0.0,
+      "recall": 0.0,
+      "tp": 0
+    }
+  },
+  {
+    "channels": [
+      "x0",
+      "x1",
+      "x2"
+    ],
+    "edges": [
+      {
+        "lag": 3,
+        "source": "x2",
+        "target": "x1"
+      }
+    ],
+    "input_sha256": "a9d9fd7c5b053ea49d9bf052781079c251dedfeab6dd93b81e3e871365dc23cf",
+    "key": "east:random_3:0",
+    "official": {
+      "AUROC": 0.75,
+      "Individual AUROC": 0.75,
+      "Max Acc": 0.8333333333333334,
+      "Max Acc thresh": 0.0,
+      "Max F1": 0.6666666666666666,
+      "Max F1 thresh": 1.0,
+      "Max individual Acc": 0.8333333333333334,
+      "Max individual Acc thresh": 0.0,
+      "Max individual F1": 0.6666666666666666,
+      "Max individual F1 thresh": 1.0,
+      "Null AUROC": 0.5,
+      "Null Acc": 0.6666666666666666,
+      "Null F1": 0.5
+    },
+    "prediction_sha256": "f6f74324cdb800460f868357b73a91970a051abe1bfc7d017f615f964fa441c8",
+    "rows": 129,
+    "shd": 1,
+    "status": "measured",
+    "task": "discovery",
+    "topology": {
+      "f1": 0.6666666666666666,
+      "fn": 1,
+      "fp": 0,
+      "precision": 1.0,
+      "recall": 0.5,
+      "tp": 1
+    }
+  },
+  {
+    "channels": [
+      "x0",
+      "x1",
+      "x2"
+    ],
+    "edges": [
+      {
+        "lag": 2,
+        "source": "x2",
+        "target": "x1"
+      }
+    ],
+    "input_sha256": "54560387def034be5c4d33ae01593eb8c88bd4505812b60e91ecf24dd258108a",
+    "key": "east:random_3:0",
+    "official": {
+      "AUROC": 0.75,
+      "Individual AUROC": 0.75,
+      "Max Acc": 0.8333333333333334,
+      "Max Acc thresh": 0.0,
+      "Max F1": 0.6666666666666666,
+      "Max F1 thresh": 1.0,
+      "Max individual Acc": 0.8333333333333334,
+      "Max individual Acc thresh": 0.0,
+      "Max individual F1": 0.6666666666666666,
+      "Max individual F1 thresh": 1.0,
+      "Null AUROC": 0.5,
+      "Null Acc": 0.6666666666666666,
+      "Null F1": 0.5
+    },
+    "prediction_sha256": "9ac6bdc570bd8433d50d6d50fc1b583ea57f659bd1f5855b89d32cd0cff7a31a",
+    "rows": 361,
+    "shd": 1,
+    "status": "measured",
+    "task": "discovery",
+    "topology": {
+      "f1": 0.6666666666666666,
+      "fn": 1,
+      "fp": 0,
+      "precision": 1.0,
+      "recall": 0.5,
+      "tp": 1
+    }
+  },
+  {
+    "channels": [
+      "x0",
+      "x1",
+      "x2"
+    ],
+    "edges": [
+      {
+        "lag": 3,
+        "source": "x0",
+        "target": "x2"
+      },
+      {
+        "lag": 1,
+        "source": "x1",
+        "target": "x0"
+      },
+      {
+        "lag": 1,
+        "source": "x1",
+        "target": "x2"
+      },
+      {
+        "lag": 2,
+        "source": "x2",
+        "target": "x0"
+      }
+    ],
+    "input_sha256": "561d260bf748ee36706313aec5cdb4e17053985b983c5fd269841bdca733cc1e",
+    "key": "flood:confounder_3:0",
+    "official": {
+      "AUROC": 0.75,
+      "Individual AUROC": 0.75,
+      "Max Acc": 0.6666666666666666,
+      "Max Acc thresh": 0.0,
+      "Max F1": 0.6666666666666666,
+      "Max F1 thresh": 1.0,
+      "Max individual Acc": 0.6666666666666666,
+      "Max individual Acc thresh": 0.0,
+      "Max individual F1": 0.6666666666666666,
+      "Max individual F1 thresh": 1.0,
+      "Null AUROC": 0.5,
+      "Null Acc": 0.6666666666666666,
+      "Null F1": 0.5
+    },
+    "prediction_sha256": "5dc3b679ec28f0de82ae4440e9b19f21a49cf307358f4cdf10e0d40cec24b04e",
+    "rows": 65,
+    "shd": 2,
+    "status": "measured",
+    "task": "discovery",
+    "topology": {
+      "f1": 0.6666666666666666,
+      "fn": 0,
+      "fp": 2,
+      "precision": 0.5,
+      "recall": 1.0,
+      "tp": 2
+    }
+  },
+  {
+    "channels": [
+      "x0",
+      "x1",
+      "x2"
+    ],
+    "edges": [
+      {
+        "lag": 3,
+        "source": "x0",
+        "target": "x2"
+      },
+      {
+        "lag": 1,
+        "source": "x1",
+        "target": "x0"
+      },
+      {
+        "lag": 1,
+        "source": "x1",
+        "target": "x2"
+      },
+      {
+        "lag": 2,
+        "source": "x2",
+        "target": "x0"
+      }
+    ],
+    "input_sha256": "09c5be07b9af53a8859a5900f6fc2e3339763b322c505923e6b2808c0f1883f7",
+    "key": "flood:confounder_3:0",
+    "official": {
+      "AUROC": 0.75,
+      "Individual AUROC": 0.75,
+      "Max Acc": 0.6666666666666666,
+      "Max Acc thresh": 0.0,
+      "Max F1": 0.6666666666666666,
+      "Max F1 thresh": 1.0,
+      "Max individual Acc": 0.6666666666666666,
+      "Max individual Acc thresh": 0.0,
+      "Max individual F1": 0.6666666666666666,
+      "Max individual F1 thresh": 1.0,
+      "Null AUROC": 0.5,
+      "Null Acc": 0.6666666666666666,
+      "Null F1": 0.5
+    },
+    "prediction_sha256": "6e2abf28e8fa0e9cd7e6272a6b0acb3a5eda5ecf9a89086fb9d4e1e59f14a246",
+    "rows": 126,
+    "shd": 2,
+    "status": "measured",
+    "task": "discovery",
+    "topology": {
+      "f1": 0.6666666666666666,
+      "fn": 0,
+      "fp": 2,
+      "precision": 0.5,
+      "recall": 1.0,
+      "tp": 2
+    }
+  },
+  {
+    "channels": [
+      "x0",
+      "x1",
+      "x2"
+    ],
+    "edges": [
+      {
+        "lag": 1,
+        "source": "x0",
+        "target": "x1"
+      },
+      {
+        "lag": 1,
+        "source": "x0",
+        "target": "x2"
+      },
+      {
+        "lag": 3,
+        "source": "x1",
+        "target": "x0"
+      },
+      {
+        "lag": 3,
+        "source": "x1",
+        "target": "x2"
+      },
+      {
+        "lag": 1,
+        "source": "x2",
+        "target": "x0"
+      }
+    ],
+    "input_sha256": "cc64d2c3670466c654b4a5e222b59163f7dc6d4f66b35dd3dc6484d26fac8287",
+    "key": "flood:random_3:0",
+    "official": {
+      "AUROC": 0.25,
+      "Individual AUROC": 0.25,
+      "Max Acc": 0.6666666666666666,
+      "Max Acc thresh": 1.000001,
+      "Max F1": 0.5,
+      "Max F1 thresh": 0.0,
+      "Max individual Acc": 0.6666666666666666,
+      "Max individual Acc thresh": 1.000001,
+      "Max individual F1": 0.5,
+      "Max individual F1 thresh": 0.0,
+      "Null AUROC": 0.5,
+      "Null Acc": 0.6666666666666666,
+      "Null F1": 0.5
+    },
+    "prediction_sha256": "528d0c46cde0202359afff2da5d675042be4e1cd7246968eed19e738d2a0c255",
+    "rows": 65,
+    "shd": 4,
+    "status": "measured",
+    "task": "discovery",
+    "topology": {
+      "f1": 0.2857142857142857,
+      "fn": 1,
+      "fp": 4,
+      "precision": 0.2,
+      "recall": 0.5,
+      "tp": 1
+    }
+  },
+  {
+    "channels": [
+      "x0",
+      "x1",
+      "x2"
+    ],
+    "edges": [
+      {
+        "lag": 1,
+        "source": "x0",
+        "target": "x1"
+      },
+      {
+        "lag": 1,
+        "source": "x0",
+        "target": "x2"
+      },
+      {
+        "lag": 3,
+        "source": "x1",
+        "target": "x0"
+      },
+      {
+        "lag": 3,
+        "source": "x1",
+        "target": "x2"
+      },
+      {
+        "lag": 2,
+        "source": "x2",
+        "target": "x0"
+      },
+      {
+        "lag": 1,
+        "source": "x2",
+        "target": "x1"
+      }
+    ],
+    "input_sha256": "d08c94ef2104c46a4ed80642de9300c0fa620eaa8e057a7b200d9f92ae0258f2",
+    "key": "flood:random_3:0",
+    "official": {
+      "AUROC": 0.5,
+      "Individual AUROC": 0.5,
+      "Max Acc": 0.6666666666666666,
+      "Max Acc thresh": 1.000001,
+      "Max F1": 0.5,
+      "Max F1 thresh": 1.0,
+      "Max individual Acc": 0.6666666666666666,
+      "Max individual Acc thresh": 1.000001,
+      "Max individual F1": 0.5,
+      "Max individual F1 thresh": 1.0,
+      "Null AUROC": 0.5,
+      "Null Acc": 0.6666666666666666,
+      "Null F1": 0.5
+    },
+    "prediction_sha256": "873d77103d3265242715c891f5c8d5da0d1fa408958a5219083faa88f109cc19",
+    "rows": 126,
+    "shd": 4,
+    "status": "measured",
+    "task": "discovery",
+    "topology": {
+      "f1": 0.5,
+      "fn": 0,
+      "fp": 4,
+      "precision": 0.3333333333333333,
+      "recall": 1.0,
+      "tp": 2
+    }
+  },
+  {
+    "channels": [
+      "x0",
+      "x1",
+      "x2"
+    ],
+    "edges": [
+      {
+        "lag": 1,
+        "source": "x0",
+        "target": "x2"
+      }
+    ],
+    "input_sha256": "8821d70b61b3dc64c8792d6c25201228245f5d67f126d1ee3f3b21930e6f9de9",
+    "key": "east:random_3:68",
+    "official": {
+      "AUROC": 0.75,
+      "Individual AUROC": 0.75,
+      "Max Acc": 0.8333333333333334,
+      "Max Acc thresh": 0.0,
+      "Max F1": 0.6666666666666666,
+      "Max F1 thresh": 1.0,
+      "Max individual Acc": 0.8333333333333334,
+      "Max individual Acc thresh": 0.0,
+      "Max individual F1": 0.6666666666666666,
+      "Max individual F1 thresh": 1.0,
+      "Null AUROC": 0.5,
+      "Null Acc": 0.6666666666666666,
+      "Null F1": 0.5
+    },
+    "prediction_sha256": "1f96bab129e25aee88433bc8441e91d6651d8d185dd2a7fed338d8d6c71cfd8f",
+    "rows": 65,
+    "shd": 1,
+    "status": "measured",
+    "task": "discovery",
+    "topology": {
+      "f1": 0.6666666666666666,
+      "fn": 1,
+      "fp": 0,
+      "precision": 1.0,
+      "recall": 0.5,
+      "tp": 1
+    }
+  },
+  {
+    "channels": [
+      "x0",
+      "x1",
+      "x2"
+    ],
+    "edges": [
+      {
+        "lag": 1,
+        "source": "x0",
+        "target": "x2"
+      },
+      {
+        "lag": 1,
+        "source": "x2",
+        "target": "x0"
+      }
+    ],
+    "input_sha256": "c846a689faeede65a7611385dd8c8380e6c0eef30c5a512df31a7c698381f92c",
+    "key": "east:random_3:68",
+    "official": {
+      "AUROC": 0.625,
+      "Individual AUROC": 0.625,
+      "Max Acc": 0.6666666666666666,
+      "Max Acc thresh": 0.0,
+      "Max F1": 0.5,
+      "Max F1 thresh": 0.0,
+      "Max individual Acc": 0.6666666666666666,
+      "Max individual Acc thresh": 0.0,
+      "Max individual F1": 0.5,
+      "Max individual F1 thresh": 0.0,
+      "Null AUROC": 0.5,
+      "Null Acc": 0.6666666666666666,
+      "Null F1": 0.5
+    },
+    "prediction_sha256": "c75525f1cb68700103bef4cdd6f5fb5b8553ce4007ca27bbcc406fc209c791f0",
+    "rows": 126,
+    "shd": 2,
+    "status": "measured",
+    "task": "discovery",
+    "topology": {
+      "f1": 0.5,
+      "fn": 1,
+      "fp": 1,
+      "precision": 0.5,
+      "recall": 0.5,
+      "tp": 1
+    }
+  }
+]

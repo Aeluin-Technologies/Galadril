@@ -64,6 +64,7 @@ from galadril_vision.connectors.postgres.vector import (
     VectorStore,
 )
 from galadril_vision.connectors.s3.client import AdmittedObject
+from opentelemetry import baggage, context, trace
 from pydantic import JsonValue, TypeAdapter
 
 _PROFILE = WorkerProfile(
@@ -289,6 +290,69 @@ def bound_worker(
         yield worker, gateway
     finally:
         worker.drain()
+
+
+def test_runner_isolates_remote_parents_across_invocations(
+    bound_worker: tuple[PublishedWorker, _Gateway],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    worker, gateway = bound_worker
+    worker.load(_MODEL_NAME)
+    observed: list[tuple[int, str, bool]] = []
+    original = gateway.open
+
+    async def observe(request: GolRequest, admission: str) -> GolLease:
+        parent = trace.get_current_span().get_span_context()
+        observed.append(
+            (
+                parent.trace_id,
+                parent.trace_state.to_header(),
+                bool(baggage.get_all()),
+            )
+        )
+        return await original(request, admission)
+
+    monkeypatch.setattr(gateway, "open", observe)
+    ambient = trace.set_span_in_context(
+        trace.NonRecordingSpan(trace.SpanContext(123, 456, is_remote=False)),
+        baggage.set_baggage("private", "ambient"),
+    )
+    handle = context.attach(ambient)
+    first = "00-" + "1" * 32 + "-" + "2" * 16 + "-01"
+    second = "00-" + "3" * 32 + "-" + "4" * 16 + "-00"
+    carriers: list[JsonValue] = [
+        {
+            "traceparent": first,
+            "tracestate": "vendor=abc",
+            "baggage": "private=external",
+        },
+        None,
+        {"traceparent": "malformed"},
+        {"traceparent": ["wrong"]},
+        "not-a-dictionary",
+        {"traceparent": second, "tracestate": "private-invalid-header"},
+    ]
+    try:
+        for index, carrier in enumerate(carriers):
+            request = _command(
+                admission="rejected" if index == 0 else "accepted"
+            )
+            if carrier is not None:
+                request["trace_context"] = carrier
+            before = json.dumps(request)
+            outcome = worker.execute("embed", request)
+            assert outcome["type"] == ("failed" if index == 0 else "completed")
+            assert json.dumps(request) == before
+            assert context.get_current() is ambient
+    finally:
+        context.detach(handle)
+    assert observed == [
+        (int("1" * 32, 16), "vendor=abc", False),
+        *([(0, "", False)] * 4),
+        (int("3" * 32, 16), "", False),
+    ]
+    assert "private-invalid-header" not in caplog.text
 
 
 def test_cpu_inference_reuses_pinned_weights_and_joins_cleanup(
@@ -561,6 +625,9 @@ def test_sink_uses_only_the_transport_fence_in_the_pinned_gateway_calculation(
         lease = active_gol_lease()
         assert lease is not None and lease.tenant_id == _PROFILE.tenant_id
         assert execution_fence == expected
+        assert trace.get_current_span().get_span_context().trace_id == int(
+            "a" * 32, 16
+        )
         persist_calls += 1
         if persist_calls == 2:
             raise ExecutionFenceLost()
@@ -569,6 +636,9 @@ def test_sink_uses_only_the_transport_fence_in_the_pinned_gateway_calculation(
     monkeypatch.setattr(builtin, "sink_to_db_batch", persist)
     request: dict[str, JsonValue] = {
         "command": command,
+        "trace_context": {
+            "traceparent": "00-" + "a" * 32 + "-" + "b" * 16 + "-01"
+        },
         "execution_fence": {"lease_token": str(token)},
     }
     try:

@@ -116,7 +116,9 @@ fn requires_a_scope_for_ray_and_keeps_controller_credentials_out_of_children()
         Err(super::ConfigurationError::JournalScope)
     ));
     config.insert("journal_scope".to_owned(), json!("managed-fixture"));
-    assert!(configuration(config.clone())?.profile().is_ok());
+    let (_, _, policy, ray) = configuration(config.clone())?.profile()?;
+    assert_eq!(ray.operation_timeout, policy.lifecycle_timeout);
+    assert_eq!(ray.execution_timeout, policy.execution_timeout);
     config.insert("mode".to_owned(), json!("distributed"));
     assert!(configuration(config.clone())?.profile().is_ok());
     config.insert(

@@ -21,6 +21,7 @@ async def run_browser_suite(spec: str, fixture: Mapping[str, object]) -> None:
     if spec not in {
         "causal-live.spec.ts",
         "analytics-live.spec.ts",
+        "scientific-live.spec.ts",
         "process-live.spec.ts",
         "scenario-live.spec.ts",
         "live.spec.ts",
@@ -37,6 +38,7 @@ async def run_browser_suite(spec: str, fixture: Mapping[str, object]) -> None:
         in {
             "causal-live.spec.ts",
             "analytics-live.spec.ts",
+            "scientific-live.spec.ts",
             "process-live.spec.ts",
             "scenario-live.spec.ts",
             "live.spec.ts",

@@ -1,0 +1,112 @@
+name: Scientific benchmarks
+
+on:
+  schedule:
+    - cron: '17 3 * * 0'
+  workflow_dispatch:
+    inputs:
+      lookback:
+        description: Amarth analysis window
+        type: choice
+        options: ['1h', '15m']
+        default: '1h'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: scientific-benchmarks-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  benchmark:
+    name: causRCA + CausalRivers · ${{ matrix.engine }} · ${{ inputs.lookback || '1h' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [local, ray]
+    env:
+      ENGINE: ${{ matrix.engine }}
+      LOOKBACK: ${{ inputs.lookback || '1h' }}
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: bazel-contrib/setup-bazel@c5acdfb288317d0b5c0bbd7a396a3dc868bb0f86 # 0.19.0
+        with:
+          bazelisk-cache: true
+          repository-cache: true
+
+      - name: Build projection and report tools
+        env:
+          BUILDBUDDY_API_KEY: ${{ secrets.BUILDBUDDY_ORG_API_KEY }}
+        run: |
+          set -euo pipefail
+          bazel build --config=ci --config=ci-push --config=release --nostamp \
+            --noannounce_rc --noverbose_failures --remote_download_all --disk_cache= \
+            --remote_header="x-buildbuddy-api-key=${BUILDBUDDY_API_KEY:?}" \
+            //benchmarks/science/pilot:project //benchmarks/science/operations:console
+
+      - name: Verify pinned observations from BuildBuddy or the original release
+        env:
+          BUILDBUDDY_API_KEY: ${{ secrets.BUILDBUDDY_ORG_API_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          cache=$(mktemp -d "$RUNNER_TEMP/science.XXXXXXXX")
+          inputs=tests/e2e/scientific_inputs
+          mkdir "$inputs"
+          fetch_projection() {
+            local name=$1 digest=$2 size=$3
+            local file="$inputs/$name.csv"
+            if ! curl --fail --silent --show-error --max-time 60 --max-filesize "$size" \
+              -H "x-buildbuddy-api-key: ${BUILDBUDDY_API_KEY:?}" \
+              --json "{\"uri\":\"bytestream://remote.buildbuddy.io/blobs/$digest/$size\"}" \
+              https://app.buildbuddy.io/api/v1/GetFile --output "$file"
+            then
+              echo "Projection unavailable in BuildBuddy. Verifying the original release."
+              env -u BUILDBUDDY_API_KEY bazel-bin/benchmarks/science/pilot/project \
+                csv "$4" "$cache" "$5" 0 256 > "$file"
+            fi
+            test "$(wc -c < "$file")" -eq "$size"
+            echo "$digest  $file" | sha256sum --check
+          }
+          fetch_projection machine b1df3806d72ce4ff9fa36da8f9cde865e78f6b0f85357005a0b2f67b73804523 79415 causrca real_op/dataset_real_op_31410.csv
+          fetch_projection river 119d7fa51c65f7c15ff9f2d169e24f3b1c55e3b78b7e6b89afd8a19db4613c1d 12716 rivers east:random_3:0
+          case "$LOOKBACK" in
+            1h) target="scientific_hour_$ENGINE" ;;
+            15m) target="scientific_$ENGINE" ;;
+            *) exit 2 ;;
+          esac
+          echo "TARGET=$target" >> "$GITHUB_ENV"
+
+      - name: Run both tenants through Studio
+        id: trial
+        env:
+          BUILDBUDDY_API_KEY: ${{ secrets.BUILDBUDDY_ORG_API_KEY }}
+        run: |
+          set -euo pipefail
+          bazel test --config=ci --config=ci-push --config=release --config=ci-benchmark \
+            --nostamp --disk_cache= --noannounce_rc --noverbose_failures --test_output=summary \
+            --spawn_strategy=remote --strategy=TestRunner=remote --noremote_local_fallback \
+            --remote_timeout=18900s --remote_download_regex='.*scientific_.*/test.log$' \
+            --remote_header="x-buildbuddy-api-key=${BUILDBUDDY_API_KEY:?}" "//tests/e2e:$TARGET"
+
+      - name: Show benchmark results
+        if: always()
+        env:
+          RESULT: ${{ steps.trial.outcome }}
+        run: |
+          set -euo pipefail
+          echo "## Scientific benchmark · $ENGINE · $LOOKBACK" | tee -a "$GITHUB_STEP_SUMMARY"
+          log="bazel-testlogs/tests/e2e/${TARGET:-missing}/test.log"
+          if [[ ! -s "$log" || "$RESULT" == skipped || "$RESULT" == cancelled ]]; then
+            echo "⚠️ No test report available. Check the preceding steps." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          bazel-bin/benchmarks/science/operations/console "$ENGINE" "$RESULT" \
+            < "$log" | tee -a "$GITHUB_STEP_SUMMARY"

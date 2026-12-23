@@ -101,6 +101,7 @@ impl Transport {
                     max_frame_bytes: frame_limit,
                     idle_timeout: LIMIT,
                     operation_timeout: LIMIT,
+                    execution_timeout: LIMIT,
                 };
                 Ok(Self::Ray(RayOrchestrator::spawn(driver, limits)?))
             },

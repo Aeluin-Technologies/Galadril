@@ -15,6 +15,7 @@ import tarfile
 from collections import deque
 from collections.abc import (
     AsyncGenerator,
+    Awaitable,
     Callable,
     Iterable,
     Iterator,
@@ -34,6 +35,11 @@ from assertions import (
     is_json_object,
     iter_json_objects,
     require_mapping,
+)
+from clients import (
+    VISION_RUNTIME_READY_TIMEOUT_SECONDS,
+    prepare_ray_journal,
+    vision_runtime_ready,
 )
 from embedding_fixture import replay_profiles
 from galadril_pipeline.events import Failure
@@ -58,7 +64,10 @@ from intake_telemetry import (
 from pydantic import ConfigDict, JsonValue, TypeAdapter, ValidationError
 from vision_cpu_fixture import (
     VISION_CPU_SERVICES,
+    CpuStepProfile,
     VisionCpuConfiguration,
+    VisionCpuMode,
+    vision_cpu_configuration,
 )
 
 from infrastructure.envoy.testing import identity_files, provider_identity
@@ -81,6 +90,15 @@ _AVRO_SCHEMA_NAMES = (
 # The two empirical cohorts run through the same authorizing worker pipeline.
 EMPIRICAL_STATE_TIMEOUT_SECONDS = 2 * 60 * 60.0
 PIPELINE_LIFECYCLE_TIMEOUT_SECONDS = 5 * 60 * 60.0
+_SCIENCE_TENANTS = ("debug_tenant", "isolated_e2e_tenant")
+_SCIENCE_VOLUMES = (
+    "acquisition",
+    "acquisition-left",
+    "acquisition-right",
+    "acquisition-relay",
+)
+type ScientificSeed = Callable[[str], Awaitable[None]]
+
 _MODEL_VOLUMES = (
     "model-peer",
     "gateway-model-keys",
@@ -137,6 +155,25 @@ _PROXY_CONFIGURATION_PROBE = (
     'test -z "$(find /config/application /config/observability '
     '/config/database -name key.pem)"'
 )
+SCIENCE_EXECUTION_PROGRESS = """
+    SELECT json_build_object('executions', COALESCE(json_agg(progress), '[]'::json))
+    FROM (
+        SELECT CASE tenant_id WHEN 'debug_tenant' THEN 'left' ELSE 'right' END AS lane,
+               step, status, retry_pending,
+               sink_effect_committed,
+               prepared_admission_sha256 IS NOT NULL AS staged,
+               date_trunc('hour', created_at AT TIME ZONE 'UTC') <>
+                   date_trunc('hour', updated_at AT TIME ZONE 'UTC') AS crossed_hour,
+               count(*) AS count
+        FROM pipeline_executions
+        WHERE tenant_id IN ('debug_tenant', 'isolated_e2e_tenant')
+          AND step IN ('infer', 'resolve', 'sink', 'discover')
+          AND status IN ('running', 'completed', 'failed')
+        GROUP BY 1, 2, 3, 4, 5, 6, 7
+        ORDER BY 1, 2, 3, 4, 5, 6, 7
+        LIMIT 96
+    ) AS progress
+"""
 _PIPELINE_EXECUTION_PROGRESS = """
     SELECT json_build_object(
         'executions', COALESCE((
@@ -262,7 +299,9 @@ def _log_fields(record: Mapping[str, object]) -> dict[str, str]:
 
 
 _GATEWAY_EFFECT_PHASES = frozenset(
-    """admission relationship_revision dependencies live_binding
+    """admission effect_request effect_boundary effect_ownership worker_source
+    lease_binding native_settlement parent_pipeline worker_identity
+    relationship_revision dependencies live_binding
     embedding_profile release related_resource related_resource_bytes
     effect_reader provenance
     retained_dependencies receipt_dependencies write_instance write_invariant
@@ -280,9 +319,15 @@ def _trial_denial(lines: Iterable[str], failure: Failure) -> str | None:
     """Join only Gateway records from the failed effect's exact OTLP span."""
     if failure.code is not ErrorCode.ACCESS_DENIED:
         return None
+    return _gateway_occurrence(lines, str(failure.occurrence_id))
+
+
+def _gateway_occurrence(lines: Iterable[str], occurrence: str) -> str | None:
+    """Locate a Gateway denial without inventing a failed Vision step."""
     owners: set[tuple[str, str]] = set()
     phases: dict[tuple[str, str], set[str]] = {}
     policies: dict[tuple[str, str], set[tuple[str, str, str]]] = {}
+    writes: dict[tuple[str, str], list[dict[str, str]]] = {}
     for line in lines:
         for record in _collector_log_records(line, gateway_only=True):
             trace = telemetry_id(record.get("traceId"), 16)
@@ -292,14 +337,24 @@ def _trial_denial(lines: Iterable[str], failure: Failure) -> str | None:
             key = (trace, span)
             fields = _log_fields(record)
             if record.get("eventName") == EVENT_GOL_WORKER_FAILED and (
-                fields.get(ATTR_ERROR_CODE) == failure.code.value
-                and fields.get(ATTR_ERROR_OCCURRENCE_ID)
-                == str(failure.occurrence_id)
+                fields.get(ATTR_ERROR_CODE) == ErrorCode.ACCESS_DENIED.value
+                and fields.get(ATTR_ERROR_OCCURRENCE_ID) == occurrence
             ):
                 owners.add(key)
             name = fields.get("event.name")
+            if name in {
+                "gol.authorization.write.denied",
+                "gol.worker.invariant.denied",
+            }:
+                writes.setdefault(key, []).append(fields)
             if name == "gol.worker.effect.denied":
                 phases.setdefault(key, set()).add(fields.get("phase", ""))
+            elif name in {
+                "gol.worker.checkpoint.denied",
+                "gol.worker.resume.denied",
+                "gol.worker.open.denied",
+            }:
+                phases.setdefault(key, set()).add(name.split(".")[2])
             elif name == "gol.worker.policy.denied":
                 policies.setdefault(key, set()).add(
                     (
@@ -311,6 +366,7 @@ def _trial_denial(lines: Iterable[str], failure: Failure) -> str | None:
             elif name in {
                 "gol.worker.invariant.denied",
                 "gol.worker.dependency.denied",
+                "gol.worker.write_contract.denied",
             }:
                 policies.setdefault(key, set()).add(
                     (name, "", fields.get("reason", ""))
@@ -318,9 +374,46 @@ def _trial_denial(lines: Iterable[str], failure: Failure) -> str | None:
     if len(owners) != 1:
         return None
     owner = owners.pop()
-    return _gateway_decision(
+    decision = _gateway_decision(
         phases.get(owner, set()), policies.get(owner, set())
     )
+    if decision == "gateway write_invariant Flow":
+        return decision + _write_evidence(writes.get(owner, []))
+    return decision
+
+
+def _write_evidence(records: list[dict[str, str]]) -> str:
+    """Require one kernel decision and its exact enclosing Gateway check."""
+    by_name = {record.get("event.name"): record for record in records}
+    rule = by_name.get("gol.authorization.write.denied", {})
+    gate = by_name.get("gol.worker.invariant.denied", {})
+    fields = (
+        rule.get("reason", ""),
+        rule.get("target_kind", ""),
+        gate.get("write_scope", ""),
+        gate.get("input_receipt", ""),
+        gate.get("reader", ""),
+    )
+    if (
+        len(records) != 2
+        or rule.get("operation") != "Write"
+        or fields[0]
+        not in {
+            "WriteDown",
+            "Restriction",
+            "Poisoned",
+            "Compound",
+            "Clearance",
+            "Binding",
+            "Busy",
+        }
+        or fields[1] not in {"symbol", "field"}
+        or fields[2] not in {"identity_state", "other"}
+        or fields[3] not in {"fresh", "verified"}
+        or fields[4] not in {"same_generation", "pinned"}
+    ):
+        return ""
+    return " " + " ".join(fields)
 
 
 def _gateway_decision(
@@ -329,12 +422,36 @@ def _gateway_decision(
     if len(stages) != 1:
         return "gateway"
     (phase,) = stages
+    if phase in {"checkpoint", "resume", "open"}:
+        return f"gateway {phase}"
     if phase not in _GATEWAY_EFFECT_PHASES:
         return "gateway"
     summary = f"gateway {phase}"
     if len(decisions) != 1:
         return summary
     ((check, operation, reason),) = decisions
+    if (
+        check == "gol.worker.write_contract.denied"
+        and phase == "write_proposal_validation"
+    ):
+        return (
+            f"{summary} {reason}"
+            if reason
+            in {
+                "Unavailable",
+                "Precision",
+                "Unsupported",
+                "Profile",
+                "Limit",
+                "Mapping",
+                "InvalidJson",
+                "WriteDenied",
+                "AuthorizationUnavailable",
+                "ArchiveUnavailable",
+                "Business",
+            }
+            else summary
+        )
     if reason not in _GOL_DENIALS:
         return summary
     if check == "gol.worker.invariant.denied" and phase == "write_invariant":
@@ -422,6 +539,37 @@ def _failure_event(record: Mapping[str, object]) -> PipelineFailureEvent | None:
     return details
 
 
+def resolution_trace_matches(
+    events: Iterable[PipelineFailureEvent], failure: Failure
+) -> bool:
+    """Require one Gateway decision and two terminal Vision observations on one trace."""
+    current = [
+        event
+        for event in events
+        if event["occurrence_id"] == str(failure.occurrence_id)
+    ]
+    if len(current) != 3 or any(
+        event["code"] != failure.code for event in current
+    ):
+        return False
+    traces = {event.get("trace_id") for event in current}
+    if len(traces) != 1 or None in traces:
+        return False
+    return {
+        (
+            event["event"],
+            event.get("phase"),
+            event.get("attempt"),
+            event.get("retry_scheduled"),
+        )
+        for event in current
+    } == {
+        (EVENT_GOL_WORKER_FAILED, None, None, None),
+        (EVENT_VISION_STEP_FAILED, VisionPhase.HANDLER, 0, None),
+        (EVENT_VISION_STEP_FAILED, VisionPhase.RESULT, 0, False),
+    }
+
+
 def _pipeline_failure_events(
     lines: Iterable[str],
 ) -> list[PipelineFailureEvent]:
@@ -478,6 +626,39 @@ def _add_archive_file(
     archive.addfile(metadata, io.BytesIO(content))
 
 
+def _scientific_authority(source: bytes) -> bytes:
+    """Retain the authenticated ingress floor on all derived records and fields."""
+    host = require_mapping(_JSON.validate_json(source), "authority")
+    floors = require_mapping(host["module_floors"], "module floors")
+    floor = dict(
+        classification="Restricted",
+        compartments=[],
+        purposes=None,
+        destinations=None,
+    )
+    additions = {
+        module: floor for module in ("science.machine", "science.river")
+    }
+    if floors.keys() & additions.keys():
+        raise ValueError("Existing science floors require explicit review")
+    revision = hashlib.sha256(
+        source + json.dumps(additions, sort_keys=True).encode()
+    ).digest()
+    return json.dumps(
+        {
+            **host,
+            "module_floors": {**floors, **additions},
+            "revision": {
+                "version": {
+                    "name": "galadril.gol.e2e_science",
+                    "version": "1.0.0",
+                },
+                "sha256": list(revision),
+            },
+        }
+    ).encode()
+
+
 def _qualification_authority(source: bytes) -> bytes:
     """Bind the synthetic legal test to a dedicated host revision.
 
@@ -511,16 +692,64 @@ def _qualification_authority(source: bytes) -> bytes:
     ).encode()
 
 
+def scientific_configuration(
+    revisions: Mapping[str, str], mode: VisionCpuMode
+) -> VisionCpuConfiguration:
+    """Pin each tenant to its own publication and distinct per-step profiles."""
+    if set(revisions) != set(_SCIENCE_TENANTS):
+        raise ValueError("Both disposable science tenants are required")
+
+    def settings(tenant: str) -> VisionCpuConfiguration:
+        return vision_cpu_configuration(
+            mode,
+            tenant,
+            "observations",
+            revisions[tenant],
+            compiled_profiles=(
+                CpuStepProfile("infer", f"{tenant}-infer", "gpu"),
+                CpuStepProfile("resolve", f"{tenant}-resolve", "cpu"),
+                CpuStepProfile("sink", f"{tenant}-sink", "cpu"),
+                CpuStepProfile("discover", f"{tenant}-discover", "causal"),
+            ),
+        )
+
+    left, right = map(settings, _SCIENCE_TENANTS)
+    first, second = left.native, right.native
+    first.ingress["tenants"] = list(_SCIENCE_TENANTS)
+    first.profiles.update(second.profiles)
+    for base, extra in (
+        (first.worker, second.worker),
+        (first.command_worker, second.command_worker),
+        (first.causal_worker, second.causal_worker),
+    ):
+        if base is None or extra is None:
+            raise ValueError("Missing science worker lane")
+        publications = base["publications"]
+        additional = extra["publications"]
+        if not isinstance(publications, list) or not isinstance(
+            additional, list
+        ):
+            raise ValueError("Invalid science worker bindings")
+        publications.extend(additional)
+    return left
+
+
 def configuration_archive(
     *,
     streaming: bool = True,
     model_runtime: bool = False,
+    scientific: bool = False,
+    science_denial: bool = False,
     qualification: bool = False,
     synthetic_legal: bool = False,
     scribe_plugins: tuple[str, ...] = (),
     approved_catalog: bytes | None = None,
 ) -> bytes:
     """Packages isolated configuration volumes without daemon host paths."""
+    if (science_denial and not scientific) or (
+        scientific and (qualification or synthetic_legal)
+    ):
+        raise ValueError("Conflicting fixture authority profiles")
     output = io.BytesIO()
     with tarfile.open(fileobj=output, mode="w") as archive:
         plugin_volume = tarfile.TarInfo("scribe-plugins")
@@ -565,8 +794,17 @@ def configuration_archive(
             mode=0o444,
         )
         authority = runfile("tests/e2e/fixtures/gol-authorities.json")
-        if qualification or synthetic_legal:
-            profile = _qualification_authority(authority.read_bytes())
+        if (
+            qualification
+            or synthetic_legal
+            or (scientific and not science_denial)
+        ):
+            factory = (
+                _scientific_authority
+                if scientific
+                else _qualification_authority
+            )
+            profile = factory(authority.read_bytes())
             metadata = tarfile.TarInfo("application/gol-authorities.json")
             metadata.size = len(profile)
             archive.addfile(metadata, io.BytesIO(profile))
@@ -601,12 +839,22 @@ def configuration_archive(
         profile_file.size = len(profiles)
         archive.addfile(profile_file, io.BytesIO(profiles))
         gol = runfile("tests/e2e/fixtures/gol-runtime.json").read_bytes()
-        if model_runtime:
+        if model_runtime or scientific:
             runtime = require_mapping(_JSON.validate_json(gol), "GOL runtime")
             floors = require_mapping(runtime["ingress_floors"], "source floors")
-            floors["isolated_e2e_tenant/default"] = floors[
-                "debug_tenant/default"
-            ]
+            if model_runtime:
+                floors["isolated_e2e_tenant/default"] = floors[
+                    "debug_tenant/default"
+                ]
+            if scientific:
+                context = require_mapping(
+                    runtime["context_floor"], "context floor"
+                )
+                for tenant in _SCIENCE_TENANTS:
+                    floors[f"{tenant}/science"] = {
+                        **context,
+                        "classification": "Restricted",
+                    }
             gol = json.dumps(runtime).encode()
         receipt_config = tarfile.TarInfo("application/gol-runtime.json")
         receipt_config.size = len(gol)
@@ -852,6 +1100,9 @@ class ComposeEnvironment:
         "_loaders",
         "_markers",
         "_scribe_plugins",
+        "_scientific",
+        "_scientific_pins",
+        "_local_generation",
         "_qualification_key",
         "_synthetic_legal",
         "_trial_failure",
@@ -887,6 +1138,9 @@ class ComposeEnvironment:
         self._images = tuple(
             "intake" if image in intake else image for image in self._loaders
         )
+        self._scientific_pins: tuple[tuple[str, str], ...] | None = None
+        self._local_generation: tuple[str, ...] | None = None
+        self._scientific = os.getenv("GALADRIL_E2E_SCIENTIFIC") == "1"
         self._scribe_plugins = scribe_plugins
         self._config_volume = f"{project}-config"
         self._command = (
@@ -896,6 +1150,11 @@ class ComposeEnvironment:
             "--file",
             str(compose_file),
         )
+        if self._scientific:
+            self._command += (
+                "--file",
+                str(runfile("tests/e2e/environment/scientific.yaml")),
+            )
         if "execution" in self._images:
             self._command += (
                 "--file",
@@ -1272,6 +1531,9 @@ class ComposeEnvironment:
                 'cp -a "/bundle/$category/." "/config/$category/"; done',
             ),
             input_bytes=configuration_archive(
+                scientific=self._scientific,
+                science_denial=os.getenv("GALADRIL_E2E_SCIENTIFIC_SCENARIO")
+                == "denial",
                 model_runtime=os.getenv("GALADRIL_E2E_MODEL_RUNTIME") == "1",
                 streaming=any(
                     service in self._images
@@ -1749,6 +2011,122 @@ sys.stdout.buffer.write(response.read(100_000))
             environment=self._environment,
         )
 
+    @property
+    def scientific_volume(self) -> str:
+        """Expose the disposable configuration prefix to the science seeder."""
+        if not self._scientific:
+            raise ValueError("Scientific fixture is disabled")
+        return self._config_volume
+
+    async def start_scientific_vision(
+        self, revisions: Mapping[str, str]
+    ) -> VisionCpuConfiguration:
+        """Start isolated Vision workers after both Gateway deployments."""
+        if not self._scientific or "intake" not in self._images:
+            raise ValueError("Scientific fixture requires Intake")
+        mode = VisionCpuMode(
+            os.environ.get("GALADRIL_E2E_VISION_CPU_MODE", "rust-local")
+        )
+        if self._scientific_pins is not None:
+            raise ValueError("Science workers already provisioned")
+        pins = tuple(sorted(revisions.items()))
+        settings = scientific_configuration(dict(pins), mode)
+        self._scientific_pins = pins
+        await self._create_cpu_topics(
+            tuple(f"{tenant}.raw.samples" for tenant in _SCIENCE_TENANTS), 1
+        )
+        await self.start_streaming_vision_ingress(settings.native.ingress)
+        await eventually(
+            self.streaming_vision_ingress_ready,
+            timeout_seconds=VISION_RUNTIME_READY_TIMEOUT_SECONDS,
+            description="Science ingress loaded the Registry snapshot",
+            abort_on=(AssertionError,),
+        )
+        generation = await self._start_scientific_workers(settings)
+        if mode is VisionCpuMode.LOCAL:
+            self._local_generation = generation
+        return settings
+
+    async def switch_scientific_to_ray(
+        self, revisions: Mapping[str, str]
+    ) -> VisionCpuConfiguration:
+        """Replace settled Local lanes once while keeping the exact publications.
+
+        Call after the Local batch has committed and before exposing new inputs.
+        A failed transition invalidates this generation for further comparison.
+        """
+        local = self._local_generation
+        pins = self._scientific_pins
+        if (
+            local is None
+            or pins is None
+            or tuple(sorted(revisions.items())) != pins
+        ):
+            raise ValueError("Expected the original Local science publications")
+        if "vision_native_ray_cpu_fixture" not in self._images:
+            raise ValueError("Ray worker image is not provisioned")
+        settings = scientific_configuration(dict(pins), VisionCpuMode.RAY)
+        self._local_generation = None
+        if await self.cpu_vision_container_ids(settings.services) != local:
+            raise AssertionError(
+                "Science containers changed during Local replay"
+            )
+        await self.assert_streaming_vision_stable(settings)
+
+        # Remove only the recorded worker containers. Non-forced removal must
+        # succeed before rewriting their configuration or admitting Ray.
+        ingress, *lanes = local
+        await _run(("docker", "stop", "--time", "60", *lanes))
+        await _run(("docker", "rm", *lanes))
+        current = await self._start_scientific_workers(
+            settings, replace_workers=True
+        )
+        if current[0] != ingress or set(current[1:]).intersection(local):
+            raise AssertionError(
+                "Unexpected Ray generation or replaced ingress"
+            )
+        return settings
+
+    async def _start_scientific_workers(
+        self, settings: VisionCpuConfiguration, *, replace_workers: bool = False
+    ) -> tuple[str, ...]:
+        if (journal := settings.ray_journal) is not None:
+            await prepare_ray_journal(
+                database=journal.database,
+                owner=journal.owner,
+                password=journal.password,
+                schema=runfile(
+                    "platform/vision/rust/sql/ray_runtime_journal.sql"
+                ).read_bytes(),
+            )
+        await self._start_cpu_services(
+            settings, skip_ingress=True, replace_workers=replace_workers
+        )
+        await eventually(
+            vision_runtime_ready,
+            timeout_seconds=VISION_RUNTIME_READY_TIMEOUT_SECONDS,
+            description="Science Vision schema and all consumer groups",
+        )
+        await self.assert_streaming_vision_stable(settings)
+        generation = await self.cpu_vision_container_ids(settings.services)
+        if len(set(generation)) != len(settings.services):
+            raise AssertionError("Ambiguous science container identities")
+        for service, identifier in zip(
+            settings.services[1:], generation[1:], strict=True
+        ):
+            image = await _run(
+                (
+                    "docker",
+                    "inspect",
+                    "--format",
+                    "{{.Config.Image}}",
+                    identifier,
+                )
+            )
+            if image.strip() != settings.compose["services"][service]["image"]:
+                raise AssertionError("Unexpected Vision science worker image")
+        return generation
+
     async def start_streaming_vision_ingress(
         self, ingress: dict[str, JsonValue]
     ) -> None:
@@ -1834,7 +2212,11 @@ sys.stdout.buffer.write(response.read(100_000))
         return await self._start_cpu_services(settings, skip_ingress=False)
 
     async def _start_cpu_services(
-        self, settings: VisionCpuConfiguration, *, skip_ingress: bool
+        self,
+        settings: VisionCpuConfiguration,
+        *,
+        skip_ingress: bool,
+        replace_workers: bool = False,
     ) -> float:
         native = settings.native
         files = {
@@ -1870,7 +2252,7 @@ sys.stdout.buffer.write(response.read(100_000))
                 for service in settings.services
                 if not skip_ingress or service != "vision-cpu-ingress"
             )
-            if settings.cpu_command_topic:
+            if settings.cpu_command_topic and not replace_workers:
                 services += ("vision-authz-relay",)
             started = monotonic()
             await _run(
@@ -1880,6 +2262,7 @@ sys.stdout.buffer.write(response.read(100_000))
                     str(override_path),
                     "up",
                     "--detach",
+                    *(("--no-deps",) if replace_workers else ()),
                     *services,
                 ),
                 environment=self._environment,
@@ -2257,6 +2640,12 @@ sys.stdout.buffer.write(response.read(100_000))
         events, _ = await self._failure_snapshot(None)
         return events
 
+    async def resolution_denial(self, failure: Failure) -> str | None:
+        """Join this one-row refusal to its worker span and terminal trace."""
+        self._trial_failure = failure
+        events, decision = await self._failure_snapshot(failure)
+        return decision if resolution_trace_matches(events, failure) else None
+
     async def trial_denial(self, failure: Failure) -> str | None:
         """Track the terminal row and return its current Gateway evidence."""
         self._trial_failure = failure
@@ -2276,6 +2665,18 @@ sys.stdout.buffer.write(response.read(100_000))
                 with path.open(encoding="utf-8") as logs:
                     events = _pipeline_failure_events(logs)
                     if failure is None:
+                        if self._scientific:
+                            denials = {
+                                e["occurrence_id"]
+                                for e in events
+                                if e["event"] == EVENT_GOL_WORKER_FAILED
+                                and e["code"] == ErrorCode.ACCESS_DENIED
+                            }
+                            if len(denials) == 1:
+                                logs.seek(0)
+                                return events, _gateway_occurrence(
+                                    logs, denials.pop()
+                                )
                         return events, None
                     logs.seek(0)
                     return events, _trial_denial(logs, failure)
@@ -2376,7 +2777,11 @@ sys.stdout.buffer.write(response.read(100_000))
     async def _postgres_diagnostics(self, filename: str) -> object:
         """Reads bounded summaries without serializing SQL text or parameters."""
         statement = (
-            _PIPELINE_EXECUTION_PROGRESS
+            (
+                SCIENCE_EXECUTION_PROGRESS
+                if self._scientific
+                else _PIPELINE_EXECUTION_PROGRESS
+            )
             if filename == "pipeline"
             else runfile(f"database/diagnostics/{filename}.sql").read_text(
                 encoding="utf-8"
@@ -2458,6 +2863,7 @@ sys.stdout.buffer.write(response.read(100_000))
                     for category in (
                         *_CONFIG_CATEGORIES,
                         *_MODEL_VOLUMES,
+                        *(_SCIENCE_VOLUMES if self._scientific else ()),
                         "operator",
                         "workload",
                     )
@@ -2471,6 +2877,7 @@ sys.stdout.buffer.write(response.read(100_000))
 @asynccontextmanager
 async def pipeline_environment(
     *,
+    scientific_seed: ScientificSeed | None = None,
     scribe_plugins: tuple[str, ...] = (),
     approved_catalog: bytes | None = None,
     qualification_key: Path | Literal["lexical"] | None = None,
@@ -2483,6 +2890,12 @@ async def pipeline_environment(
         qualification_key=qualification_key,
         synthetic_legal=synthetic_legal,
     )
+    if (scientific_seed is not None) != (
+        os.getenv("GALADRIL_E2E_SCIENTIFIC") == "1"
+    ):
+        raise ValueError(
+            "Scientific fixture requires an isolated policy seeder"
+        )
     output = os.environ.get("TEST_UNDECLARED_OUTPUTS_DIR")
     primary_error: BaseException | None = None
     phases: dict[str, float] = {}
@@ -2496,6 +2909,11 @@ async def pipeline_environment(
             phase_started = monotonic()
             try:
                 await run()
+                if (
+                    name == "prepare_configuration"
+                    and scientific_seed is not None
+                ):
+                    await scientific_seed(environment.scientific_volume)
             finally:
                 phases[name] = monotonic() - phase_started
         phase_started = monotonic()

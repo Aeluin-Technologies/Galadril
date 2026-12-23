@@ -1,0 +1,41 @@
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
+
+exports_files(["inference.sb", "official.sh", "worker.py"])
+
+py_library(
+    name = "causrca_eval",
+    srcs = [
+        "__init__.py",
+        "ranking.py",
+        "reference.py",
+        "runner.py",
+    ],
+    visibility = ["//benchmarks:__subpackages__"],
+    deps = [
+        "//benchmarks/science:contracts",
+        "//benchmarks/science/causrca",
+        "@pip//pydantic",
+    ],
+)
+
+py_test(
+    name = "score_test",
+    size = "small",
+    srcs = ["score_test.py"],
+    deps = [":causrca_eval"],
+)
+
+py_test(
+    name = "runner_test",
+    size = "small",
+    srcs = [
+        "runner_test.py",
+        "worker.py",
+    ],
+    main = "runner_test.py",
+    deps = [
+        ":causrca_eval",
+        "//benchmarks/science/causrca",
+        "@pip//pydantic",
+    ],
+)

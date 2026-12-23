@@ -678,11 +678,44 @@ impl Runtime {
     }
 }
 
+/// Transport metadata for the supervised process only. Neither baggage nor
+/// an identifier from the observation may set the parent of a GOL call.
+#[derive(Default)]
+struct WorkerTrace(serde_json::Map<String, serde_json::Value>);
+
+impl opentelemetry::propagation::Injector for WorkerTrace {
+    fn set(&mut self, key: &str, value: String) {
+        if matches!(key, "traceparent" | "tracestate") {
+            self.0
+                .insert(key.to_owned(), serde_json::Value::String(value));
+        }
+    }
+}
+
+impl WorkerTrace {
+    fn attach(self, input: &mut serde_json::Map<String, serde_json::Value>) {
+        input.remove("trace_context");
+        if self.0.contains_key("traceparent") {
+            input.insert(
+                "trace_context".to_owned(),
+                serde_json::Value::Object(self.0),
+            );
+        }
+    }
+}
+
 impl ScientificRuntime for Runtime {
     async fn execute(
         &self,
-        invocation: WorkerInvocation,
+        mut invocation: WorkerInvocation,
     ) -> Result<WorkerReply, RuntimeDispatchError> {
+        let context = tracing::Span::current().context();
+        let mut carrier = WorkerTrace::default();
+        opentelemetry::global::get_text_map_propagator(|propagator| {
+            propagator.inject_context(&context, &mut carrier);
+        });
+        carrier.attach(&mut invocation.input);
+
         match self {
             Self::Native => Err(RuntimeDispatchError::Unavailable),
             Self::Local { runtime } => {
@@ -817,5 +850,44 @@ async fn run_ingress(settings: IngressConfig) -> RunResult {
                 source.dispatch(delivery, &publications, &gate, &publisher).await?;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod trace_tests {
+    use opentelemetry::propagation::Injector as _;
+    use serde_json::{Map, Value, json};
+
+    use super::WorkerTrace;
+
+    #[test]
+    fn scientific_trace_stays_outside_the_admitted_command_and_fence() {
+        let parent = "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01";
+        let mut input = Map::from_iter([
+            (
+                "command".to_owned(),
+                json!({"payload": {"traceparent": "opaque"}}),
+            ),
+            (
+                "execution_fence".to_owned(),
+                json!({"lease_token": "private"}),
+            ),
+        ]);
+        let original = input.clone();
+        let mut carrier = WorkerTrace::default();
+        carrier.set("traceparent", parent.to_owned());
+        carrier.set("tracestate", "vendor=1".to_owned());
+        carrier.set("baggage", "private=secret".to_owned());
+        carrier.attach(&mut input);
+        assert_eq!(
+            input.remove("trace_context"),
+            Some(json!({"traceparent": parent, "tracestate": "vendor=1"}))
+        );
+        assert_eq!(input, original);
+        input.insert("trace_context".to_owned(), Value::Null);
+        let mut orphan = WorkerTrace::default();
+        orphan.set("tracestate", "orphan=1".to_owned());
+        orphan.attach(&mut input);
+        assert_eq!(input, original);
     }
 }

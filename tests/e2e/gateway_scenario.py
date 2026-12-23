@@ -28,6 +28,7 @@ from clients import (
 )
 from environment import (
     ComposeEnvironment,
+    ScientificSeed,
     pipeline_environment,
     runfile,
 )
@@ -224,6 +225,7 @@ class GatewayScenario:
 @asynccontextmanager
 async def gateway_scenario(
     *,
+    scientific_seed: ScientificSeed | None = None,
     tenant_aliases: tuple[str, ...] = (),
     models: bool = False,
     scribe_plugins: tuple[str, ...] = (),
@@ -233,6 +235,7 @@ async def gateway_scenario(
 ) -> AsyncGenerator[GatewayScenario, None]:
     """Issues real identity tokens and installs only the fixture bootstrap grants."""
     async with pipeline_environment(
+        scientific_seed=scientific_seed,
         scribe_plugins=scribe_plugins,
         approved_catalog=approved_catalog,
         qualification_key=qualification_key,

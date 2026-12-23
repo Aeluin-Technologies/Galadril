@@ -162,3 +162,48 @@ def vision_kafka_smoke_tests():
                 "@pip//pydantic",
             ],
         )
+
+
+def scientific_tests():
+    """Opt-in shared stack qualifications with pinned public projections."""
+    for variant in ["local", "ray", "compare", "single", "denial", "pilot_local", "pilot_ray", "hour_local", "hour_ray"]:
+        mode = variant.removeprefix("pilot_").removeprefix("hour_")
+        pipeline_e2e_test(
+            name = "scientific_" + variant,
+            src = "test_scientific.py",
+            intake = True,
+            vision = True,
+            extra_images = ["vision_native_ray_cpu_fixture"] if mode in ["ray", "compare", "denial"] else [],
+            tags = ["manual", "benchmark"],
+            data = [
+                "environment/scientific.yaml",
+                "//platform/vision/rust:sql/ray_runtime_journal.sql",
+                "dashboard/scientific-live.spec.ts",
+                "dashboard/package-lock.json",
+                "dashboard/package.json",
+                "dashboard/wire.ts",
+            ] + native.glob(["scientific_inputs/machine.csv", "scientific_inputs/river.csv"], allow_empty = True),
+            environment = {
+                "GALADRIL_E2E_SCIENTIFIC": "1",
+                "GALADRIL_E2E_SCIENTIFIC_SCENARIO": mode,
+                "GALADRIL_E2E_SCIENTIFIC_WINDOW": "1h" if variant.startswith("hour_") else "15m",
+                "GALADRIL_E2E_SCIENTIFIC_VOLUME": "pilot" if variant.startswith("pilot_") else "standard",
+                "GALADRIL_E2E_VISION_CPU_MODE": "rust-ray-managed" if mode == "ray" else "rust-local",
+            },
+            deps = [
+                ":e2e_assertions",
+                ":e2e_authentication",
+                ":e2e_clients",
+                ":gateway_scenario",
+                "//benchmarks/science:contracts",
+                "//benchmarks/science/models:models",
+                "//benchmarks/science/transport",
+                "//tests/e2e/scientific:live",
+                "//tests/e2e/scientific:acquire",
+                "//tests/e2e/scientific:outcomes",
+                "//tests/e2e/scientific:studio",
+                "//tests/e2e/scientific:scope",
+                "//tests/e2e/scientific:resources",
+                "//tests/e2e/scientific:provision",
+            ],
+        )

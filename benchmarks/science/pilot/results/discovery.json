@@ -1,0 +1,283 @@
+[
+  {
+    "channels": [
+      "x14",
+      "x34",
+      "x37",
+      "x78",
+      "x79"
+    ],
+    "edges": [
+      {
+        "lag": 1,
+        "source": "x34",
+        "target": "x79"
+      },
+      {
+        "lag": 1,
+        "source": "x78",
+        "target": "x34"
+      }
+    ],
+    "input_sha256": "046fbef7dacc6e04b4df04b2be076b86be672d01f605d82535a95c48d61308ef",
+    "key": "coolant",
+    "prediction_sha256": "b4ad247c9df019ccd075c92da4d808a87766a2172b91b53fa2fad151f982ed32",
+    "rows": 1024,
+    "shd": 2,
+    "status": "measured",
+    "task": "discovery",
+    "topology": {
+      "f1": 0.5,
+      "fn": 1,
+      "fp": 1,
+      "precision": 0.5,
+      "recall": 0.5,
+      "tp": 1
+    }
+  },
+  {
+    "channels": [
+      "x31",
+      "x72",
+      "x73",
+      "x74"
+    ],
+    "edges": [
+      {
+        "lag": 3,
+        "source": "x31",
+        "target": "x73"
+      },
+      {
+        "lag": 3,
+        "source": "x73",
+        "target": "x31"
+      }
+    ],
+    "input_sha256": "c2124e7be061eecb157bae0e8b3219e063ebca86cac41711927bfcf82e272bcc",
+    "key": "hydraulics",
+    "prediction_sha256": "0233b9e86828052b4529ebfaebc2717ccda711f4c5dfaa7dc117fd9c99299577",
+    "rows": 1024,
+    "shd": 2,
+    "status": "measured",
+    "task": "discovery",
+    "topology": {
+      "f1": 0.0,
+      "fn": 0,
+      "fp": 2,
+      "precision": 0.0,
+      "recall": null,
+      "tp": 0
+    }
+  },
+  {
+    "channels": [
+      "x42",
+      "x43",
+      "x44",
+      "x45",
+      "x46",
+      "x47",
+      "x48",
+      "x49",
+      "x50"
+    ],
+    "edges": [
+      {
+        "lag": 3,
+        "source": "x42",
+        "target": "x43"
+      },
+      {
+        "lag": 1,
+        "source": "x42",
+        "target": "x44"
+      },
+      {
+        "lag": 1,
+        "source": "x42",
+        "target": "x46"
+      },
+      {
+        "lag": 1,
+        "source": "x42",
+        "target": "x48"
+      },
+      {
+        "lag": 2,
+        "source": "x43",
+        "target": "x42"
+      },
+      {
+        "lag": 1,
+        "source": "x43",
+        "target": "x44"
+      },
+      {
+        "lag": 3,
+        "source": "x43",
+        "target": "x46"
+      },
+      {
+        "lag": 2,
+        "source": "x43",
+        "target": "x47"
+      },
+      {
+        "lag": 3,
+        "source": "x43",
+        "target": "x48"
+      },
+      {
+        "lag": 2,
+        "source": "x43",
+        "target": "x49"
+      },
+      {
+        "lag": 3,
+        "source": "x44",
+        "target": "x42"
+      },
+      {
+        "lag": 1,
+        "source": "x44",
+        "target": "x43"
+      },
+      {
+        "lag": 3,
+        "source": "x44",
+        "target": "x47"
+      },
+      {
+        "lag": 3,
+        "source": "x44",
+        "target": "x49"
+      },
+      {
+        "lag": 2,
+        "source": "x45",
+        "target": "x43"
+      },
+      {
+        "lag": 1,
+        "source": "x45",
+        "target": "x44"
+      },
+      {
+        "lag": 3,
+        "source": "x46",
+        "target": "x42"
+      },
+      {
+        "lag": 1,
+        "source": "x46",
+        "target": "x43"
+      },
+      {
+        "lag": 2,
+        "source": "x46",
+        "target": "x44"
+      },
+      {
+        "lag": 3,
+        "source": "x46",
+        "target": "x47"
+      },
+      {
+        "lag": 2,
+        "source": "x46",
+        "target": "x48"
+      },
+      {
+        "lag": 3,
+        "source": "x46",
+        "target": "x49"
+      },
+      {
+        "lag": 3,
+        "source": "x47",
+        "target": "x43"
+      },
+      {
+        "lag": 1,
+        "source": "x47",
+        "target": "x44"
+      },
+      {
+        "lag": 1,
+        "source": "x47",
+        "target": "x46"
+      },
+      {
+        "lag": 1,
+        "source": "x47",
+        "target": "x48"
+      },
+      {
+        "lag": 3,
+        "source": "x48",
+        "target": "x42"
+      },
+      {
+        "lag": 1,
+        "source": "x48",
+        "target": "x43"
+      },
+      {
+        "lag": 2,
+        "source": "x48",
+        "target": "x44"
+      },
+      {
+        "lag": 2,
+        "source": "x48",
+        "target": "x46"
+      },
+      {
+        "lag": 3,
+        "source": "x48",
+        "target": "x47"
+      },
+      {
+        "lag": 3,
+        "source": "x48",
+        "target": "x49"
+      },
+      {
+        "lag": 3,
+        "source": "x49",
+        "target": "x43"
+      },
+      {
+        "lag": 3,
+        "source": "x49",
+        "target": "x44"
+      },
+      {
+        "lag": 1,
+        "source": "x49",
+        "target": "x46"
+      },
+      {
+        "lag": 1,
+        "source": "x49",
+        "target": "x48"
+      }
+    ],
+    "input_sha256": "001be71eee05060b92e39bec78bedef6e6b6abf32a4713097b565e0e48f5fdda",
+    "key": "probe",
+    "prediction_sha256": "84201ecd78309e37920b44ce474205a48602a27ac36e8f63546c09d0deb23fb8",
+    "rows": 1024,
+    "shd": 36,
+    "status": "measured",
+    "task": "discovery",
+    "topology": {
+      "f1": 0.17777777777777778,
+      "fn": 5,
+      "fp": 32,
+      "precision": 0.1111111111111111,
+      "recall": 0.4444444444444444,
+      "tp": 4
+    }
+  }
+]

@@ -594,7 +594,7 @@ def _database_count(value: object) -> int:
     return value
 
 
-async def _fetch_probe_rows(
+async def fetch_probe_rows(
     cursor: psycopg.AsyncCursor[tuple[object, ...]],
 ) -> Sequence[tuple[object, ...]]:
     """Treat driver values as opaque until the query's result is checked."""
@@ -684,7 +684,7 @@ async def read_pipeline_state() -> DerivedPipelineState | None:
             """,
             (TENANT_ID, f"%/{PIPELINE_ID}/%"),
         )
-        execution_rows = await _fetch_probe_rows(executions_cursor)
+        execution_rows = await fetch_probe_rows(executions_cursor)
         outbox_cursor = await connection.execute(
             "SELECT COUNT(*) FROM authz_outbox WHERE tenant_id = %s",
             (TENANT_ID,),
@@ -729,6 +729,14 @@ def _trial_failure_reason(error: object) -> tuple[str, Failure | None]:
     return f"{failure.code.value} phase={failure.phase.value}", failure
 
 
+def bounded_failure(error: object) -> str:
+    """Expose only validated phase and failure code from persisted diagnostics."""
+    if not isinstance(error, str) or not error.lstrip().startswith("{"):
+        return "unspecified error"
+    reason, _ = _trial_failure_reason(error)
+    return reason
+
+
 async def read_trial_states(
     expected: int,
 ) -> tuple[tuple[str, str, str, Mapping[str, object]], ...]:
@@ -744,7 +752,7 @@ async def read_trial_states(
             """,
             (TENANT_ID,),
         )
-        rows = await _fetch_probe_rows(cursor)
+        rows = await fetch_probe_rows(cursor)
         outbox = await connection.execute(
             "SELECT COUNT(*) FROM authz_outbox WHERE tenant_id = %s",
             (TENANT_ID,),
@@ -816,7 +824,7 @@ async def causal_upload_committed(source_key: str) -> bool:
                 f"s3://lake/{source_key}",
             ),
         )
-        rows = await _fetch_probe_rows(cursor)
+        rows = await fetch_probe_rows(cursor)
     require_pipeline_execution_not_failed(
         [(step, status, error) for step, status, error, _ in rows]
     )
@@ -839,7 +847,7 @@ async def read_causal_cohort(*, subjects: int = 30) -> str | None:
             """,
             (TENANT_ID,),
         )
-        rows = await _fetch_probe_rows(cursor)
+        rows = await fetch_probe_rows(cursor)
         failure_cursor = await connection.execute(
             """
             SELECT step, status, error FROM pipeline_executions
@@ -990,6 +998,30 @@ def _worker_token(response: Mapping[str, object], key: str) -> str:
     return value
 
 
+@dataclass(frozen=True, slots=True)
+class CausalScope:
+    """Published command scope shared by the dispatch and result probes."""
+
+    tenant: str = TENANT_ID
+    pipeline: str = PIPELINE_ID
+    revision: str | None = None
+    step: str = "causal"
+    target: str = "e2e.lifecycle::E2EObservation"
+
+    def require_pipeline(self, pipeline: str) -> None:
+        """Reject foreign or stale results before processing any handoff."""
+        tenant, name, revision = pipeline.split("/")
+        if (
+            (tenant, name) != (self.tenant, self.pipeline)
+            or not revision
+            or (self.revision is not None and revision != self.revision)
+        ):
+            raise AssertionError("Causal pipeline differs from the publication")
+
+
+_LIFECYCLE_SCOPE = CausalScope()
+
+
 @asynccontextmanager
 async def _causal_transfer(
     authorize: WorkerRequest,
@@ -997,16 +1029,17 @@ async def _causal_transfer(
     pipeline: str,
     lineage: str,
     command_id: UUID,
+    scope: CausalScope,
 ) -> AsyncGenerator[str, None]:
     """Exchange write provenance for an exact, live Kafka handoff."""
     tenant, pipeline_id, revision = pipeline.split("/")
-    assert tenant == TENANT_ID and pipeline_id == PIPELINE_ID and revision
+    scope.require_pipeline(pipeline)
     resource = {
         "tenantId": tenant,
         "pipelineId": pipeline_id,
         "pipelineRevisionId": revision,
         "sourceObjectId": f"raw:{source_key}",
-        "blockId": "causal",
+        "blockId": scope.step,
     }
     # Dispatch owns the write receipt. Only the recipient can claim the
     # causal command with the new handoff, even during concurrent delivery.
@@ -1016,7 +1049,7 @@ async def _causal_transfer(
         {**resource, "lineage": lineage, "commandId": str(dispatch_id)},
     )
     admitted = {**resource, "admission": _worker_token(resumed, "admission")}
-    target = "e2e.lifecycle::E2EObservation"
+    target = scope.target
     lease = await authorize("runtime", {**admitted, "metadataTarget": target})
     context = {
         **admitted,
@@ -1028,7 +1061,7 @@ async def _causal_transfer(
         "target": target,
         "destination": "kafka",
         "purpose": "pipeline_dispatch",
-        "handoff": {"blockId": "causal", "commandId": str(command_id)},
+        "handoff": {"blockId": scope.step, "commandId": str(command_id)},
     }
     decision = await authorize("effect", {**context, "effects": [effect]})
     if decision.get("allowed") is not True:
@@ -1050,7 +1083,13 @@ async def _causal_transfer(
 
 
 async def publish_causal_command(
-    entity_id: str, *, source_key: str, trace_id: str, authorize: WorkerRequest
+    entity_id: str,
+    *,
+    source_key: str,
+    trace_id: str,
+    authorize: WorkerRequest,
+    scope: CausalScope = _LIFECYCLE_SCOPE,
+    event: str | None = None,
 ) -> str:
     """Continues one source upload's lineage into real Amarth work."""
     async with await psycopg.AsyncConnection.connect(
@@ -1065,12 +1104,13 @@ async def publish_causal_command(
               AND event.properties->>'record_id' = run.result->'output'->'record'->>'record_id'
             WHERE run.tenant_id = %s
               AND run.step = 'sink' AND run.status = 'completed'
-              AND run.result->'output'->'record'->>'storage_path' LIKE %s
+              AND run.result->'output'->'record'->>'storage_path' = %s
+              AND (%s OR event.event_id = %s)
             LIMIT 2
             """,
-            (TENANT_ID, f"%{source_key}"),
+            (scope.tenant, f"s3://lake/{source_key}", event is None, event),
         )
-        rows = await _fetch_probe_rows(cursor)
+        rows = await fetch_probe_rows(cursor)
     if len(rows) != 1:
         raise AssertionError("Completed sink lineage is missing or ambiguous")
     (row,) = rows
@@ -1080,7 +1120,7 @@ async def publish_causal_command(
         record.get("storage_path") if isinstance(record, dict) else None
     )
     if (
-        sink_result.tenant_id != TENANT_ID
+        sink_result.tenant_id != scope.tenant
         or sink_result.pipeline != row[0]
         or sink_result.correlation_id != UUID(str(row[2]))
         or sink_result.step_type is not StepType.SINK
@@ -1098,16 +1138,21 @@ async def publish_causal_command(
         event_id=uuid5(correlation_id, _CAUSAL_COMMAND_LABEL),
         correlation_id=correlation_id,
         causation_id=sink_result.event_id,
-        tenant_id=TENANT_ID,
+        tenant_id=scope.tenant,
         entity_id=entity_id,
         pipeline=sink_result.pipeline,
-        step="causal",
+        step=scope.step,
         step_type=StepType.CAUSAL,
         resource_class=ResourceClass.CAUSAL,
         payload={"target": f"entity:{entity_id}", "record": record},
     )
     async with _causal_transfer(
-        authorize, source_key, sink_result.pipeline, row[3], command.event_id
+        authorize,
+        source_key,
+        sink_result.pipeline,
+        row[3],
+        command.event_id,
+        scope,
     ) as proof:
         signed = PipelineCommand.model_validate(
             {**command.model_dump(), "lineage": proof}
@@ -1117,7 +1162,10 @@ async def publish_causal_command(
 
 
 async def read_causal_state(
-    entity_id: str, *, correlation_id: str | None = None
+    entity_id: str,
+    *,
+    correlation_id: str | None = None,
+    scope: CausalScope = _LIFECYCLE_SCOPE,
 ) -> dict[str, object] | None:
     """Read the Amarth analysis referenced by the entity's Vision command.
 
@@ -1138,13 +1186,14 @@ async def read_causal_state(
         step_cursor = await connection.execute(
             """
             SELECT step, status, error, result FROM pipeline_executions
-            WHERE tenant_id = %s AND step = 'causal'
+            WHERE tenant_id = %s AND step = %s
               AND ((%s AND correlation_id = %s AND command_id = %s)
                    OR (NOT %s AND result->>'entity_id' = %s))
             ORDER BY created_at DESC, command_id DESC LIMIT 1
             """,
             (
-                TENANT_ID,
+                scope.tenant,
+                scope.step,
                 exact_command,
                 str(correlation) if correlation is not None else None,
                 str(command) if command is not None else None,
@@ -1156,15 +1205,31 @@ async def read_causal_state(
         if step_row is None:
             return None
         step, status, error, stored_result = step_row
+        if status == "failed" and scope.revision is not None:
+            reason, diagnostic = _trial_failure_reason(
+                error
+                if isinstance(error, str) and error.lstrip().startswith("{")
+                else None
+            )
+            terminal = PipelineExecutionError(
+                f"Vision pipeline execution failed: {scope.step}: {reason}"
+            )
+            if (
+                exact_command
+                and diagnostic is not None
+                and "occurrence_id" in diagnostic.model_fields_set
+            ):
+                terminal.diagnostic = diagnostic
+            raise terminal
         require_pipeline_execution_not_failed(((step, status, error),))
         if status != "completed":
             return None
 
         result = StepResult.model_validate(stored_result)
         if (
-            result.tenant_id != TENANT_ID
+            result.tenant_id != scope.tenant
             or result.entity_id != entity_id
-            or result.step != "causal"
+            or result.step != scope.step
             or result.step_type is not StepType.CAUSAL
             or result.status is not EventStatus.COMPLETED
             or (
@@ -1178,6 +1243,7 @@ async def read_causal_state(
             raise AssertionError(
                 "Vision causal result does not match the command scope"
             )
+        scope.require_pipeline(result.pipeline)
         analysis = require_mapping(
             result.output.get("data"), "Vision causal output"
         )
@@ -1192,7 +1258,7 @@ async def read_causal_state(
             SELECT status, result_summary FROM causal_runs
             WHERE tenant_id = %s AND target = %s AND cache_key = %s
             """,
-            (TENANT_ID, f"entity:{entity_id}", cache_key),
+            (scope.tenant, f"entity:{entity_id}", cache_key),
         )
         run: tuple[object, ...] | None = await run_cursor.fetchone()
     if run is None:

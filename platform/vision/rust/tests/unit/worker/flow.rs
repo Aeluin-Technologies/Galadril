@@ -83,8 +83,27 @@ struct State {
     calls: Vec<&'static str>,
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum CausalReceiptTiming {
+    BeforeDispatch,
+    BeforeReplyLoss,
+    #[default]
+    Absent,
+}
+
+impl State {
+    fn record_causal_failure(&mut self) {
+        self.sink_effect_committed = true;
+        self.effect_result = Some(Map::from_iter([
+            ("status".to_owned(), json!("failed")),
+            ("cache_key".to_owned(), json!("a".repeat(64))),
+        ]));
+    }
+}
+
 #[derive(Default)]
 struct Fixture {
+    causal_receipt: CausalReceiptTiming,
     state: Mutex<State>,
     reject_result: AtomicBool,
     unavailable_result_permit: AtomicBool,
@@ -774,7 +793,7 @@ impl ScientificRuntime for &Fixture {
             .state()
             .map_err(|_| RuntimeDispatchError::Unavailable)?;
         state.calls.push("compute");
-        if matches!(entrypoint.as_str(), "sink" | "memory") {
+        if matches!(entrypoint.as_str(), "sink" | "memory" | "causal") {
             assert_eq!(affinity.model().as_str(), "no-model");
             assert_eq!(
                 input
@@ -789,6 +808,14 @@ impl ScientificRuntime for &Fixture {
                 Some(&json!(state.token)),
             );
             assert!(input.get("admission").is_none());
+            if entrypoint.as_str() == "causal" {
+                assert!(!state.sink_effect_committed);
+                if self.causal_receipt == CausalReceiptTiming::BeforeReplyLoss
+                {
+                    state.record_causal_failure();
+                }
+                return Err(RuntimeDispatchError::CessationUnconfirmed);
+            }
             state.sink_effect_committed = true;
             if entrypoint.as_str() == "memory" {
                 state.effect_result = Some(Map::from_iter([(
@@ -1994,16 +2021,19 @@ async fn discovery_replays_only_proven_investigations_and_always_stores()
 #[tokio::test]
 async fn scheduled_causal_failure_requires_exact_handoff_and_terminal_receipt()
 -> Result<(), TestError> {
-    for rejected in [true, false] {
-        let fixture = Fixture::default();
+    for (rejected, causal_receipt) in [
+        (true, CausalReceiptTiming::BeforeDispatch),
+        (false, CausalReceiptTiming::BeforeDispatch),
+        (false, CausalReceiptTiming::BeforeReplyLoss),
+        (false, CausalReceiptTiming::Absent),
+    ] {
+        let fixture = Fixture {
+            causal_receipt,
+            ..Fixture::default()
+        };
         fixture.reject_scheduled.store(rejected, Ordering::Relaxed);
-        {
-            let mut state = fixture.state()?;
-            state.sink_effect_committed = true;
-            state.effect_result = Some(Map::from_iter([
-                ("status".to_owned(), json!("failed")),
-                ("cache_key".to_owned(), json!("a".repeat(64))),
-            ]));
+        if causal_receipt == CausalReceiptTiming::BeforeDispatch {
+            fixture.state()?.record_causal_failure();
         }
         with_test_gateway(&fixture, |gate| async {
             let identity = command().map_err(|error| io::Error::other(error.to_string()))?.identity().clone();
@@ -2044,14 +2074,20 @@ async fn scheduled_causal_failure_requires_exact_handoff_and_terminal_receipt()
                 assert!(matches!(outcome, Err(WorkerServiceError::Authorization(_))));
                 assert_eq!(state.calls, ["strict_resume"]);
                 assert!(state.published.is_empty());
+            } else if causal_receipt == CausalReceiptTiming::Absent {
+                assert!(matches!(outcome, Err(WorkerServiceError::CessationUnconfirmed)));
+                assert!(!state.causal_failed);
+                assert!(state.completed.is_none());
+                assert_eq!(state.published, [WorkerDestination::Lineage]);
             } else {
                 assert_eq!(outcome?, DeliveryOutcome::FailurePublished);
                 assert!(state.causal_failed);
                 assert_eq!(state.published, [
                     WorkerDestination::Lineage, WorkerDestination::DeadLetter, WorkerDestination::Lineage
                 ]);
-                assert!(!state.calls.contains(&"compute"));
             }
+            let dispatches = state.calls.iter().filter(|&&call| call == "compute").count();
+            assert_eq!(dispatches, usize::from(causal_receipt != CausalReceiptTiming::BeforeDispatch));
             Ok(())
         }).await?;
     }
