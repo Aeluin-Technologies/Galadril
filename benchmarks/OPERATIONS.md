@@ -651,3 +651,79 @@ The tests exercised the owner and peer challenges, asymmetric delivery,
 acquisition stop and recovery. No causal container restart was injected.
 This confirms that the full schedule can pass. The earlier worker loss
 remains unexplained and the passing run cannot establish a fix.
+
+### Independent restart failures
+
+[GitHub attempt 2](https://github.com/Aeluin-Technologies/Galadril/actions/runs/51103128237/attempts/2)
+and the [targeted restart](https://app.buildbuddy.io/invocation/328689ac-3765-45f6-b6da-e8b61b1f8611)
+both completed four generation 3 river captures. Offsets 42, 74, 93 and
+114 each contributed 16 observations with identical SHA-256 digests in
+both runs. The discovery windows contained 16, 32, 48 and 64 observations.
+The targeted probe retained only ten machine rows. It reproduced the river
+history and interruption, with a different total load and timing.
+
+* [GitHub Ray action](https://app.buildbuddy.io/invocation/66ceae09-bf68-4f0d-9b84-938f6dee5ec7)
+  failed after 4,368.43 s. It verified 144 of 192 observations. All 160
+  submitted rows reached the sink. The scoped river discovery occurrence
+  matched Gateway's `provenance_budget` refusal in the handler. That guard
+  counted distinct retained obligations beyond 4,096. The trace gives no
+  exact cardinality. The causal worker remained running with 288 samples
+  and zero misses. The denial count alone cannot identify the responsible
+  guard in other runs.
+* The 90-row probe verified 74 rows. With machine acquisition stopped, the
+  next 16 river rows reached the sink. Discovery was submitted and remained
+  pending. The command was running without a staged or committed result.
+  The SDK logged `execute get_timeout`, then `other pending_limit` on
+  retirement. Rust reported execution unavailable and termination failure.
+  The causal worker exited with code 1 and unconfirmed cessation after
+  476 samples and two misses. There was no matching Gateway refusal.
+  The outer runner lost its reporting path before the action finished.
+  The action log records a test failure at 3,731.91 s independently of that
+  infrastructure limit. See the [supervision contract](../platform/vision/execution_adapter/README.md).
+
+The retained action log and structured report were verified against the
+execution cache. SHA-256 identifiers follow in log then report order.
+
+| Execution | Test log | integration-performance.json |
+| --- | --- | --- |
+| GitHub attempt 2 | `ddbe04d2e936fe531316fec1d302c90773b8cda73d5f7f3660d2c461141973d5` | `635415cf252bbcb7c89bb4d3b2ed282c6693cd247883a4d54d98c18c21e5b943` |
+| Targeted restart | `eeb29e07c8ea878d34f34404c412e96984dba4f405954c775de875d56c2ee4e5` | `8fb3a73c84eac6a24dd9b654b66eea5da66fec8be718b731b8d50538ec2d2214` |
+
+### Independent correction checks
+
+The [Gateway regression](https://app.buildbuddy.io/invocation/79397eb1-e115-4a9e-8fda-610cacb29aee)
+failed on the old signer with 5,857 distinct inputs. The
+[corrected tests](https://app.buildbuddy.io/invocation/8d986b3c-c695-434f-9515-b9ff664c33f7)
+recovered both write and handoff histories. [Capacity checks](https://app.buildbuddy.io/invocation/4e4d260c-59b5-4ad9-9e8d-03a74d9b8005)
+also cover repeated refusal and admission invalidation.
+
+The [Ray regression](https://app.buildbuddy.io/invocation/59e54f65-1f0e-430e-aabf-6d36bdc2fe5c)
+exposed premature drain and lost progress after SDK timeout. The
+[corrected tests](https://app.buildbuddy.io/invocation/9c7842c5-9af2-482a-9643-50ed1385d7ac)
+cover journal recovery and negative authorization cases.
+[Bridge and managed Ray tests](https://app.buildbuddy.io/invocation/c555b120-49df-4c0e-a50a-87aa2522fd9c)
+cover retained retirement references and a real 21-second operation with a
+20-second SDK wait and a single submission.
+
+The [instrumented receipt test](https://app.buildbuddy.io/invocation/e65f78de-1498-4961-8638-7c9498faf061)
+used the deterministic [study_inputs fixture](../services/gateway/tests/gol_receipts.rs)
+with 71 obligations per synthetic row, one tenant and one verifier. It
+measured 51 consecutive calls to `ReceiptSigner::verify` on each issued
+token in a single BuildBuddy CI test process. Nearest-rank times include
+authentication, inflation, deserialization, set reconstruction and value
+binding. They exclude live IAM, Cedar, SpiceDB, object storage and network
+time. Signed bytes include unpadded base64, separator and tag.
+
+| Rows | Obligations | JSON bytes | Compressed bytes | Signed bytes | Verify p50 / p95 / p99 ms |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 57 | 4,047 | 74,287 | 21,100 | 28,178 | 5.315 / 6.448 / 12.350 |
+| 58 | 4,118 | 59,493 | 21,170 | 28,271 | 4.320 / 4.528 / 5.075 |
+| 80 | 5,680 | 80,899 | 28,533 | 38,088 | 6.152 / 7.080 / 8.677 |
+| 96 | 6,816 | 96,467 | 34,064 | 45,463 | 7.964 / 11.589 / 11.697 |
+
+The first row uses the old grouped representation. The other three use
+the [inline graph](../docs/src/architecture/gol-runtime-effects.md#bounded-provenance-graphs).
+The 160-row synthetic closure still fails issuance at the byte boundary.
+Distinct input entropy, lineage and field selections affect size.
+A receipt round trip does not exercise live revocation. Full post-change
+operational qualification remains open and the production freeze remains in force.

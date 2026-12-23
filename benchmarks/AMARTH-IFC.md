@@ -102,11 +102,12 @@ no separate signed receipt for each such predicate or absence.
 * The runner caps states and distinct events at 1,024 each. It splits
   reads at 64 effects or a 144 KiB batching threshold. The host retains
   dependencies across those batches. With up to eight projected fields
-  plus a root per state, distinct prerequisite routes may exceed the
-  [4,096 dependency limit or 64 KiB receipt limit](../services/gateway/src/application/usecases/gol/receipts.rs)
-  before the row limit. Actual counts depend on the routes, instances,
-  retained history and encoding. This is a capacity risk, not an observed
-  refusal.
+  plus a root per state, the old flat limit failed during the
+  [instrumented GitHub run](OPERATIONS.md#independent-restart-failures).
+  The [bounded graph](../docs/src/architecture/gol-runtime-effects.md#bounded-provenance-graphs)
+  shares identical target vectors while preserving every concrete check.
+  The graph, verification, JSON and token limits can still reject a closure
+  before the row limit.
 * Publication reserves the cache key before the permit. The initial
   batch must fit one summary and at most 63 links. The runner budgets
   20 seconds inside the 30-second permit. The tenant transaction includes
