@@ -43,8 +43,8 @@ use uuid::Uuid;
 use super::admission::{Actor, Admission, VerifiedInput};
 use super::effect_scope::Permits;
 use super::receipts::{
-    Dependency, LabelReceipt, LineageOrigin, MAX_DEPENDENCIES, ReceiptScope,
-    ReceiptSigner,
+    Dependency, LabelReceipt, LineageOrigin, ReceiptScope, ReceiptSigner,
+    within_budget,
 };
 use super::runtime::{
     BeginEffects, CompleteEffects, EffectAuthority, EffectRequest,
@@ -149,6 +149,29 @@ struct Worker {
 }
 
 impl Worker {
+    /// An incomplete history cannot authorize later control-dependent effects.
+    /// Invalidate this admission before releasing the unchanged history.
+    fn retain_dependencies(
+        &self,
+        additions: BTreeSet<Dependency>,
+    ) -> Result<std::sync::MutexGuard<'_, BTreeSet<Dependency>>> {
+        let mut history = self
+            .dependencies
+            .lock()
+            .map_err(|_| RuntimeError::Unavailable)?;
+        ensure!(!self.invalid.load(Ordering::Acquire), RuntimeError::Denied);
+        if !within_budget(&history, &additions) {
+            self.invalid.store(true, Ordering::Release);
+            tracing::warn!(
+                event.name = "gol.worker.provenance.capacity",
+                count = history.union(&additions).count(),
+            );
+            return Err(RuntimeError::Denied.into());
+        }
+        history.extend(additions);
+        Ok(history)
+    }
+
     fn accepts_effect(&self, native_running: bool) -> Result<bool> {
         let history = self
             .effects
@@ -1084,11 +1107,8 @@ impl GolService {
             if let Some(schema) = metadata.schema {
                 schemas.insert(key.clone(), schema);
             }
-            let mut history = worker
-                .dependencies
-                .lock()
-                .map_err(|_| anyhow::anyhow!("GOL runtime unavailable"))?;
-            history.insert(Dependency {
+            let mut additions = BTreeSet::new();
+            additions.insert(Dependency {
                 ontology: lease.ontology.clone(),
                 target: key.clone(),
                 instance_id: "__schema".into(),
@@ -1096,7 +1116,7 @@ impl GolService {
                 operation: Operation::Describe,
             });
             for field in metadata.fields {
-                history.insert(Dependency {
+                additions.insert(Dependency {
                     ontology: lease.ontology.clone(),
                     target: format!("{key}.{field}"),
                     instance_id: "__schema".into(),
@@ -1104,10 +1124,7 @@ impl GolService {
                     operation: Operation::Describe,
                 });
             }
-            ensure!(
-                history.len() <= MAX_DEPENDENCIES,
-                "GOL provenance budget exceeded"
-            );
+            drop(worker.retain_dependencies(additions)?);
             symbols.push(metadata.symbol);
         }
         let version = lease
@@ -2484,11 +2501,8 @@ impl GolService {
                         }
                     }
                 }
-                worker
-                    .dependencies
-                    .lock()
-                    .map_err(|_| anyhow::anyhow!("GOL runtime unavailable"))?
-                    .extend(receipt.dependencies);
+                *phase = "provenance_budget";
+                drop(worker.retain_dependencies(receipt.dependencies)?);
                 *phase = "provenance";
                 Some(receipt.flow)
             } else {
@@ -2858,20 +2872,9 @@ impl GolService {
             }
         }
         let dependencies = {
-            let mut retained = worker
-                .dependencies
-                .lock()
-                .map_err(|_| anyhow::anyhow!("GOL runtime unavailable"))?;
-            retained.extend(observed);
             *phase = "provenance_budget";
-            if retained.len() > MAX_DEPENDENCIES {
-                tracing::warn!(
-                    event.name = "gol.worker.provenance.capacity",
-                    count = retained.len(),
-                    limit = MAX_DEPENDENCIES,
-                );
-                anyhow::bail!("GOL provenance budget exceeded");
-            }
+            let retained =
+                worker.retain_dependencies(observed.into_iter().collect())?;
             *phase = "sign_receipts";
             if !effects.iter().any(|effect| {
                 Operation::from(effect.operation) == Operation::Write ||
@@ -4213,6 +4216,60 @@ mod tests {
     #[test]
     fn approved_roots_issue_verifiable_value_and_handoff_attestations()
     -> Result<()> {
+        check_attestations(BTreeSet::new())
+    }
+
+    #[tokio::test]
+    async fn capacity_refusal_invalidates_without_growing_history()
+    -> Result<()> {
+        let (_, _, worker) =
+            runtime_fixture(Arc::new(IdentityProbe::default()))?;
+        let input = |row| Dependency {
+            ontology: "fixture.lineage".into(),
+            target: "fixture.lineage::Record".into(),
+            instance_id: format!("input_{row}"),
+            revision: "etag".into(),
+            operation: Operation::Read,
+        };
+        let full = (0..4096).map(input).collect::<BTreeSet<_>>();
+        drop(worker.retain_dependencies(full.clone())?);
+        drop(worker.retain_dependencies(full.clone())?);
+        for row in 4096..4100 {
+            assert!(
+                worker
+                    .retain_dependencies(BTreeSet::from([input(row)]))
+                    .is_err()
+            );
+            assert!(worker.invalid.load(Ordering::Acquire));
+            let history = worker
+                .dependencies
+                .lock()
+                .map_err(|_| anyhow::anyhow!("Unavailable history"))?;
+            assert!(*history == full);
+        }
+        assert!(worker.retain_dependencies(BTreeSet::new()).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn large_study_preserves_each_write_and_handoff_input() -> Result<()> {
+        let mut history = BTreeSet::new();
+        for row in 0..96 {
+            for field in 0..(60 + row % 3) {
+                history.insert(Dependency {
+                    ontology: "fixture.lineage".into(),
+                    target: format!("fixture.lineage::Record.field_{field}"),
+                    instance_id: format!("input_{row}"),
+                    revision: format!("etag_{row}"),
+                    operation: Operation::Read,
+                });
+            }
+        }
+        assert_eq!(history.len(), 5856);
+        check_attestations(history)
+    }
+
+    fn check_attestations(mut retained: BTreeSet<Dependency>) -> Result<()> {
         use galadril_ontology::{ModuleVersion, Version};
         use serde_json::json;
 
@@ -4268,13 +4325,13 @@ mod tests {
             pins: BTreeMap::new(),
             handoff: None,
         };
-        let retained = BTreeSet::from([Dependency {
+        retained.insert(Dependency {
             ontology: "fixture.lineage".into(),
             target: reference_key(&target),
             instance_id: "source".into(),
             revision: "fixture_etag".into(),
             operation: Operation::Read,
-        }]);
+        });
         let flow = Flow::new(Classification::Restricted);
 
         let receipts = issue_effect_receipts(

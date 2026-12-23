@@ -58,26 +58,159 @@ enum DependenciesWire {
     Grouped(GroupedDependencies<String>),
     Indexed(IndexedDependencies<String>),
     Legacy(BTreeSet<Dependency>),
+    Factored(FactoredDependencies<String>),
 }
 
-/// Interns repeated fields without dropping the individual live obligations.
-fn serialize_dependencies<S: Serializer, T: Borrow<BTreeSet<Dependency>>>(
-    dependencies: &T,
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
+/// A signed two-level DAG. One edge binds an exact target vector to one
+/// (ontology, instance, revision, operation). No permission is memoized.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FactoredDependencies<T> {
+    strings: Vec<T>,
+    routes: Vec<Vec<u16>>,
+    bindings: Vec<([u16; 3], Operation, u16)>,
+}
+
+// Bound verification work and cloned string storage independently from
+// dictionary size. Legacy flat receipts retain their original limits.
+const MAX_LIVE_CHECKS: usize = 4 * MAX_DEPENDENCIES;
+const MAX_LIVE_BYTES: usize = 8 * 1024 * 1024;
+
+impl<T> GroupedDependencies<T> {
+    fn factor(self) -> Result<FactoredDependencies<T>> {
+        let mut routes = Vec::new();
+        let mut bindings = Vec::new();
+        let mut ids = BTreeMap::new();
+        let mut nodes = self.groups.len();
+        for (scope, operation, targets) in self.groups {
+            let id = match ids.entry(targets) {
+                Entry::Occupied(entry) => *entry.get(),
+                Entry::Vacant(entry) => {
+                    nodes += entry.key().len();
+                    ensure!(
+                        nodes <= MAX_DEPENDENCIES,
+                        "GOL provenance capacity"
+                    );
+                    let id = u16::try_from(routes.len())?;
+                    routes.push(entry.key().clone());
+                    *entry.insert(id)
+                },
+            };
+            bindings.push((scope, operation, id));
+        }
+        Ok(FactoredDependencies {
+            strings: self.strings,
+            routes,
+            bindings,
+        })
+    }
+}
+
+impl FactoredDependencies<String> {
+    fn expand(self) -> Result<BTreeSet<Dependency>> {
+        let nodes = self.bindings.len() +
+            self.routes.iter().map(Vec::len).sum::<usize>();
+        ensure!(
+            nodes <= MAX_DEPENDENCIES &&
+                self.strings.len() <= 4 * MAX_DEPENDENCIES &&
+                self.routes.iter().all(|route| !route.is_empty()),
+            "Invalid GOL dependency graph"
+        );
+        let read = |key: u16| {
+            self.strings
+                .get(usize::from(key))
+                .context("Invalid GOL reference")
+        };
+        let mut dependencies = BTreeSet::new();
+        let mut remaining = MAX_LIVE_BYTES;
+        for ([ontology, instance, revision], operation, id) in self.bindings {
+            let targets = self
+                .routes
+                .get(usize::from(id))
+                .context("Invalid GOL route")?;
+            ensure!(
+                dependencies.len() + targets.len() <= MAX_LIVE_CHECKS,
+                "GOL verification capacity"
+            );
+            let ontology = read(ontology)?;
+            let instance_id = read(instance)?;
+            let revision = read(revision)?;
+            for target in targets {
+                let target = read(*target)?;
+                remaining = remaining
+                    .checked_sub(
+                        ontology.len() +
+                            instance_id.len() +
+                            revision.len() +
+                            target.len(),
+                    )
+                    .context("GOL dependency storage capacity")?;
+                ensure!(
+                    dependencies.insert(Dependency {
+                        ontology: ontology.clone(),
+                        target: target.clone(),
+                        instance_id: instance_id.clone(),
+                        revision: revision.clone(),
+                        operation,
+                    }),
+                    "Duplicate GOL dependency"
+                );
+            }
+        }
+        ensure!(
+            dependencies.len() > MAX_DEPENDENCIES,
+            "Noncanonical GOL graph"
+        );
+        Ok(dependencies)
+    }
+}
+
+/// Check the same graph budget at retention and at every attestation boundary.
+pub(super) fn within_budget(
+    history: &BTreeSet<Dependency>,
+    additions: &BTreeSet<Dependency>,
+) -> bool {
+    if history.len() + additions.len() <= MAX_DEPENDENCIES {
+        return true;
+    }
+    let union = history.union(additions);
+    let count = union.clone().take(MAX_LIVE_CHECKS + 1).count();
+    count <= MAX_DEPENDENCIES ||
+        group(union, count)
+            .and_then(GroupedDependencies::factor)
+            .is_ok()
+}
+
+fn group<'a>(
+    dependencies: impl Iterator<Item = &'a Dependency>,
+    count: usize,
+) -> Result<GroupedDependencies<&'a str>> {
+    ensure!(count <= MAX_LIVE_CHECKS, "GOL verification capacity");
+    let mut remaining = MAX_LIVE_BYTES;
     let mut keys = BTreeMap::new();
     let mut strings = Vec::new();
     let mut groups = BTreeMap::<([u16; 3], Operation), Vec<u16>>::new();
-    let mut index = |value| match keys.entry(value) {
-        Entry::Occupied(entry) => Ok(*entry.get()),
-        Entry::Vacant(entry) => {
-            let id = u16::try_from(strings.len())
-                .map_err(serde::ser::Error::custom)?;
-            strings.push(value);
-            Ok(*entry.insert(id))
-        },
+    let mut index = |value| -> Result<u16> {
+        match keys.entry(value) {
+            Entry::Occupied(entry) => Ok(*entry.get()),
+            Entry::Vacant(entry) => {
+                let id = u16::try_from(strings.len())?;
+                strings.push(value);
+                Ok(*entry.insert(id))
+            },
+        }
     };
-    for dependency in dependencies.borrow() {
+    for dependency in dependencies {
+        if count > MAX_DEPENDENCIES {
+            remaining = remaining
+                .checked_sub(
+                    dependency.ontology.len() +
+                        dependency.target.len() +
+                        dependency.instance_id.len() +
+                        dependency.revision.len(),
+                )
+                .context("GOL dependency storage capacity")?;
+        }
         let scope = [
             index(dependency.ontology.as_str())?,
             index(dependency.instance_id.as_str())?,
@@ -88,14 +221,31 @@ fn serialize_dependencies<S: Serializer, T: Borrow<BTreeSet<Dependency>>>(
             .or_default()
             .push(index(dependency.target.as_str())?);
     }
-    GroupedDependencies {
+    Ok(GroupedDependencies {
         strings,
         groups: groups
             .into_iter()
             .map(|((scope, operation), targets)| (scope, operation, targets))
             .collect(),
+    })
+}
+
+/// Interns repeated fields without dropping the individual live obligations.
+fn serialize_dependencies<S: Serializer, T: Borrow<BTreeSet<Dependency>>>(
+    dependencies: &T,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    let dependencies = dependencies.borrow();
+    let grouped = group(dependencies.iter(), dependencies.len())
+        .map_err(serde::ser::Error::custom)?;
+    if dependencies.len() <= MAX_DEPENDENCIES {
+        grouped.serialize(serializer)
+    } else {
+        grouped
+            .factor()
+            .map_err(serde::ser::Error::custom)?
+            .serialize(serializer)
     }
-    .serialize(serializer)
 }
 
 fn deserialize_dependencies<
@@ -126,6 +276,9 @@ fn deserialize_dependencies<
     };
     let dependencies: Result<BTreeSet<Dependency>, D::Error> =
         match DependenciesWire::deserialize(deserializer)? {
+            DependenciesWire::Factored(graph) => {
+                graph.expand().map_err(serde::de::Error::custom)
+            },
             DependenciesWire::Grouped(grouped)
                 if grouped.groups.len() <= MAX_DEPENDENCIES &&
                     grouped
@@ -654,7 +807,8 @@ impl ReceiptSigner {
                 scope.instance_id.len() <= 1024 &&
                 !scope.source_revision.is_empty() &&
                 scope.source_revision.len() <= 128 &&
-                scope.dependencies.len() <= MAX_DEPENDENCIES,
+                (scope.lineage.is_some() ||
+                    scope.dependencies.len() <= MAX_DEPENDENCIES),
             "Invalid GOL provenance scope"
         );
         scope.generation.parse::<Generation>()?;
@@ -682,10 +836,6 @@ impl ReceiptSigner {
         evidence: &StageCheckpointEvidence<'_>,
     ) -> Result<String> {
         binding.scope().check_origin(evidence.origin)?;
-        ensure!(
-            evidence.dependencies.len() <= MAX_DEPENDENCIES,
-            "GOL checkpoint exceeds dependency limit"
-        );
         let checkpoint = StageCheckpoint {
             format: 1,
             tenant: binding.tenant.to_owned(),
@@ -730,10 +880,6 @@ impl ReceiptSigner {
         evidence: &StageCheckpointEvidence<'_>,
     ) -> Result<String> {
         binding.check_origin(evidence.origin)?;
-        ensure!(
-            evidence.dependencies.len() <= MAX_DEPENDENCIES,
-            "GOL Native authorization exceeds dependency limit"
-        );
         let authorization = NativeAuthorization {
             format: 1,
             tenant: binding.tenant.to_owned(),
@@ -906,7 +1052,10 @@ impl ReceiptSigner {
         let receipt: LabelReceipt = serde_json::from_slice(&bytes)
             .context("GOL provenance unavailable")?;
         ensure!(
-            matches!(receipt.format, 2..=4) && receipt.tenant == tenant,
+            matches!(receipt.format, 2..=4) &&
+                receipt.tenant == tenant &&
+                (receipt.lineage.is_some() ||
+                    receipt.dependencies.len() <= MAX_DEPENDENCIES),
             "GOL provenance unavailable"
         );
         receipt.generation.parse::<Generation>()?;

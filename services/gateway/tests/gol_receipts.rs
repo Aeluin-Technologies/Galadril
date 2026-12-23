@@ -542,6 +542,26 @@ fn stage_checkpoint_binds_exact_result_and_preserves_every_dependency()
             dependencies: &dependencies,
         },
     )?;
+    let study = study_inputs(96)?;
+    let large = signer.issue_stage_checkpoint(
+        &binding,
+        &StageCheckpointEvidence {
+            origin: &origin,
+            flow: &flow,
+            dependencies: &study,
+        },
+    )?;
+    assert!(
+        signer
+            .verify_stage_checkpoint(&large, &binding)?
+            .dependencies ==
+            study
+    );
+    assert!(
+        signer
+            .verify(&large, binding.tenant, "study_1", &Value::Null)
+            .is_err()
+    );
     let checkpoint = signer.verify_stage_checkpoint(&token, &binding)?;
     assert!(checkpoint.dependencies == dependencies);
     assert_eq!(checkpoint.flow, flow);
@@ -825,6 +845,26 @@ fn native_baseline_preserves_context_under_an_isolated_exact_binding()
         dependencies: &dependencies,
     };
     let token = signer.issue_native_authorization(&binding, &evidence)?;
+    let study = study_inputs(96)?;
+    let large = signer.issue_native_authorization(
+        &binding,
+        &StageCheckpointEvidence {
+            origin: &origin,
+            flow: &flow,
+            dependencies: &study,
+        },
+    )?;
+    assert!(
+        signer
+            .verify_native_authorization(&large, &binding)?
+            .dependencies ==
+            study
+    );
+    assert!(
+        signer
+            .verify(&large, binding.tenant, "study_1", &Value::Null)
+            .is_err()
+    );
     let verified = signer.verify_native_authorization(&token, &binding)?;
     assert_eq!(verified.origin, origin);
     assert_eq!(verified.flow, flow);
@@ -1126,15 +1166,55 @@ fn study_provenance_preserves_independent_observation_histories() -> Result<()>
 
 #[test]
 fn repeated_fields_cannot_bypass_the_live_dependency_budget() -> Result<()> {
-    use sha2::{Digest, Sha256};
-
     let signer = ReceiptSigner::new(&[17; 32])?;
     let target =
         ModuleVersion::new("e2e.lifecycle".parse()?, Version::new(1, 0, 0))
             .reference("CausalRun".parse()?)
             .into();
+    let dependencies = study_inputs(160)?;
+    let issue = |deps: &std::collections::BTreeSet<Dependency>| {
+        signer.issue(
+            &ReceiptScope {
+                tenant: "tenant_a",
+                target: &target,
+                instance_id: "study_1",
+                generation: "abcdef0123456789abcdef0123456789",
+                source_revision: "0123456789abcdef0123456789abcdef",
+                dependencies: deps,
+                lineage: None,
+            },
+            &Flow::new(Classification::Restricted),
+            &json!({"status":"success"}),
+        )
+    };
+    assert_eq!(dependencies.len(), 11360);
+    assert!(issue(&dependencies).is_err());
+    let mut over_limit = dependencies
+        .into_iter()
+        .take(4097)
+        .collect::<std::collections::BTreeSet<_>>();
+    assert!(issue(&over_limit).is_err());
+    over_limit
+        .pop_last()
+        .ok_or_else(|| anyhow::anyhow!("Missing boundary"))?;
+    assert_eq!(over_limit.len(), 4096);
+    let token = issue(&over_limit)?;
+    let verified = signer.verify(
+        &token,
+        "tenant_a",
+        "study_1",
+        &json!({"status":"success"}),
+    )?;
+    assert!(verified.dependencies == over_limit);
+    Ok(())
+}
+
+fn study_inputs(
+    rows: usize,
+) -> Result<std::collections::BTreeSet<Dependency>> {
+    use sha2::{Digest, Sha256};
     let mut dependencies = std::collections::BTreeSet::new();
-    for i in 0..160 {
+    for i in 0..rows {
         let nonce = Uuid::from_slice(
             Sha256::digest(format!("nonce-{i}"))
                 .get(..16)
@@ -1170,39 +1250,117 @@ fn repeated_fields_cannot_bypass_the_live_dependency_budget() -> Result<()> {
             }
         }
     }
-    let issue = |deps: &std::collections::BTreeSet<Dependency>| {
-        signer.issue(
-            &ReceiptScope {
-                tenant: "tenant_a",
-                target: &target,
-                instance_id: "study_1",
-                generation: "abcdef0123456789abcdef0123456789",
-                source_revision: "0123456789abcdef0123456789abcdef",
-                dependencies: deps,
-                lineage: None,
-            },
-            &Flow::new(Classification::Restricted),
-            &json!({"status":"success"}),
-        )
+    Ok(dependencies)
+}
+
+#[test]
+fn study_graph_preserves_exact_routes_across_revisions() -> Result<()> {
+    let signer = ReceiptSigner::new(&[17; 32])?;
+    let target =
+        ModuleVersion::new("e2e.lifecycle".parse()?, Version::new(1, 0, 0))
+            .reference("CausalRun".parse()?)
+            .into();
+    let origin = LineageOrigin {
+        issuer: "gateway".into(),
+        subject_id: "original_actor".into(),
+        source_object_id: "raw:tenant_a/raw/default/nonce/example".into(),
+        source_revision: "original_etag".into(),
+        source_marker: [53; 32],
+        pipeline_id: "causal_demo".into(),
+        pipeline_revision_id: "published_revision".into(),
+        producer_block: None,
+        pins: Default::default(),
+        handoff: None,
     };
-    assert_eq!(dependencies.len(), 11360);
-    assert!(issue(&dependencies).is_err());
-    let mut over_limit = dependencies
-        .into_iter()
-        .take(4097)
-        .collect::<std::collections::BTreeSet<_>>();
-    assert!(issue(&over_limit).is_err());
-    over_limit
-        .pop_last()
-        .ok_or_else(|| anyhow::anyhow!("Missing boundary"))?;
-    assert_eq!(over_limit.len(), 4096);
-    let token = issue(&over_limit)?;
-    let verified = signer.verify(
-        &token,
-        "tenant_a",
-        "study_1",
-        &json!({"status":"success"}),
-    )?;
-    assert!(verified.dependencies == over_limit);
+    let value = json!({"status":"success"});
+    let flow = Flow::new(Classification::Restricted);
+    for rows in [57, 58, 80, 96, 160] {
+        let dependencies = study_inputs(rows)?;
+        assert_eq!(dependencies.len(), rows * 71);
+        assert!(receipts::within_budget(&Default::default(), &dependencies));
+        let scope = ReceiptScope {
+            tenant: "tenant_a",
+            target: &target,
+            instance_id: "study_1",
+            generation: "abcdef0123456789abcdef0123456789",
+            source_revision: "original_etag",
+            dependencies: &dependencies,
+            lineage: Some(&origin),
+        };
+        let issued = signer.issue(&scope, &flow, &value);
+        if rows == 160 {
+            assert!(issued.is_err());
+            continue;
+        }
+        let token = issued?;
+        assert!(token.len() <= 65536);
+        assert_eq!(token, signer.issue(&scope, &flow, &value)?);
+        assert!(
+            signer
+                .verify(&token, "other", scope.instance_id, &value)
+                .is_err()
+        );
+        let verified =
+            signer.verify(&token, scope.tenant, scope.instance_id, &value)?;
+        assert!(verified.dependencies == dependencies);
+        assert!(verified.flow == flow);
+    }
+    Ok(())
+}
+
+#[test]
+fn graph_decoder_rejects_bad_edges_and_amplification() -> Result<()> {
+    // All bindings use different instances. A repeated route can amplify
+    // both the number of checks and the bytes cloned per check.
+    let mut strings =
+        (0..256).map(|id| format!("id_{id}")).collect::<Vec<_>>();
+    let graph = |strings: &[String], width: u16, count: u16| {
+        json!({
+            "strings": strings,
+            "routes": [(0..width).collect::<Vec<_>>()],
+            "bindings": (0..count).map(|id| ([0, id, 1], Operation::Read, 0)).collect::<Vec<_>>(),
+        })
+    };
+    let template = graph(&strings, 64, 65);
+    let decode = |wire: Value| {
+        let mut envelope = json!({
+            "format": 4,
+            "tenant": "tenant_a",
+            "target": galadril_ontology::Reference::from(
+                ModuleVersion::new("e2e.lifecycle".parse()?, Version::new(1,0,0))
+                    .reference("CausalRun".parse()?)),
+            "instance_id": "study_1",
+            "generation": "abcdef0123456789abcdef0123456789",
+            "source_revision": "original_etag",
+            "flow": Flow::new(Classification::Restricted),
+            "value_sha256": vec![0_u8;32],
+        });
+        envelope
+            .as_object_mut()
+            .ok_or_else(|| anyhow::anyhow!("object"))?
+            .insert("dependencies".into(), wire);
+        serde_json::from_value::<receipts::LabelReceipt>(envelope)
+            .map_err(anyhow::Error::from)
+    };
+    assert_eq!(decode(template.clone())?.dependencies.len(), 4160);
+    for (pointer, replacement) in [
+        ("/bindings/0/2", json!(1)),
+        ("/bindings/0/0/1", json!(256)),
+        ("/bindings/0/0/1", json!(1)),
+        ("/routes/0/0", json!(256)),
+        ("/routes/0", json!([])),
+    ] {
+        let mut broken = template.clone();
+        *broken
+            .pointer_mut(pointer)
+            .ok_or_else(|| anyhow::anyhow!("Missing graph edge"))? =
+            replacement;
+        assert!(decode(broken).is_err());
+    }
+    assert!(decode(graph(&strings, 129, 128)).is_err());
+    *strings
+        .first_mut()
+        .ok_or_else(|| anyhow::anyhow!("Missing string"))? = "a".repeat(2048);
+    assert!(decode(graph(&strings, 64, 65)).is_err());
     Ok(())
 }
