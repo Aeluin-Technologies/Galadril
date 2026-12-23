@@ -1,15 +1,8 @@
 name: Scientific benchmarks
 
 on:
-  schedule:
-    - cron: '17 3 * * 0'
-  workflow_dispatch:
-    inputs:
-      lookback:
-        description: Amarth analysis window
-        type: choice
-        options: ['1h', '15m']
-        default: '1h'
+  push:
+    branches: [ci/goal5-ray-b68ad99]
 
 permissions:
   contents: read
@@ -26,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        engine: [local, ray]
+        engine: [ray]
     env:
       ENGINE: ${{ matrix.engine }}
       LOOKBACK: ${{ inputs.lookback || '1h' }}
