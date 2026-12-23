@@ -56,10 +56,8 @@ session buffers belong in observation records or telemetry.
 
 ## Qualification limits
 
-Run `cargo test --locked -p vision-orchestration --test deployment` and
-`cargo test --locked -p galadril-ontology --no-default-features --features parser --test semantic`.
-The corresponding Bazel targets are `//platform/vision/orchestration:deployment_test`
-and `//platform/ontology/rust:semantic_test`. Tests use ephemeral identities,
+Run `//platform/vision/orchestration:deployment_test` on BuildBuddy and
+check the upstream GOL semantic tests at the revision pinned in Cargo.toml. Tests use ephemeral identities,
 synthetic facts and a commit port. They do not operate an online fleet,
 provide key custody, enforce live Gateway policy or prove a secure device clock.
 The Ringil integration exercises repository delivery, caching, execution and

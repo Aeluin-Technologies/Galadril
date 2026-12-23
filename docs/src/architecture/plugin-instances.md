@@ -148,7 +148,7 @@ neighborhood before returning ranked references. MCP and Pengolo also
 recheck the binding for the temporary generation. See the
 [tool contract](../../../services/mcp/README.md).
 
-The [Verus harness](../../../platform/ontology/rust/proofs/ifc.rs) checks
+The [Verus harness](https://github.com/Aeluin-Technologies/GOL/blob/0e58f1990c6cb1f289719c079a64e4af8ea34a43/rust/proofs/ifc.rs) checks
 that combining two independent relationship, contextual and flow decisions
 allows a release only when both inputs satisfy the sink. This is a scalar
 property of the shared executable kernel. It says nothing about network
@@ -166,7 +166,7 @@ or installation is required.
 | Target | Evidence to inspect |
 | --- | --- |
 | `//tests/e2e/fixtures/prism:prism_test` and `//plugins/tests:instance_sdk_test` | Package discovery, proposal validation, exact approval, bounded transport and response binding |
-| `//platform/ontology/rust:syntax_unit_test`, `:archive_test` and `:remote_security_test` | Instance validation, identity pins, GOLC corruption and remote reads |
+| Upstream GOL Cargo tests with all features and Docker | Instance validation, identity pins, GOLC corruption and remote reads |
 | `//services/gateway:gateway_test` | Live authorization, database isolation, contention, outbox recovery, authenticated encryption and erasure |
 | `//tests/e2e:plugin_instances_test` | Activation, GOL publication, worker proposal, writes and replay, linked Library file, vault, denied traversal and reinstallation |
 | `//machine-learning/scribe/tests:instance_retrieval_test`, `:plugin_context_tool_test` and `//services/mcp/tests:workspace_test` | Authorized projection and revocation across graph and tool boundaries |

@@ -5,9 +5,7 @@ Both processes share their trust boundary. Only anonymous stdin and stdout
 pipes carry calls. There is no listener, service discovery address, JNI
 handle, plugin callback or reusable signing endpoint. The child's Rust
 dependencies include the [Bronze library](../../../platform/ingestion/bronze/README.md)
-and [GOL](../../../platform/ontology/rust). Keep the canonical projection
-decoder in [gol.rs](src/gol.rs) when moving the ontology dependency to an
-independently versioned distribution.
+and [GOL](https://github.com/Aeluin-Technologies/GOL/blob/0e58f1990c6cb1f289719c079a64e4af8ea34a43/rust). The [projection decoder](src/gol.rs) enforces the Intake-specific binding.
 
 ## Frames
 
