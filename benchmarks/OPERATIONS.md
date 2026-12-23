@@ -725,5 +725,26 @@ The first row uses the old grouped representation. The other three use
 the [inline graph](../docs/src/architecture/gol-runtime-effects.md#bounded-provenance-graphs).
 The 160-row synthetic closure still fails issuance at the byte boundary.
 Distinct input entropy, lineage and field selections affect size.
-A receipt round trip does not exercise live revocation. Full post-change
-operational qualification remains open and the production freeze remains in force.
+A receipt round trip does not exercise live revocation. The following run exercises the corrected Ray path.
+
+### Post-correction Ray qualification
+
+[GitHub Actions 51396631381](https://github.com/Aeluin-Technologies/Galadril/actions/runs/51396631381)
+passed on the first attempt in 2 h 01 min 57 s. Commit `86ab33396`
+uses the application code of `b68ad9964` with only the CI trigger and
+Ray matrix selection changed. The one-hour Amarth window covered 96
+observations per tenant. Analytics verified 192/192 through seven phases.
+Studio and teardown passed. The asymmetric phase verified 32 machine and
+16 river rows. During the machine acquisition interruption all 16 river
+rows passed discovery. Recovery verified another 16 rows per tenant.
+The causal worker had zero missed samples in every phase.
+
+The [BuildBuddy action](https://app.buildbuddy.io/invocation/e56b8f7b-619c-4ebf-8330-ae71fd7b11e6)
+produced the following SHA-256 digests.
+
+* Test log `7e4bb2568eb28d51efe8342806fad0bd6b6fab67ed8d02b27eea17ea64b93a0e`
+* Structured report `2fbf07c313cb8ef919b8f5dada6ed1d2cfb25cbc3b8069fca83b2a7262889c56`
+
+This run interrupted acquisition. It did not inject a causal worker crash
+or repeat Local. One successful schedule cannot establish a recurrence
+rate or lift the production freeze.
