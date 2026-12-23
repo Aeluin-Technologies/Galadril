@@ -235,9 +235,8 @@ impl RuntimeConfig {
             queue_capacity: policy.queue_capacity,
             idle_timeout: policy.idle_timeout,
             max_frame_bytes: policy.max_frame_bytes,
-            operation_timeout: policy
-                .execution_timeout
-                .max(policy.lifecycle_timeout),
+            operation_timeout: policy.lifecycle_timeout,
+            execution_timeout: policy.execution_timeout,
         };
         let args = self.args.into_iter().map(Into::into).collect();
         let environment = self

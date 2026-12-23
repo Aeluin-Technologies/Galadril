@@ -31,6 +31,8 @@ loads=0
 executions=0
 held=
 late=
+waiting=
+rejected=
 while IFS= read -r request; do
     id=${request#*\"id\":}
     id=${id%%,*}
@@ -47,6 +49,10 @@ while IFS= read -r request; do
                 *'"block":true'*)
                     held="$worker"
                     : > "$1.started" ;;
+                *'"reject_poll":true'*) rejected="$worker" ;;
+                *'"sdk_wait":true'*)
+                    if [ -n "$waiting" ]; then exit 1; fi
+                    waiting="$worker" ;;
                 *'"release":true'*) : > "$1.release" ;;
                 *'"late":true'*)
                     late="$worker"
@@ -58,6 +64,15 @@ while IFS= read -r request; do
             esac
             outcome='{"type":"ack"}' ;;
         *'"type":"poll_execution"'*)
+            if [ "$worker" = "$rejected" ]; then
+                printf '{"version":1,"id":%s,"outcome":{"type":"error","code":"invalid_request"}}\n' "$id"
+                continue
+            fi
+            if [ "$worker" = "$waiting" ]; then
+                waiting=settled
+                printf '{"version":1,"id":%s,"outcome":{"type":"pending"}}\n' "$id"
+                continue
+            fi
             if [ "$worker" = "$late" ]; then
                 sleep 0.18
                 late=
@@ -75,7 +90,7 @@ while IFS= read -r request; do
                     : > "$1.started"
                     while [ ! -f "$1.release" ]; do sleep 0.02; done ;;
                 *'"corrupt":true'*) id=$((id + 1)) ;;
-                *'"unavailable":true'*)
+                *'"unavailable":true'* | *'"sdk_wait":true'*)
                     printf '{"version":1,"id":%s,"outcome":{"type":"error","code":"unavailable"}}\n' "$id"
                     continue ;;
             esac
@@ -129,6 +144,7 @@ fn fixture_with_idle_timeout(
         worker_count,
         idle_timeout,
         Duration::from_secs(5),
+        Duration::from_secs(5),
     )
 }
 
@@ -138,6 +154,7 @@ fn fixture_with_timeouts(
     worker_count: NonZeroUsize,
     idle_timeout: Duration,
     operation_timeout: Duration,
+    execution_timeout: Duration,
 ) -> Result<(RayOrchestrator, Requirements, RuntimeName), Box<dyn Error>> {
     let markers = marker.map_or_else(PathBuf::new, PathBuf::from);
     let mut command = Command::new("/bin/sh");
@@ -156,12 +173,31 @@ fn fixture_with_timeouts(
         max_frame_bytes: NonZeroUsize::new(1024)
             .ok_or("invalid frame limit")?,
         operation_timeout,
+        execution_timeout,
     };
     Ok((
         RayOrchestrator::spawn(command, limits)?,
         Requirements::try_from(ResourceVector::new(100, 1024, 0, 0))?,
         RuntimeName::try_from("predict")?,
     ))
+}
+
+#[tokio::test]
+async fn single_slot_collects_the_same_execution_after_an_sdk_wait_expires()
+-> Result<(), Box<dyn Error>> {
+    let (mut driver, requirements, entrypoint) =
+        fixtures(None, false, NonZeroUsize::MIN)?;
+    let result = driver
+        .execute(
+            affinity("tenant-a")?,
+            requirements,
+            entrypoint,
+            Map::from_iter([("sdk_wait".to_owned(), Value::Bool(true))]),
+        )
+        .await?;
+    assert_eq!(result.get("executions"), Some(&Value::from(1)));
+    assert!(driver.shutdown().await?.unconfirmed_workers().is_empty());
+    Ok(())
 }
 
 #[tokio::test]
@@ -569,6 +605,70 @@ async fn independent_actor_runs_while_a_cancelled_caller_still_holds_its_generat
 }
 
 #[tokio::test]
+async fn rejected_poll_is_not_a_rejected_execution()
+-> Result<(), Box<dyn Error>> {
+    let (mut driver, requirements, entrypoint) =
+        fixtures(None, true, NonZeroUsize::try_from(2)?)?;
+    let error = driver
+        .execute(
+            affinity("tenant-a")?,
+            requirements,
+            entrypoint,
+            Map::from_iter([("reject_poll".to_owned(), Value::Bool(true))]),
+        )
+        .await
+        .err()
+        .ok_or("rejected poll yielded a result")?;
+    assert!(!error.cessation_confirmed());
+    assert_eq!(driver.shutdown().await?.unconfirmed_workers().len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_execution_budget_alone_controls_result_eligibility()
+-> Result<(), Box<dyn Error>> {
+    for (operation_timeout, execution_timeout, eligible) in [
+        (Duration::from_millis(300), Duration::from_secs(2), true),
+        (Duration::from_secs(1), Duration::from_millis(200), false),
+    ] {
+        let markers = Markers::new();
+        let (mut driver, requirements, entrypoint) = fixture_with_timeouts(
+            Some(&markers.0),
+            false,
+            NonZeroUsize::MIN,
+            Duration::from_secs(60),
+            operation_timeout,
+            execution_timeout,
+        )?;
+        let blocked = driver.execute(
+            affinity("tenant-a")?,
+            requirements,
+            entrypoint,
+            Map::from_iter([("block".to_owned(), Value::Bool(true))]),
+        );
+        let release = async {
+            while !markers.started().is_file() {
+                sleep(Duration::from_millis(5)).await;
+            }
+            sleep(Duration::from_millis(375)).await;
+            fs::write(markers.release(), b"")
+        };
+        let (result, released) = timeout(Duration::from_secs(2), async {
+            tokio::join!(blocked, release)
+        })
+        .await?;
+        released?;
+        if eligible {
+            assert_eq!(result?.get("executions"), Some(&Value::from(1)));
+        } else {
+            assert!(matches!(result, Err(RayError::DeadlineSettled)));
+        }
+        assert!(driver.shutdown().await?.unconfirmed_workers().is_empty());
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn asynchronous_deadline_keeps_capacity_reserved_until_physical_stop()
 -> Result<(), Box<dyn Error>> {
     let markers = Markers::new();
@@ -577,6 +677,7 @@ async fn asynchronous_deadline_keeps_capacity_reserved_until_physical_stop()
         true,
         NonZeroUsize::try_from(2)?,
         Duration::from_secs(60),
+        Duration::from_millis(100),
         Duration::from_millis(100),
     )?;
     let timed_out = driver
@@ -620,6 +721,7 @@ async fn a_late_result_is_discarded_after_confirming_execution_settlement()
         false,
         NonZeroUsize::try_from(2)?,
         Duration::from_secs(60),
+        Duration::from_millis(300),
         Duration::from_millis(300),
     )?;
     let late = driver
@@ -969,6 +1071,7 @@ fn ray_fixture_limits(
         max_frame_bytes: NonZeroUsize::try_from(1024 * 1024)?,
         idle_timeout: Duration::from_secs(60),
         operation_timeout: Duration::from_secs(60),
+        execution_timeout: Duration::from_secs(60),
     })
 }
 

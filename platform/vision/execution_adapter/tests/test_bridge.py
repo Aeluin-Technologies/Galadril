@@ -36,7 +36,11 @@ from galadril_execution_adapter.wire import (
 )
 from galadril_execution_adapter.worker import WorkerFactory
 from pydantic import JsonValue
-from ray.exceptions import ActorDiedError, PendingCallsLimitExceeded
+from ray.exceptions import (
+    ActorDiedError,
+    GetTimeoutError,
+    PendingCallsLimitExceeded,
+)
 
 _IDENTITY = RayActorIdentity(session="session-a", job="job-a", actor="actor-a")
 _TEST_RESOURCES = Resources(
@@ -687,6 +691,28 @@ class _FakeRayRuntime:
         raise AssertionError("This fixture never starts a cluster")
 
 
+class _DelayedRuntime(_FakeRayRuntime):
+    def __init__(self, expirations: int) -> None:
+        self.expirations = expirations
+        self.reference = object()
+        self.result: object = {"value": 42}
+
+    def wait(
+        self, refs: list[object], /, *, timeout: float
+    ) -> tuple[list[object], list[object]]:
+        if refs != [self.reference] or timeout != 0:
+            raise AssertionError("Expected a nonblocking wait on the same ref")
+        return refs, []
+
+    def get(self, ref: object, /, *, timeout: float) -> object:
+        if ref is not self.reference:
+            return super().get(ref, timeout=timeout)
+        if self.expirations:
+            self.expirations -= 1
+            raise GetTimeoutError("Wait expired")
+        return self.result
+
+
 class _RetiringHandle:
     def __init__(
         self,
@@ -695,12 +721,106 @@ class _RetiringHandle:
         rejected_drains: int = 0,
         rejected_stops: int = 0,
     ) -> None:
+        self.identify = _FakeRayMethod(_IDENTITY)
+        self.execute = _FakeRayMethod(None)
         self.ready = _FakeRayMethod(_IDENTITY)
         self.drain = _FakeRayMethod(_IDENTITY, rejected_drains)
         self.stop = _FakeRayMethod(exit_result, rejected_stops)
 
 
+class _RecoveryFactory:
+    def __init__(self) -> None:
+        exit_result = ActorDiedError()
+        exit_result.actor_id = _IDENTITY.actor
+        exit_result.error_msg = "INTENDED_USER_EXIT: exit_actor() is called."
+        self.handle = _RetiringHandle(exit_result)
+        self.runtime = _DelayedRuntime(1)
+        self.runtime.result = _IDENTITY
+        self.handle.drain.value = self.runtime.reference
+
+    def start(
+        self,
+        resources: Resources,
+        factory: WorkerFactory,
+        locator: ActorLocator | None,
+        /,
+    ) -> RayActor:
+        raise AssertionError("Reconciliation must never provision an actor")
+
+    def recover(self, locator: ActorLocator) -> RayActor:
+        return RayActor(self.handle, self.runtime, 1)
+
+
 class RayNativeContractTest(unittest.TestCase):
+    def test_recovered_actor_retains_accepted_drain_until_stop(self) -> None:
+        factory = _RecoveryFactory()
+        bridge = RayBridge(factory, {"cpu": EmptyWorker}, max_workers=1)
+        retire = Reconcile(
+            type="reconcile", worker="w1", nonce="nonce-1", identity=_IDENTITY
+        )
+        self.assertEqual(
+            bridge.dispatch(retire), Error(code="termination_unconfirmed")
+        )
+        self.assertEqual(factory.handle.stop.submissions, 0)
+        self.assertEqual(bridge.dispatch(retire), Ack())
+        self.assertEqual(factory.handle.drain.submissions, 1)
+        self.assertEqual(factory.handle.identify.submissions, 1)
+        self.assertEqual(factory.handle.stop.submissions, 1)
+
+    def test_expired_wait_never_resubmits_or_releases_an_execution(
+        self,
+    ) -> None:
+        for expirations in range(5):
+            with self.subTest(expirations=expirations):
+                runtime = _DelayedRuntime(expirations)
+                handle = _RetiringHandle(None)
+                handle.execute.value = runtime.reference
+                actor = RayActor(handle, runtime, 1)
+                actor.begin("predict", {})
+                for _ in range(expirations):
+                    self.assertIsNone(actor.poll())
+                    with self.assertRaises(BackendUnavailable):
+                        actor.begin("predict", {})
+                self.assertEqual(actor.poll(), {"value": 42})
+                self.assertEqual(handle.execute.submissions, 1)
+
+    def test_retirement_waits_for_execution_before_submitting_drain(
+        self,
+    ) -> None:
+        runtime = _DelayedRuntime(1)
+        handle = _RetiringHandle(None)
+        handle.execute.value = runtime.reference
+        actor = RayActor(handle, runtime, 1)
+        actor.begin("predict", {})
+        self.assertIs(actor.terminate(), TerminationEvidence.DRAIN_UNCONFIRMED)
+        self.assertEqual(handle.drain.submissions, 0)
+        self.assertIs(actor.terminate(), TerminationEvidence.STOP_UNCONFIRMED)
+        self.assertEqual(handle.drain.submissions, 1)
+        self.assertEqual(handle.execute.submissions, 1)
+
+    def test_drain_timeout_reuses_the_accepted_reference(self) -> None:
+        handle = _RetiringHandle(None)
+        handle.drain.value = GetTimeoutError("Drain still pending")
+        actor = RayActor(handle, _FakeRayRuntime(), 1)
+        for _ in range(2):
+            self.assertIs(actor.terminate(), TerminationEvidence.DRAIN_ACCEPTED)
+        self.assertEqual(handle.drain.submissions, 1)
+        self.assertEqual(handle.stop.submissions, 0)
+
+    def test_blocking_timeout_retains_the_reference_for_retirement(
+        self,
+    ) -> None:
+        runtime = _DelayedRuntime(2)
+        handle = _RetiringHandle(None)
+        handle.execute.value = runtime.reference
+        actor = RayActor(handle, runtime, 1)
+        with self.assertRaises(BackendUnavailable):
+            actor.execute("predict", {})
+        self.assertIs(actor.terminate(), TerminationEvidence.DRAIN_UNCONFIRMED)
+        self.assertEqual(handle.drain.submissions, 0)
+        self.assertIs(actor.terminate(), TerminationEvidence.STOP_UNCONFIRMED)
+        self.assertEqual(handle.execute.submissions, 1)
+
     def test_retirement_retries_only_rejected_submissions(self) -> None:
         exit_result = ActorDiedError()
         exit_result.actor_id = _IDENTITY.actor

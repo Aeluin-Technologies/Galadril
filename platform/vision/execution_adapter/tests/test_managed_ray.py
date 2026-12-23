@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import subprocess
 import sys
@@ -13,6 +14,7 @@ from uuid import uuid4
 from galadril_execution_adapter.ray_backend import RaySettings, run_ray_bridge
 from galadril_execution_adapter.wire import (
     Ack,
+    BeginExecution,
     Destroy,
     Error,
     Execute,
@@ -21,6 +23,8 @@ from galadril_execution_adapter.wire import (
     Load,
     Operation,
     Outcome,
+    Pending,
+    PollExecution,
     Reconcile,
     Request,
     Resources,
@@ -37,6 +41,7 @@ _FIXTURE = "--run-managed-ray"
 _SINGLE_FIXTURE = "--run-managed-single-ray"
 _DISTRIBUTED_FIXTURE = "--run-distributed-ray"
 _REDUCED_DISTRIBUTED_FIXTURE = "--run-reduced-distributed-ray"
+_SDK_WAIT_SECONDS = 20
 _RETRY_DRAIN_MODEL = "fixture.retry-drain"
 
 
@@ -46,6 +51,7 @@ class FixtureWorker:
     def __init__(self) -> None:
         self._model: str | None = None
         self._instance_id = str(uuid4())
+        self._executions = 0
 
     def load(self, model: str) -> None:
         self._model = model
@@ -58,6 +64,10 @@ class FixtureWorker:
             "model": self._model,
             **payload,
         }
+        self._executions += 1
+        if entrypoint == "slow":
+            time.sleep(_SDK_WAIT_SECONDS + 1)
+            result["executions"] = self._executions
         own = payload.get("barrier_own")
         peer = payload.get("barrier_peer")
         if isinstance(own, str) and isinstance(peer, str):
@@ -89,6 +99,97 @@ def _requests(operations: list[Operation]) -> bytes:
         + b"\n"
         for request_id, operation in enumerate(operations)
     )
+
+
+def _managed_environment() -> dict[str, str]:
+    return {
+        **os.environ,
+        "PYTHONPATH": os.pathsep.join(sys.path),
+        "RAY_AUTH_MODE": "token",
+        "RAY_AUTH_TOKEN": str(uuid4()),
+        "RAY_USAGE_STATS_ENABLED": "0",
+        "RAY_ENABLE_UV_RUN_RUNTIME_ENV": "0",
+    }
+
+
+class ManagedPendingTest(unittest.IsolatedAsyncioTestCase):
+    async def test_single_slot_call_outlives_sdk_wait_then_drains(self) -> None:
+        process = await asyncio.create_subprocess_exec(
+            sys.executable,
+            str(Path(__file__).resolve()),
+            _SINGLE_FIXTURE,
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            env=_managed_environment(),
+        )
+        try:
+            async with asyncio.timeout(120):
+                await self._exercise(process)
+                self.assertEqual(await process.wait(), 0)
+        finally:
+            if process.returncode is None:
+                process.kill()
+                await process.wait()
+
+    async def _exercise(self, process: asyncio.subprocess.Process) -> None:
+        source, sink = process.stdout, process.stdin
+        if source is None or sink is None:
+            self.fail("Missing Ray driver pipes")
+        sequence = 0
+
+        async def exchange(operation: Operation) -> Outcome:
+            nonlocal sequence
+            sequence += 1
+            request = Request(version=1, id=sequence, operation=operation)
+            sink.write(request.model_dump_json().encode() + b"\n")
+            await sink.drain()
+            reply = Response.model_validate_json(await source.readline())
+            self.assertEqual(reply.id, sequence)
+            return reply.outcome
+
+        worker = "slow-actor"
+        operations: list[Operation] = [
+            Start(
+                type="start",
+                worker=worker,
+                profile="fixture",
+                resources=Resources(
+                    cpu_millis=100,
+                    memory_bytes=1024,
+                    gpu_millis=0,
+                    vram_bytes=0,
+                ),
+            ),
+            Load(type="load", worker=worker, model="fixture"),
+            BeginExecution(
+                type="begin_execution",
+                worker=worker,
+                entrypoint="slow",
+                input={},
+            ),
+        ]
+        for operation in operations:
+            self.assertEqual(await exchange(operation), Ack())
+        poll = PollExecution(type="poll_execution", worker=worker)
+        outcome = await exchange(poll)
+        self.assertEqual(outcome, Pending())
+        while isinstance(outcome, Pending):
+            await asyncio.sleep(0.1)
+            outcome = await exchange(poll)
+        self.assertEqual(
+            outcome,
+            Result(
+                output={
+                    "entrypoint": "slow",
+                    "model": "fixture",
+                    "executions": 1,
+                }
+            ),
+        )
+        self.assertEqual(
+            await exchange(Destroy(type="destroy", worker=worker)), Ack()
+        )
+        sink.close()
 
 
 class ManagedRayTest(unittest.TestCase):
@@ -137,20 +238,11 @@ class ManagedRayTest(unittest.TestCase):
                 )
             )
 
-        environment = dict(os.environ)
-        environment.update(
-            PYTHONPATH=os.pathsep.join(sys.path),
-            RAY_AUTH_MODE="token",
-            RAY_AUTH_TOKEN=str(uuid4()),
-            RAY_USAGE_STATS_ENABLED="0",
-            RAY_ENABLE_UV_RUN_RUNTIME_ENV="0",
-        )
-
         process = subprocess.run(
             [sys.executable, str(Path(__file__).resolve()), _SINGLE_FIXTURE],
             input=_requests(operations),
             capture_output=True,
-            env=environment,
+            env=_managed_environment(),
             check=False,
             timeout=120,
         )
@@ -284,7 +376,7 @@ if __name__ == "__main__":
         run_ray_bridge(
             RaySettings(
                 mode="managed",
-                call_timeout_seconds=20,
+                call_timeout_seconds=_SDK_WAIT_SECONDS,
                 max_workers=worker_limit,
             ),
             {"fixture": FixtureWorker},

@@ -46,8 +46,11 @@ pub struct RayLimits {
     pub idle_timeout: Duration,
     /// Maximum encoded bytes per request or response before its delimiter.
     pub max_frame_bytes: NonZeroUsize,
-    /// Deadline budget for one driver operation, including worker-side waits.
+    /// Bound for each control exchange and the window to start late polls.
     pub operation_timeout: Duration,
+    /// Result eligibility window starting before submission, across all
+    /// polls.
+    pub execution_timeout: Duration,
 }
 
 /// Whether the direct bridge process was reaped.
@@ -218,7 +221,10 @@ impl RayOrchestrator {
         let runtime = Handle::try_current().map_err(RayError::NoRuntime)?;
         let now = Instant::now();
         if limits.operation_timeout.is_zero() ||
-            now.checked_add(limits.operation_timeout).is_none() ||
+            limits.execution_timeout.is_zero() ||
+            now.checked_add(limits.execution_timeout)
+                .and_then(|end| end.checked_add(limits.operation_timeout))
+                .is_none() ||
             now.checked_add(limits.idle_timeout).is_none()
         {
             return Err(RayError::InvalidTimeout);
@@ -251,6 +257,7 @@ impl RayOrchestrator {
             journal_fenced: false,
             idle_timeout: limits.idle_timeout,
             operation_timeout: limits.operation_timeout,
+            execution_timeout: limits.execution_timeout,
         };
 
         let (queue, waiting) =
@@ -351,6 +358,7 @@ struct ActiveExecution {
     ticket: ExecutionTicket,
     reply: oneshot::Sender<Result<Payload, RayError>>,
     deadline: Instant,
+    settle_by: Instant,
     poll_at: Instant,
 }
 
@@ -365,6 +373,7 @@ struct DriverOwner {
     journal_fenced: bool,
     idle_timeout: Duration,
     operation_timeout: Duration,
+    execution_timeout: Duration,
 }
 
 impl DriverOwner {
@@ -440,18 +449,9 @@ impl DriverOwner {
                 },
             };
 
-        if self.execution_limit == NonZeroUsize::MIN {
-            let outcome = self
-                .call(Operation::Execute {
-                    worker,
-                    entrypoint,
-                    input,
-                })
-                .await;
-            self.deliver(worker, ticket, outcome, reply).await;
-        } else {
-            self.submit(worker, ticket, entrypoint, input, reply).await;
-        }
+        // A single resident actor still needs a retained ObjectRef. A blocking
+        // Execute would make the SDK get timeout a second execution budget.
+        self.submit(worker, ticket, entrypoint, input, reply).await;
     }
 
     async fn admit(
@@ -488,13 +488,14 @@ impl DriverOwner {
     ) {
         let result = self.submit_on_actor(worker, entrypoint, input).await;
         match result {
-            Ok(deadline) => {
+            Ok((deadline, settle_by)) => {
                 self.active.insert(
                     worker,
                     ActiveExecution {
                         ticket,
                         reply,
                         deadline,
+                        settle_by,
                         poll_at: Instant::now(),
                     },
                 );
@@ -510,8 +511,11 @@ impl DriverOwner {
         worker: WorkerId,
         entrypoint: RuntimeName,
         input: Payload,
-    ) -> Result<Instant, RayError> {
+    ) -> Result<(Instant, Instant), RayError> {
         let deadline = Instant::now()
+            .checked_add(self.execution_timeout)
+            .ok_or(RayError::InvalidTimeout)?;
+        let settle_by = deadline
             .checked_add(self.operation_timeout)
             .ok_or(RayError::InvalidTimeout)?;
         self.ack(Operation::BeginExecution {
@@ -520,26 +524,55 @@ impl DriverOwner {
             input,
         })
         .await?;
-        Ok(deadline)
+        Ok((deadline, settle_by))
+    }
+
+    async fn observe(
+        &mut self,
+        worker: WorkerId,
+        execution: &ActiveExecution,
+    ) -> Result<Outcome, RayError> {
+        let now = Instant::now();
+        if execution.reply.is_closed() || now >= execution.deadline {
+            // Cancellation revokes result delivery only. The actor still owns
+            // its slot and the same reference must be observed to settlement.
+            self.supervisor.cancel(execution.ticket)?;
+        }
+        if now >= execution.settle_by {
+            return Err(RayError::InvocationDeadline);
+        }
+
+        // A rejected poll says nothing about the accepted computation.
+        // Keep the shared control link's own independent exchange timeout.
+        match self.call(Operation::PollExecution { worker }).await {
+            Err(RayError::Session(error))
+                if error.request_rejected_locally() ||
+                    matches!(
+                        error,
+                        SessionError::Adapter(AdapterError::InvalidRequest)
+                    ) =>
+            {
+                self.protocol_failure()
+            },
+            outcome => outcome,
+        }
     }
 
     async fn collect(&mut self, worker: WorkerId) {
         let Some(mut execution) = self.active.remove(&worker) else {
             return;
         };
-        let outcome = if Instant::now() >= execution.deadline {
-            Err(RayError::InvocationDeadline)
-        } else {
-            // The control exchange keeps its own deadline. A very short
-            // execution remainder would force-stop the shared link.
-            self.call(Operation::PollExecution { worker }).await
-        };
+        let outcome = self.observe(worker, &execution).await;
         if matches!(outcome, Ok(Outcome::Pending)) {
-            execution.poll_at = Instant::now()
+            let now = Instant::now();
+            let next_boundary = if now < execution.deadline {
+                execution.deadline
+            } else {
+                execution.settle_by
+            };
+            execution.poll_at = now
                 .checked_add(EXECUTION_POLL_INTERVAL)
-                .map_or(execution.deadline, |poll_at| {
-                    poll_at.min(execution.deadline)
-                });
+                .map_or(next_boundary, |poll_at| poll_at.min(next_boundary));
             self.active.insert(worker, execution);
             return;
         }
@@ -547,13 +580,14 @@ impl DriverOwner {
         let result = self
             .finish(worker, execution.ticket, outcome, &execution.reply)
             .await;
-        let reply = result.and_then(|payload| {
-            if Instant::now() >= execution.deadline {
+        let reply = match result {
+            Ok(_) | Err(RayError::Cancelled | RayError::Settled(_))
+                if Instant::now() >= execution.deadline =>
+            {
                 Err(RayError::DeadlineSettled)
-            } else {
-                Ok(payload)
-            }
-        });
+            },
+            result => result,
+        };
         let _delivered = execution.reply.send(reply);
     }
 
