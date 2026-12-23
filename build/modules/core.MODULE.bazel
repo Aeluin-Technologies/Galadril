@@ -153,8 +153,8 @@ register_toolchains(
 )
 
 # Both binding inputs come from the same commit as the Cargo engine.
-_GOL_REV = "0e58f1990c6cb1f289719c079a64e4af8ea34a43"
-_GOL_SHA256 = "f8dc59cc0ae10eb3866315c50b896f76acb4083ea7cb66ac388577d8ebb081f5"
+_GOL_REV = "924829f5bc0c554be6751de0d3348c666c0bbaeb"
+_GOL_SHA256 = "a41623116b680427c0d7649346fc5185f6a48317e5aee654fc8ca3bad1e964ad"
 _GOL_URL = "https://codeload.github.com/Aeluin-Technologies/GOL/tar.gz/" + _GOL_REV
 
 http_archive(
@@ -178,6 +178,7 @@ load("@rules_python//python:defs.bzl", "py_library")
 py_library(
     name = "projections",
     srcs = glob(["gol/*.py"]),
+    data = ["gol/py.typed"],
     imports = ["."],
     visibility = ["//visibility:public"],
     deps = ["@pip//pydantic"],

@@ -39,4 +39,4 @@ fail_under = 100
 show_missing = true
 
 [tool.uv.sources]
-gol-projections = { git = "https://github.com/Aeluin-Technologies/GOL.git", rev = "0e58f1990c6cb1f289719c079a64e4af8ea34a43", subdirectory = "python" }
+gol-projections = { git = "https://github.com/Aeluin-Technologies/GOL.git", rev = "924829f5bc0c554be6751de0d3348c666c0bbaeb", subdirectory = "python" }

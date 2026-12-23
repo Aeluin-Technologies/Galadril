@@ -14,7 +14,7 @@ stdin. A single extra byte detects overflow. Rust owns the buffer until
 the shared parser and semantic analyzer finish. Only exit status crosses
 back to the JVM. The Kotlin test requires success (0), syntax rejection
 (20) and a type mismatch (21) in separate cases derived from the
-[compiler tests](https://github.com/Aeluin-Technologies/GOL/blob/0e58f1990c6cb1f289719c079a64e4af8ea34a43/rust/tests/semantic.rs).
+[compiler tests](https://github.com/Aeluin-Technologies/GOL/blob/924829f5bc0c554be6751de0d3348c666c0bbaeb/rust/tests/semantic.rs).
 Other statuses, a failed launch or a five-second wait timeout fail the
 test. Cleanup terminates any remaining child. No external modules,
 tenant data, credentials, network clients or Registry publication are

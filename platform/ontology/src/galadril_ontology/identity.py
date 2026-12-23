@@ -6,7 +6,11 @@ from urllib.parse import urlsplit
 
 from gol import (
     normalize_tenant_id,
+)
+from gol import (
     require_same_tenant as require_same_tenant,
+)
+from gol import (
     validate_symbol_key as validate_symbol_key,
 )
 

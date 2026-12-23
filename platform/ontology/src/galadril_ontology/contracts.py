@@ -7,6 +7,8 @@ from uuid import UUID
 
 from gol import (
     AuthorizedSymbol as AuthorizedSymbol,
+)
+from gol import (
     GolProjection,
     GolSymbolKind,
     Transport,

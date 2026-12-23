@@ -2941,8 +2941,8 @@ dependencies = [
 
 [[package]]
 name = "galadril-ontology"
-version = "0.1.0"
-source = "git+https://github.com/Aeluin-Technologies/GOL.git?rev=0e58f1990c6cb1f289719c079a64e4af8ea34a43#0e58f1990c6cb1f289719c079a64e4af8ea34a43"
+version = "0.1.1"
+source = "git+https://github.com/Aeluin-Technologies/GOL.git?rev=924829f5bc0c554be6751de0d3348c666c0bbaeb#924829f5bc0c554be6751de0d3348c666c0bbaeb"
 dependencies = [
  "aws-sdk-s3",
  "cedar-policy",
@@ -3427,8 +3427,8 @@ dependencies = [
 
 [[package]]
 name = "golc-wire"
-version = "0.1.0"
-source = "git+https://github.com/Aeluin-Technologies/GOL.git?rev=0e58f1990c6cb1f289719c079a64e4af8ea34a43#0e58f1990c6cb1f289719c079a64e4af8ea34a43"
+version = "0.1.1"
+source = "git+https://github.com/Aeluin-Technologies/GOL.git?rev=924829f5bc0c554be6751de0d3348c666c0bbaeb#924829f5bc0c554be6751de0d3348c666c0bbaeb"
 dependencies = [
  "flatbuffers",
 ]
