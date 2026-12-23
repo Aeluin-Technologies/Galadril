@@ -1784,9 +1784,9 @@ requires-dist = [
     { name = "accelerate", marker = "extra == 'legacy-torch'", specifier = ">=1.13.0" },
     { name = "aioboto3", specifier = ">=15.5.0" },
     { name = "faster-whisper", marker = "extra == 'audio'", specifier = ">=1.2.1" },
-    { name = "geoclip", marker = "extra == 'legacy-torch'", git = "https://github.com/YelloooBlue/geo-clip.git" },
     { name = "galadril-ontology", editable = "platform/ontology" },
     { name = "galadril-pipeline", editable = "platform/pipeline" },
+    { name = "geoclip", marker = "extra == 'legacy-torch'", git = "https://github.com/YelloooBlue/geo-clip.git" },
     { name = "httpx", specifier = ">=0.28,<1" },
     { name = "huggingface-hub", marker = "extra == 'audio'", specifier = ">=0.20.0" },
     { name = "huggingface-hub", marker = "extra == 'embeddings'", specifier = ">=0.20.0" },
@@ -1886,6 +1886,7 @@ name = "galadril-ontology"
 version = "0.1.0"
 source = { editable = "platform/ontology" }
 dependencies = [
+    { name = "gol-projections" },
     { name = "httpx" },
     { name = "opentelemetry-api" },
     { name = "orjson" },
@@ -1903,6 +1904,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "coverage", marker = "extra == 'dev'", specifier = ">=7.10" },
+    { name = "gol-projections", git = "https://github.com/Aeluin-Technologies/GOL.git?subdirectory=python&rev=0e58f1990c6cb1f289719c079a64e4af8ea34a43" },
     { name = "httpx", specifier = ">=0.28" },
     { name = "opentelemetry-api", specifier = ">=1.45.2" },
     { name = "orjson", specifier = ">=3.10" },
@@ -2252,6 +2254,14 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/93/02/ab43b9ad919d3cc1bcbb35485b2cdf7508ede0cddcebf72e765711795c30/gliner-0.2.29.tar.gz", hash = "sha256:39fa8f33c027627e1d6724bff972ab197bf37cea27e401cd3d40f2f95909b0a4", size = 299687, upload-time = "2026-09-08T12:50:50.113Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/78/76/74ec5493e2167350c53a51c0f1db8e6a096c1b99f7110e2d9fc7daaf5cdc/gliner-0.2.29-py3-none-any.whl", hash = "sha256:0c8cfb9f5c2daf7aff329ebb5ab1609052d7ad0aca0ef26049b9476b018b3fde", size = 261988, upload-time = "2026-09-08T12:50:48.514Z" },
+]
+
+[[package]]
+name = "gol-projections"
+version = "0.1.0"
+source = { git = "https://github.com/Aeluin-Technologies/GOL.git?subdirectory=python&rev=0e58f1990c6cb1f289719c079a64e4af8ea34a43#0e58f1990c6cb1f289719c079a64e4af8ea34a43" }
+dependencies = [
+    { name = "pydantic" },
 ]
 
 [[package]]

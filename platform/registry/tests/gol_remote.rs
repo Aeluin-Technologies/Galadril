@@ -15,7 +15,7 @@ use galadril_registry::gol_service::{
 
 #[path = "support/memory.rs"]
 mod memory;
-#[path = "../../ontology/rust/tests/support/rustfs.rs"]
+#[path = "support/rustfs.rs"]
 mod rustfs;
 
 const TENANT: &str = "tenant_a";

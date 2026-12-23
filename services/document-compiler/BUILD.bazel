@@ -218,7 +218,7 @@ rust_test(
     size = "large",
     srcs = ["tests/objects.rs"],
     crate_root = "tests/objects.rs",
-    compile_data = ["//platform/ontology/rust:tests/support/rustfs.rs"],
+    compile_data = ["//platform/registry:tests/support/rustfs.rs"],
     deps = [":document_compiler_lib", "//platform/document-compiler"]
     + all_crate_deps(normal = True, normal_dev = True),
     proc_macro_deps = all_crate_deps(proc_macro = True),

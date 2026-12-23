@@ -151,3 +151,36 @@ register_toolchains(
     "@toolchains_buildbuddy//toolchains/cc:ubuntu_gcc_x86_64",
     "@toolchains_buildbuddy//toolchains/cc:ubuntu_gcc_arm64",
 )
+
+# Both binding inputs come from the same commit as the Cargo engine.
+_GOL_REV = "0e58f1990c6cb1f289719c079a64e4af8ea34a43"
+_GOL_SHA256 = "f8dc59cc0ae10eb3866315c50b896f76acb4083ea7cb66ac388577d8ebb081f5"
+_GOL_URL = "https://codeload.github.com/Aeluin-Technologies/GOL/tar.gz/" + _GOL_REV
+
+http_archive(
+    name = "gol_probe_src",
+    urls = [_GOL_URL],
+    type = "tar.gz",
+    strip_prefix = "GOL-" + _GOL_REV + "/rust/examples",
+    sha256 = _GOL_SHA256,
+    build_file_content = 'exports_files(["gol_probe.rs"])',
+)
+
+http_archive(
+    name = "gol_projection_src",
+    urls = [_GOL_URL],
+    type = "tar.gz",
+    strip_prefix = "GOL-" + _GOL_REV + "/python/src",
+    sha256 = _GOL_SHA256,
+    build_file_content = """
+load("@rules_python//python:defs.bzl", "py_library")
+
+py_library(
+    name = "projections",
+    srcs = glob(["gol/*.py"]),
+    imports = ["."],
+    visibility = ["//visibility:public"],
+    deps = ["@pip//pydantic"],
+)
+""",
+)

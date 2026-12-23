@@ -12,10 +12,10 @@ exports_files(
 rust_binary(
     name = "gol_probe",
     testonly = True,
-    srcs = ["gol_probe.rs"],
-    crate_root = "gol_probe.rs",
+    srcs = ["@gol_probe_src//:gol_probe.rs"],
+    crate_root = "@gol_probe_src//:gol_probe.rs",
     edition = "2024",
-    deps = ["//platform/ontology/rust:ontology"],
+    deps = ["@crates//:galadril-ontology"],
 )
 
 kt_jvm_library(

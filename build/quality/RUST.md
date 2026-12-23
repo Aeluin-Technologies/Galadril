@@ -6,8 +6,7 @@ for selection and the pinned BuildBuddy toolchain for acceptance.
 
 ## One policy
 
-`Cargo.toml` owns the levels. Each package inherits `workspace.lints`,
-including the GOLC wire crate. The Clippy default group is denied at priority
+`Cargo.toml` owns the levels. Each first-party package inherits `workspace.lints`. The Clippy default group is denied at priority
 -1. Individual restrictions cover fallibility, pointer provenance, numeric
 conversions, blocking across await points, stack use, cloning and API docs.
 Do not enable the entire restriction or pedantic group. The compiler checks
@@ -23,8 +22,7 @@ aspects. An ordinary Rust build alone does not run Clippy.
 
 CI queries the expanded first-party Rust rule graph, checks it with
 `rust-targets`, and builds the returned labels. This includes manual Rust tests,
-the parser and runtime GOL variants, minimal, authorization, parser-only and
-default GOL libraries, the Outlines test, the isolated worker, supervisor and
+the Intake probe, the isolated worker, supervisor and
 Cargo feature combinations for document compilation. The four deliberately
 invalid libraries in `fixtures` are checked separately by `verify-rust.sh`.
 Adding a skip tag, custom lint configuration, unconditional incompatibility,
@@ -40,20 +38,20 @@ response file, weaker lint level or lint cap fails the selection check.
 - Use bounded channels. Pass environment values to the child process and
   use the supervised plugin launcher. The method and type prohibitions in
   `clippy.toml` apply to tests as well.
-- Gateway (including IAM, vault and storage), Registry, GOL and the plugin
+- Gateway (including IAM, vault and storage), Registry and the plugin
   launcher forbid unchecked indexing, string slicing, wrapping and sign-loss
-  casts and forgetting resources. Pest generates an internal group attribute.
-  The parser build keeps the disallowed API checks at deny where forbid would
-  conflict with that expansion. The Verus kernel and proof sources are unchanged.
+  casts and forgetting resources. GOL owns parser, generated wire and Verus
+  checks in its independent Rust workflow. The consumer CI checks that the
+  engine, probe and Python bindings use the same immutable revision.
 - Prefer an ownership or API correction. A local `#[expect(lint, reason = "...")]`
   must name a reviewed lint and state the contract that requires it. Examples
   include owned Juniper arguments, error adapters passed to `map_err` and
   schema-required floating-point rounding. CI rejects stale expectations,
   inner exemptions, groups, `allow`, `warn` and conditional exemptions even in
   inactive branches. Adding another eligible lint requires a policy review.
-- Only the two generated tonic modules and flatc wire module can use their
+- Only the two generated tonic modules can use their
   generated-code expectations. Their bodies, locations and allowed lint names
-  are checked. Handwritten adapters stay outside these modules. The four
+  are checked. Handwritten adapters stay outside these modules. The three
   standalone harness modules may expect only dead code. The IAM unit module
   may expect only item ordering. FFI has no blanket unsafe exemption.
   Keep ABI-specific operations behind reviewed safe wrappers.

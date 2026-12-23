@@ -64,7 +64,7 @@ rust_test(
     srcs = ["tests/gol_receipts.rs", "src/application/usecases/gol/receipts.rs"],
     crate_root = "tests/gol_receipts.rs",
     proc_macro_deps = all_crate_deps(proc_macro = True),
-    deps = ["//platform/ontology/rust:ontology"] + crate_deps(["anyhow", "base64", "flate2", "ring", "serde", "serde_json", "sha2", "uuid"]),
+    deps = ["@crates//:galadril-ontology"] + crate_deps(["anyhow", "base64", "flate2", "ring", "serde", "serde_json", "sha2", "uuid"]),
 )
 
 rust_test(
@@ -72,14 +72,14 @@ rust_test(
     srcs = ["tests/gol_reference.rs", "src/application/ports/relations_store.rs"],
     crate_root = "tests/gol_reference.rs",
     proc_macro_deps = all_crate_deps(proc_macro = True),
-    deps = ["//platform/ontology/rust:ontology", "//platform/registry"] + crate_deps(["anyhow", "serde", "serde_json"]),
+    deps = ["@crates//:galadril-ontology", "//platform/registry"] + crate_deps(["anyhow", "serde", "serde_json"]),
 )
 
 rust_test(
     name = "gol_admission_test",
     srcs = ["tests/gol_admission.rs", "src/application/usecases/gol/admission.rs"],
     crate_root = "tests/gol_admission.rs",
-    deps = ["//platform/ontology/rust:ontology"] + crate_deps(["anyhow", "cedar-policy", "tracing", "uuid"]),
+    deps = ["@crates//:galadril-ontology"] + crate_deps(["anyhow", "cedar-policy", "tracing", "uuid"]),
 )
 
 rust_test(
@@ -90,7 +90,7 @@ rust_test(
         "tests/gol_permissions.rs",
     ],
     crate_root = "tests/gol_permissions.rs",
-    deps = ["//platform/ontology/rust:ontology"] + crate_deps(["loth", "tokio", "tonic", "tracing"]),
+    deps = ["@crates//:galadril-ontology"] + crate_deps(["loth", "tokio", "tonic", "tracing"]),
 )
 
 rust_test(
@@ -247,7 +247,6 @@ rust_binary(
     ) + [
         "//platform/document-compiler",
         "//platform/execution/protocol",
-        "//platform/ontology/rust:ontology",
         "//platform/registry",
         "//platform/telemetry",
     ],
