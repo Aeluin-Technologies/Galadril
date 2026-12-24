@@ -1,12 +1,13 @@
 # GOL in Galadril
 
-[The GOL project](https://github.com/Aeluin-Technologies/GOL/blob/924829f5bc0c554be6751de0d3348c666c0bbaeb/README.md) maintains the [language specification](https://github.com/Aeluin-Technologies/GOL/blob/924829f5bc0c554be6751de0d3348c666c0bbaeb/docs/specification.md),
+[The GOL project](https://github.com/Aeluin-Technologies/GOL/blob/2da9683df77f96ac29da043e83c69f327a16baf1/README.md) maintains the [language specification](https://github.com/Aeluin-Technologies/GOL/blob/2da9683df77f96ac29da043e83c69f327a16baf1/docs/specification.md),
 compiler, authorization kernel, verified archive reader and projection SDK.
 The historical Rust name `galadril-ontology` remains stable.
-The host pins GOL 0.1.1 to include the Python type marker. The Rust engine,
-proofs, schema and Python implementation match 0.1.0. The
-[packaging check](https://github.com/Aeluin-Technologies/GOL/actions/runs/51456603023)
-verifies the marker inside the built wheel.
+The host pins [signed GOL 0.2.0](https://github.com/Aeluin-Technologies/GOL/tree/v0.2.0).
+[Upstream CI](https://github.com/Aeluin-Technologies/GOL/actions/runs/51595141714)
+verified the same tree as the tag. See [flow proofs](https://github.com/Aeluin-Technologies/GOL/blob/2da9683df77f96ac29da043e83c69f327a16baf1/docs/proof-model.md)
+and [command recovery](gol-command-invariants.md). The extraction evidence
+below covers the previous 0.1.1 release.
 
 [Registry](gol-registry.md) owns tenant source revisions, immutable publication
 pins and activation. [Studio](gol-dashboard.md) submits sources and renders
