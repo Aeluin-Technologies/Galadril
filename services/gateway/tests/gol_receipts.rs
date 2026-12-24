@@ -557,6 +557,29 @@ fn stage_checkpoint_binds_exact_result_and_preserves_every_dependency()
             .dependencies ==
             study
     );
+    let paged = ReceiptSigner::new(&[17; 32])?
+        .with_pages(std::sync::Arc::new(Pages::default()));
+    let study = study_inputs(160)?;
+    let detached = paged.issue_stage_checkpoint(
+        &binding,
+        &StageCheckpointEvidence {
+            origin: &origin,
+            flow: &flow,
+            dependencies: &study,
+        },
+    )?;
+    assert!(
+        paged
+            .verify_stage_checkpoint(&detached, &binding)?
+            .dependencies ==
+            study
+    );
+    assert!(detached.len() < 1024);
+    assert!(
+        paged
+            .verify(&detached, binding.tenant, "study_1", &Value::Null)
+            .is_err()
+    );
     assert!(
         signer
             .verify(&large, binding.tenant, "study_1", &Value::Null)
@@ -859,6 +882,29 @@ fn native_baseline_preserves_context_under_an_isolated_exact_binding()
             .verify_native_authorization(&large, &binding)?
             .dependencies ==
             study
+    );
+    let paged = ReceiptSigner::new(&[17; 32])?
+        .with_pages(std::sync::Arc::new(Pages::default()));
+    let study = study_inputs(160)?;
+    let detached = paged.issue_native_authorization(
+        &binding,
+        &StageCheckpointEvidence {
+            origin: &origin,
+            flow: &flow,
+            dependencies: &study,
+        },
+    )?;
+    assert!(
+        paged
+            .verify_native_authorization(&detached, &binding)?
+            .dependencies ==
+            study
+    );
+    assert!(detached.len() < 1024);
+    assert!(
+        paged
+            .verify(&detached, binding.tenant, "study_1", &Value::Null)
+            .is_err()
     );
     assert!(
         signer
@@ -1362,5 +1408,134 @@ fn graph_decoder_rejects_bad_edges_and_amplification() -> Result<()> {
         .first_mut()
         .ok_or_else(|| anyhow::anyhow!("Missing string"))? = "a".repeat(2048);
     assert!(decode(graph(&strings, 64, 65)).is_err());
+    Ok(())
+}
+
+#[derive(Default)]
+struct Pages(std::sync::Mutex<std::collections::BTreeMap<[u8; 32], Vec<u8>>>);
+
+impl receipts::EvidencePages for Pages {
+    fn insert(&self, id: [u8; 32], data: &[u8]) -> Result<()> {
+        let mut pages = self.0.lock().map_err(|_| anyhow::anyhow!("lock"))?;
+        anyhow::ensure!(
+            pages.entry(id).or_insert_with(|| data.to_vec()) == data
+        );
+        Ok(())
+    }
+
+    fn fetch(&self, id: [u8; 32]) -> Result<Vec<u8>> {
+        self.0
+            .lock()
+            .map_err(|_| anyhow::anyhow!("lock"))?
+            .get(&id)
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("missing"))
+    }
+}
+
+#[test]
+fn detached_receipt_replays_every_dependency_and_denies_loss() -> Result<()> {
+    use std::sync::Arc;
+    let pages = Arc::new(Pages::default());
+    let signer =
+        ReceiptSigner::new(&[17; 32])?.with_pages(Arc::clone(&pages) as _);
+    assert!(signer.detached());
+    let target =
+        ModuleVersion::new("e2e.lifecycle".parse()?, Version::new(1, 0, 0))
+            .reference("CausalRun".parse()?)
+            .into();
+    let origin = LineageOrigin {
+        issuer: "gateway".into(),
+        subject_id: "original_actor".into(),
+        source_object_id: "raw:tenant_a/raw/default/nonce/example".into(),
+        source_revision: "original_etag".into(),
+        source_marker: [53; 32],
+        pipeline_id: "causal_demo".into(),
+        pipeline_revision_id: "published_revision".into(),
+        producer_block: None,
+        pins: Default::default(),
+        handoff: None,
+    };
+    let value = json!({"status":"success"});
+    let flow = Flow::new(Classification::Restricted);
+    for size in [4095, 4096, 4097, 8192, 11360, 16384, 16385] {
+        let dependencies = if size == 11360 {
+            study_inputs(160)?
+        } else {
+            (0..size)
+                .map(|id: u32| Dependency {
+                    ontology: "e2e.lifecycle".into(),
+                    target: "e2e.lifecycle::CausalRun".into(),
+                    instance_id: format!("input_{id}"),
+                    revision: format!(
+                        "{:x}",
+                        <sha2::Sha256 as sha2::Digest>::digest(
+                            id.to_be_bytes()
+                        )
+                    ),
+                    operation: Operation::Read,
+                })
+                .collect()
+        };
+        let scope = ReceiptScope {
+            tenant: "tenant_a",
+            target: &target,
+            instance_id: "study_1",
+            generation: "abcdef0123456789abcdef0123456789",
+            source_revision: "original_etag",
+            dependencies: &dependencies,
+            lineage: Some(&origin),
+        };
+        let start = std::time::Instant::now();
+        let issued = signer.issue(&scope, &flow, &value);
+        let issue = start.elapsed();
+        if size > 16384 {
+            assert!(issued.is_err());
+            continue;
+        }
+        let token = issued?;
+        assert!(token.len() <= 65536);
+        let restarted =
+            ReceiptSigner::new(&[17; 32])?.with_pages(Arc::clone(&pages) as _);
+        let start = std::time::Instant::now();
+        let restored = restarted.verify(
+            &token,
+            scope.tenant,
+            scope.instance_id,
+            &value,
+        )?;
+        let replay = start.elapsed();
+        assert!(restored.dependencies == dependencies);
+        assert!(restored.flow == flow);
+        assert!(
+            restarted
+                .verify(&token, "tenant_b", scope.instance_id, &value)
+                .is_err()
+        );
+        assert!(
+            ReceiptSigner::new(&[18; 32])?
+                .with_pages(Arc::clone(&pages) as _)
+                .verify(&token, scope.tenant, scope.instance_id, &value)
+                .is_err()
+        );
+        let bytes: usize = pages
+            .0
+            .lock()
+            .map_err(|_| anyhow::anyhow!("lock"))?
+            .values()
+            .map(Vec::len)
+            .sum();
+        eprintln!(
+            "rows={size} token={} pages={bytes} issue={issue:?} replay={replay:?}",
+            token.len()
+        );
+        assert!(bytes > 65536);
+        pages.0.lock().map_err(|_| anyhow::anyhow!("lock"))?.clear();
+        assert!(
+            restarted
+                .verify(&token, scope.tenant, scope.instance_id, &value)
+                .is_err()
+        );
+    }
     Ok(())
 }
