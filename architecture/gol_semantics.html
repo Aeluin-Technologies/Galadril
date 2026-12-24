@@ -35,7 +35,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "light";
-            window.path_to_searchindex_js = "../searchindex-cb63c985.js";
+            window.path_to_searchindex_js = "../searchindex-34694a51.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-90fb851b.js"></script>
@@ -181,121 +181,8 @@
                 <div id="mdbook-content" class="content">
                     <main>
                         <h1 id="gol-semantic-analysis"><a class="header" href="#gol-semantic-analysis">GOL semantic analysis</a></h1>
-<p><code>galadril_ontology::semantic::analyze_project</code> accepts the existing
-<code>SyntaxTree</code> values and an <code>Environment</code>. The environment carries a
-local external type registry, the types of trusted context properties and the
-default list bound. The compiler consumes these inputs synchronously. It
-returns a <code>Project</code> on success or a set of located, stable diagnostics.
-The Cargo feature <code>parser</code> enables parsing and semantic analysis together.</p>
-<h2 id="passes"><a class="header" href="#passes">Passes</a></h2>
-<ol>
-<li><strong>Collect modules and declarations.</strong> A compilation accepts one exact
-SemVer version per ontology ID. Each module has a namespace shared by its
-top-level declaration kinds. Access blocks and policies are keyed by
-their resolved targets in a later pass. Every named declaration in the
-current syntax is exported.</li>
-<li><strong>Build import scopes.</strong> The analyzer binds absolute paths, selected exports
-and aliases against the collected modules and the host registry. Each
-scope indexes visible spellings by hash lookup. Source and module order
-have no effect on name resolution.</li>
-<li><strong>Resolve signatures.</strong> Resolve field and action parameter types,
-relation roles, aliases and cardinalities across all modules. An
-iterative depth-first traversal rejects cycles in by-value definitions.</li>
-<li><strong>Check bodies.</strong> Resolve property paths and enum values and check
-constraints, projections and action clauses against the complete
-signature table. Reject cycles among derived fields.</li>
-<li><strong>Bind security targets.</strong> Collect access permissions first, then resolve
-guards, labels and policies. Check GOL policy conditions in the target
-scope and validate their types against the host-provided context shape.</li>
-<li><strong>Assemble the project.</strong> Emit the Phase 1 <code>Ontology</code> values and
-source-independent metadata. Dense <code>SymbolId</code> values follow the sorted
-<code>SymbolRef</code> order and are scoped to this compilation. Logical
-<code>SymbolKey</code> values remain stable across source and version changes.</li>
-</ol>
-<p>Each pass gathers independent errors before it stops the pipeline. A later
-pass requires valid inputs from the earlier passes, which avoids cascades
-from missing modules or types. Diagnostics sort by source ID, byte range and
-stable code. Duplicate module declarations and conflicting import spellings
-include a secondary location when available. The diagnostics implement
-miette and may be presented with caller-supplied source text. Rejection
-telemetry contains only the stable error code.</p>
-<h2 id="imports-and-names"><a class="header" href="#imports-and-names">Imports and names</a></h2>
-<p><code>import lib;</code> admits both <code>Item</code> and <code>lib.Item</code>.
-<code>import lib::{Item};</code> admits only the selected symbol.
-<code>import lib as items;</code> exposes <code>items.Item</code> and <code>lib.Item</code>.
-<code>import lib::Item as Entry;</code> exposes <code>Entry</code> and <code>lib.Item</code>.
-Ambiguous spellings and reused module qualifiers are diagnosed. Multiple
-imports of the same module normalize to one pinned dependency with the union
-of the selected names. An omitted module version uses the single version
-supplied in the project. An explicit version must match exactly.</p>
-<p>External imports use <code>import type</code>. They resolve the namespace and type
-name in the registry and select an exact descriptor version. An unpinned
-external name must have exactly one candidate. Backend adapter linkage remains
-pending. A plain external qualified path is visible only through an import.</p>
-<h2 id="type-rules"><a class="header" href="#type-rules">Type rules</a></h2>
-<ul>
-<li><code>Ref&lt;Entity&gt;</code> carries an exact entity reference. Cyclic module imports
-and cycles through such identity references are valid. Structural cycles
-through aliases, structs, <code>Option</code> or <code>List</code> are rejected under the
-current value-type rules.</li>
-<li>Relations have one or more uniquely named roles with entity participants.
-Different roles may use the same entity type. Cardinalities are unsigned
-<code>u32</code> bounds with an inclusive upper bound or an unbounded marker.
-An explicit lower bound above the upper bound is rejected.</li>
-<li>Type aliases are transparent for compatibility. Structs and enums are
-nominal. An enum variant resolves through a qualified enum name or the
-expected enum type where the expression supplies one.</li>
-<li>Integer and float literals take a compatible expected numeric type from the
-declaration or an operand. The defaults are <code>i64</code> and <code>f64</code>. The
-analyzer checks literal ranges, including signed minima, and rejects
-non-finite float literals. Typed values keep their declared widths.</li>
-<li>Arithmetic requires matching numeric types and remainder requires integers.
-Boolean operators and predicates require <code>bool</code>. Equality is supported
-for scalar values other than <code>Unit</code>, enum values and compatible
-entity references. Ordering is supported for integers, strings and chars.
-Float ordering awaits an explicit policy. External equality and ordering
-require the corresponding descriptor capability.</li>
-<li>Property paths resolve every hop against an entity or structured value.
-Scoped relation expressions can traverse singleton roles. Optional and
-collection values need an explicit future access operation. External
-schema projection awaits a contract that supplies checked member types.</li>
-<li>A view projects a record and can filter it with a Boolean expression.
-Computed outputs require explicit names. A derivation supplies the value
-of a declared field at that field’s type. An action checks Boolean
-preconditions and postconditions, effect paths rooted in declared
-parameters and the name of any deduplication parameter. The action result
-is visible in postconditions. Keys and derived fields cannot be written.</li>
-</ul>
-<p>These rules deliberately limit Phase 3 to locally checkable contracts. View
-composition, recursive value semantics, projected external schemas and
-collection traversal remain open. Runtime arithmetic, idempotence and
-instance cardinality enforcement belong to later components.</p>
-<h2 id="canonical-result-and-handoff"><a class="header" href="#canonical-result-and-handoff">Canonical result and handoff</a></h2>
-<p>The canonical modules use the Phase 1 <code>Ontology</code>, <code>Declaration</code>,
-<code>TypeRef</code> and <code>SymbolRef</code> types. The project also owns checked
-expression bodies keyed by the canonical <code>Expression::definition</code>,
-resolved effect paths, IFC transfer declarations and security metadata.
-Field paths are stored flat. Effects retain their action parameter roots,
-even when two parameters have the same type and the same canonical field
-target. Checked expressions contain resolved types and symbols without
-retaining the AST.</p>
-<p>Module dependencies are available in each canonical module’s pinned imports
-and the project’s exact external imports. The declaration dependency set
-distinguishes value types, business references, expression and effect inputs,
-and security obligations. These edges can support forward and reverse
-indexes in a later format.</p>
-<p>Security metadata retains the target, declared SpiceDB permission and Cedar
-action names, checked contextual predicates, resolved field guards and IFC
-labels. A local contract can be valid while external linkage is
-<code>PendingExternal</code>. Invalid contracts produce diagnostics. The
-<code>Project::validation</code> accessor also reports pending adapters and named
-host effects. The <a href="gol_security.html">security compiler</a> consumes both the
-modules and this metadata to link against pinned external schemas and approved
-adapters. Publication authorization remains with its owning service.</p>
-<p>The <a href="../../../platform/ontology/rust/tests/fixtures/semantic_mail.gol">mail example</a>
-and its <a href="../../../platform/ontology/rust/tests/fixtures/semantic_attachments.gol">attachment module</a>
-exercise mutually importing ontologies, named and external types, typed
-constraints, an action and pending security bindings.</p>
+<p>Registry validates the whole submitted package against admitted dependency revisions. Studio and Vision consume the resulting projections. See <a href="gol-registry.html">publication</a>.</p>
+<p>See the <a href="https://github.com/Aeluin-Technologies/GOL/blob/924829f5bc0c554be6751de0d3348c666c0bbaeb/docs/gol_semantics.md">pinned GOL specification</a> for this contract.</p>
 
                     </main>
 

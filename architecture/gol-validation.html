@@ -35,7 +35,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "light";
-            window.path_to_searchindex_js = "../searchindex-cb63c985.js";
+            window.path_to_searchindex_js = "../searchindex-34694a51.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-90fb851b.js"></script>
@@ -181,55 +181,6 @@
                 <div id="mdbook-content" class="content">
                     <main>
                         <h1 id="runtime-invariant-validation"><a class="header" href="#runtime-invariant-validation">Runtime invariant validation</a></h1>
-<p>The checked expression model lives in <code>galadril_ontology::checked</code>. The semantic
-compiler and syntax operator paths re-export the same types, preserving existing
-callers and expression archive records. Runtime builds with <code>archive</code>, <code>export</code>,
-and <code>remote</code> do not need the parser to validate an admitted proposal.</p>
-<h2 id="contracts-in-compiled-archives"><a class="header" href="#contracts-in-compiled-archives">Contracts in compiled archives</a></h2>
-<p>Each entity, struct, and relation has an explicit <code>v/{owner}</code> contract, including
-owners with no predicates. The contract pins the ontology version and retains
-checked invariant bodies in deterministic definition-name order. Type aliases
-are normalized only in these contracts; the original canonical declarations and
-<code>e/{expression}</code> records retain their identities and encoding.</p>
-<p><code>ArchiveReader::invariant_contract</code> and <code>RemoteArchive::invariant_contract</code> first
-reuse the existing live read/write gate. They check the exact owner and version,
-verify the authenticated block, and bound the byte range before fetching the
-payload. A missing or corrupt contract is unavailable, never an empty invariant
-set. Denial and integrity failure share the same public result. These methods
-return private compiler metadata to trusted validation code; an HTTP or GraphQL
-handler must not expose the contract, predicate names, or paths to clients.</p>
-<h2 id="admitted-facts-and-supported-expressions"><a class="header" href="#admitted-facts-and-supported-expressions">Admitted facts and supported expressions</a></h2>
-<p><code>validation::Bindings</code> supplies facts already verified by the host. Field lookup
-receives the complete sequence of owner-pinned members and the explicit base,
-which distinguishes two occurrences of the same struct and different relation
-roles. Context facts come from a trusted component. The evaluator neither
-traverses references nor performs I/O to obtain missing values.</p>
-<p>The pure evaluator supports Boolean, character, string, exact Rust integer widths,
-finite floating-point values, and nominal enum equality. Integer operations are
-checked, including narrow-width overflow and division by zero. Floating-point
-arithmetic rejects nonfinite results; floating-point ordering is unsupported.
-Both operands of Boolean operations are checked, so a true disjunction cannot
-hide a missing binding or unsupported dependency. Strings and enum variants are
-borrowed during evaluation.</p>
-<p>An unresolved reference, direct role, action parameter/result, optional value,
-collection, or external comparison returns a structured rejection. A field
-reached from a role can be supplied by the host using the complete role base and
-path. Serialization does not confer comparison capabilities. The host’s shape
-validator establishes enum membership and admissible JSON representations;
-<code>Contract::check</code> independently requires exact scalar types and enum identities.</p>
-<h2 id="bounds-and-failure-behavior"><a class="header" href="#bounds-and-failure-behavior">Bounds and failure behavior</a></h2>
-<p>The defaults are hard ceilings: 64 KiB encoded payload, 64 nested JSON containers
-and AST/type constructors, 4,096 structural nodes/operators/path members, and
-8,192 evaluation steps. Trusted callers may lower the ceilings. Bounded text
-comparisons also consume execution steps. The JSON container bound can reject
-an expression before it reaches the AST depth bound because enum encodings add
-containers. The official <code>serde_json</code> recursion limit remains enabled.</p>
-<p>Decoding allocates bounded contract storage. Checking borrows that storage and
-host values without allocating intermediate values. This does not establish a
-real-time latency guarantee for remote reads, external policy engines, host fact
-resolution, or the surrounding application. OTLP tracing records the invariant
-check span without recording values or private predicate names.</p>
-<h2 id="host-obligations"><a class="header" href="#host-obligations">Host obligations</a></h2>
 <p>A passing invariant is not authorization to modify an instance. The host must
 still verify live SpiceDB and Cedar obligations, IFC dependencies and destination
 constraints, tenant and generation pins, reference existence, authorized current
@@ -240,6 +191,7 @@ unconditional acceptance.</p>
 Galadril computation. External adapter comparisons, general functions, action
 execution, recursive graph evaluation, and automatic reference traversal remain
 outside this bounded kernel.</p>
+<p>See the <a href="https://github.com/Aeluin-Technologies/GOL/blob/924829f5bc0c554be6751de0d3348c666c0bbaeb/docs/gol-validation.md">pinned GOL specification</a> for this contract.</p>
 
                     </main>
 

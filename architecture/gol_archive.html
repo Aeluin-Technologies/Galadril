@@ -35,7 +35,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "light";
-            window.path_to_searchindex_js = "../searchindex-cb63c985.js";
+            window.path_to_searchindex_js = "../searchindex-34694a51.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-90fb851b.js"></script>
@@ -181,127 +181,8 @@
                 <div id="mdbook-content" class="content">
                     <main>
                         <h1 id="golc-local-archives"><a class="header" href="#golc-local-archives">GOLC local archives</a></h1>
-<p>The <code>galadril-ontology</code> crate feature <code>archive</code> enables a permission-checked
-local reader. Add <code>parser</code> to produce artifacts with
-<code>archive::compile_archive(&amp;project, &amp;environment)</code>. The writer compiles
-security for the same checked project that it serializes. It rejects invalid
-or pending security compilation before writing any artifact.</p>
-<h2 id="container-format-v1"><a class="header" href="#container-format-v1">Container format v1</a></h2>
-<p>The 64-byte little-endian header contains the <code>GOLC</code> magic, format revision
-(<code>u32</code>), archive length (<code>u64</code>), root offset (<code>u64</code>), root length (<code>u32</code>),
-content word (<code>u32</code>), and SHA-256 of the root. The publisher supplies the SHA-256
-of this header independently of the bytes to open. A caller that computes an
-<code>ArchivePin</code> solely from an untrusted file has established no provenance.
-Existing compiled definitions retain the zero content word and their original
-byte layout. Content 1 denotes one committed instance revision and content 2
-denotes a snapshot. All readers reject unknown content. The definition reader
-only accepts zero, so uploading instance bytes cannot activate a definition.</p>
-<p>The root is the last block. Every independent FlatBuffer has the <code>GOLB</code> file
-identifier and the schema in <code>platform/ontology/rust/wire/block.fbs</code>. Directory
-pages use up to 32 sorted entries with inclusive upper keys and absolute
-child ranges. Each entry carries the child’s digest. Leaves match exact keys.
-A child must end at or before its parent offset, so references cannot form
-cycles. Readers accept at most eight directory levels and 8 MiB per block.
-All fetched ranges are validated against their trusted digest and verified by
-FlatBuffers before access to a record. Verification is demand driven. Damage to
-an unread range is detected when it is requested.</p>
-<p>Typed symbol projection blocks store a declaration kind and, when applicable,
-a built-in scalar type. Private definition blocks retain the complete canonical
-declarations, expression bodies, effects, import pins, and annotated
-requirements. The v1 payloads for those structured records use canonical GOL
-JSON inside the typed FlatBuffer blocks. Policy payloads use Cedar’s JSON EST
-and the archive preserves the exact schema fragments needed for complete
-linking. Security block keys index the resolved obligations per target and
-operation. Local and external semantic dependencies remain in private records.
-The forward and inverse disclosure indexes use exact endpoint keys.</p>
-<p>The checked-in Rust bindings are regenerated using official <code>flatc</code> 25.12.19:</p>
-<pre><code class="language-sh">flatc --rust -o platform/ontology/rust/wire/src platform/ontology/rust/wire/block.fbs
-rustup run nightly-2026-06-30 rustfmt --edition 2024 --config-path rustfmt.toml \
-  platform/ontology/rust/wire/src/block_generated.rs
-</code></pre>
-<h2 id="instance-revisions-and-snapshots"><a class="header" href="#instance-revisions-and-snapshots">Instance revisions and snapshots</a></h2>
-<p>The <code>archive</code> feature includes <code>archive::instances</code> without the source parser.
-The host selects an <code>ArchiveScope</code> from authenticated tenant, workspace,
-installation, owner and capability. The storage adapter can encode one
-<code>InstanceArchive::revision(&amp;scope, &amp;row)</code> or an
-<code>InstanceArchive::snapshot(&amp;scope, &amp;rows)</code> from a consistent database read.
-As in the revision ledger, each row’s actor must match the selected owner.
-The host validates against the pinned GOL definition before committing.
-PostgreSQL owns concurrency and the committed history. The caller selects
-rows, verifies references and retains the independent publication pin.
-GOLC is a derived copy with no mutable pointer to business state.</p>
-<p>Both content types reuse the FlatBuffer directory, verifier and sparse range
-reader. The module block at <code>instance-manifest</code> binds scope, ontology,
-module version, source revision, generation and definition header digest.
-Each definition block in this namespace holds one canonical instance record
-including the declaration identity, actor, state, values, evidence and links.
-Its lookup key is <code>i/</code> followed by lowercase SHA-256 hex of the canonical
-UUID text and big-endian <code>u64</code> revision. Directory pages contain no field
-values. Snapshots contain one revision per identity, sorted by identity,
-from exactly one compiled generation. Each artifact contains 1–4096 rows,
-fits within 64 MiB and retains the 8 MiB block limit. Split larger exports
-using a consistent database snapshot and distinct trusted pins.</p>
-<p>Use <code>InstanceReader::open(source, pin, &amp;scope).await</code> inside the trusted
-storage adapter. Verify <code>is_snapshot()</code> against the requested operation.
-<code>read(id, revision).await</code> checks the exact identity, revision and generation
-on the authenticated path. Neither a digest nor a historical row authorizes
-disclosure. Enforce current permissions and IFC at each use, including a
-cache hit or a later import. Keep these unencrypted bytes, their pins and
-raw errors inaccessible to plugins. Store only opaque vault references in
-instance values.</p>
-<h2 id="local-definition-reader-boundary"><a class="header" href="#local-definition-reader-boundary">Local definition reader boundary</a></h2>
-<p>A trusted host opens <code>ArchiveReader::open(LocalFile::open(path)?, pin)</code>, using
-the immutable pin selected for its deployment. <code>RangeReader</code> also allows an
-instrumented source. Opening reads the manifest, directory path to the
-authority block, and linked Cedar state once. A point query loads the exact
-route and its required security descriptors, calls the phase-four gate, and
-then reads the targeted symbol projection. Index pages have a bounded cache.
-Decisions and symbol payloads are checked on every consultation.</p>
-<ul>
-<li><code>read</code> returns one requested symbol or member. Its result contains no
-dense symbol IDs, neighboring records, security metadata, or full
-declaration bytes.</li>
-<li><code>project</code> releases an entire requested projection only after every
-requested member is allowed.</li>
-<li><code>discover</code> only considers the supplied candidates and emits the visible
-ones. The caller receives no count or list from the underlying directory.</li>
-<li><code>links</code> checks the anchor and each candidate. A link from a field is indexed
-by that field, including on reverse lookup. Granting read access on its
-containing symbol does not disclose the member’s link. Dependencies exposed
-through the reader are the explicit member links, view inputs, and derived
-inputs for which the gate has the pertinent controls.</li>
-</ul>
-<p>Missing, denied, or unreadable point requests produce the same empty result.
-No query returns a raw archive offset, a block, or an error containing private
-record metadata. The file, publication pin, permission adapter and runtime
-identity provider are host capabilities. Keep the file and range source
-inside the trusted deployment boundary. Raw disk access is outside the
-disclosure API. The format provides integrity and authenticated sparse reads
-when the publication pin is trusted. It provides no encryption or
-timing-oblivious access.</p>
-<p>This interface releases ontology metadata. Instance values and the binding
-of actual dependency instances to a request remain the responsibility of the
-trusted runtime described in <a href="gol_security.html">GOL Security Contracts</a>.
-A permit covers this request and its supplied evidence. Independent requests
-may observe different relationship revisions. No production Gateway route or
-service binding is installed by this phase. The same format is available
-through <a href="gol_remote.html">Remote GOLC Publication and Reads</a>.</p>
-<h2 id="tests"><a class="header" href="#tests">Tests</a></h2>
-<p>The local suite uses an instrumented file backed by a temporary directory.
-It compares sparse reads with the in-memory gate, checks byte-for-byte
-determinism, and records byte counts, offsets and range counts before and
-after the index cache warms. Run it with:</p>
-<pre><code class="language-sh">cargo test --locked -p galadril-ontology --test archive -- --nocapture
-cargo test --locked -p galadril-ontology --lib archive::instance_tests
-</code></pre>
-<p>The Docker suite uses Testcontainers with SpiceDB <code>v1.56.2</code> and
-<code>serve-testing</code>, isolated in-memory state, and a loopback-only HTTP port.
-It writes a schema and relationships through the real SpiceDB API. Cedar
-runs through the official Rust SDK; the IFC checks come from the compiled
-contract. Clock, MFA, location, resources, and session are fixture evidence
-issued at the trusted runtime boundary. Run the Docker suite explicitly:</p>
-<pre><code class="language-sh">cargo test --locked -p galadril-ontology --test archive_spicedb -- --ignored
-</code></pre>
+<p>Registry binds the generation and header pin to the active manifest. Readers must obtain the pin through that trusted publication path. See <a href="gol-registry.html">publication</a>.</p>
+<p>See the <a href="https://github.com/Aeluin-Technologies/GOL/blob/924829f5bc0c554be6751de0d3348c666c0bbaeb/docs/gol_archive.md">pinned GOL specification</a> for this contract.</p>
 
                     </main>
 

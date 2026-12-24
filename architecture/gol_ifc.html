@@ -35,7 +35,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "light";
-            window.path_to_searchindex_js = "../searchindex-cb63c985.js";
+            window.path_to_searchindex_js = "../searchindex-34694a51.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-90fb851b.js"></script>
@@ -181,130 +181,8 @@
                 <div id="mdbook-content" class="content">
                     <main>
                         <h1 id="contextual-ifc-and-executable-verification"><a class="header" href="#contextual-ifc-and-executable-verification">Contextual IFC and executable verification</a></h1>
-<p>The existing GOL authorization gate now tracks information actually used by
-each calculation. SpiceDB and every Cedar policy layer remain mandatory. IFC
-adds obligations; it grants no additional access.</p>
-<h2 id="state-and-effects"><a class="header" href="#state-and-effects">State and effects</a></h2>
-<p><code>Clearance</code> is an admission ceiling, not a source label. A <code>Computation</code>
-starts with complete, trusted input provenance. Reads require
-<code>current_label join data_label &lt;= max_clearance</code>, then raise <code>current_label</code>.
-Writes require <code>current_label &lt;= destination_label</code>. High-clearance users can
-write public data when their calculation has only public inputs. Reading
-confidential data prevents a subsequent dependent public write.</p>
-<p>The join takes the higher of Public, Internal, Confidential and Restricted,
-unions compartments and intersects purpose and destination allowlists.
-<code>None</code> adds no restriction; an explicit empty allowlist denies all releases.
-Writes preserve these restrictions as well as level and compartments. There
-is no reset, general declassification or privileged expurgation API.</p>
-<p><code>ExecutionContext</code> binds state to the authenticated issuer, tenant, subject
-type and subject ID. Dependent tasks share it or use <code>fork</code>, which inherits
-all restrictions and cannot erase failure. Failed observations poison the
-calculation: neither effects nor label snapshots can turn their existence
-into lower output. <code>Evidence.max_clearance</code> supplies the current IAM ceiling
-at each check, so a cached admission cannot override a clearance revocation.</p>
-<p>Construction performs accounting, not isolation. The trusted dispatcher must
-include values, captured state, control dependencies, caches, errors and
-absence results. A new request, task ID or caller assertion does not prove
-independence. Unknown dependencies need conservative restrictions. Arbitrary
-host Rust or Python is not sandboxed by this API.</p>
-<p>Approved Cedar resource attributes contribute <code>Descriptor::control_flow</code>
-before evaluation, including denied and erroneous outcomes. Instance floors
-strengthen these inputs. <code>Evidence.context_flow</code> covers trusted time,
-location, MFA and other context; these inputs are not automatically public.
-Approval to load policy attributes is a TCB decision, not an end-user read
-permission. A sink unable to receive the control label is rejected before
-evaluation. Metadata filtering can reject a statically out-of-clearance
-candidate without consulting its value or policy, preserving the same public
-schema as an unknown candidate.</p>
-<p>Action propagation follows preconditions, postconditions, read effects and
-intermediate reference hops of write paths. It no longer raises a write
-destination’s classification from action inputs or turns blind writes into
-reads. Every write is rechecked after all read prerequisites, regardless of
-route ordering. A sensitive source cannot silently reclassify a public
-destination to conceal a prohibited copy.</p>
-<p><code>perform</code> holds the calculation through the actual trusted host effect. The
-local and remote archive readers use the same gate with archived routes and
-need no parser. Whole-symbol and compound field writes are rejected: a
-parent grant cannot replace child checks. Callbacks must be bound to the
-checked resource and destination, use accurate effect declarations, and use
-transactional storage where required. Nested admission on the same context
-is forbidden while its effect is held. Revocation is checked at admission;
-there is no distributed transaction with IAM or SpiceDB.</p>
-<p>An opaque <code>EffectReceipt&lt;T&gt;</code> retains the destination restrictions on success,
-payloads and storage errors. Inspection requires fresh permissions, the
-originating calculation, current clearance and a suitable sink. Field
-mutation results require the corresponding read route. Remote expiry blocks
-admission but does not cancel an already admitted backend mutation, whose
-outcome must remain labelled. Hosts still own cancellation and crash recovery.
-OTLP-compatible tracing emits bounded categories without values, labels,
-subjects, context or backend error text.</p>
-<h2 id="verus-boundary"><a class="header" href="#verus-boundary">Verus boundary</a></h2>
-<p>Production and <code>proofs/ifc.rs</code> import the same executable
-<code>src/authorization/kernel.rs</code>. Official Verus syntax attributes disappear in
-normal Rust builds. The pinned verifier is <code>0.2026.10.04.426d8b0</code>, using Rust
-1.98.1. <code>//platform/ontology/rust:ifc_verus_test</code> runs
-<code>--no-cheating --compile</code>; a missing or different verifier fails. Set
-<code>VERUS_BIN</code> for installations outside PATH. No <code>assume</code>, <code>admit</code>,
-<code>external_body</code> or replacement implementation bypasses verification.</p>
-<p>The proofs cover numeric join bounds and lattice laws, read clearance,
-monotonic state, sticky failure, numeric no-write-down, and conjunctive
-obligations. A public calculation remains writable independently of high
-maximum clearance. These are universally quantified properties of executable
-functions. Dynamic <code>BTreeSet</code> compartments and allowlists, async locks,
-runtime evidence, dependency collection, storage and policy engines are
-outside the proof. Their dimensions enter the numeric kernel through a
-predicate checked by ordinary Rust. Generated tests cover all 262,144 pairs
-in a 512-label fixture lattice and deterministic triples.</p>
-<p>This does not prove application-wide non-interference or process isolation,
-or verify SpiceDB, Cedar or FlatBuffers. The design follows the distinction
-between clearance and current labels in <a href="https://arxiv.org/abs/1207.1457">LIO</a>
-and uses <a href="https://verus-lang.github.io/verus/guide/">official executable Verus specifications</a>.</p>
-<h2 id="production-integration-audit"><a class="header" href="#production-integration-audit">Production integration audit</a></h2>
-<p>The audited checkout has no authoritative binding between published GOLC
-contracts, deployed business properties and authenticated IAM clearances.
-These effect paths remain <strong>outside contextual GOL IFC enforcement</strong>:</p>
-<div class="table-wrapper">
-<table>
-<thead>
-<tr><th>Entry point</th><th>Existing boundary</th><th>Missing IFC contract</th></tr>
-</thead>
-<tbody>
-<tr><td>Gateway <code>application/usecases/authorization.rs</code></td><td>Loth and tenant Cedar checks</td><td>Clearance, calculation admission and labelled outputs</td></tr>
-<tr><td>Gateway graph <code>explore.rs</code>, <code>relations_age.rs</code></td><td>Tenant and relationship filtering</td><td>Property labels, view/control provenance and release hooks</td></tr>
-<tr><td>Registry <code>domain.rs</code></td><td>Immutable revisions, publication and binding CAS</td><td>Authoritative GOLC-to-property mapping and label revision</td></tr>
-<tr><td>Vision <code>compute/tasks.py::sink_to_db_batch</code></td><td>Tenant batch, transaction and outbox</td><td>Labelled inputs/control and destination checks before writes/publication</td></tr>
-<tr><td>Vision PostgreSQL <code>graph.py::ensure_vertex_on_connection</code></td><td>Tenant, structural kind, immutable ontology reference</td><td>Field destination labels and labelled write results</td></tr>
-<tr><td>Gateway <code>chat_tools.rs</code>, plugins <code>utils/tools.py</code></td><td>Tool leases and delegation</td><td>Transfer labels for model/tool inputs, errors and results</td></tr>
-<tr><td>Ray tasks and model/retrieval caches</td><td>Service-specific isolation</td><td>Complete shared-state/value/control provenance</td></tr>
-</tbody>
-</table>
-</div>
-<p>ESKG business-type classification and workflow privacy booleans are not
-confidentiality labels. This change does not reinterpret them, invent IAM
-clearance or classify unlabelled resources as Public. Until the authoritative
-mapping and isolated dispatcher are specified and connected, <strong>Phase 9 is
-incomplete at application level</strong>. Required inputs are the clearance and
-compartment authority, Registry property-to-route mapping, and durable
-provenance across Python/Ray/Kafka/cache boundaries. Storage must enforce the
-same label revision and destination at commit that were checked at admission.</p>
-<h2 id="compatibility-and-validation"><a class="header" href="#compatibility-and-validation">Compatibility and validation</a></h2>
-<p>IFC semantics are version <strong>2.0.0</strong>. Archived route records require
-<code>control_flow</code> and <code>compound</code>; older records fail closed. Recompile and
-republish old artifacts through the existing atomic publication protocol.
-The binary container framing version is unchanged.</p>
-<p>FlatBuffers unsafe code stays confined to <code>golc-wire</code>, with only the checked
-root helper exported. Handwritten code forbids unsafe Rust. Generated code
-and the FlatBuffers verifier remain trusted dependencies.</p>
-<p>The Docker fixture uses pinned RustFS and SpiceDB, official Cedar and this
-IFC gate. It checks actual stored contents, denied public copies, successful
-protected writes, action ordering, clearance failure, cached context changes,
-ZedToken revocation, receipts and forbidden LLM/unregistered Kafka sinks. A
-separate process admitted before sensitive observations receives fixed public
-inputs and no parent values or control messages. This demonstrates one
-bounded independent calculation, not arbitrary dispatcher isolation.
-No Kafka broker or production Gateway/Vision IFC adapter is exercised.
-The <a href="gol_ifc_validation.html">validation record</a> lists commands actually run and
-their results.</p>
+<p>The proof covers the scalar kernel. Galadril supplies current evidence, retains input provenance and enforces effect admission. See <a href="gol-runtime-effects.html">runtime effects</a>, <a href="gol-instance-authorization.html">instance authorization</a> and the <a href="gol_ifc_validation.html">historical validation record</a>.</p>
+<p>See the <a href="https://github.com/Aeluin-Technologies/GOL/blob/924829f5bc0c554be6751de0d3348c666c0bbaeb/docs/gol_ifc.md">pinned GOL specification</a> for this contract.</p>
 
                     </main>
 

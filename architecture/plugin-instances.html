@@ -35,7 +35,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "light";
-            window.path_to_searchindex_js = "../searchindex-cb63c985.js";
+            window.path_to_searchindex_js = "../searchindex-34694a51.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-90fb851b.js"></script>
@@ -317,7 +317,7 @@ uses temporary aliases, strips fields and files and rechecks the authorized
 neighborhood before returning ranked references. MCP and Pengolo also
 recheck the binding for the temporary generation. See the
 <a href="../../../services/mcp/README.html">tool contract</a>.</p>
-<p>The <a href="../../../platform/ontology/rust/proofs/ifc.rs">Verus harness</a> checks
+<p>The <a href="https://github.com/Aeluin-Technologies/GOL/blob/924829f5bc0c554be6751de0d3348c666c0bbaeb/rust/proofs/ifc.rs">Verus harness</a> checks
 that combining two independent relationship, contextual and flow decisions
 allows a release only when both inputs satisfy the sink. This is a scalar
 property of the shared executable kernel. It says nothing about network
@@ -336,7 +336,7 @@ or installation is required.</p>
 </thead>
 <tbody>
 <tr><td><code>//tests/e2e/fixtures/prism:prism_test</code> and <code>//plugins/tests:instance_sdk_test</code></td><td>Package discovery, proposal validation, exact approval, bounded transport and response binding</td></tr>
-<tr><td><code>//platform/ontology/rust:syntax_unit_test</code>, <code>:archive_test</code> and <code>:remote_security_test</code></td><td>Instance validation, identity pins, GOLC corruption and remote reads</td></tr>
+<tr><td>Upstream GOL Cargo tests with all features and Docker</td><td>Instance validation, identity pins, GOLC corruption and remote reads</td></tr>
 <tr><td><code>//services/gateway:gateway_test</code></td><td>Live authorization, database isolation, contention, outbox recovery, authenticated encryption and erasure</td></tr>
 <tr><td><code>//tests/e2e:plugin_instances_test</code></td><td>Activation, GOL publication, worker proposal, writes and replay, linked Library file, vault, denied traversal and reinstallation</td></tr>
 <tr><td><code>//machine-learning/scribe/tests:instance_retrieval_test</code>, <code>:plugin_context_tool_test</code> and <code>//services/mcp/tests:workspace_test</code></td><td>Authorized projection and revocation across graph and tool boundaries</td></tr>

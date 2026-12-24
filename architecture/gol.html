@@ -35,7 +35,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "light";
-            window.path_to_searchindex_js = "../searchindex-cb63c985.js";
+            window.path_to_searchindex_js = "../searchindex-34694a51.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-90fb851b.js"></script>
@@ -180,177 +180,65 @@
 
                 <div id="mdbook-content" class="content">
                     <main>
-                        <h1 id="gol-canonical-model"><a class="header" href="#gol-canonical-model">GOL canonical model</a></h1>
-<p><code>galadril-ontology</code> is the Cargo library for the Galadril Ontology Language
-(GOL). It lives in <code>platform/ontology/rust</code> alongside the Python ontology
-client and builds under <code>//platform/ontology/rust:ontology</code>. The public Rust API is
-re-exported from <code>galadril_ontology</code>. It uses portable metadata and the
-workspace’s existing <code>semver</code> and <code>tracing</code> dependencies.</p>
-<h2 id="api-and-dependency-direction"><a class="header" href="#api-and-dependency-direction">API and dependency direction</a></h2>
-<div class="table-wrapper">
-<table>
-<thead>
-<tr><th>Internal modules</th><th>Public model</th></tr>
-</thead>
-<tbody>
-<tr><td><code>identity</code>, <code>named</code>, <code>ontology</code></td><td><code>Ontology</code>, <code>ModuleVersion</code>, <code>OntologyId</code>, <code>OntologyVersion</code>, <code>Name</code>, <code>QualifiedName</code>, <code>SymbolKey</code>, <code>SymbolRef</code>, <code>SymbolId</code>, <code>SymbolKind</code>, <code>Named&lt;T&gt;</code>, <code>Import</code>, <code>ImportSelection</code></td></tr>
-<tr><td><code>declaration</code>, <code>value_type</code></td><td><code>Declaration</code>, <code>Entity</code>, <code>Relation</code>, <code>Role</code>, <code>Field</code>, <code>FieldKind</code>, <code>Attribute</code>, <code>Cardinality</code>, <code>Primitive</code>, <code>TypeRef</code>, <code>TypeAlias</code>, <code>StructType</code>, <code>EnumType</code></td></tr>
-<tr><td><code>external_type</code></td><td><code>ExternalTypeId</code>, <code>ExternalTypeRegistry</code>, <code>ExternalTypeDescriptor</code>, <code>ExternalSchema</code>, <code>TypeCapability</code>, <code>AdapterContract</code></td></tr>
-<tr><td><code>expression</code></td><td><code>Reference</code>, <code>FieldRef</code>, <code>Expression</code>, <code>TypedExpression</code>, <code>Predicate</code>, <code>Invariant</code>, <code>Derivation</code>, <code>View</code>, <code>Action</code>, <code>Effect</code>, <code>Idempotence</code></td></tr>
-<tr><td><code>security</code></td><td><code>SecurityContract</code>, <code>AccessBinding</code>, <code>RelationshipPermission</code>, <code>ContextPolicy</code>, <code>IfcLabel</code>, <code>Classification</code>, <code>FlowContract</code>, <code>TransferConstraint</code></td></tr>
-<tr><td><code>instance</code></td><td><code>DefinitionPin</code>, <code>Instance</code>, <code>InstanceBody</code>, <code>Assertion</code>, <code>InstanceReference</code>, <code>Validated</code>, <code>transition</code>, <code>validate</code>, <code>validate_with_definitions</code></td></tr>
-<tr><td><code>error</code></td><td><code>ModelError</code></td></tr>
-</tbody>
-</table>
-</div>
-<p>Compiler, security validation, artifact format and storage components will
-consume the canonical model. The model’s references point to declarations or
-external contracts by logical identity. The default Cargo feature
-<code>parser</code> enables the separate <a href="gol_grammar.html">source grammar</a>.
-Consumers of the canonical model can disable default features.</p>
-<h2 id="identity-and-composition"><a class="header" href="#identity-and-composition">Identity and composition</a></h2>
+                        <h1 id="gol-in-galadril"><a class="header" href="#gol-in-galadril">GOL in Galadril</a></h1>
+<p><a href="https://github.com/Aeluin-Technologies/GOL/blob/924829f5bc0c554be6751de0d3348c666c0bbaeb/README.md">The GOL project</a> maintains the <a href="https://github.com/Aeluin-Technologies/GOL/blob/924829f5bc0c554be6751de0d3348c666c0bbaeb/docs/specification.md">language specification</a>,
+compiler, authorization kernel, verified archive reader and projection SDK.
+The historical Rust name <code>galadril-ontology</code> remains stable.
+The host pins GOL 0.1.1 to include the Python type marker. The Rust engine,
+proofs, schema and Python implementation match 0.1.0. The
+<a href="https://github.com/Aeluin-Technologies/GOL/actions/runs/51456603023">packaging check</a>
+verifies the marker inside the built wheel.</p>
+<p><a href="gol-registry.html">Registry</a> owns tenant source revisions, immutable publication
+pins and activation. <a href="gol-dashboard.html">Studio</a> submits sources and renders
+projections. Gateway verifies current authority, input provenance, receipts
+and <a href="gol-instance-authorization.html">instance permissions</a>. Vision consumes
+authorized data through <a href="gol-runtime-effects.html">worker leases</a>. Intake uses
+the <a href="../../../services/intake/bindings/README.html">Bronze binding</a>.
+Business ontologies and deployment policies remain here.</p>
+<h2 id="updating-the-dependency"><a class="header" href="#updating-the-dependency">Updating the dependency</a></h2>
+<p>Select one qualified, signed GOL revision. Update the full commit in
+<code>Cargo.toml</code>, <code>platform/ontology/pyproject.toml</code> and
+<code>build/modules/core.MODULE.bazel</code>. Refresh the archive SHA-256 from the same
+revision. Regenerate Cargo, uv and Bazel locks, then inspect the resolved
+crate graph and both SDK sources. Cargo and Bazel must link one copy of each
+Rust crate. Python imports the external <code>gol</code> types via the host adapter.
+The JVM process probe comes from the same archive.</p>
+<p>Run Registry publication and remote reads, Gateway receipts and denials,
+Vision projections, Intake interop, dashboard and plugin contract tests on
+BuildBuddy. Verify the GOLC fixture and Verus results in the upstream CI
+before advancing the pin. A dependency upgrade never migrates stored source,
+generation, actor or authority pins implicitly.</p>
+<h2 id="extraction-evidence"><a class="header" href="#extraction-evidence">Extraction evidence</a></h2>
 <ul>
-<li><code>SymbolKey</code> combines the logical ontology ID and the local declaration name.
-It is stable across reorderings and versions. Renaming or moving a declaration
-changes the key. The compiler will decide how to diagnose replacement by an
-incompatible declaration under the same key.</li>
-<li><code>SymbolRef</code> pairs that key with an exact semantic version. The version pin
-includes prerelease and build metadata. <code>resolve_local</code> checks the ontology
-and version before looking up the declaration. Consumers can inspect the
-declaration’s <code>SymbolKind</code> to check suitability for the reference site.</li>
-<li><code>SymbolId</code> is a dense index scoped to a future compilation table. Declarations
-use logical keys and version pins. Hashing, ID allocation, and physical
-locator formats remain open.</li>
-<li>Canonical names currently use case-sensitive ASCII identifier segments with
-dots for qualification. Phase 2 owns source spelling, Unicode and escape
-rules. The module has one namespace across declaration kinds. Within a
-relation, roles and fields have separate named scopes.</li>
-<li>An import pins one exact version per target ontology and records the selected
-names. A future linker can consolidate source imports, check the selection,
-and resolve references against a pinned module universe. The source of any
-lock and its representation remain open.</li>
+<li>The <a href="https://github.com/Aeluin-Technologies/GOL/tree/v0.1.1">signed GOL v0.1.1 tag</a>
+points to <code>924829f5bc0c554be6751de0d3348c666c0bbaeb</code>. The
+<a href="https://github.com/Aeluin-Technologies/GOL/blob/924829f5bc0c554be6751de0d3348c666c0bbaeb/migration/attestation.md">migration attestation</a>
+identifies the 40 mapped commits from Galadril <code>ab7fc0fb2</code>. Original commit
+signatures do not survive history filtering.</li>
+<li><a href="https://github.com/Aeluin-Technologies/GOL/actions/runs/51456603023">GOL verification</a>
+passed all 13 jobs. Verus verified 13 obligations with no errors. The
+production kernel, proof and FlatBuffers schema match the baseline exactly.
+The Rust test run passed 141 tests including doctests, then 12 explicitly
+selected integration tests. The IFC mutation job caught 30 changes, with
+one unbuildable mutant. Fuzz runs are bounded smoke checks.</li>
+<li>The <a href="https://github.com/Aeluin-Technologies/GOL/blob/924829f5bc0c554be6751de0d3348c666c0bbaeb/rust/tests/archive.rs">archive regression</a>
+checks the pre-extraction fixture’s whole-file SHA-256
+<code>f1bb67d6b0ce58966f048214aecf3f6e978ddfc407e390162733e498a7d8ef4f</code>
+and independently supplied GOLC header pin. This comparison covers one
+deterministic fixture. The authorization tests cover denials, disclosure
+and provenance separately.</li>
+<li><a href="https://app.buildbuddy.io/invocation/82944b11-cd94-4232-be87-8ebe2d76d6af">Consumer validation</a>
+passed 23 targets including Registry remote publication, Gateway receipts,
+plugin boundaries, Studio contracts, Python runtime projections, Vision
+and the Kotlin process probe. Five targets used cached results.</li>
+<li>The upstream coverage artifact identifies the exact revision and source
+digests. Its LCOV SHA-256 is
+<code>f0deff5818c2f71216935b6b2199704b5e29db56b3d992fc5656a2f33aaa8896</code>.
+It reports 8,999 of 12,281 executable lines across the two Rust source
+trees, including generated wire code. Crapper reported 47 of 805 functions
+above 30. CI annotates these findings. The strict CRAP threshold is not
+met. The dependency audit retained four maintenance warnings.</li>
 </ul>
-<p>Maps and sets order independent declarations, imports, named members, and
-contract sets by their keys. Two otherwise equal models compare equal across
-input permutations. Stable byte encoding is a separate format decision.
-<code>Named&lt;T&gt;</code>, import assembly and external registration reject duplicate keys
-without replacing entries. Constructors check simple names, qualified names
-and cardinality bounds. The model can describe forward and cyclic business
-references. Validation of target kinds, field legality, and recursive value
-types belongs to semantic analysis.</p>
-<p>Registry still owns tenant context, immutable revisions, and publication.
-An <code>OntologyVersion</code> is the version declared by GOL, while Registry and ESKG
-pin server-owned immutable revisions in the existing tenant-scoped contract.
-See <a href="gol-registry.html">Registry publication</a> and the <a href="eskg.html">ESKG contract</a>.</p>
-<h2 id="concrete-instances"><a class="header" href="#concrete-instances">Concrete instances</a></h2>
-<p>The <a href="../../../platform/ontology/rust/src/instance/mod.rs">instance module</a>
-uses the <code>archive</code> feature for wire records and lifecycle checks. The <code>export</code>
-feature enables value validation against a complete, authorized description.
-Neither operation requires the parser. Updating an instance leaves the
-published ontology unchanged.</p>
-<p>A record carries its tenant, workspace, installation, actor, instance UUID,
-revision, lifecycle state, definition pin and body. The host resolves the
-scope and actor. The pin identifies one entity or relation by module, exact
-semantic version, local name, category, source commit, generation and SHA-256
-of the GOLC header. <code>DefinitionPin::check</code> checks the logical symbol and
-pin syntax. The host compares all seven values with the active publication
-before interpreting a body. See <a href="gol-instance-authorization.html">instance authorization</a>
-for admission, migration and disclosure rules.</p>
-<p>The following illustrative replacement asserts the field <code>count</code> using one
-attached document. The actual field names and types come from the release.</p>
-<pre><code class="language-json">{
-  "fields": {"count": "42", "enabled": true},
-  "roles": {},
-  "documents": ["0123456789abcdef0123456789abcdef"],
-  "assertions": [{"field": "count", "document": "0123456789abcdef0123456789abcdef"}]
-}
-</code></pre>
-<div class="table-wrapper">
-<table>
-<thead>
-<tr><th>Member</th><th>Admitted representation</th></tr>
-</thead>
-<tbody>
-<tr><td><code>fields</code></td><td>Up to 64 declared values. Integers use canonical decimal strings at their exact Rust width. Booleans and floats use JSON booleans and numbers. A character is one Unicode scalar. Optional fields allow omission or null. Lists and owned attributes use arrays within the declared bounds.</td></tr>
-<tr><td><code>roles</code></td><td>Up to 32 declared relation roles. Each maps to distinct participant UUIDs within its cardinality. A <code>Ref&lt;T&gt;</code> field also uses a UUID. The definition supplies the expected entity type. The combined reference limit is 128.</td></tr>
-<tr><td><code>documents</code></td><td>Up to 32 distinct Library IDs of 32 lowercase hexadecimal digits.</td></tr>
-<tr><td><code>assertions</code></td><td>Up to 64 distinct pairs of a supplied field and an attached document. The actor and revision identify who recorded the assertion and when in the revision history.</td></tr>
-</tbody>
-</table>
-</div>
-<p>Omitted collections default to empty. Compact serialized bodies have a
-64 KiB limit. Instance IDs use nonzero lowercase hyphenated UUIDs.
-<code>validate_with_definitions</code> resolves named enums, aliases and owned attributes
-from authorized definitions. Structured and external values and unsupported
-invariant operations fail closed. For an entity or relation, the host uses
-<code>describe_instance_checked</code> to reject a partial field or role projection.
-The <a href="../../../platform/ontology/rust/src/instance/check.rs">validator</a>
-checks the complete shape and the owner-pinned invariant contract. It
-returns typed endpoint obligations and a SHA-256 digest of the composite
-key, encoded as compact JSON with sorted member names. Floating-point,
-optional and list keys are rejected.</p>
-<p>The store checks endpoint existence, scope, type, generation and business
-key uniqueness transactionally. <code>transition</code> checks the locked predecessor.
-Creation starts at active revision one. Each replacement advances exactly
-one revision within the same scope. Ordinary writes preserve the business
-key and definition. Explicit migration requires a different generation
-of the same logical symbol. Retirement preserves the final body and is
-terminal. An archive or snapshot cannot authorize a transition.</p>
-<p>The <a href="../../../platform/ontology/rust/tests/support/instances/mod.rs">instance tests</a>
-cover state changes, identity substitutions, exact numeric ranges, Unicode,
-cardinalities, evidence links and predicate failures. The
-<a href="../../../platform/ontology/rust/tests/export.rs">export tests</a> exercise
-incomplete field and role disclosure against compiled archives.</p>
-<h2 id="external-types-and-security"><a class="header" href="#external-types-and-security">External types and security</a></h2>
-<p>The host explicitly registers an <code>ExternalTypeDescriptor</code> keyed by an exact
-<code>ExternalTypeId</code>. A descriptor can carry a schema and fingerprint, a canonical
-value encoding, size and depth limits, and an adapter implementation identity
-and version with a host ABI requirement. Capabilities start empty. Validation,
-projection, equality, ordering, and indexing are explicit and independent
-declarations. Schema metadata and codec support confer none of them.
-The core stores these values and checks registry uniqueness. Adapter trust,
-compatibility checking, encoding and resource limits require later host
-integration. Chrono, chrono-tz and Jiff can be supplied through future adapters.</p>
-<p>A type or field can retain a versioned <code>SecurityContract</code>. Each protected
-operation binds a relationship permission and a contextual policy action.
-The relationship contract pins the schema and resource bridge. The contextual
-contract pins the policy bundle. An IFC label reference and sink/purpose
-restrictions can be attached independently. A field’s requirements and its
-type’s requirements are both retained. A future validator checks that all
-required obligations are present, and the runtime needs to enforce them
-together. An absent contract and a public IFC classification carry no grant.</p>
-<p>IAM supplies authenticated subjects, accounts and groups. SpiceDB owns
-relationship tuples and grants. Cedar evaluates predicates over resource
-attributes and trusted request context. IFC governs classification and flows,
-including release after a successful read. A business <code>Person</code> is a domain
-type. A GOL <code>Ref&lt;Person&gt;</code> refers to that domain type and provides no way to
-construct a principal, grant or authorization decision. The core performs no
-policy linking or evaluation, label propagation, or transfer enforcement.</p>
-<p>The library reports local construction rejections as bounded reason codes in
-the host’s <code>tracing</code> subscriber. Galadril binaries can export them through the
-existing OTLP bridge. The library does not install a subscriber or initiate
-network I/O. Logs contain no input name, schema text or policy details.</p>
-<h2 id="handoff-to-parsing-and-semantic-analysis"><a class="header" href="#handoff-to-parsing-and-semantic-analysis">Handoff to parsing and semantic analysis</a></h2>
-<p><code>Expression</code> carries a definition identity and declared data and control
-dependencies. <code>TypedExpression</code> and <code>Predicate</code> specify the expected result
-type. They carry no expression body. An action describes parameters, result,
-preconditions, postconditions, effects and retry guarantees. These are
-declarations the host must validate. The model has no evaluator, callback,
-adapter loader, or way to execute an action.</p>
-<p>The parser produces an ordered AST with source spans. <a href="gol_semantics.html">Semantic analysis</a>
-collects symbols, resolves imports and checks types before lowering declarations
-into this model. The checked project retains expression bodies and local
-security linkage alongside the canonical modules. Source locations stay in the
-diagnostics. Validation against external authorities belongs to the next phase.</p>
-<p>For publication, the mission specifies source history in lakeFS and active
-<code>.golc</code> artifacts and operational manifests in RustFS. Older compiled
-generations can coexist temporarily for reader consistency during publication.
-The future container will use indexed, independent FlatBuffers blocks.
-Block placement, dependency indexes and range locations belong to the format
-and storage components.</p>
-<p>Run the library tests and executable Rustdoc example with
-<code>cargo test -p galadril-ontology</code> or
-<code>bazel test //platform/ontology/rust:all</code>.</p>
 
                     </main>
 
