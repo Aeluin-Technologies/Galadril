@@ -138,13 +138,11 @@ def _typed_imports(language: str, source: str) -> list[tuple[int, str]]:
 RUST_MODULES = {
     "platform/registry/src/lib.rs": 'pubmodproto{include!("generated/galadril.registry.v1.rs");}',
     "platform/document-compiler/src/lib.rs": 'pubmodproto{include!("generated/galadril.document_compiler.v1.rs");}',
-    "platform/ontology/rust/wire/src/lib.rs": "modblock_generated;",
 }
 TEST_MODULES = {
     "services/gateway/tests/auth_server.rs": "modfederation;",
     "services/gateway/tests/extension_client.rs": "modextension;",
     "services/gateway/tests/mcp_workspace.rs": "modpolicy;",
-    "platform/ontology/rust/tests/ifc_security.rs": "modfixture;",
 }
 # Positive lists also reject future compiler groups without having to enumerate them.
 LOCAL_EXPECTATIONS = {
@@ -165,22 +163,9 @@ def _module_exception(path: str, item: str, lints: set[str]) -> bool:
     compact = "".join(item.split())
     if path in RUST_MODULES:
         permitted = GENERATED_EXPECTATIONS.copy()
-        if path == "platform/ontology/rust/wire/src/lib.rs":
-            permitted.update(
-                {
-                    "unsafe_code",
-                    "dead_code",
-                    "clippy::extra_unused_lifetimes",
-                    "clippy::undocumented_unsafe_blocks",
-                    "clippy::unwrap_used",
-                    "clippy::missing_panics_doc",
-                    "clippy::missing_safety_doc",
-                }
-            )
-        else:
-            permitted.add("clippy::clone_on_ref_ptr")
-            if path == "platform/registry/src/lib.rs":
-                permitted.add("missing_docs")
+        permitted.add("clippy::clone_on_ref_ptr")
+        if path == "platform/registry/src/lib.rs":
+            permitted.add("missing_docs")
         return compact == RUST_MODULES[path] and lints <= permitted
     if path in TEST_MODULES:
         return compact == TEST_MODULES[path] and lints == {"dead_code"}

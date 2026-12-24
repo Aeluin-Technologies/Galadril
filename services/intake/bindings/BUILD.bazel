@@ -12,7 +12,7 @@ rust_binary(
     deps = [
         "//platform/ingestion/bronze",
         "//platform/ingestion/delivery",
-        "//platform/ontology/rust:ontology",
+        "@crates//:galadril-ontology",
         "//platform/registry",
         "//platform/telemetry",
         "@crates//:anyhow",

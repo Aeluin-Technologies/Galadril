@@ -22,7 +22,6 @@ from tools import tool_command
 GENERATED = frozenset(
     {
         "platform/document-compiler/src/generated/galadril.document_compiler.v1.rs",
-        "platform/ontology/rust/wire/src/block_generated.rs",
         "platform/registry/python/galadril_registry_api/registry_pb2.py",
         "platform/registry/python/galadril_registry_api/registry_pb2.pyi",
         "platform/registry/src/generated/galadril.registry.v1.rs",

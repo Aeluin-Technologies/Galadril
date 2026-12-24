@@ -36,6 +36,11 @@ rust_test(
 )
 
 exports_files(
+    ["tests/support/rustfs.rs"],
+    visibility = ["//services/document-compiler:__pkg__"],
+)
+
+exports_files(
     ["tests/support/memory.rs"],
     visibility = ["//services/gateway:__pkg__"],
 )
@@ -48,7 +53,7 @@ rust_library(
     compile_data = ["//infrastructure/gol:ingestion"],
     proc_macro_deps = all_crate_deps(proc_macro = True),
     visibility = ["//visibility:public"],
-    deps = ["//platform/ontology/rust:ontology"] + all_crate_deps(normal = True),
+    deps = all_crate_deps(normal = True),
 )
 
 rust_test(
@@ -73,7 +78,7 @@ rust_test(
     srcs = ["tests/gol.rs", "tests/support/memory.rs"],
     crate_root = "tests/gol.rs",
     proc_macro_deps = all_crate_deps(proc_macro = True),
-    deps = [":registry", "//platform/ontology/rust:ontology"] + all_crate_deps(
+    deps = [":registry"] + all_crate_deps(
         normal = True,
         normal_dev = True,
     ),
@@ -85,7 +90,7 @@ rust_test(
     compile_data = ["//infrastructure/gol:configuration"],
     crate_root = "tests/gol_publication.rs",
     proc_macro_deps = all_crate_deps(proc_macro = True),
-    deps = [":registry", "//platform/ontology/rust:ontology"] + all_crate_deps(
+    deps = [":registry"] + all_crate_deps(
         normal = True,
         normal_dev = True,
     ),
@@ -97,7 +102,7 @@ rust_test(
     srcs = [
         "tests/gol_remote.rs",
         "tests/support/memory.rs",
-        "//platform/ontology/rust:tests/support/rustfs.rs",
+        "tests/support/rustfs.rs",
     ],
     compile_data = ["//infrastructure/gol:configuration"],
     crate_root = "tests/gol_remote.rs",
@@ -109,7 +114,7 @@ rust_test(
         "no-sandbox",
         "requires-docker",
     ],
-    deps = [":registry", "//platform/ontology/rust:ontology"] + all_crate_deps(
+    deps = [":registry"] + all_crate_deps(
         normal = True,
         normal_dev = True,
     ),
@@ -126,7 +131,7 @@ rust_test(
         "//schemas/spicedb:spicedb_contract",
         "//tests/e2e/fixtures/prism:samples_gol",
     ],
-    deps = [":registry", "//platform/ontology/rust:ontology"] + all_crate_deps(normal = True, normal_dev = True),
+    deps = [":registry"] + all_crate_deps(normal = True, normal_dev = True),
 )
 
 rust_test(

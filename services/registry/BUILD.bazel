@@ -15,7 +15,6 @@ rust_binary(
     visibility = ["//visibility:public"],
     deps = all_crate_deps(normal = True) + [
         "//platform/registry",
-        "//platform/ontology/rust:ontology",
         "//platform/telemetry",
     ],
 )
@@ -39,7 +38,7 @@ rust_test(
         "no-sandbox",
         "requires-docker",
     ],
-    deps = ["//platform/registry", "//platform/ontology/rust:ontology"] + all_crate_deps(
+    deps = ["//platform/registry"] + all_crate_deps(
         normal = True,
         normal_dev = True,
     ),

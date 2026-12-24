@@ -10,7 +10,7 @@ anyhow = "1"
 async-trait = "0.1"
 config = { version = "0.15", features = ["yaml"] }
 galadril-registry = { path = "../../platform/registry" }
-galadril-ontology = { path = "../../platform/ontology/rust", features = ["remote"] }
+galadril-ontology = { workspace = true, features = ["default", "remote"] }
 loth = { git = "https://github.com/Aeluin-Technologies/loth.git", rev = "e2c3d03f5666f1f2c22bbdcc765f47318bd5dc5e" }
 galadril-telemetry.workspace = true
 mimalloc.workspace = true

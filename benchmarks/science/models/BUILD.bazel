@@ -62,7 +62,7 @@ rust_test(
         "RIVERS_DRAFT": "$(execpath :draft_rivers_json)",
     },
     deps = [
-        "//platform/ontology/rust:ontology",
+        "@crates//:galadril-ontology",
         "//platform/registry",
         "@crates//:anyhow",
         "@crates//:cedar-policy",

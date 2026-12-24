@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "Admitted transport projections for the Rust GOL runtime."
 requires-python = "==3.13.*"
 dependencies = [
+    "gol-projections",
     "httpx>=0.28",
     "orjson>=3.10",
     "opentelemetry-api>=1.45.2",
@@ -36,3 +37,6 @@ source = ["galadril_ontology"]
 [tool.coverage.report]
 fail_under = 100
 show_missing = true
+
+[tool.uv.sources]
+gol-projections = { git = "https://github.com/Aeluin-Technologies/GOL.git", rev = "924829f5bc0c554be6751de0d3348c666c0bbaeb", subdirectory = "python" }

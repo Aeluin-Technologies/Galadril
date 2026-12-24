@@ -18,7 +18,7 @@ use document_compiler::adapters::objects::S3Objects;
 use document_compiler::ports::ObjectStore;
 use galadril_document_compiler::domain::MAX_PDF_BYTES;
 
-#[path = "../../../platform/ontology/rust/tests/support/rustfs.rs"]
+#[path = "../../../platform/registry/tests/support/rustfs.rs"]
 mod rustfs;
 
 #[derive(Clone, Debug, Default)]

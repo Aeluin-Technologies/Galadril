@@ -51,8 +51,6 @@ filegroup(
         "//platform/execution/native:engineering_docs",
         "//platform/execution/protocol:engineering_docs",
         "//services/execution:engineering_docs",
-        "//platform/ontology/rust:engineering_docs",
-        "//platform/ontology/rust/wire:engineering_docs",
         "//platform/registry:engineering_docs",
         "//platform/telemetry:engineering_docs",
         "//platform/vision/orchestration:engineering_docs",

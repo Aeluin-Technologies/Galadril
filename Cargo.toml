@@ -8,7 +8,6 @@ members = [
     "platform/ingestion/bronze",
     "platform/ingestion/structured",
     "platform/ingestion/delivery",
-    "platform/ontology/rust",
     "platform/registry",
     "platform/vision/orchestration",
     "platform/vision/rust",
@@ -27,6 +26,7 @@ license = ""
 repository = "https://github.com/RealHinome/Galadril"
 
 [workspace.dependencies]
+galadril-ontology = { git = "https://github.com/Aeluin-Technologies/GOL.git", rev = "924829f5bc0c554be6751de0d3348c666c0bbaeb", default-features = false }
 tokio = "1"
 serde = "1"
 anyhow = "1"

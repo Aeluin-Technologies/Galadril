@@ -196,3 +196,9 @@ quality_archive(
     urls = ["https://codeload.github.com/unclebob/crapper/tar.gz/6fd92c4c9bcc56efb64a2f8743d5a2993bcfd42d"],
     type = "tar.gz",
 )
+
+uv.override_package(
+    name = "gol-projections",
+    lock = "//:uv.lock",
+    target = "@gol_projection_src//:projections",
+)
