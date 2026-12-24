@@ -67,6 +67,7 @@
   - [Analytical execution](architecture/linked-analytics.md)
   - [GOL Runtime Invariant Validation](architecture/gol-validation.md)
   - [GOL Worker Effect Boundary](architecture/gol-runtime-effects.md)
+  - [GOL Command Invariants](architecture/gol-command-invariants.md)
   - [Pipeline and Ontology Workspaces](architecture/workspace_authoring.md)
   - [Plugin Ontologies](architecture/plugin-ontologies.md)
   - [Mutation Consistency](architecture/mutation-consistency.md)
