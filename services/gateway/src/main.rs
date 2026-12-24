@@ -583,6 +583,7 @@ async fn build_services(
         )
         .await?
         .with_ingress_journal(Arc::clone(&guarded) as _)
+        .with_evidence_pages(crate::adapters::outbound::evidence::configured()?)?
         .with_native_settlements(Arc::new(
             crate::adapters::outbound::database::gol_native_settlements::PgNativeSettlements::new(database.clone()),
         )),

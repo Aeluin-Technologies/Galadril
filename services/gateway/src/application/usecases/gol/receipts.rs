@@ -5,6 +5,7 @@ use std::borrow::Borrow;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
+use std::sync::Arc;
 
 use anyhow::{Context, Result, ensure};
 use base64::Engine as _;
@@ -12,6 +13,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use galadril_ontology::Reference;
 use galadril_ontology::archive::remote::Generation;
 use galadril_ontology::authorization::{Flow, Operation};
+use galadril_ontology::provenance::{Manifest, Scope};
 use ring::hmac;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
@@ -59,6 +61,14 @@ enum DependenciesWire {
     Indexed(IndexedDependencies<String>),
     Legacy(BTreeSet<Dependency>),
     Factored(FactoredDependencies<String>),
+    Extended(ExtendedGraph<String>),
+}
+
+/// A distinct envelope preserves the graph budget of historical readers.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExtendedGraph<T> {
+    paged: FactoredDependencies<T>,
 }
 
 /// A signed two-level DAG. One edge binds an exact target vector to one
@@ -77,7 +87,7 @@ const MAX_LIVE_CHECKS: usize = 4 * MAX_DEPENDENCIES;
 const MAX_LIVE_BYTES: usize = 8 * 1024 * 1024;
 
 impl<T> GroupedDependencies<T> {
-    fn factor(self) -> Result<FactoredDependencies<T>> {
+    fn factor(self, budget: usize) -> Result<FactoredDependencies<T>> {
         let mut routes = Vec::new();
         let mut bindings = Vec::new();
         let mut ids = BTreeMap::new();
@@ -87,10 +97,7 @@ impl<T> GroupedDependencies<T> {
                 Entry::Occupied(entry) => *entry.get(),
                 Entry::Vacant(entry) => {
                     nodes += entry.key().len();
-                    ensure!(
-                        nodes <= MAX_DEPENDENCIES,
-                        "GOL provenance capacity"
-                    );
+                    ensure!(nodes <= budget, "GOL provenance capacity");
                     let id = u16::try_from(routes.len())?;
                     routes.push(entry.key().clone());
                     *entry.insert(id)
@@ -106,13 +113,21 @@ impl<T> GroupedDependencies<T> {
     }
 }
 
+impl<T> FactoredDependencies<T> {
+    fn inline(&self) -> bool {
+        self.bindings.len() + self.routes.iter().map(Vec::len).sum::<usize>() <=
+            MAX_DEPENDENCIES &&
+            self.strings.len() <= 4 * MAX_DEPENDENCIES
+    }
+}
+
 impl FactoredDependencies<String> {
     fn expand(self) -> Result<BTreeSet<Dependency>> {
-        let nodes = self.bindings.len() +
-            self.routes.iter().map(Vec::len).sum::<usize>();
         ensure!(
-            nodes <= MAX_DEPENDENCIES &&
-                self.strings.len() <= 4 * MAX_DEPENDENCIES &&
+            self.bindings.len() <= MAX_LIVE_CHECKS &&
+                self.routes.iter().map(Vec::len).sum::<usize>() <=
+                    MAX_LIVE_CHECKS &&
+                self.strings.len() <= 4 * MAX_LIVE_CHECKS &&
                 self.routes.iter().all(|route| !route.is_empty()),
             "Invalid GOL dependency graph"
         );
@@ -177,8 +192,30 @@ pub(super) fn within_budget(
     let count = union.clone().take(MAX_LIVE_CHECKS + 1).count();
     count <= MAX_DEPENDENCIES ||
         group(union, count)
-            .and_then(GroupedDependencies::factor)
+            .and_then(|groups| groups.factor(MAX_DEPENDENCIES))
             .is_ok()
+}
+
+pub(super) fn detached_budget(
+    history: &BTreeSet<Dependency>,
+    additions: &BTreeSet<Dependency>,
+) -> bool {
+    let mut remaining = MAX_LIVE_BYTES;
+    for (index, dependency) in history.union(additions).enumerate() {
+        let Some(next) = remaining.checked_sub(
+            dependency.ontology.len() +
+                dependency.target.len() +
+                dependency.instance_id.len() +
+                dependency.revision.len(),
+        ) else {
+            return false;
+        };
+        if index >= MAX_LIVE_CHECKS {
+            return false;
+        }
+        remaining = next;
+    }
+    true
 }
 
 fn group<'a>(
@@ -241,10 +278,14 @@ fn serialize_dependencies<S: Serializer, T: Borrow<BTreeSet<Dependency>>>(
     if dependencies.len() <= MAX_DEPENDENCIES {
         grouped.serialize(serializer)
     } else {
-        grouped
-            .factor()
-            .map_err(serde::ser::Error::custom)?
-            .serialize(serializer)
+        let graph = grouped
+            .factor(2 * MAX_LIVE_CHECKS)
+            .map_err(serde::ser::Error::custom)?;
+        if graph.inline() {
+            graph.serialize(serializer)
+        } else {
+            ExtendedGraph { paged: graph }.serialize(serializer)
+        }
     }
 }
 
@@ -276,8 +317,11 @@ fn deserialize_dependencies<
     };
     let dependencies: Result<BTreeSet<Dependency>, D::Error> =
         match DependenciesWire::deserialize(deserializer)? {
-            DependenciesWire::Factored(graph) => {
+            DependenciesWire::Factored(graph) if graph.inline() => {
                 graph.expand().map_err(serde::de::Error::custom)
+            },
+            DependenciesWire::Extended(graph) if !graph.paged.inline() => {
+                graph.paged.expand().map_err(serde::de::Error::custom)
             },
             DependenciesWire::Grouped(grouped)
                 if grouped.groups.len() <= MAX_DEPENDENCIES &&
@@ -778,7 +822,26 @@ impl AttachmentGrant {
     }
 }
 
+/// Deployment-owned immutable page storage. Never memoize permissions.
+pub(crate) trait EvidencePages: Send + Sync {
+    /// Durably create a page or verify identical prior content.
+    ///
+    /// # Errors
+    ///
+    /// Refuse conflicting contents, quota exhaustion and storage failures.
+    fn insert(&self, id: [u8; 32], data: &[u8]) -> Result<()>;
+    /// Read a single bounded page. The caller verifies its content.
+    ///
+    /// # Errors
+    ///
+    /// Reject missing, oversized or inaccessible pages.
+    fn fetch(&self, id: [u8; 32]) -> Result<Vec<u8>>;
+}
+
+const DETACHED: &[u8] = b"\0GOLR\x01";
+
 pub(super) struct ReceiptSigner {
+    pages: Option<Arc<dyn EvidencePages>>,
     key: hmac::Key,
 }
 
@@ -788,7 +851,85 @@ impl ReceiptSigner {
         ensure!((32..=64).contains(&key.len()), "Invalid GOL provenance key");
         Ok(Self {
             key: hmac::Key::new(hmac::HMAC_SHA256, key),
+            pages: None,
         })
+    }
+
+    pub fn with_pages(mut self, pages: Arc<dyn EvidencePages>) -> Self {
+        self.pages = Some(pages);
+        self
+    }
+
+    pub fn detached(&self) -> bool {
+        self.pages.is_some()
+    }
+
+    fn seal(
+        &self,
+        key: &hmac::Key,
+        tenant: &str,
+        domain: &[u8],
+        dependencies: &BTreeSet<Dependency>,
+        value: &impl Serialize,
+    ) -> Result<String> {
+        let Some(store) = self.pages.as_ref() else {
+            ensure!(
+                within_budget(&BTreeSet::new(), dependencies),
+                "GOL provenance capacity"
+            );
+            return sign(key, value);
+        };
+        ensure!(
+            detached_budget(&BTreeSet::new(), dependencies),
+            "GOL provenance capacity"
+        );
+        let bytes = serde_json::to_vec(value)?;
+        if bytes.len() <= MAX_RECEIPT_BYTES &&
+            dependencies.len() <= MAX_DEPENDENCIES
+        {
+            return sign_bytes(key, &bytes);
+        }
+        // The complete envelope digest commits to every revision and binding.
+        let revision = Sha256::digest(&bytes);
+        let scope = Scope::new(tenant.as_bytes(), &revision, domain)?;
+        let manifest = Manifest::build(scope, &bytes)?;
+        for (id, page) in manifest.pages(&bytes)? {
+            store.insert(id, page)?;
+        }
+        let mut root = DETACHED.to_vec();
+        root.extend_from_slice(&revision);
+        root.extend(manifest.encode());
+        sign_bytes(key, &root)
+    }
+
+    fn open(
+        &self,
+        key: &hmac::Key,
+        tenant: &str,
+        domain: &[u8],
+        token: &str,
+    ) -> Result<Vec<u8>> {
+        let bytes = authenticate(key, token)?;
+        let Some(root) = bytes.strip_prefix(DETACHED) else {
+            return Ok(bytes);
+        };
+        let store =
+            self.pages.as_ref().context("GOL provenance unavailable")?;
+        let (revision, wire) = root
+            .split_first_chunk::<32>()
+            .context("GOL provenance unavailable")?;
+        let scope = Scope::new(tenant.as_bytes(), revision, domain)?;
+        let manifest = Manifest::parse(scope, wire)?;
+        let mut reader = manifest.reader();
+        while let Some(id) = reader.next_id() {
+            reader.push(&store.fetch(id)?)?;
+        }
+        let recovered = reader.finish()?;
+        ensure!(
+            <[u8; 32]>::from(Sha256::digest(&recovered)) == *revision,
+            "GOL provenance unavailable"
+        );
+        Ok(recovered)
     }
 
     /// Binds the complete proposed value after live GOL checks have succeeded.
@@ -824,7 +965,13 @@ impl ReceiptSigner {
             dependencies: scope.dependencies,
             value_sha256: value_hash(value)?,
         };
-        sign(&self.key, &receipt)
+        self.seal(
+            &self.key,
+            scope.tenant,
+            b"value",
+            scope.dependencies,
+            &receipt,
+        )
     }
 
     /// The caller attests that the completed stage has no pending effects.
@@ -846,7 +993,13 @@ impl ReceiptSigner {
             flow: evidence.flow.clone(),
             dependencies: evidence.dependencies,
         };
-        sign(&self.stage_checkpoint_key(), &checkpoint)
+        self.seal(
+            &self.stage_checkpoint_key(),
+            binding.tenant,
+            b"checkpoint",
+            evidence.dependencies,
+            &checkpoint,
+        )
     }
 
     /// Verifies an isolated token that cannot authorize a value or a handoff.
@@ -855,9 +1008,12 @@ impl ReceiptSigner {
         token: &str,
         binding: &StageCheckpointBinding<'_>,
     ) -> Result<StageCheckpoint> {
-        let checkpoint: StageCheckpoint = serde_json::from_slice(
-            &authenticate(&self.stage_checkpoint_key(), token)?,
-        )
+        let checkpoint: StageCheckpoint = serde_json::from_slice(&self.open(
+            &self.stage_checkpoint_key(),
+            binding.tenant,
+            b"checkpoint",
+            token,
+        )?)
         .context("GOL checkpoint unavailable")?;
         binding.scope().check_origin(&checkpoint.origin)?;
         ensure!(
@@ -891,7 +1047,13 @@ impl ReceiptSigner {
             flow: evidence.flow.clone(),
             dependencies: evidence.dependencies,
         };
-        sign(&self.native_authorization_key(), &authorization)
+        self.seal(
+            &self.native_authorization_key(),
+            binding.tenant,
+            b"native",
+            evidence.dependencies,
+            &authorization,
+        )
     }
 
     /// Verifies the immutable input binding. The complete recovered context
@@ -901,10 +1063,14 @@ impl ReceiptSigner {
         token: &str,
         binding: &NativeAuthorizationBinding<'_>,
     ) -> Result<NativeAuthorization> {
-        let authorization: NativeAuthorization = serde_json::from_slice(
-            &authenticate(&self.native_authorization_key(), token)?,
-        )
-        .context("GOL Native authorization unavailable")?;
+        let authorization: NativeAuthorization =
+            serde_json::from_slice(&self.open(
+                &self.native_authorization_key(),
+                binding.tenant,
+                b"native",
+                token,
+            )?)
+            .context("GOL Native authorization unavailable")?;
         binding.check_origin(&authorization.origin)?;
         ensure!(
             authorization.format == 1 &&
@@ -1048,7 +1214,7 @@ impl ReceiptSigner {
     }
 
     fn authenticate(&self, token: &str, tenant: &str) -> Result<LabelReceipt> {
-        let bytes = authenticate(&self.key, token)?;
+        let bytes = self.open(&self.key, tenant, b"value", token)?;
         let receipt: LabelReceipt = serde_json::from_slice(&bytes)
             .context("GOL provenance unavailable")?;
         ensure!(
@@ -1108,12 +1274,15 @@ fn decode_provenance(bytes: Vec<u8>) -> Result<Vec<u8>> {
 }
 
 fn sign(key: &hmac::Key, value: &impl Serialize) -> Result<String> {
-    let bytes = encode_provenance(value)?;
+    sign_bytes(key, &encode_provenance(value)?)
+}
+
+fn sign_bytes(key: &hmac::Key, bytes: &[u8]) -> Result<String> {
     ensure!(
         bytes.len() <= MAX_RECEIPT_BYTES,
         "GOL provenance exceeds limit"
     );
-    let tag = hmac::sign(key, &bytes);
+    let tag = hmac::sign(key, bytes);
     let payload_len = base64::encoded_len(bytes.len(), false)
         .context("GOL provenance exceeds limit")?;
     let mut token =

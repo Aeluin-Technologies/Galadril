@@ -71,38 +71,51 @@ set before permission checks. Its local indices have no meaning outside that
 receipt. Older readers fail closed on this variant. Upgrade readers together
 before issuing large histories and keep a compatible reader for recovery.
 
-The graph budget charges each binding and each target entry in each distinct
-vector, up to 4,096. A separate work bound permits up to 16,384 concrete
-checks and 8 MiB of expanded string contents per factored closure. These
-are admission limits, not allocations or a latency guarantee. A Cartesian
-product of tiny tables cannot induce unbounded work. Invalid indices, empty
-routes and duplicate expanded tuples fail closed. The worker checks the
-deduplicated union under its history lock. A capacity refusal invalidates
-the admission and leaves its previous history unchanged. Issuance independently
-enforces 128 KiB of JSON and 64 KiB for the signed token. No prefix, summary
-or hash can substitute for an unresolved dependency.
+## Inline and detached evidence
 
-The graph reduces repeated route storage within one receipt. Across receipts
-storage and transmission still sum over the encoded histories. A tenant-scoped
-content-addressed store could share immutable subgraphs between receipts.
-That design would need domain-separated canonical hashes, create-only writes,
-a tenant-bound authenticated root, bounded verified traversal, availability
-during replay and garbage collection pinned to every durable proof. Missing
-nodes would deny access. The inline graph avoids a new availability dependency
-and keeps recovery self-contained. Neither design removes the need to check
-each concrete route under fresh authority. Permission decisions cannot be
-cached by node identity.
+Without a page store the original graph limit remains 4,096 bindings plus
+distinct target entries. The old inline encoding accepts 128 KiB of JSON
+before compression and at most 64 KiB of signed token. No prefix, summary
+or hash can replace an unresolved dependency.
 
-Potential Verus lemmas for a pure model include exact expansion after
-interning, rank descent from binding to vector to string, associative and
-idempotent union, unchanged history on refusal, and conservation of the
-obligation set under arbitrary batch partitioning for successful admissions.
-Admission success itself need not be partition invariant because intermediate
-sets can have more distinct vectors. Model a permit as requiring every member
-of the expanded set plus the current IFC checks. A revoked member must
-invalidate that premise. HMAC, serialization, clock, authority freshness and
-storage integrity require explicit external assumptions. These are proof
-obligations, with no machine-checked proof claimed here.
+Set GOL_EVIDENCE_DIRECTORY to an absolute, canonical, private directory on
+a persistent volume shared by all issuing and reading Gateway replicas.
+Use a case-sensitive filesystem with atomic hard links and durable file
+and directory sync. Provision mode 0700 owned by the service user, storage
+encryption and an enforced byte and inode quota. Only the Gateway may write
+this volume. A replica without the volume cannot recover detached proofs.
+The E2E environment provisions a named private volume. Production requires
+explicit provisioning. No automatic deletion is safe without a complete
+index of live, durable and in-flight roots. Back up the volume with the
+journal. Keep old keys and pages for recovery, and halt issuance before
+a rollback to an older reader.
+
+With a volume, large receipts, stage checkpoints and native baselines use
+[GOLP v1](https://github.com/Aeluin-Technologies/GOL/blob/2da9683df77f96ac29da043e83c69f327a16baf1/docs/provenance-pages.md).
+Non-lineage value receipts still require at most 4,096 obligations. The
+extended graph variant permits at most 16,384 concrete checks, 8 MiB of
+expanded strings and 8 MiB of serialized evidence. The graph retains
+binding, revision and route identities exactly. Expanded duplicates,
+invalid edges and capacity breaches fail closed. Admission checks the
+deduplicated union before extending history. Issuance independently checks
+serialization and storage capacity.
+
+Gateway stores pages before issuing a token. The existing domain-specific
+HMAC covers a zero byte, ASCII GOLR, byte 1, the complete JSON SHA-256 and
+the ordered manifest. Page scope includes the expected tenant, envelope
+digest and use (value, checkpoint or native). Changing any revision changes
+the digest. A page may be shared within an identical scope. Loading checks
+the HMAC before any page access, then verifies each address, the full digest
+and the original typed binding before live authorization. No permission
+decision is stored. Storage traffic remains linear in the encoded bytes.
+The adapter bounds concurrent filesystem operations to 16. Failures leave
+no signed partial result, but interrupted issuance may leave orphan pages.
+
+The formal set model covers exact interning, isolation under distinct scopes
+and prefix reconstruction given exact verified pages. Cryptographic integrity,
+directory controls, complete evidence collection, authority freshness and
+commit fencing remain host assumptions. No proof covers distributed
+noninterference or availability.
 
 ## Conservative limits
 

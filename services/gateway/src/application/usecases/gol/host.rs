@@ -44,7 +44,7 @@ use super::admission::{Actor, Admission, VerifiedInput};
 use super::effect_scope::Permits;
 use super::receipts::{
     Dependency, LabelReceipt, LineageOrigin, ReceiptScope, ReceiptSigner,
-    within_budget,
+    detached_budget, within_budget,
 };
 use super::runtime::{
     BeginEffects, CompleteEffects, EffectAuthority, EffectRequest,
@@ -140,6 +140,7 @@ struct Worker {
     effects: Mutex<EffectHistory>,
     facts: QueryContext,
     leases: Mutex<BTreeMap<String, Arc<Lease>>>,
+    detached: bool,
     dependencies: Mutex<BTreeSet<Dependency>>,
     pins: Mutex<BTreeMap<String, String>>,
     source_marker: [u8; 32],
@@ -160,7 +161,12 @@ impl Worker {
             .lock()
             .map_err(|_| RuntimeError::Unavailable)?;
         ensure!(!self.invalid.load(Ordering::Acquire), RuntimeError::Denied);
-        if !within_budget(&history, &additions) {
+        let budget = if self.detached {
+            detached_budget
+        } else {
+            within_budget
+        };
+        if !budget(&history, &additions) {
             self.invalid.store(true, Ordering::Release);
             tracing::warn!(
                 event.name = "gol.worker.provenance.capacity",
@@ -646,6 +652,11 @@ impl GolService {
         entries.insert(
             token.clone(),
             Arc::new(Worker {
+                detached: self
+                    .backend
+                    .as_ref()
+                    .and_then(|backend| backend.signer.as_ref())
+                    .is_some_and(ReceiptSigner::detached),
                 admission: admitted,
                 gate: Arc::new(AsyncMutex::new(())),
                 invalid: Arc::new(AtomicBool::new(false)),
@@ -899,6 +910,11 @@ impl GolService {
         entries.insert(
             token.clone(),
             Arc::new(Worker {
+                detached: self
+                    .backend
+                    .as_ref()
+                    .and_then(|backend| backend.signer.as_ref())
+                    .is_some_and(ReceiptSigner::detached),
                 ingress_route: None,
                 admission,
                 gate: Arc::new(AsyncMutex::new(())),
@@ -3207,6 +3223,7 @@ mod tests {
             now,
         )?;
         let worker = Arc::new(Worker {
+            detached: false,
             ingress_route: None,
             admission: service
                 .admissions

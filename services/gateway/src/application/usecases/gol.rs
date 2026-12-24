@@ -8,6 +8,7 @@ pub mod ingestion;
 pub(crate) mod instances;
 mod native_settlement;
 mod receipts;
+pub(crate) use receipts::EvidencePages;
 pub(crate) mod runtime;
 mod snapshot;
 mod spicedb;
@@ -318,6 +319,22 @@ impl GolService {
             .get()
             .and_then(|(_, instances)| instances.upgrade())
             .context("Instances unavailable")
+    }
+
+    pub(crate) fn with_evidence_pages(
+        mut self,
+        pages: Option<Arc<dyn EvidencePages>>,
+    ) -> Result<Self> {
+        if let Some(pages) = pages {
+            let backend =
+                self.backend.as_mut().context("Evidence requires GOL")?;
+            let signer = backend
+                .signer
+                .take()
+                .context("Evidence requires a signer")?;
+            backend.signer = Some(signer.with_pages(pages));
+        }
+        Ok(self)
     }
 
     pub(crate) fn with_native_settlements(

@@ -313,6 +313,7 @@ fn open_fixture_worker(
         now,
     )?;
     let worker = Arc::new(Worker {
+        detached: false,
         ingress_route: None,
         admission: service
             .admissions

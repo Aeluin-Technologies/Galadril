@@ -189,6 +189,7 @@ async fn related_resource_requires_the_current_raw_owner_and_releases_only_exact
         now,
     )?;
     let worker = Worker {
+        detached: false,
         ingress_route: None,
         admission: service
             .admissions

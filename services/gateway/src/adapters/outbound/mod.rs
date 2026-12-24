@@ -5,6 +5,7 @@
 pub mod access;
 pub mod database;
 pub mod document_compiler;
+pub(crate) mod evidence;
 pub mod extension;
 pub mod federation_membership;
 pub mod inspection;
