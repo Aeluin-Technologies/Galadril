@@ -214,11 +214,12 @@ async def _persisted(
               (SELECT error FROM failures),
               (SELECT current_capture FROM failures),
               EXISTS (SELECT 1 FROM authz_outbox WHERE tenant_id = %s),
-              (SELECT COUNT(*) FROM pipeline_executions
-               WHERE tenant_id = %s AND pipeline = %s
-                 AND step = 'sink' AND status = 'completed'
-                 AND updated_at < clock_timestamp() - interval '1 second'
-                 AND result->'output'->'record'->>'storage_path' = %s)
+              COUNT(*) FILTER (WHERE updated_at < clock_timestamp() - interval '1 second'),
+              COUNT(*)
+            FROM pipeline_executions
+            WHERE tenant_id = %s AND pipeline = %s
+              AND step = 'sink' AND status = 'completed'
+              AND result->'output'->'record'->>'storage_path' = %s
             """,
             (
                 f"s3://lake/{key}",
@@ -231,7 +232,7 @@ async def _persisted(
             ),
         )
         (progress,) = await fetch_probe_rows(status)
-        step, error, current_capture, pending, settled = progress
+        step, error, current_capture, pending, settled, completed = progress
         if step is not None and current_capture is True:
             phase = (
                 step
@@ -243,7 +244,9 @@ async def _persisted(
             )
             terminal.diagnostic = _capture_denial(error)
             raise terminal
-        if pending is not False:
+        if type(completed) is not int or not 0 <= completed <= len(chunk.rows):
+            raise AssertionError("Unexpected scientific sink count")
+        if pending is not False or completed < len(chunk.rows):
             return None
         cursor = await db.execute(
             """
