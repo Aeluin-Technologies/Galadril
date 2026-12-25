@@ -1575,8 +1575,7 @@ impl GolService {
                 };
             &local
         };
-        let mut added = BTreeSet::new();
-        let mut capacity = super::receipts::MAX_LIVE_BYTES;
+        let mut added = ReadSet::default();
         for dependency in dependencies {
             let reads = self
                 .recheck_dependency(
@@ -1588,20 +1587,13 @@ impl GolService {
                     relationships,
                 )
                 .await?;
-            for read in reads {
-                if !dependencies.contains(&read) && !added.contains(&read) {
-                    ensure!(
-                        added.len() < super::receipts::MAX_LIVE_CHECKS,
-                        RuntimeError::Denied
-                    );
-                    capacity = capacity
-                        .checked_sub(read.size())
-                        .context(RuntimeError::Denied)?;
-                    added.insert(read);
-                }
-            }
+            added.add(
+                reads
+                    .into_iter()
+                    .filter(|read| !dependencies.contains(read)),
+            )?;
         }
-        Ok(added)
+        Ok(added.reads)
     }
 
     /// Releases the selected fields only while the result and all its inputs
@@ -2530,8 +2522,7 @@ impl GolService {
                         RuntimeError::Denied
                     );
                 }
-                let mut prerequisites = BTreeSet::new();
-                let mut capacity = super::receipts::MAX_LIVE_BYTES;
+                let mut prerequisites = ReadSet::default();
                 for dependency in &receipt.dependencies {
                     if !batch.rechecked.contains(dependency) {
                         let dependency_label =
@@ -2546,21 +2537,9 @@ impl GolService {
                                 relationships,
                             )
                             .await?;
-                        for read in reads {
-                            if !receipt.dependencies.contains(&read) &&
-                                !prerequisites.contains(&read)
-                            {
-                                ensure!(
-                                    prerequisites.len() <
-                                        super::receipts::MAX_LIVE_CHECKS,
-                                    RuntimeError::Denied
-                                );
-                                capacity = capacity
-                                    .checked_sub(read.size())
-                                    .context(RuntimeError::Denied)?;
-                                prerequisites.insert(read);
-                            }
-                        }
+                        prerequisites.add(reads.into_iter().filter(
+                            |read| !receipt.dependencies.contains(read),
+                        ))?;
                         if worker.admission.context.current_label()? !=
                             dependency_label
                         {
@@ -2571,8 +2550,8 @@ impl GolService {
                     }
                 }
                 *phase = "provenance_budget";
-                prerequisites.extend(receipt.dependencies);
-                drop(worker.retain_dependencies(prerequisites)?);
+                prerequisites.reads.extend(receipt.dependencies);
+                drop(worker.retain_dependencies(prerequisites.reads)?);
                 *phase = "provenance";
                 Some(receipt.flow)
             } else {
@@ -2612,38 +2591,6 @@ impl GolService {
                     .include_input(&backend.profile.shared_state_floor)?;
                 anyhow::bail!("GOL causal-state provenance unavailable");
             }
-            let prepared = snapshot::Snapshot::prepare_data(
-                snapshot::SnapshotRequest {
-                    archive: pinned,
-                    access: &access,
-                    actor,
-                    state: Arc::clone(&worker.admission.context),
-                    facts: &worker.current_facts(),
-                    authority: &backend.authority,
-                    context_flow: &backend.profile.context_floor,
-                },
-                snapshot::DataSnapshotEvidence::new(
-                    transfer_revision,
-                    receipt_flow.as_ref(),
-                )?,
-            )
-            .await?;
-            let requirements = pinned.requirements(&access.route).await?;
-            for descriptor in requirements.values() {
-                outcome = outcome
-                    .join(descriptor.control_flow())
-                    .join(descriptor.flow());
-            }
-            let current_target = resolve(current, &effect.target)?;
-            for descriptor in current
-                .requirements(&Route::new(current_target, operation))
-                .await?
-                .values()
-            {
-                outcome = outcome
-                    .join(descriptor.control_flow())
-                    .join(descriptor.flow());
-            }
             if operation == Operation::Read &&
                 receipt_flow.is_some() &&
                 matches!(target, Reference::Symbol(_))
@@ -2662,19 +2609,6 @@ impl GolService {
                         &access,
                         Route::new(field_target, Operation::Read),
                     );
-                    let key = reference_key(&field_access.route.target);
-                    for archive in [pinned, current] {
-                        let field = resolve(archive, &key)?;
-                        for descriptor in archive
-                            .requirements(&Route::new(field, Operation::Read))
-                            .await?
-                            .values()
-                        {
-                            outcome = outcome
-                                .join(descriptor.flow())
-                                .join(descriptor.control_flow());
-                        }
-                    }
                     checked.push(field_access);
                 }
             }
@@ -2688,6 +2622,22 @@ impl GolService {
                     matches!(target, Reference::Symbol(_)),
                     "GOL partial replacement needs authoritative state"
                 );
+                let prepared = snapshot::Snapshot::prepare_data(
+                    snapshot::SnapshotRequest {
+                        archive: pinned,
+                        access: &access,
+                        actor,
+                        state: Arc::clone(&worker.admission.context),
+                        facts: &worker.current_facts(),
+                        authority: &backend.authority,
+                        context_flow: &backend.profile.context_floor,
+                    },
+                    snapshot::DataSnapshotEvidence::new(
+                        transfer_revision,
+                        receipt_flow.as_ref(),
+                    )?,
+                )
+                .await?;
                 provisioned |= backend
                     .provider
                     .ensure_source_instance(
@@ -2840,26 +2790,6 @@ impl GolService {
                     &access,
                     Route::new(field_target, Operation::Write),
                 );
-                for descriptor in
-                    pinned.requirements(&field_access.route).await?.values()
-                {
-                    outcome = outcome
-                        .join(descriptor.flow())
-                        .join(descriptor.control_flow());
-                }
-                let active_field = resolve(
-                    current,
-                    &reference_key(&field_access.route.target),
-                )?;
-                for descriptor in current
-                    .requirements(&Route::new(active_field, Operation::Write))
-                    .await?
-                    .values()
-                {
-                    outcome = outcome
-                        .join(descriptor.flow())
-                        .join(descriptor.control_flow());
-                }
                 checked.push(field_access);
             }
         }
@@ -2877,42 +2807,53 @@ impl GolService {
                 )
             })
             .collect::<Vec<_>>();
-        for access in &observations {
-            for descriptor in
-                pinned.requirements(&access.route).await?.values()
-            {
-                outcome = outcome
-                    .join(descriptor.flow())
-                    .join(descriptor.control_flow());
-            }
-            let target =
-                resolve(current, &reference_key(&access.route.target))?;
-            for descriptor in current
-                .requirements(&Route::new(target, Operation::Read))
-                .await?
-                .values()
-            {
-                outcome = outcome
-                    .join(descriptor.flow())
-                    .join(descriptor.control_flow());
+        checked.extend(observations);
+        // Only static labels are common to instances of the same route.
+        // Every concrete access below still requires an independent decision.
+        let mut routes = BTreeSet::new();
+        for access in &checked {
+            if routes.insert(&access.route) {
+                for descriptor in
+                    pinned.requirements(&access.route).await?.values()
+                {
+                    outcome = outcome
+                        .join(descriptor.flow())
+                        .join(descriptor.control_flow());
+                }
+                if !same_generation {
+                    let target = resolve(
+                        current,
+                        &reference_key(&access.route.target),
+                    )?;
+                    let route = Route::new(target, access.route.operation);
+                    for descriptor in
+                        current.requirements(&route).await?.values()
+                    {
+                        outcome = outcome
+                            .join(descriptor.flow())
+                            .join(descriptor.control_flow());
+                    }
+                }
             }
         }
-        checked.extend(observations);
         // Account for all results and control inputs before testing any
         // destination.
         *phase = "outcome_flow";
         worker.admission.context.include_input(&outcome)?;
+        let mut observed = ReadSet::default();
         for access in &checked {
-            Self::check_effect_policy(
-                batch,
-                backend,
-                pinned,
-                access,
-                CheckedArchive::Pinned,
-                relationships,
-                phase,
-            )
-            .await?;
+            observed.add(
+                Self::check_effect_policy(
+                    batch,
+                    backend,
+                    pinned,
+                    access,
+                    CheckedArchive::Pinned,
+                    relationships,
+                    phase,
+                )
+                .await?,
+            )?;
             if same_generation {
                 continue;
             }
@@ -2932,16 +2873,18 @@ impl GolService {
                 destination: access.destination.clone(),
                 purpose: access.purpose.clone(),
             };
-            Self::check_effect_policy(
-                batch,
-                backend,
-                current,
-                &current_access,
-                CheckedArchive::Active,
-                relationships,
-                phase,
-            )
-            .await?;
+            observed.add(
+                Self::check_effect_policy(
+                    batch,
+                    backend,
+                    current,
+                    &current_access,
+                    CheckedArchive::Active,
+                    relationships,
+                    phase,
+                )
+                .await?,
+            )?;
         }
         if let [effect] = effects &&
             let Some(requested) = &effect.related_resource &&
@@ -2953,37 +2896,9 @@ impl GolService {
         }
         *phase = "read_provenance";
         let flow = worker.admission.context.current_label()?;
-        // Persist the original prerequisite routes, even if a future contract
-        // removes them. A cached derived value still depends on its old
-        // inputs.
-        let mut observed = BTreeSet::new();
-        for access in &checked {
-            let original = pinned.requirements(&access.route).await?;
-            retain_reads(
-                &mut observed,
-                &lease.ontology,
-                &access.instance.id,
-                transfer_revision,
-                original.keys(),
-            );
-            if !same_generation {
-                let target =
-                    resolve(current, &reference_key(&access.route.target))?;
-                let active = current
-                    .requirements(&Route::new(target, access.route.operation))
-                    .await?;
-                retain_reads(
-                    &mut observed,
-                    &lease.ontology,
-                    &access.instance.id,
-                    transfer_revision,
-                    active.keys(),
-                );
-            }
-        }
         let dependencies = {
             *phase = "provenance_budget";
-            let retained = worker.retain_dependencies(observed)?;
+            let retained = worker.retain_dependencies(observed.reads)?;
             *phase = "sign_receipts";
             if !effects.iter().any(|effect| {
                 Operation::from(effect.operation) == Operation::Write ||
@@ -3020,7 +2935,7 @@ impl GolService {
         view: CheckedArchive,
         relationships: &DecisionProvider<'_>,
         phase: &mut &'static str,
-    ) -> Result<()> {
+    ) -> Result<BTreeSet<Dependency>> {
         let (snapshot_phase, decision_phase, archive_name) = match view {
             CheckedArchive::Pinned => {
                 ("pinned_snapshot", "pinned_policy", "pinned")
@@ -3065,7 +2980,15 @@ impl GolService {
             );
             return Err(policy_failure(reason).into());
         }
-        Ok(())
+        let mut reads = BTreeSet::new();
+        retain_reads(
+            &mut reads,
+            &batch.lease.ontology,
+            &access.instance.id,
+            source_revision,
+            prepared.obligations().map(|(route, _)| route),
+        );
+        Ok(reads)
     }
 
     async fn worker_boundary(
@@ -3179,6 +3102,34 @@ fn issue_effect_receipts(
         .into_iter()
         .map(|item| item.map(|receipt| receipt.publish()).transpose())
         .collect()
+}
+
+/// Bound newly discovered prerequisite closures before retaining the union.
+#[derive(Default)]
+struct ReadSet {
+    reads: BTreeSet<Dependency>,
+    bytes: usize,
+}
+
+impl ReadSet {
+    fn add(
+        &mut self,
+        reads: impl IntoIterator<Item = Dependency>,
+    ) -> Result<()> {
+        for read in reads {
+            if self.reads.contains(&read) {
+                continue;
+            }
+            self.bytes = self.bytes.saturating_add(read.size());
+            ensure!(
+                self.reads.len() < super::receipts::MAX_LIVE_CHECKS &&
+                    self.bytes <= super::receipts::MAX_LIVE_BYTES,
+                RuntimeError::Unavailable
+            );
+            self.reads.insert(read);
+        }
+        Ok(())
+    }
 }
 
 fn revalidated_reads<'a>(
