@@ -1,13 +1,31 @@
 # GOL in Galadril
 
-[The GOL project](https://github.com/Aeluin-Technologies/GOL/blob/2da9683df77f96ac29da043e83c69f327a16baf1/README.md) maintains the [language specification](https://github.com/Aeluin-Technologies/GOL/blob/2da9683df77f96ac29da043e83c69f327a16baf1/docs/specification.md),
+[The GOL project](https://github.com/Aeluin-Technologies/GOL/blob/daf52f9ac70aa3b8435a0d8acdd14ecfed15e2ea/README.md) maintains the [language specification](https://github.com/Aeluin-Technologies/GOL/blob/daf52f9ac70aa3b8435a0d8acdd14ecfed15e2ea/docs/specification.md),
 compiler, authorization kernel, verified archive reader and projection SDK.
 The historical Rust name `galadril-ontology` remains stable.
-The host pins [signed GOL 0.2.0](https://github.com/Aeluin-Technologies/GOL/tree/v0.2.0).
-[Upstream CI](https://github.com/Aeluin-Technologies/GOL/actions/runs/51595141714)
-verified the same tree as the tag. See [flow proofs](https://github.com/Aeluin-Technologies/GOL/blob/2da9683df77f96ac29da043e83c69f327a16baf1/docs/proof-model.md)
+The host pins [signed GOL 0.2.1](https://github.com/Aeluin-Technologies/GOL/tree/v0.2.1).
+[Upstream CI](https://github.com/Aeluin-Technologies/GOL/actions/runs/51865978328)
+verified the same tree as the tag. See [flow proofs](https://github.com/Aeluin-Technologies/GOL/blob/daf52f9ac70aa3b8435a0d8acdd14ecfed15e2ea/docs/proof-model.md)
 and [command recovery](gol-command-invariants.md). The extraction evidence
-below covers the previous 0.1.1 release.
+below covers the earlier 0.1.1 release.
+
+The 0.2.1 compiler propagates local nominal and owned attribute floors.
+Follow the [Registry upgrade procedure](gol-runtime-effects.md#registry-upgrade)
+before activating a reader. Gateway shares immutable definition decoders
+for the first 64 tenant and ontology pairs in a process. Each active pin
+can retain up to 256 KiB of authority input and 128 route payloads of at
+most 4 KiB each. The 48 MiB aggregate input bound excludes parsed objects,
+in-flight readers of retired pins and the existing range cache. The other
+stores use cold decoding. Every read still verifies the pin and bytes.
+Permissions, computed labels and authorization decisions stay outside this
+cache.
+
+The upstream v0.2.1 suite verified 34 IFC obligations. Its coverage artifact
+matches all 126 listed files. LCOV SHA-256 is
+`a4de0c29513da65c4546d5bd70c40033203cd422164c1a4f60a1928250231602`.
+There were 44 scores above 30 among 841 functions. The strict workspace
+CRAP goal remains open. The IFC mutation job caught 41 mutants and could
+not compile one. No mutant survived or timed out.
 
 [Registry](gol-registry.md) owns tenant source revisions, immutable publication
 pins and activation. [Studio](gol-dashboard.md) submits sources and renders

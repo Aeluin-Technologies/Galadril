@@ -672,15 +672,26 @@ impl Backend {
                 .stores
                 .write()
                 .map_err(|_| anyhow::anyhow!("GOL cache unavailable"))?;
-            ensure!(
-                stores.values().map(BTreeMap::len).sum::<usize>() < 1024,
-                "GOL runtime capacity reached"
-            );
-            stores
-                .entry(tenant.to_owned())
-                .or_default()
-                .insert(ontology.to_owned(), store.clone());
-            store
+            let count = stores.values().map(BTreeMap::len).sum::<usize>();
+            if let Some(existing) =
+                stores.get(tenant).and_then(|items| items.get(ontology))
+            {
+                existing.clone()
+            } else {
+                ensure!(count < 1024, "GOL runtime capacity reached");
+                // Cap retained input bytes for static definitions at 48 MiB
+                // across current pins. Other stores use verified cold reads.
+                let store = if count < 64 {
+                    store.with_definition_cache()
+                } else {
+                    store
+                };
+                stores
+                    .entry(tenant.to_owned())
+                    .or_default()
+                    .insert(ontology.to_owned(), store.clone());
+                store
+            }
         };
         let archive = match generation {
             Some(id) => {
