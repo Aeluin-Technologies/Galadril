@@ -12,6 +12,7 @@ from unittest.mock import patch
 from assertions import require_json_object, require_mapping, require_sequence
 from clients import (
     CausalScope,
+    CausalSkipped,
     GatewayClient,
     GraphQLOperationError,
     WorkerRequest,
@@ -337,6 +338,8 @@ class CollectorTest(unittest.IsolatedAsyncioTestCase):
                 (entity, correlation_id, scope.tenant),
                 ("subject", "correlation", "river"),
             )
+            if self.result.get("status") == "skipped":
+                raise CausalSkipped("cache-river", "empty_slice")
             self.stages.append("analysis")
             return self.result
 
@@ -359,6 +362,26 @@ class CollectorTest(unittest.IsolatedAsyncioTestCase):
                 check=check,
                 denial=denial,
             )
+
+    async def test_skip_is_localized_without_changing_the_command(self) -> None:
+        self.result = {"status": "skipped"}
+        for age, states, position in [
+            (900000001, 0, "before"),
+            (900000000, 1, "inside"),
+            (0, 1, "inside"),
+            (-1, 0, "after"),
+        ]:
+            self.db.window = (1, age, 900000000, states)
+            with self.assertRaisesRegex(
+                AssertionError, f"skipped.*empty_slice.*{position}"
+            ) as error:
+                await self._collect()
+            self.assertNotIn("cache-river", str(error.exception))
+            self.assertNotIn("subject", str(error.exception))
+            self.assertEqual(self.db.requests[-1][1][:2], ("event1", "event1"))
+        self.db.window = (0, None, 900000000, 0)
+        with self.assertRaisesRegex(AssertionError, "ambiguous"):
+            await self._collect()
 
     async def test_authority_and_measurement_scope(self) -> None:
         result = await self._collect()
