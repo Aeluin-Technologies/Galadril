@@ -789,3 +789,39 @@ fn prism_can_require_an_independent_read_guard() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn deployment_copy_contracts_are_checked_before_archive_publication()
+-> Result<()> {
+    use galadril_ontology::FieldRef;
+    let types = registered_external_types()?;
+    let files = [GolFile {
+        path: "samples.gol".into(),
+        text: include_str!("../../../tests/e2e/fixtures/prism/galadril_plugins/prism/samples.gol").into(),
+    }];
+    let project = analyze_files(&files, &Environment::new(&types))
+        .map_err(|_| anyhow::anyhow!("invalid sample"))?;
+    let sample = project
+        .symbols()
+        .keys()
+        .find(|r| r.key().name().as_str() == "Sample")
+        .context("missing sample")?;
+    let field = FieldRef::new(sample.clone(), "title".parse()?);
+    for (encoding, expected) in [("utf8", true), ("boolean", false)] {
+        let mut approval: serde_json::Value = serde_json::from_str(APPROVAL)?;
+        approval
+            .as_object_mut()
+            .context("missing authority")?
+            .insert(
+                "copies".into(),
+                serde_json::json!([{
+                    "input": field, "output": field, "encoding": encoding,
+                    "destination": "eskg", "purpose": "persistence"
+                }]),
+            );
+        let authority: GolAuthorityConfig = serde_json::from_value(approval)?;
+        let env = authority.environment(&project)?;
+        assert_eq!(compile_archive(&project, &env).is_ok(), expected);
+    }
+    Ok(())
+}

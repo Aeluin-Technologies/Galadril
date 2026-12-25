@@ -199,6 +199,9 @@ pub struct GolAuthorityConfig {
     /// Exact external adapter identities independently approved for
     /// deployment.
     pub approved_types: BTreeSet<ExternalTypeId>,
+    /// Version-pinned scalar copies included in the deployment revision.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub copies: Vec<GolFieldCopy>,
     /// Approved receiving destinations and purpose restrictions.
     pub sinks: BTreeMap<QualifiedName, Sink>,
 }
@@ -231,6 +234,29 @@ pub struct GolTargetFloor {
     pub target: Reference,
     /// Classification, compartments and downstream release restrictions.
     pub flow: Flow,
+}
+
+/// Deployment representation for the compiler's scalar codecs.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GolEncoding {
+    /// Exact UTF-8 bytes.
+    Utf8,
+    /// Single byte zero or one.
+    Boolean,
+    /// Nominal variant name.
+    Variant,
+}
+
+/// A statically declared internal copy, never an authorization grant.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GolFieldCopy {
+    input: FieldRef,
+    output: FieldRef,
+    destination: QualifiedName,
+    purpose: QualifiedName,
+    encoding: GolEncoding,
 }
 
 impl GolAuthorityConfig {
@@ -267,6 +293,27 @@ impl GolAuthorityConfig {
             self.baseline.clone(),
         );
         result.sinks.clone_from(&self.sinks);
+        for copy in &self.copies {
+            use galadril_ontology::authorization::{
+                CanonicalScalar, FieldCopy,
+            };
+            if project
+                .modules()
+                .contains_key(copy.output.owner.key().ontology())
+            {
+                result.copies.push(FieldCopy {
+                    input: copy.input.clone(),
+                    output: copy.output.clone(),
+                    destination: copy.destination.clone(),
+                    purpose: copy.purpose.clone(),
+                    encoding: match copy.encoding {
+                        GolEncoding::Utf8 => CanonicalScalar::Utf8,
+                        GolEncoding::Boolean => CanonicalScalar::Boolean,
+                        GolEncoding::Variant => CanonicalScalar::Variant,
+                    },
+                });
+            }
+        }
         result.module_floors = self
             .module_floors
             .iter()
