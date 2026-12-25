@@ -57,6 +57,75 @@ use crate::application::ports::control_plane_store::{
 use crate::application::ports::gol_native_settlements::NativeSettlements;
 use crate::application::ports::iam_store::IamStore;
 
+#[cfg(all(test, unix))]
+pub(crate) fn exercise_evidence_restart(
+    reopen: impl Fn() -> Result<Arc<dyn EvidencePages>>,
+) -> Result<()> {
+    use galadril_ontology::{Classification, ModuleVersion, Version};
+    use receipts::{Dependency, LineageOrigin, ReceiptScope, ReceiptSigner};
+
+    let target: Reference =
+        ModuleVersion::new("fixture.lineage".parse()?, Version::new(1, 0, 0))
+            .reference("Record".parse()?)
+            .into();
+    let dependencies = (0..16384_u32)
+        .map(|id| Dependency {
+            ontology: "fixture.lineage".into(),
+            target: host::reference_key(&target),
+            instance_id: format!("input_{id}"),
+            revision: format!("{:x}", Sha256::digest(id.to_be_bytes())),
+            operation: Operation::Read,
+        })
+        .collect();
+    let origin = LineageOrigin {
+        issuer: "gateway".into(),
+        subject_id: "owner".into(),
+        source_object_id: "raw:tenant_a/input".into(),
+        source_revision: "etag".into(),
+        source_marker: [53; 32],
+        pipeline_id: "pipeline".into(),
+        pipeline_revision_id: "published".into(),
+        producer_block: None,
+        pins: BTreeMap::new(),
+        handoff: None,
+    };
+    let scope = ReceiptScope {
+        tenant: "tenant_a",
+        target: &target,
+        instance_id: "study",
+        generation: "abcdef0123456789abcdef0123456789",
+        source_revision: "etag",
+        dependencies: &dependencies,
+        lineage: Some(&origin),
+    };
+    let value = serde_json::json!({"value":1});
+    let flow = Flow::new(Classification::Restricted);
+    let start = std::time::Instant::now();
+    let token = ReceiptSigner::new(&[17; 32])?
+        .with_pages(reopen()?)
+        .batch()
+        .prepare(&scope, &flow, &value)?
+        .publish()?;
+    let issue = start.elapsed();
+    let reader = ReceiptSigner::new(&[17; 32])?.with_pages(reopen()?);
+    let start = std::time::Instant::now();
+    let recovered =
+        reader.verify(&token, scope.tenant, scope.instance_id, &value)?;
+    let replay = start.elapsed();
+    assert!(recovered.dependencies == dependencies && recovered.flow == flow);
+    assert!(
+        reader
+            .verify(&token, "tenant_b", scope.instance_id, &value)
+            .is_err()
+    );
+    eprintln!(
+        "disk obligations={} token={} issue={issue:?} replay={replay:?}",
+        dependencies.len(),
+        token.len()
+    );
+    Ok(())
+}
+
 /// Keeps private worker evidence out of generic graph and search projections.
 pub(super) fn redact_worker_provenance(mut properties: Value) -> Value {
     if let Some(fields) = properties.as_object_mut() {

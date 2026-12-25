@@ -100,7 +100,11 @@ async fn related_resource_requires_the_current_raw_owner_and_releases_only_exact
             "http://127.0.0.1:9",
         )?,
         identity: identity(true),
-        iam: Arc::new(MemoryIamStore::default()),
+        iam: Arc::new(MemoryIamStore::default().with_gol_clearance(
+            TENANT,
+            USER,
+            Clearance::new(Classification::Restricted),
+        )),
         auth: std::sync::Arc::clone(&auth) as _,
         admissions: super::super::super::admission::AdmissionRegistry::new(
             8,
@@ -234,10 +238,11 @@ async fn related_resource_requires_the_current_raw_owner_and_releases_only_exact
         clearance: Clearance::new(Classification::Public),
     };
     let mut batch = EffectBatch {
+        read_budget: Default::default(),
         worker: &worker,
         lease: &lease,
         actor: &worker.admission.actor,
-        current,
+        current: Arc::new(current),
         archives: BTreeMap::new(),
         rechecked: BTreeSet::new(),
         source_override: None,

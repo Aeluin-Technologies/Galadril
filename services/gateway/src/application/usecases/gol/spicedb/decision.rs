@@ -255,6 +255,43 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn mixed_revisions_never_seed_a_cached_grant() {
+        let snapshot = ReadSnapshot::default();
+        let request = CheckPermissionRequest {
+            resource: Some(ObjectReference {
+                object_type: "record".into(),
+                object_id: "r".into(),
+            }),
+            consistency: Some(WireConsistency {
+                requirement: Some(consistency::Requirement::AtExactSnapshot(
+                    ZedToken { token: "A".into() },
+                )),
+            }),
+            ..Default::default()
+        };
+        let exact = Consistency::AtExactSnapshot("A".into());
+        for token in ["B", "A"] {
+            let outcome = snapshot
+                .check(request.clone(), &exact, |_| async {
+                    Some(response(Permissionship::HasPermission, token))
+                })
+                .await;
+            if token == "B" {
+                assert!(matches!(outcome, PermissionOutcome::Unavailable));
+            } else {
+                assert!(
+                    matches!(outcome, PermissionOutcome::Allow(revision) if revision == exact)
+                );
+            }
+        }
+        let other = Consistency::AtExactSnapshot("B".into());
+        assert!(matches!(
+            snapshot.check(request, &other, |_| async { None }).await,
+            PermissionOutcome::Unavailable
+        ));
+    }
+
     #[test]
     fn exact_response_exposes_only_bounded_evidence() {
         let request = CheckPermissionRequest {

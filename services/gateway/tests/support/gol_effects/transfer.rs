@@ -216,10 +216,11 @@ async fn registry_published_transfer_uses_live_spicedb_and_issues_a_single_use_h
         marker,
     )?;
     let mut batch = EffectBatch {
+        read_budget: Default::default(),
         worker: &worker,
         lease: &lease,
         actor: &worker.admission.actor,
-        current,
+        current: Arc::new(current),
         archives: BTreeMap::new(),
         rechecked: BTreeSet::new(),
         source_override: None,

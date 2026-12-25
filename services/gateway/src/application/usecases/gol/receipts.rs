@@ -83,8 +83,8 @@ struct FactoredDependencies<T> {
 
 // Bound verification work and cloned string storage independently from
 // dictionary size. Legacy flat receipts retain their original limits.
-const MAX_LIVE_CHECKS: usize = 4 * MAX_DEPENDENCIES;
-const MAX_LIVE_BYTES: usize = 8 * 1024 * 1024;
+pub(super) const MAX_LIVE_CHECKS: usize = 4 * MAX_DEPENDENCIES;
+pub(super) const MAX_LIVE_BYTES: usize = 8 * 1024 * 1024;
 
 impl<T> GroupedDependencies<T> {
     fn factor(self, budget: usize) -> Result<FactoredDependencies<T>> {
@@ -196,18 +196,22 @@ pub(super) fn within_budget(
             .is_ok()
 }
 
+impl Dependency {
+    pub(super) fn size(&self) -> usize {
+        self.ontology.len() +
+            self.target.len() +
+            self.instance_id.len() +
+            self.revision.len()
+    }
+}
+
 pub(super) fn detached_budget(
     history: &BTreeSet<Dependency>,
     additions: &BTreeSet<Dependency>,
 ) -> bool {
     let mut remaining = MAX_LIVE_BYTES;
     for (index, dependency) in history.union(additions).enumerate() {
-        let Some(next) = remaining.checked_sub(
-            dependency.ontology.len() +
-                dependency.target.len() +
-                dependency.instance_id.len() +
-                dependency.revision.len(),
-        ) else {
+        let Some(next) = remaining.checked_sub(dependency.size()) else {
             return false;
         };
         if index >= MAX_LIVE_CHECKS {
@@ -824,18 +828,18 @@ impl AttachmentGrant {
 
 /// Deployment-owned immutable page storage. Never memoize permissions.
 pub(crate) trait EvidencePages: Send + Sync {
-    /// Durably create a page or verify identical prior content.
+    /// Reserve tenant capacity and durably publish one immutable manifest.
     ///
     /// # Errors
     ///
     /// Refuse conflicting contents, quota exhaustion and storage failures.
-    fn insert(&self, id: [u8; 32], data: &[u8]) -> Result<()>;
+    fn insert(&self, tenant: &str, pages: &[([u8; 32], &[u8])]) -> Result<()>;
     /// Read a single bounded page. The caller verifies its content.
     ///
     /// # Errors
     ///
     /// Reject missing, oversized or inaccessible pages.
-    fn fetch(&self, id: [u8; 32]) -> Result<Vec<u8>>;
+    fn fetch(&self, tenant: &str, id: [u8; 32]) -> Result<Vec<u8>>;
 }
 
 const DETACHED: &[u8] = b"\0GOLR\x01";
@@ -843,6 +847,99 @@ const DETACHED: &[u8] = b"\0GOLR\x01";
 pub(super) struct ReceiptSigner {
     pages: Option<Arc<dyn EvidencePages>>,
     key: hmac::Key,
+}
+
+/// Shared by every read in one effect request, including a selection replay.
+#[derive(Default)]
+pub(super) struct ReadBudget {
+    used: usize,
+}
+
+impl ReadBudget {
+    fn charge(&mut self, length: usize) -> Result<()> {
+        self.used = self.used.saturating_add(length);
+        // Keep room for a second pass after the calculation label changes.
+        ensure!(
+            self.used <= 2 * MAX_LIVE_BYTES,
+            "GOL evidence read capacity"
+        );
+        Ok(())
+    }
+}
+
+struct Envelope {
+    bytes: Vec<u8>,
+    detached: bool,
+}
+
+/// Charge the complete batch before the first durable page is created.
+pub(super) struct ReceiptBatch<'a> {
+    signer: &'a ReceiptSigner,
+    remaining: usize,
+}
+
+pub(super) struct PendingReceipt<'a> {
+    signer: &'a ReceiptSigner,
+    tenant: String,
+    envelope: Envelope,
+}
+
+impl PendingReceipt<'_> {
+    pub fn publish(self) -> Result<String> {
+        self.signer.publish(
+            &self.signer.key,
+            &self.tenant,
+            b"value",
+            &self.envelope,
+        )
+    }
+}
+
+impl<'a> ReceiptBatch<'a> {
+    /// Binds the complete proposed value after live GOL checks have succeeded.
+    /// The caller must preserve the label on errors and incomplete effects
+    /// too.
+    pub fn prepare(
+        &mut self,
+        scope: &ReceiptScope<'_>,
+        flow: &Flow,
+        value: &Value,
+    ) -> Result<PendingReceipt<'a>> {
+        ensure!(
+            !scope.tenant.is_empty() &&
+                scope.tenant.len() <= 128 &&
+                !scope.instance_id.is_empty() &&
+                scope.instance_id.len() <= 1024 &&
+                !scope.source_revision.is_empty() &&
+                scope.source_revision.len() <= 128 &&
+                (scope.lineage.is_some() ||
+                    scope.dependencies.len() <= MAX_DEPENDENCIES),
+            "Invalid GOL provenance scope"
+        );
+        scope.generation.parse::<Generation>()?;
+        let receipt = LabelReceipt {
+            format: 4,
+            tenant: scope.tenant.to_owned(),
+            target: scope.target.clone(),
+            instance_id: scope.instance_id.to_owned(),
+            generation: scope.generation.to_owned(),
+            source_revision: scope.source_revision.to_owned(),
+            flow: flow.clone(),
+            lineage: scope.lineage.cloned(),
+            dependencies: scope.dependencies,
+            value_sha256: value_hash(value)?,
+        };
+        let envelope = self.signer.encode(scope.dependencies, &receipt)?;
+        self.remaining = self
+            .remaining
+            .checked_sub(envelope.bytes.len())
+            .context("GOL batch evidence capacity")?;
+        Ok(PendingReceipt {
+            signer: self.signer,
+            tenant: receipt.tenant,
+            envelope,
+        })
+    }
 }
 
 impl ReceiptSigner {
@@ -872,30 +969,59 @@ impl ReceiptSigner {
         dependencies: &BTreeSet<Dependency>,
         value: &impl Serialize,
     ) -> Result<String> {
-        let Some(store) = self.pages.as_ref() else {
+        let encoded = self.encode(dependencies, value)?;
+        self.publish(key, tenant, domain, &encoded)
+    }
+
+    fn encode(
+        &self,
+        dependencies: &BTreeSet<Dependency>,
+        value: &impl Serialize,
+    ) -> Result<Envelope> {
+        let empty = BTreeSet::new();
+        let allowed = if self.detached() {
+            detached_budget(&empty, dependencies)
+        } else {
+            within_budget(&empty, dependencies)
+        };
+        ensure!(allowed, "GOL provenance capacity");
+        if !self.detached() {
+            let bytes = encode_provenance(value)?;
             ensure!(
-                within_budget(&BTreeSet::new(), dependencies),
+                bytes.len() <= MAX_RECEIPT_BYTES,
                 "GOL provenance capacity"
             );
-            return sign(key, value);
-        };
-        ensure!(
-            detached_budget(&BTreeSet::new(), dependencies),
-            "GOL provenance capacity"
-        );
+            return Ok(Envelope {
+                bytes,
+                detached: false,
+            });
+        }
         let bytes = serde_json::to_vec(value)?;
-        if bytes.len() <= MAX_RECEIPT_BYTES &&
-            dependencies.len() <= MAX_DEPENDENCIES
-        {
-            return sign_bytes(key, &bytes);
+        let detached = bytes.len() > MAX_RECEIPT_BYTES ||
+            dependencies.len() > MAX_DEPENDENCIES;
+        ensure!(bytes.len() <= MAX_LIVE_BYTES, "GOL provenance capacity");
+        Ok(Envelope { bytes, detached })
+    }
+
+    fn publish(
+        &self,
+        key: &hmac::Key,
+        tenant: &str,
+        domain: &[u8],
+        encoded: &Envelope,
+    ) -> Result<String> {
+        let bytes = encoded.bytes.as_slice();
+        if !encoded.detached {
+            return sign_bytes(key, bytes);
         }
+        let store =
+            self.pages.as_ref().context("GOL provenance unavailable")?;
         // The complete envelope digest commits to every revision and binding.
-        let revision = Sha256::digest(&bytes);
+        let revision = Sha256::digest(bytes);
         let scope = Scope::new(tenant.as_bytes(), &revision, domain)?;
-        let manifest = Manifest::build(scope, &bytes)?;
-        for (id, page) in manifest.pages(&bytes)? {
-            store.insert(id, page)?;
-        }
+        let manifest = Manifest::build(scope, bytes)?;
+        let pages = manifest.pages(bytes)?.collect::<Vec<_>>();
+        store.insert(tenant, &pages)?;
         let mut root = DETACHED.to_vec();
         root.extend_from_slice(&revision);
         root.extend(manifest.encode());
@@ -908,9 +1034,11 @@ impl ReceiptSigner {
         tenant: &str,
         domain: &[u8],
         token: &str,
+        budget: &mut ReadBudget,
     ) -> Result<Vec<u8>> {
         let bytes = authenticate(key, token)?;
         let Some(root) = bytes.strip_prefix(DETACHED) else {
+            budget.charge(bytes.len())?;
             return Ok(bytes);
         };
         let store =
@@ -922,7 +1050,9 @@ impl ReceiptSigner {
         let manifest = Manifest::parse(scope, wire)?;
         let mut reader = manifest.reader();
         while let Some(id) = reader.next_id() {
-            reader.push(&store.fetch(id)?)?;
+            let page = store.fetch(tenant, id)?;
+            budget.charge(page.len())?;
+            reader.push(&page)?;
         }
         let recovered = reader.finish()?;
         ensure!(
@@ -932,46 +1062,11 @@ impl ReceiptSigner {
         Ok(recovered)
     }
 
-    /// Binds the complete proposed value after live GOL checks have succeeded.
-    /// The caller must preserve the label on errors and incomplete effects
-    /// too.
-    pub fn issue(
-        &self,
-        scope: &ReceiptScope<'_>,
-        flow: &Flow,
-        value: &Value,
-    ) -> Result<String> {
-        ensure!(
-            !scope.tenant.is_empty() &&
-                scope.tenant.len() <= 128 &&
-                !scope.instance_id.is_empty() &&
-                scope.instance_id.len() <= 1024 &&
-                !scope.source_revision.is_empty() &&
-                scope.source_revision.len() <= 128 &&
-                (scope.lineage.is_some() ||
-                    scope.dependencies.len() <= MAX_DEPENDENCIES),
-            "Invalid GOL provenance scope"
-        );
-        scope.generation.parse::<Generation>()?;
-        let receipt = LabelReceipt {
-            format: 4,
-            tenant: scope.tenant.to_owned(),
-            target: scope.target.clone(),
-            instance_id: scope.instance_id.to_owned(),
-            generation: scope.generation.to_owned(),
-            source_revision: scope.source_revision.to_owned(),
-            flow: flow.clone(),
-            lineage: scope.lineage.cloned(),
-            dependencies: scope.dependencies,
-            value_sha256: value_hash(value)?,
-        };
-        self.seal(
-            &self.key,
-            scope.tenant,
-            b"value",
-            scope.dependencies,
-            &receipt,
-        )
+    pub fn batch(&self) -> ReceiptBatch<'_> {
+        ReceiptBatch {
+            signer: self,
+            remaining: MAX_LIVE_BYTES,
+        }
     }
 
     /// The caller attests that the completed stage has no pending effects.
@@ -1013,6 +1108,7 @@ impl ReceiptSigner {
             binding.tenant,
             b"checkpoint",
             token,
+            &mut ReadBudget::default(),
         )?)
         .context("GOL checkpoint unavailable")?;
         binding.scope().check_origin(&checkpoint.origin)?;
@@ -1069,6 +1165,7 @@ impl ReceiptSigner {
                 binding.tenant,
                 b"native",
                 token,
+                &mut ReadBudget::default(),
             )?)
             .context("GOL Native authorization unavailable")?;
         binding.check_origin(&authorization.origin)?;
@@ -1176,7 +1273,25 @@ impl ReceiptSigner {
         instance_id: &str,
         value: &Value,
     ) -> Result<LabelReceipt> {
-        let receipt = self.authenticate(token, tenant)?;
+        self.verify_in_batch(
+            token,
+            tenant,
+            instance_id,
+            value,
+            &mut ReadBudget::default(),
+        )
+    }
+
+    /// Shares the expanded-byte limit across the request's verified inputs.
+    pub fn verify_in_batch(
+        &self,
+        token: &str,
+        tenant: &str,
+        instance_id: &str,
+        value: &Value,
+        budget: &mut ReadBudget,
+    ) -> Result<LabelReceipt> {
+        let receipt = self.authenticate(token, tenant, budget)?;
         ensure!(
             receipt
                 .lineage
@@ -1199,7 +1314,8 @@ impl ReceiptSigner {
         pipeline: &str,
         revision: &str,
     ) -> Result<LabelReceipt> {
-        let receipt = self.authenticate(token, tenant)?;
+        let receipt =
+            self.authenticate(token, tenant, &mut ReadBudget::default())?;
         let origin = receipt
             .lineage
             .as_ref()
@@ -1213,8 +1329,13 @@ impl ReceiptSigner {
         Ok(receipt)
     }
 
-    fn authenticate(&self, token: &str, tenant: &str) -> Result<LabelReceipt> {
-        let bytes = self.open(&self.key, tenant, b"value", token)?;
+    fn authenticate(
+        &self,
+        token: &str,
+        tenant: &str,
+        budget: &mut ReadBudget,
+    ) -> Result<LabelReceipt> {
+        let bytes = self.open(&self.key, tenant, b"value", token, budget)?;
         let receipt: LabelReceipt = serde_json::from_slice(&bytes)
             .context("GOL provenance unavailable")?;
         ensure!(

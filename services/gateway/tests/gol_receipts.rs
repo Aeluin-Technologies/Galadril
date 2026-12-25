@@ -16,6 +16,17 @@ use ring::hmac;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+impl ReceiptSigner {
+    fn issue(
+        &self,
+        scope: &ReceiptScope<'_>,
+        flow: &Flow,
+        value: &Value,
+    ) -> Result<String> {
+        self.batch().prepare(scope, flow, value)?.publish()
+    }
+}
+
 #[test]
 fn receipt_binding_ignores_object_order_but_keeps_array_order() -> Result<()> {
     let signer = ReceiptSigner::new(&[17; 32])?;
@@ -1415,15 +1426,21 @@ fn graph_decoder_rejects_bad_edges_and_amplification() -> Result<()> {
 struct Pages(std::sync::Mutex<std::collections::BTreeMap<[u8; 32], Vec<u8>>>);
 
 impl receipts::EvidencePages for Pages {
-    fn insert(&self, id: [u8; 32], data: &[u8]) -> Result<()> {
+    fn insert(
+        &self,
+        _tenant: &str,
+        additions: &[([u8; 32], &[u8])],
+    ) -> Result<()> {
         let mut pages = self.0.lock().map_err(|_| anyhow::anyhow!("lock"))?;
-        anyhow::ensure!(
-            pages.entry(id).or_insert_with(|| data.to_vec()) == data
-        );
+        for &(id, data) in additions {
+            anyhow::ensure!(
+                pages.entry(id).or_insert_with(|| data.to_vec()) == data
+            );
+        }
         Ok(())
     }
 
-    fn fetch(&self, id: [u8; 32]) -> Result<Vec<u8>> {
+    fn fetch(&self, _tenant: &str, id: [u8; 32]) -> Result<Vec<u8>> {
         self.0
             .lock()
             .map_err(|_| anyhow::anyhow!("lock"))?
@@ -1486,6 +1503,23 @@ fn detached_receipt_replays_every_dependency_and_denies_loss() -> Result<()> {
             dependencies: &dependencies,
             lineage: Some(&origin),
         };
+        if size == 16384 {
+            let original =
+                pages.0.lock().map_err(|_| anyhow::anyhow!("lock"))?.len();
+            let mut batch = signer.batch();
+            let mut refused = false;
+            for _ in 0..64 {
+                if batch.prepare(&scope, &flow, &value).is_err() {
+                    refused = true;
+                    break;
+                }
+            }
+            assert!(refused);
+            assert_eq!(
+                original,
+                pages.0.lock().map_err(|_| anyhow::anyhow!("lock"))?.len()
+            );
+        }
         let start = std::time::Instant::now();
         let issued = signer.issue(&scope, &flow, &value);
         let issue = start.elapsed();
@@ -1505,6 +1539,31 @@ fn detached_receipt_replays_every_dependency_and_denies_loss() -> Result<()> {
             &value,
         )?;
         let replay = start.elapsed();
+        if size == 16384 {
+            let mut budget = receipts::ReadBudget::default();
+            let mut refused = false;
+            for _ in 0..64 {
+                if restarted
+                    .verify_in_batch(
+                        &token,
+                        scope.tenant,
+                        scope.instance_id,
+                        &value,
+                        &mut budget,
+                    )
+                    .is_err()
+                {
+                    refused = true;
+                    break;
+                }
+            }
+            assert!(refused);
+            assert!(
+                restarted
+                    .verify(&token, scope.tenant, scope.instance_id, &value)
+                    .is_ok()
+            );
+        }
         assert!(restored.dependencies == dependencies);
         assert!(restored.flow == flow);
         assert!(

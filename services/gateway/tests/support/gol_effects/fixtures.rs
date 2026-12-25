@@ -334,7 +334,7 @@ fn open_fixture_worker(
         resume: None,
         sealed: Mutex::new(None),
         expires: now
-            .checked_add(Duration::from_secs(30))
+            .checked_add(Duration::from_secs(60))
             .context("Fixture clock overflow")?,
     });
     service

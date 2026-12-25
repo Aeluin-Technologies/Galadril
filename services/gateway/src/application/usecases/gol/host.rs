@@ -43,8 +43,8 @@ use uuid::Uuid;
 use super::admission::{Actor, Admission, VerifiedInput};
 use super::effect_scope::Permits;
 use super::receipts::{
-    Dependency, LabelReceipt, LineageOrigin, ReceiptScope, ReceiptSigner,
-    detached_budget, within_budget,
+    Dependency, LabelReceipt, LineageOrigin, ReadBudget, ReceiptScope,
+    ReceiptSigner, detached_budget, within_budget,
 };
 use super::runtime::{
     BeginEffects, CompleteEffects, EffectAuthority, EffectRequest,
@@ -106,11 +106,12 @@ struct DependencyAuthority<'a> {
 }
 
 struct EffectBatch<'a> {
+    read_budget: ReadBudget,
     worker: &'a Worker,
     lease: &'a Lease,
     actor: &'a Actor,
-    current: RemoteArchive,
-    archives: BTreeMap<String, RemoteArchive>,
+    current: Arc<RemoteArchive>,
+    archives: BTreeMap<String, Arc<RemoteArchive>>,
     rechecked: BTreeSet<Dependency>,
     source_override: Option<related_resource::AttachmentSource>,
 }
@@ -1516,7 +1517,7 @@ impl GolService {
     async fn recheck_dependencies(
         &self,
         worker: &Worker,
-        archives: &mut BTreeMap<String, RemoteArchive>,
+        archives: &mut BTreeMap<String, Arc<RemoteArchive>>,
         snapshot: Option<&DecisionProvider<'_>>,
     ) -> Result<BTreeSet<Dependency>> {
         let dependencies = worker
@@ -1530,56 +1531,77 @@ impl GolService {
                 &worker.admission.actor.subject_id,
             )
             .await?;
-        self.recheck_dependency_set(
-            DependencyAuthority {
-                actor: &actor,
-                calculation: &worker.admission.context,
-                facts: &worker.current_facts(),
-            },
-            &dependencies,
-            archives,
-            snapshot,
-        )
-        .await?;
+        let added = self
+            .recheck_dependency_set(
+                DependencyAuthority {
+                    actor: &actor,
+                    calculation: &worker.admission.context,
+                    facts: &worker.current_facts(),
+                },
+                &dependencies,
+                archives,
+                snapshot,
+            )
+            .await?;
 
-        Ok(dependencies)
+        if added.is_empty() {
+            Ok(dependencies)
+        } else {
+            Ok(worker.retain_dependencies(added)?.clone())
+        }
     }
 
     async fn recheck_dependency_set(
         &self,
         context: DependencyAuthority<'_>,
         dependencies: &BTreeSet<Dependency>,
-        archives: &mut BTreeMap<String, RemoteArchive>,
+        archives: &mut BTreeMap<String, Arc<RemoteArchive>>,
         snapshot: Option<&DecisionProvider<'_>>,
-    ) -> Result<()> {
+    ) -> Result<BTreeSet<Dependency>> {
         let local;
         let relationships = if let Some(snapshot) = snapshot {
             snapshot
         } else {
             let authority = &self.backend()?.provider;
-            local = if dependencies.len() > 1 {
-                authority
-                    .read_snapshot(&context.actor.subject_id)
-                    .await
-                    .ok_or(RuntimeError::Unavailable)?
-            } else {
-                authority.live()
-            };
+            local =
+                if dependencies.iter().any(|entry| !entry.ontology.is_empty())
+                {
+                    authority
+                        .read_snapshot(&context.actor.subject_id)
+                        .await
+                        .ok_or(RuntimeError::Unavailable)?
+                } else {
+                    authority.live()
+                };
             &local
         };
+        let mut added = BTreeSet::new();
+        let mut capacity = super::receipts::MAX_LIVE_BYTES;
         for dependency in dependencies {
-            self.recheck_dependency(
-                context.actor,
-                context.calculation,
-                context.facts,
-                dependency,
-                archives,
-                relationships,
-            )
-            .await?;
+            let reads = self
+                .recheck_dependency(
+                    context.actor,
+                    context.calculation,
+                    context.facts,
+                    dependency,
+                    archives,
+                    relationships,
+                )
+                .await?;
+            for read in reads {
+                if !dependencies.contains(&read) && !added.contains(&read) {
+                    ensure!(
+                        added.len() < super::receipts::MAX_LIVE_CHECKS,
+                        RuntimeError::Denied
+                    );
+                    capacity = capacity
+                        .checked_sub(read.size())
+                        .context(RuntimeError::Denied)?;
+                    added.insert(read);
+                }
+            }
         }
-
-        Ok(())
+        Ok(added)
     }
 
     /// Releases the selected fields only while the result and all its inputs
@@ -1702,14 +1724,15 @@ impl GolService {
         state: &Arc<ExecutionContext>,
         facts: &QueryContext,
         dependency: &Dependency,
-        archives: &mut BTreeMap<String, RemoteArchive>,
+        archives: &mut BTreeMap<String, Arc<RemoteArchive>>,
         relationships: &DecisionProvider<'_>,
-    ) -> Result<()> {
+    ) -> Result<BTreeSet<Dependency>> {
         let backend = self.backend()?;
         if dependency.ontology.is_empty() &&
             dependency.target.starts_with("stored:")
         {
-            return self.recheck_stored(actor, facts, dependency).await;
+            self.recheck_stored(actor, facts, dependency).await?;
+            return Ok(BTreeSet::new());
         }
         if dependency.ontology.is_empty() && dependency.target.is_empty() {
             let key = dependency
@@ -1760,7 +1783,7 @@ impl GolService {
             {
                 return Err(RuntimeError::Denied.into());
             }
-            return Ok(());
+            return Ok(BTreeSet::new());
         }
         // All dependency checks in this request share a bounded active
         // archive. SpiceDB and Cedar still decide every concrete obligation.
@@ -1768,11 +1791,13 @@ impl GolService {
             std::collections::btree_map::Entry::Occupied(entry) => {
                 entry.into_mut()
             },
-            std::collections::btree_map::Entry::Vacant(entry) => entry.insert(
-                backend
-                    .open(&actor.tenant, &dependency.ontology, None)
-                    .await?,
-            ),
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                entry.insert(Arc::new(
+                    backend
+                        .open(&actor.tenant, &dependency.ontology, None)
+                        .await?,
+                ))
+            },
         };
         match self
             .recheck_archive_dependency(
@@ -1801,7 +1826,7 @@ impl GolService {
                     refreshed.provenance() == archive.provenance(),
                     "GOL dependency source binding changed"
                 );
-                *archive = refreshed;
+                *archive = Arc::new(refreshed);
                 tracing::debug!(
                     event.name = "gol.worker.dependency.reader_refreshed"
                 );
@@ -1827,7 +1852,7 @@ impl GolService {
         dependency: &Dependency,
         archive: &RemoteArchive,
         relationships: &DecisionProvider<'_>,
-    ) -> Result<()> {
+    ) -> Result<BTreeSet<Dependency>> {
         let backend = self.backend()?;
         let target = resolve(archive, &dependency.target)?;
         let access = Access {
@@ -1882,7 +1907,10 @@ impl GolService {
             return Err(policy_failure(reason).into());
         }
         ensure!(decision == Decision::Allow, "GOL dependency unavailable");
-        Ok(())
+        Ok(revalidated_reads(
+            dependency,
+            prepared.obligations().map(|(route, _)| route),
+        ))
     }
 
     pub(crate) async fn runtime_effect(
@@ -2101,29 +2129,31 @@ impl GolService {
         let actor = self
             .actor(&request.tenant_id, &worker.admission.actor.subject_id)
             .await?;
-        let relationships = if request.select_readable {
-            *phase = "relationship_revision";
-            backend
-                .provider
-                .read_snapshot(&actor.subject_id)
-                .await
-                .ok_or(RuntimeError::Unavailable)?
-        } else {
-            backend.provider.live()
-        };
+        *phase = "relationship_revision";
+        let relationships = backend
+            .provider
+            .read_snapshot(&actor.subject_id)
+            .await
+            .ok_or(RuntimeError::Unavailable)?;
         *phase = "dependencies";
         let mut archives = BTreeMap::new();
         let rechecked = self
-            .recheck_dependencies(
-                &worker,
-                &mut archives,
-                request.select_readable.then_some(&relationships),
-            )
+            .recheck_dependencies(&worker, &mut archives, Some(&relationships))
             .await?;
-        let current = backend
-            .open(&request.tenant_id, &lease.ontology, None)
-            .await?;
+        let current = match archives.entry(lease.ontology.clone()) {
+            std::collections::btree_map::Entry::Occupied(entry) => {
+                Arc::clone(entry.get())
+            },
+            std::collections::btree_map::Entry::Vacant(entry) => Arc::clone(
+                entry.insert(Arc::new(
+                    backend
+                        .open(&request.tenant_id, &lease.ontology, None)
+                        .await?,
+                )),
+            ),
+        };
         let mut batch = EffectBatch {
+            read_budget: ReadBudget::default(),
             worker: &worker,
             lease: &lease,
             actor: &actor,
@@ -2369,7 +2399,7 @@ impl GolService {
             ref source_override,
             ..
         } = *batch;
-        let current = &batch.current;
+        let current = batch.current.as_ref();
         *phase = "effect_reader";
         let same_generation =
             current.generation() == lease.archive.generation();
@@ -2397,6 +2427,8 @@ impl GolService {
             .map_or(worker.admission.input.revision.as_ref(), |dependent| {
                 dependent.dependency.revision.as_str()
             });
+        let mut writes = Vec::new();
+        let mut provisioned = false;
         let mut source_digest = None;
         let mut outcome = worker.admission.context.current_label()?;
         for effect in effects {
@@ -2451,11 +2483,12 @@ impl GolService {
                         .signer
                         .as_ref()
                         .context("GOL provenance unavailable")?
-                        .verify(
+                        .verify_in_batch(
                             receipt,
                             &actor.tenant,
                             &access.instance.id,
                             value,
+                            &mut batch.read_budget,
                         )?,
                 ),
                 (None, _)
@@ -2497,19 +2530,37 @@ impl GolService {
                         RuntimeError::Denied
                     );
                 }
+                let mut prerequisites = BTreeSet::new();
+                let mut capacity = super::receipts::MAX_LIVE_BYTES;
                 for dependency in &receipt.dependencies {
                     if !batch.rechecked.contains(dependency) {
                         let dependency_label =
                             worker.admission.context.current_label()?;
-                        self.recheck_dependency(
-                            actor,
-                            &worker.admission.context,
-                            &worker.current_facts(),
-                            dependency,
-                            &mut batch.archives,
-                            relationships,
-                        )
-                        .await?;
+                        let reads = self
+                            .recheck_dependency(
+                                actor,
+                                &worker.admission.context,
+                                &worker.current_facts(),
+                                dependency,
+                                &mut batch.archives,
+                                relationships,
+                            )
+                            .await?;
+                        for read in reads {
+                            if !receipt.dependencies.contains(&read) &&
+                                !prerequisites.contains(&read)
+                            {
+                                ensure!(
+                                    prerequisites.len() <
+                                        super::receipts::MAX_LIVE_CHECKS,
+                                    RuntimeError::Denied
+                                );
+                                capacity = capacity
+                                    .checked_sub(read.size())
+                                    .context(RuntimeError::Denied)?;
+                                prerequisites.insert(read);
+                            }
+                        }
                         if worker.admission.context.current_label()? !=
                             dependency_label
                         {
@@ -2520,14 +2571,15 @@ impl GolService {
                     }
                 }
                 *phase = "provenance_budget";
-                drop(worker.retain_dependencies(receipt.dependencies)?);
+                prerequisites.extend(receipt.dependencies);
+                drop(worker.retain_dependencies(prerequisites)?);
                 *phase = "provenance";
                 Some(receipt.flow)
             } else {
                 None
             };
             if source_transfer {
-                backend
+                provisioned |= backend
                     .provider
                     .ensure_source_instance(
                         &access.instance,
@@ -2560,7 +2612,7 @@ impl GolService {
                     .include_input(&backend.profile.shared_state_floor)?;
                 anyhow::bail!("GOL causal-state provenance unavailable");
             }
-            let mut prepared = snapshot::Snapshot::prepare_data(
+            let prepared = snapshot::Snapshot::prepare_data(
                 snapshot::SnapshotRequest {
                     archive: pinned,
                     access: &access,
@@ -2636,7 +2688,7 @@ impl GolService {
                     matches!(target, Reference::Symbol(_)),
                     "GOL partial replacement needs authoritative state"
                 );
-                backend
+                provisioned |= backend
                     .provider
                     .ensure_source_instance(
                         &access.instance,
@@ -2645,12 +2697,57 @@ impl GolService {
                         &lease.ontology,
                     )
                     .await?;
-                *phase = "write_invariant";
-                let contract = pinned
+                writes.push((
+                    effect,
+                    access_on_route(&access, access.route.clone()),
+                    proposal,
+                    target,
+                    prepared,
+                    receipt_flow.is_some(),
+                ));
+            }
+            // Receipt order follows the request; later observations only
+            // append.
+            root_indices.push(checked.len());
+            checked.push(access);
+        }
+        // A newly provisioned instance may not exist at the initial revision.
+        // Reauthorize the retained union and all proposal and effect routes
+        // at one exact post-provisioning revision before minting any receipt.
+        let fresh;
+        let relationships = if provisioned {
+            *phase = "provisioned_revision";
+            fresh = backend
+                .provider
+                .read_snapshot(&actor.subject_id)
+                .await
+                .ok_or(RuntimeError::Unavailable)?;
+            self.recheck_dependencies(
+                worker,
+                &mut batch.archives,
+                Some(&fresh),
+            )
+            .await?;
+            &fresh
+        } else {
+            relationships
+        };
+        if let Some(active) = batch.archives.get(&lease.ontology) {
+            ensure!(
+                active.generation() == current.generation() &&
+                    active.provenance() == current.provenance(),
+                RuntimeError::Unavailable
+            );
+        }
+        for (effect, access, proposal, target, prepared, verified) in writes {
+            let mut prepared =
+                prepared.at_consistency(&relationships.consistency);
+            *phase = "write_invariant";
+            let contract = pinned
                     .invariant_contract_checked(
                         &access,
                         &prepared,
-                        &backend.provider,
+                        relationships,
                     )
                     .await
                     .map_err(|error| match error {
@@ -2664,7 +2761,7 @@ impl GolService {
                                 } else {
                                     "other"
                                 },
-                                input_receipt = if receipt_flow.is_some() {
+                                input_receipt = if verified {
                                     "verified"
                                 } else {
                                     "fresh"
@@ -2679,102 +2776,92 @@ impl GolService {
                         },
                         InvariantContractError::Archive(error) => error.into(),
                     })?;
-                *phase = "write_proposal_fields";
-                let fields = proposal
-                    .as_object()
-                    .context("GOL record proposal required")?
-                    .keys()
-                    .map(|name| name.parse())
-                    .collect::<Result<BTreeSet<Name>, _>>()?;
-                prepared
-                    .proposed_fields(pinned, &fields, owner(&target)?)
-                    .await?;
-                *phase = "write_proposal_projection";
-                let metadata_access =
-                    backend.metadata_access(&actor.tenant, target.clone())?;
-                let metadata =
-                    snapshot::Snapshot::prepare(snapshot::SnapshotRequest {
-                        archive: pinned,
-                        access: &metadata_access,
-                        actor,
-                        state: Arc::clone(&worker.admission.context),
-                        facts: &worker.current_facts(),
-                        authority: &backend.authority,
-                        context_flow: &backend.profile.context_floor,
-                    })
-                    .await?;
-                let projection =
-                    metadata.projection(metadata_access, fields.clone())?;
-                let pair = snapshot::Pair {
-                    metadata,
-                    data: prepared,
-                };
-                let options = worker_json_options();
-                let mappings =
-                    galadril_registry::gol::registered_json_mappings()?;
-                *phase = "write_proposal_validation";
-                pinned
-                    .validate_proposal_for(
-                        &ExportRequest {
-                            projection: &projection,
-                            part: SchemaPart::Value,
-                            options: &options,
-                            mappings: &mappings,
-                        },
-                        proposal,
-                        &access,
-                        &pair,
-                        &backend.provider,
-                        &business::Business::new(contract, proposal),
-                    )
-                    .await
-                    .inspect_err(|error| {
-                        tracing::warn!(
-                            event.name = "gol.worker.write_contract.denied",
-                            reason = ?error
-                        );
-                    })?;
-                for field in fields {
-                    let field_target = galadril_ontology::FieldRef::new(
-                        access.instance.owner.clone(),
-                        field,
+            *phase = "write_proposal_fields";
+            let fields = proposal
+                .as_object()
+                .context("GOL record proposal required")?
+                .keys()
+                .map(|name| name.parse())
+                .collect::<Result<BTreeSet<Name>, _>>()?;
+            prepared
+                .proposed_fields(pinned, &fields, owner(&target)?)
+                .await?;
+            *phase = "write_proposal_projection";
+            let metadata_access =
+                backend.metadata_access(&actor.tenant, target.clone())?;
+            let metadata =
+                snapshot::Snapshot::prepare(snapshot::SnapshotRequest {
+                    archive: pinned,
+                    access: &metadata_access,
+                    actor,
+                    state: Arc::clone(&worker.admission.context),
+                    facts: &worker.current_facts(),
+                    authority: &backend.authority,
+                    context_flow: &backend.profile.context_floor,
+                })
+                .await?
+                .at_consistency(&relationships.consistency);
+            let projection =
+                metadata.projection(metadata_access, fields.clone())?;
+            let pair = snapshot::Pair {
+                metadata,
+                data: prepared,
+            };
+            let options = worker_json_options();
+            let mappings = galadril_registry::gol::registered_json_mappings()?;
+            *phase = "write_proposal_validation";
+            pinned
+                .validate_proposal_for(
+                    &ExportRequest {
+                        projection: &projection,
+                        part: SchemaPart::Value,
+                        options: &options,
+                        mappings: &mappings,
+                    },
+                    proposal,
+                    &access,
+                    &pair,
+                    relationships,
+                    &business::Business::new(contract, proposal),
+                )
+                .await
+                .inspect_err(|error| {
+                    tracing::warn!(
+                        event.name = "gol.worker.write_contract.denied",
+                        reason = ?error
                     );
-                    let field_access = access_on_route(
-                        &access,
-                        Route::new(field_target, Operation::Write),
-                    );
-                    for descriptor in pinned
-                        .requirements(&field_access.route)
-                        .await?
-                        .values()
-                    {
-                        outcome = outcome
-                            .join(descriptor.flow())
-                            .join(descriptor.control_flow());
-                    }
-                    let active_field = resolve(
-                        current,
-                        &reference_key(&field_access.route.target),
-                    )?;
-                    for descriptor in current
-                        .requirements(&Route::new(
-                            active_field,
-                            Operation::Write,
-                        ))
-                        .await?
-                        .values()
-                    {
-                        outcome = outcome
-                            .join(descriptor.flow())
-                            .join(descriptor.control_flow());
-                    }
-                    checked.push(field_access);
+                })?;
+            for field in fields {
+                let field_target = galadril_ontology::FieldRef::new(
+                    access.instance.owner.clone(),
+                    field,
+                );
+                let field_access = access_on_route(
+                    &access,
+                    Route::new(field_target, Operation::Write),
+                );
+                for descriptor in
+                    pinned.requirements(&field_access.route).await?.values()
+                {
+                    outcome = outcome
+                        .join(descriptor.flow())
+                        .join(descriptor.control_flow());
                 }
+                let active_field = resolve(
+                    current,
+                    &reference_key(&field_access.route.target),
+                )?;
+                for descriptor in current
+                    .requirements(&Route::new(active_field, Operation::Write))
+                    .await?
+                    .values()
+                {
+                    outcome = outcome
+                        .join(descriptor.flow())
+                        .join(descriptor.control_flow());
+                }
+                checked.push(field_access);
             }
-            // Receipt order follows the request; later observations only
-            // append.
-            root_indices.push(checked.len());
-            checked.push(access);
         }
         *phase = "write_visibility";
         // Workers observe commit/error status directly. Require its read route
@@ -2869,30 +2956,34 @@ impl GolService {
         // Persist the original prerequisite routes, even if a future contract
         // removes them. A cached derived value still depends on its old
         // inputs.
-        let mut observed = Vec::new();
+        let mut observed = BTreeSet::new();
         for access in &checked {
-            if access.route.operation == Operation::Read {
-                for route in pinned.requirements(&access.route).await?.keys() {
-                    if route.operation == Operation::Read {
-                        observed.push(Dependency {
-                            ontology: lease.ontology.clone(),
-                            target: reference_key(&route.target),
-                            instance_id: access.instance.id.to_string(),
-                            revision: worker
-                                .admission
-                                .input
-                                .revision
-                                .to_string(),
-                            operation: Operation::Read,
-                        });
-                    }
-                }
+            let original = pinned.requirements(&access.route).await?;
+            retain_reads(
+                &mut observed,
+                &lease.ontology,
+                &access.instance.id,
+                transfer_revision,
+                original.keys(),
+            );
+            if !same_generation {
+                let target =
+                    resolve(current, &reference_key(&access.route.target))?;
+                let active = current
+                    .requirements(&Route::new(target, access.route.operation))
+                    .await?;
+                retain_reads(
+                    &mut observed,
+                    &lease.ontology,
+                    &access.instance.id,
+                    transfer_revision,
+                    active.keys(),
+                );
             }
         }
         let dependencies = {
             *phase = "provenance_budget";
-            let retained =
-                worker.retain_dependencies(observed.into_iter().collect())?;
+            let retained = worker.retain_dependencies(observed)?;
             *phase = "sign_receipts";
             if !effects.iter().any(|effect| {
                 Operation::from(effect.operation) == Operation::Write ||
@@ -3039,7 +3130,9 @@ fn issue_effect_receipts(
     root_indices: Vec<usize>,
     attestation: EffectAttestation<'_>,
 ) -> Result<Vec<Option<String>>> {
-    effects
+    ensure!(effects.len() == root_indices.len(), RuntimeError::Invalid);
+    let mut batch = signer.map(ReceiptSigner::batch);
+    let pending = effects
         .iter()
         .zip(root_indices)
         .map(|(effect, root_index)| {
@@ -3063,9 +3156,10 @@ fn issue_effect_receipts(
                 return Ok(None);
             };
 
-            signer
+            batch
+                .as_mut()
                 .context("GOL signing unavailable")?
-                .issue(
+                .prepare(
                     &ReceiptScope {
                         tenant: attestation.tenant,
                         target: &access.route.target,
@@ -3080,7 +3174,49 @@ fn issue_effect_receipts(
                 )
                 .map(Some)
         })
+        .collect::<Result<Vec<_>>>()?;
+    pending
+        .into_iter()
+        .map(|item| item.map(|receipt| receipt.publish()).transpose())
         .collect()
+}
+
+fn revalidated_reads<'a>(
+    dependency: &Dependency,
+    routes: impl IntoIterator<Item = &'a Route>,
+) -> BTreeSet<Dependency> {
+    let mut reads = BTreeSet::new();
+    if dependency.instance_id != "__schema" {
+        retain_reads(
+            &mut reads,
+            &dependency.ontology,
+            &dependency.instance_id,
+            &dependency.revision,
+            routes,
+        );
+        reads.remove(dependency);
+    }
+    reads
+}
+
+fn retain_reads<'a>(
+    observed: &mut BTreeSet<Dependency>,
+    ontology: &str,
+    instance: &str,
+    revision: &str,
+    routes: impl IntoIterator<Item = &'a Route>,
+) {
+    for route in routes {
+        if route.operation == Operation::Read {
+            observed.insert(Dependency {
+                ontology: ontology.to_owned(),
+                target: reference_key(&route.target),
+                instance_id: instance.to_owned(),
+                revision: revision.to_owned(),
+                operation: Operation::Read,
+            });
+        }
+    }
 }
 
 fn access_on_route(access: &Access, route: Route) -> Access {
@@ -4229,6 +4365,74 @@ mod tests {
         }
         assert_eq!(directory.calls.load(Ordering::Relaxed), 0);
         assert!(worker.gate.try_lock().is_ok());
+        Ok(())
+    }
+
+    #[test]
+    fn revalidation_retains_an_indirect_read_after_a_third_publication()
+    -> Result<()> {
+        use galadril_ontology::{ModuleVersion, Version};
+        let module = ModuleVersion::new(
+            "fixture.lineage".parse()?,
+            Version::new(1, 0, 0),
+        );
+        let root =
+            Route::new(module.reference("Root".parse()?), Operation::Read);
+        let guard =
+            Route::new(module.reference("Guard".parse()?), Operation::Read);
+        let old = Dependency {
+            ontology: "fixture.lineage".into(),
+            target: reference_key(&root.target),
+            instance_id: "input".into(),
+            revision: "original".into(),
+            operation: Operation::Read,
+        };
+        let mut history = BTreeSet::from([old.clone()]);
+        for required in [vec![&root, &guard], vec![&root]] {
+            history.extend(revalidated_reads(&old, required));
+        }
+        assert_eq!(history.len(), 2);
+        assert!(history.contains(&Dependency {
+            target: reference_key(&guard.target),
+            ..old
+        }));
+        Ok(())
+    }
+
+    #[test]
+    fn retained_reads_union_both_contracts_at_the_actual_input_revision()
+    -> Result<()> {
+        use galadril_ontology::{ModuleVersion, Version};
+        let module = ModuleVersion::new(
+            "fixture.lineage".parse()?,
+            Version::new(1, 0, 0),
+        );
+        let old =
+            Route::new(module.reference("Old".parse()?), Operation::Read);
+        let new =
+            Route::new(module.reference("New".parse()?), Operation::Read);
+        let output =
+            Route::new(module.reference("New".parse()?), Operation::Write);
+        let mut observed = BTreeSet::new();
+        for routes in [[&old, &output], [&old, &new]] {
+            retain_reads(
+                &mut observed,
+                "fixture.lineage",
+                "page",
+                "attachment_etag",
+                routes,
+            );
+        }
+        assert_eq!(observed.len(), 2);
+        for route in [old, new] {
+            assert!(observed.contains(&Dependency {
+                ontology: "fixture.lineage".into(),
+                target: reference_key(&route.target),
+                instance_id: "page".into(),
+                revision: "attachment_etag".into(),
+                operation: Operation::Read,
+            }));
+        }
         Ok(())
     }
 
