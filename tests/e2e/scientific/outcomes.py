@@ -3,6 +3,7 @@
 import base64
 import json
 import re
+import time
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from uuid import uuid4
@@ -17,6 +18,7 @@ from assertions import (
 from clients import (
     POSTGRES_DSN,
     CausalScope,
+    CausalSkipped,
     GatewayClient,
     GraphQLOperationError,
     PipelineExecutionError,
@@ -404,6 +406,58 @@ async def _project(
     return pin, root
 
 
+async def _explain_skip(
+    lane: Lane, reading: Reading, error: CausalSkipped
+) -> str:
+    """Locate the original event against the exact closed analysis window.
+
+    Never filter the selected event by time before computing its age.
+    The count covers all states of this zero-hop entity at probe time.
+    """
+    async with await psycopg.AsyncConnection.connect(POSTGRES_DSN) as db:
+        cursor = await db.execute(
+            """
+            SELECT COUNT(*) FILTER (WHERE s.event_id = %s),
+                   MAX((EXTRACT(EPOCH FROM (r.window_end-s.event_time))*1000000)::bigint)
+                      FILTER (WHERE s.event_id = %s
+                        AND s.event_time = (s.state_value->'gol_state_value'->>'event_time')::timestamptz),
+                   (EXTRACT(EPOCH FROM (r.window_end-r.window_start))*1000000)::bigint,
+                   COUNT(*) FILTER (WHERE s.event_time BETWEEN r.window_start AND r.window_end)
+            FROM causal_runs AS r
+            JOIN entity_states AS s
+              ON s.tenant_id = r.tenant_id AND s.entity_id = %s
+            WHERE r.tenant_id = %s AND r.target = %s AND r.cache_key = %s
+              AND r.status = 'skipped'
+              AND r.result_summary->>'gol_symbol_key' = %s
+              AND r.result_summary->'gol_value'->>'reason' = %s
+              AND (r.result_summary->'gol_value'->>'window_start')::timestamptz = r.window_start
+              AND (r.result_summary->'gol_value'->>'window_end')::timestamptz = r.window_end
+            GROUP BY r.window_start, r.window_end
+            """,
+            (
+                reading.event,
+                reading.event,
+                reading.entity,
+                lane.tenant,
+                "entity:" + reading.entity,
+                error.cache_key,
+                lane.ontology + "::CausalRun",
+                error.reason,
+            ),
+        )
+        rows = await fetch_probe_rows(cursor)
+    match rows:
+        case [(1, int(age), int(width), int(states))] if (
+            width > 0 and states >= 0
+        ):
+            position = (
+                "before" if age > width else "after" if age < 0 else "inside"
+            )
+            return f"position={position} age_us={age} width_us={width} states={states}"
+        case _:
+            raise AssertionError("Amarth skip scope missing or ambiguous")
+
+
 async def _check_window(
     lane: Lane, reading: Reading, result: Mapping[str, object]
 ) -> bool:
@@ -715,6 +769,7 @@ async def collect_outcome(
 
     key = await _publication(lane, chunk, source, generation, check)
     published()
+    bronze = time.monotonic_ns()
     try:
         readings = await eventually(
             lambda: _persisted(lane, chunk, key),
@@ -725,6 +780,7 @@ async def collect_outcome(
     except PipelineExecutionError as terminal:
         await _explain_denial(terminal, lane, denial)
         raise
+    settled = time.monotonic_ns()
     first = readings[0]
     definition = _dashboard(lane, first, causal=False)
     events, event_root = await _project(
@@ -746,6 +802,7 @@ async def collect_outcome(
         "discover",
         lane.ontology + "::Measurement",
     )
+    projected = time.monotonic_ns()
     correlation = await publish_causal_command(
         first.entity,
         source_key=key,
@@ -753,6 +810,15 @@ async def collect_outcome(
         authorize=authorize,
         scope=scope,
         event=first.event,
+    )
+    dispatched = time.monotonic_ns()
+    side = {"science.machine": "left", "science.river": "right"}.get(
+        lane.ontology, "unknown"
+    )
+    print(
+        f"SCIENCE_TIMING side={side} rows={len(readings)} graph_ns={settled - bronze} "
+        f"projection_ns={projected - settled} dispatch_ns={dispatched - projected}",
+        flush=True,
     )
     try:
         result = await eventually(
@@ -763,6 +829,9 @@ async def collect_outcome(
             description="Amarth discovery result",
             abort_on=(Exception,),
         )
+    except CausalSkipped as skipped:
+        evidence = await _explain_skip(lane, first, skipped)
+        raise AssertionError(f"{skipped} side={side} {evidence}") from None
     except PipelineExecutionError as terminal:
         await _explain_denial(terminal, lane, denial)
         raise
