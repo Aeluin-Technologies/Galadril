@@ -60,6 +60,23 @@ when ingestion retries after revocation. Resolved shared identities retain their
 own grants. Typed ingestion values must remain immutable on replay; generic
 instance patching needs authoritative current state and is not implemented here.
 
+## Registry upgrade
+
+Registry binds the deployment revision, including the ordered scalar copy
+contracts, to the nominal floor propagation profile. The contract fingerprint
+is SHA-256 over ASCII `galadril.gol.nominal-floors.v1`, one zero byte and
+the typed configuration serialized by the shared serializer. Gateway computes
+the same pin at startup. This check is independent of the GOLC wire version.
+Authenticated archives produced under the older profile still contain their
+original inferred labels. Upgrading a reader cannot repair them.
+
+Before switching readers, drain old attempts, recompile the approved sources,
+review all changed labels and publish new generations under the new authority.
+Rebind consuming releases and revalidate durable histories and checkpoint
+dependencies against the active contracts. An old generation alone cannot
+admit a new effect. Quarantine incompatible evidence for review. Do not
+rewrite its original pins or grant fallback access on a failed check.
+
 ## Bounded provenance graphs
 
 A worker accumulates the set union of the input history, previously signed

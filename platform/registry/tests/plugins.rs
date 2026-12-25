@@ -807,6 +807,11 @@ fn deployment_copy_contracts_are_checked_before_archive_publication()
         .find(|r| r.key().name().as_str() == "Sample")
         .context("missing sample")?;
     let field = FieldRef::new(sample.clone(), "title".parse()?);
+    let original: GolAuthorityConfig = serde_json::from_str(APPROVAL)?;
+    let legacy = original.revision.clone();
+    let current = original.environment(&project)?.revision;
+    assert_ne!(current, legacy);
+    let mut previous = current.clone();
     for (encoding, expected) in [("utf8", true), ("boolean", false)] {
         let mut approval: serde_json::Value = serde_json::from_str(APPROVAL)?;
         approval
@@ -821,6 +826,12 @@ fn deployment_copy_contracts_are_checked_before_archive_publication()
             );
         let authority: GolAuthorityConfig = serde_json::from_value(approval)?;
         let env = authority.environment(&project)?;
+        assert_ne!(env.revision, current);
+        assert_ne!(env.revision, previous);
+        previous = env.revision.clone();
+        let reloaded: GolAuthorityConfig =
+            serde_json::from_slice(&serde_json::to_vec(&authority)?)?;
+        assert_eq!(env.revision, reloaded.environment(&project)?.revision);
         assert_eq!(compile_archive(&project, &env).is_ok(), expected);
     }
     Ok(())

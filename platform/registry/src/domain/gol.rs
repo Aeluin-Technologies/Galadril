@@ -260,6 +260,24 @@ pub struct GolFieldCopy {
 }
 
 impl GolAuthorityConfig {
+    /// Binds the approved configuration to the nominal propagation profile.
+    /// The domain separator prevents a legacy archive from acquiring new
+    /// guarantees merely because Gateway upgraded its reader. The typed
+    /// config uses ordered maps and sets. Sequence order remains significant.
+    ///
+    /// # Errors
+    ///
+    /// Rejects configurations without a deterministic JSON representation.
+    pub fn compiler_revision(&self) -> Result<AuthorityRevision> {
+        let mut digest = Sha256::new();
+        digest.update(b"galadril.gol.nominal-floors.v1\0");
+        digest.update(serde_json::to_vec(self)?);
+        Ok(AuthorityRevision::new(
+            self.revision.version.clone(),
+            digest.finalize().into(),
+        ))
+    }
+
     /// Constructs compiler inputs from explicit authority configuration.
     ///
     /// Every exposed field receives its own route. Authorization always
@@ -289,7 +307,7 @@ impl GolAuthorityConfig {
             "invalid approved GOL resource type"
         );
         let mut result = SecurityEnvironment::new(
-            self.revision.clone(),
+            self.compiler_revision()?,
             self.baseline.clone(),
         );
         result.sinks.clone_from(&self.sinks);

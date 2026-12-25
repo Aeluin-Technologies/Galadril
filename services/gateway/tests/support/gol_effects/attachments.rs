@@ -113,6 +113,7 @@ async fn related_resource_requires_the_current_raw_owner_and_releases_only_exact
         workers: Workers::new()?,
         native_settlements: None,
         backend: Some(Backend {
+            compiler_revision: authority.compiler_revision()?,
             provider: super::super::super::spicedb::SpiceDb::connect(
                 &endpoint, "test_key", &authority,
             )
