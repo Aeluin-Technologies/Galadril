@@ -121,6 +121,25 @@ impl Permits {
         })
     }
 
+    /// Requires the full worker I/O window after all authorization and
+    /// storage latency. Consumers cannot infer a shortened grant lifetime.
+    ///
+    /// # Errors
+    ///
+    /// Refuses a window extending beyond the calculation's lease.
+    pub fn worker_start(
+        &self,
+        now: Instant,
+        deadline: Instant,
+    ) -> Result<Instant> {
+        ensure!(
+            now.checked_add(self.lifetime)
+                .is_some_and(|end| end <= deadline),
+            "GOL calculation expires before effect completion"
+        );
+        Ok(now)
+    }
+
     /// Ownership of the guard prevents another input from racing the actual
     /// I/O.
     pub fn begin(

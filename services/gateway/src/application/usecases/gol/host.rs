@@ -2223,7 +2223,9 @@ impl GolService {
                     &request.context_id,
                     Arc::clone(&worker.invalid),
                     boundary,
-                    Instant::now(),
+                    self.workers
+                        .permits
+                        .worker_start(Instant::now(), worker.expires)?,
                     native_authorization.clone(),
                 )?,
                 None,
