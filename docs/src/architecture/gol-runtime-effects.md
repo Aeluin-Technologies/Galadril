@@ -37,6 +37,17 @@ Every new effect rechecks current IAM, raw-source ownership/version, pipeline
 permission, the complete retained dependency set, and the active GOL security
 contract. A cached or filtered projection cannot erase old dependencies.
 
+For a worker effect, Gateway pins a SpiceDB revision and uses it for
+the pinned and active contract routes, including retained receipt reads.
+When provisioning writes are attempted, the final pass obtains a fresh
+revision and checks the retained union, proposals and effects together.
+Raw and stored resources have their own live authorities. There is no
+atomic cross-service snapshot. A denied read selection clears partial
+dependency checks even at an unchanged label. A label change revalidates
+the retained history. Reusing an archive or its static routes cannot
+substitute for a permission check on an instance. A new ordinary permit
+requires at least its full 30-second lifetime after evidence storage.
+
 HMAC receipts bind tenant, logical type, instance, generation, source revision,
 complete JSON value, IFC flow and original dependency obligations. They attest
 provenance, never an authorization decision. Reading a receipt still requires
@@ -52,7 +63,10 @@ instance patching needs authoritative current state and is not implemented here.
 ## Bounded provenance graphs
 
 A worker accumulates the set union of the input history, previously signed
-dependencies and pinned read prerequisites. Exact duplicates already collapse.
+dependencies and the read prerequisites of both contracts. If a later
+generation adds B as a prerequisite of A, a computation that revalidates
+A retains B at the input revision even after a third generation removes
+that edge. Exact duplicates already collapse.
 Reading the same fields on another instance or revision adds new obligations.
 A diamond in the derivation graph repeats the shared ancestors in separate
 receipts, even when the in-memory union contains just one copy. Selecting a
@@ -107,9 +121,22 @@ digest and use (value, checkpoint or native). Changing any revision changes
 the digest. A page may be shared within an identical scope. Loading checks
 the HMAC before any page access, then verifies each address, the full digest
 and the original typed binding before live authorization. No permission
-decision is stored. Storage traffic remains linear in the encoded bytes.
-The adapter bounds concurrent filesystem operations to 16. Failures leave
-no signed partial result, but interrupted issuance may leave orphan pages.
+decision is stored. The output batch reserves at most 8 MiB of encoded
+envelopes before publication. Reads share a cumulative 16 MiB budget
+including the second selection pass. These are separate from graph
+expansion bounds.
+
+The adapter admits 16 concurrent filesystem operations and serializes
+publication under an exclusive directory lock per tenant. The filesystem
+must honor this lock across replicas. Each manifest requires one scan of
+the tenant directory plus linear work in its payload. The limit of 32,768
+pages of at most 32 KiB bounds stored page contents to 1 GiB per tenant,
+excluding metadata and temporary files. Repeated addresses reserve one
+page, conflicting bytes fail. Under the lock, subsequent writers reclaim
+abandoned staging files only. A failed operation returns no partial batch
+but can leave published orphan pages. Track available space and stop new
+issuance before capacity runs out. Recovery of live references and safe
+garbage collection require a separate durable root index.
 
 The formal set model covers exact interning, isolation under distinct scopes
 and prefix reconstruction given exact verified pages. Cryptographic integrity,

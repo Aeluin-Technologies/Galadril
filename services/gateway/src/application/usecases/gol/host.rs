@@ -2293,30 +2293,16 @@ impl GolService {
         let mut epoch = initial_label.clone();
         let mut selected = Vec::with_capacity(effects.len());
         for effect in effects {
-            let allowed = match self
+            let decision = self
                 .authorize_effects(
                     std::slice::from_ref(effect),
                     batch,
                     phase,
                     relationships,
                 )
-                .await
-            {
-                Ok(_) => true,
-                Err(error)
-                    if error.downcast_ref::<RuntimeError>() ==
-                        Some(&RuntimeError::Denied) &&
-                        matches!(
-                            *phase,
-                            "pinned_policy" |
-                                "active_policy" |
-                                "receipt_dependencies"
-                        ) =>
-                {
-                    false
-                },
-                Err(error) => return Err(error),
-            };
+                .await;
+            let allowed =
+                candidate_allowed(decision, phase, &mut batch.rechecked)?;
             selected.push(allowed);
             let current = context.current_label()?;
             if current != epoch {
@@ -3102,6 +3088,31 @@ fn issue_effect_receipts(
         .into_iter()
         .map(|item| item.map(|receipt| receipt.publish()).transpose())
         .collect()
+}
+
+fn candidate_allowed<T>(
+    decision: Result<T>,
+    phase: &str,
+    rechecked: &mut BTreeSet<Dependency>,
+) -> Result<bool> {
+    match decision {
+        Ok(_) => Ok(true),
+        Err(error)
+            if error.downcast_ref::<RuntimeError>() ==
+                Some(&RuntimeError::Denied) &&
+                matches!(
+                    phase,
+                    "pinned_policy" | "active_policy" | "receipt_dependencies"
+                ) =>
+        {
+            // A later denial may precede retention of prerequisites for
+            // earlier inputs. Never carry those partial checks to the next
+            // candidate, even when the effective label stayed constant.
+            rechecked.clear();
+            Ok(false)
+        },
+        Err(error) => Err(error),
+    }
 }
 
 /// Bound newly discovered prerequisite closures before retaining the union.
@@ -4316,6 +4327,42 @@ mod tests {
         }
         assert_eq!(directory.calls.load(Ordering::Relaxed), 0);
         assert!(worker.gate.try_lock().is_ok());
+        Ok(())
+    }
+
+    #[test]
+    fn denied_candidate_cannot_seed_a_later_read_at_the_same_label()
+    -> Result<()> {
+        let input = Dependency {
+            ontology: "fixture.lineage".into(),
+            target: "A".into(),
+            instance_id: "input".into(),
+            revision: "original".into(),
+            operation: Operation::Read,
+        };
+        // A passed, then Z failed before A's prerequisite B was retained.
+        let mut rechecked = BTreeSet::from([input.clone()]);
+        assert!(!candidate_allowed::<()>(
+            Err(RuntimeError::Denied.into()),
+            "receipt_dependencies",
+            &mut rechecked,
+        )?);
+        assert!(!rechecked.contains(&input));
+        let guard = Dependency {
+            target: "B".into(),
+            ..input.clone()
+        };
+        rechecked.extend([input.clone(), guard.clone()]);
+        assert!(candidate_allowed(Ok(()), "active_policy", &mut rechecked)?);
+        assert!(rechecked.contains(&input) && rechecked.contains(&guard));
+        assert!(
+            candidate_allowed::<()>(
+                Err(RuntimeError::Unavailable.into()),
+                "receipt_dependencies",
+                &mut rechecked,
+            )
+            .is_err()
+        );
         Ok(())
     }
 
