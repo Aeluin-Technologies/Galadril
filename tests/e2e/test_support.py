@@ -4491,6 +4491,11 @@ def test_spicedb_probe_allowed_supports_canonical_resources(
     """Prevents double-canonicalization when probing pre-escaped SpiceDB object IDs."""
     requests: list[e2e_clients.CheckPermissionRequest] = []
 
+    decision = e2e_clients.CheckPermissionResponse(
+        permissionship=e2e_clients.CheckPermissionResponse.PERMISSIONSHIP_HAS_PERMISSION
+    )
+    decision.checked_at.token = "opaque-fixture"
+
     class PermissionClient:
         def __init__(self, _address: str, _credentials: object) -> None:
             pass
@@ -4499,9 +4504,7 @@ def test_spicedb_probe_allowed_supports_canonical_resources(
             self, request: e2e_clients.CheckPermissionRequest
         ) -> e2e_clients.CheckPermissionResponse:
             requests.append(request)
-            return e2e_clients.CheckPermissionResponse(
-                permissionship=e2e_clients.CheckPermissionResponse.PERMISSIONSHIP_HAS_PERMISSION
-            )
+            return decision
 
     monkeypatch.setattr(e2e_clients, "AsyncClient", PermissionClient)
 
@@ -4521,8 +4524,29 @@ def test_spicedb_probe_allowed_supports_canonical_resources(
             canonical_resource=True,
         )
 
+        async def read() -> bool:
+            return await probe.allowed(
+                resource_type="event",
+                resource_id="tenant/event",
+                permission="view",
+                user_id="user_1",
+            )
+
+        decision.permissionship = (
+            e2e_clients.CheckPermissionResponse.PERMISSIONSHIP_NO_PERMISSION
+        )
+        assert not await read()
+        decision.ClearField("checked_at")
+        with pytest.raises(AssertionError, match="missing revision"):
+            await read()
+        decision.checked_at.token = "opaque-fixture"
+        decision.ClearField("permissionship")
+        with pytest.raises(AssertionError, match="indeterminate"):
+            await read()
+
     asyncio.run(exercise())
-    assert len(requests) == 2
+    assert len(requests) == 5
+    assert all(request.consistency.fully_consistent for request in requests)
     assert requests[0].resource.object_id == "tenant/raw/report=2Etxt"
     assert requests[1].resource.object_id == "tenant/raw/report=2Etxt"
 
