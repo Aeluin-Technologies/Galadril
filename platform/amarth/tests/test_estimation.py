@@ -13,7 +13,7 @@ import networkx as nx
 import numpy as np
 import pandas as pd
 import pytest
-from amarth.estimation.dowhy import DowhyEstimator
+from amarth.estimation.dowhy import DowhyEstimator, RefutationEvidence
 from amarth.estimation.heterogeneous import EmbeddingConfounderEstimator
 
 
@@ -34,6 +34,18 @@ def _causal_model(
         if refute is not None
         else Mock(return_value=SimpleNamespace(new_effect=new_effect)),
     )
+
+
+def _fresh_refutation_state(
+    options: Mapping[str, object],
+) -> np.random.RandomState:
+    """Check that the refuter receives its own unconsumed NumPy stream."""
+    value = options["random_state"]
+    assert isinstance(value, np.random.RandomState)
+    np.testing.assert_equal(
+        value.get_state(), np.random.RandomState(0).get_state()
+    )
+    return value
 
 
 class _DowhyBudget(TypedDict, total=False):
@@ -74,7 +86,17 @@ def test_dowhy_estimates_direct_effect_with_statistics(
         get_confidence_intervals=get_confidence_intervals,
         test_stat_significance=lambda: True,
     )
-    refute = Mock(return_value=SimpleNamespace(new_effect=2.4))
+    refute = Mock(
+        return_value=SimpleNamespace(
+            estimated_effect=2.5,
+            new_effect=2.4,
+            refutation_type="Refute: Add a random common cause",
+            refutation_result={
+                "p_value": np.float64(0.6),
+                "is_statistically_significant": np.bool_(False),
+            },
+        )
+    )
     model = _causal_model(estimate, refute=refute)
     with patch("amarth.estimation.dowhy.CausalModel", return_value=model):
         result = DowhyEstimator(
@@ -86,15 +108,19 @@ def test_dowhy_estimates_direct_effect_with_statistics(
     assert result.edge_status == "confirmed"
     assert result.is_significant is True
     assert result.refutation_passed is True
+    assert result.refutation is not None
+    assert result.refutation.status == "not_rejected"
+    assert result.refutation.p_value == pytest.approx(0.6)
     assert result.p_value == pytest.approx(0.01)
     assert result.stderr == pytest.approx(0.2)
     assert (result.ci_lower, result.ci_upper) == pytest.approx((2.1, 2.9))
+    state = _fresh_refutation_state(refute.call_args.kwargs)
     refute.assert_called_once_with(
         "estimand",
         estimate,
         method_name="random_common_cause",
         num_simulations=5,
-        random_state=0,
+        random_state=state,
         n_jobs=1,
     )
     get_confidence_intervals.assert_called_once_with(
@@ -318,6 +344,116 @@ def embedding_frame() -> pd.DataFrame:
     )
 
 
+@pytest.mark.parametrize("subset", [True, False])
+@pytest.mark.parametrize(
+    ("probability", "significant", "status"),
+    [
+        (0.05, True, "rejected"),
+        (0.01, np.bool_(True), "rejected"),
+        (0.05, False, "indeterminate"),
+        (0.6, True, "indeterminate"),
+        (None, False, "indeterminate"),
+        (float("nan"), False, "indeterminate"),
+        (float("inf"), False, "indeterminate"),
+        (1.2, False, "indeterminate"),
+        (True, False, "indeterminate"),
+        (0.8, None, "indeterminate"),
+        (0.8, 0, "indeterminate"),
+    ],
+)
+def test_refit_effect_alone_cannot_validate_either_estimator(
+    embedding_frame: pd.DataFrame,
+    subset: bool,
+    probability: object,
+    significant: object,
+    status: str,
+) -> None:
+    """A rejected or malformed refutation must not override estimation evidence."""
+    label = (
+        "Refute: Use a subset of data"
+        if subset
+        else "Refute: Add a random common cause"
+    )
+    refutation = SimpleNamespace(
+        estimated_effect=2.0,
+        new_effect=1.9,
+        refutation_type=label,
+        refutation_result={
+            "p_value": probability,
+            "is_statistically_significant": significant,
+        },
+    )
+    wrapper = SimpleNamespace(
+        effect=Mock(return_value=np.array([1.0, 2.0, 3.0])),
+        estimator=SimpleNamespace(
+            ate_inference=Mock(
+                return_value=SimpleNamespace(
+                    pvalue=Mock(return_value=np.array([0.03]))
+                )
+            )
+        ),
+    )
+    estimate = SimpleNamespace(value=2.0, p_value=0.03, estimator=wrapper)
+    model = _causal_model(estimate, refute=Mock(return_value=refutation))
+    if subset:
+        with patch(
+            "amarth.estimation.heterogeneous.CausalModel", return_value=model
+        ):
+            result = EmbeddingConfounderEstimator().estimate_effect(
+                embedding_frame, "treatment", "outcome", "embedding"
+            )
+    else:
+        dag: nx.DiGraph[Hashable] = nx.DiGraph([("treatment", "outcome")])
+        with patch("amarth.estimation.dowhy.CausalModel", return_value=model):
+            result = DowhyEstimator().estimate_effect(
+                embedding_frame, dag, "treatment", "outcome"
+            )
+    assert result is not None
+    assert result.p_value == pytest.approx(0.03)
+    assert not result.refutation_passed
+    assert result.refutation is not None
+    assert result.refutation.status == status
+    expected = probability if status == "rejected" else None
+    assert result.refutation.p_value == expected
+
+
+@pytest.mark.parametrize(
+    ("field", "invalid"),
+    [
+        ("new_effect", float("inf")),
+        ("new_effect", None),
+        ("new_effect", True),
+        ("new_effect", [1.9]),
+        ("estimated_effect", 17.0),
+        ("refutation_result", None),
+        ("refutation_type", "Refute: Add a random common cause"),
+    ],
+)
+def test_non_rejection_requires_matching_finite_evidence(
+    field: str, invalid: object
+) -> None:
+    """A valid-looking decision cannot certify another method or estimand."""
+    fields: dict[str, object] = {
+        "estimated_effect": 2.0,
+        "new_effect": 1.9,
+        "refutation_type": "Refute: Use a subset of data",
+        "refutation_result": {
+            "p_value": 0.8,
+            "is_statistically_significant": False,
+        },
+    }
+    fields[field] = invalid
+    evidence = RefutationEvidence.from_dowhy(
+        SimpleNamespace(**fields),
+        method="data_subset_refuter",
+        ate=2.0,
+        simulations=5,
+    )
+    assert evidence.status == "indeterminate"
+    assert evidence.p_value is None
+    assert not evidence.passed
+
+
 @pytest.mark.parametrize(
     ("raw_p_value", "expected_p_value"),
     [
@@ -359,7 +495,17 @@ def test_heterogeneous_estimator_unpacks_embeddings_and_estimates_cates(
         estimator=SimpleNamespace(ate_inference=Mock(return_value=inference)),
     )
     estimate = SimpleNamespace(estimator=econml_wrapper)
-    refute = Mock(return_value=SimpleNamespace(new_effect=1.9))
+    refute = Mock(
+        return_value=SimpleNamespace(
+            estimated_effect=2.0,
+            new_effect=1.9,
+            refutation_type="Refute: Use a subset of data",
+            refutation_result={
+                "p_value": 0.3,
+                "is_statistically_significant": False,
+            },
+        )
+    )
     model = _causal_model(estimate, refute=refute)
     received_causes: set[Hashable] = set()
     received_method_params: dict[str, object] = {}
@@ -383,7 +529,7 @@ def test_heterogeneous_estimator_unpacks_embeddings_and_estimates_cates(
     with patch(
         "amarth.estimation.heterogeneous.CausalModel", side_effect=record_model
     ):
-        result = EmbeddingConfounderEstimator().estimate_effect(
+        result = EmbeddingConfounderEstimator(n_jobs=4).estimate_effect(
             embedding_frame,
             "treatment",
             "outcome",
@@ -399,17 +545,23 @@ def test_heterogeneous_estimator_unpacks_embeddings_and_estimates_cates(
     else:
         assert result.p_value == pytest.approx(expected_p_value)
     assert result.refutation_passed is True
+    assert result.refutation is not None
+    assert result.refutation.method == "data_subset_refuter"
+    assert result.refutation.status == "not_rejected"
+    assert result.refutation.p_value == pytest.approx(0.3)
     expected_causes: set[Hashable] = {"embedding_0", "embedding_1"}
     if edges is not None:
         expected_causes.add("prior")
     assert received_causes == expected_causes
     assert received_method_params["fit_params"] == {"inference": "auto"}
+    state = _fresh_refutation_state(refute.call_args.kwargs)
     refute.assert_called_once_with(
         "estimand",
         estimate,
         method_name="data_subset_refuter",
         subset_fraction=0.8,
         num_simulations=5,
+        random_state=state,
         n_jobs=1,
     )
 
@@ -639,7 +791,10 @@ def test_heterogeneous_estimator_rejects_invalid_effect_results(
         )
 
 
-def test_heterogeneous_estimator_fits_the_pinned_econml_backend() -> None:
+@pytest.mark.parametrize("simulations", [0, 3])
+def test_heterogeneous_estimator_fits_the_pinned_econml_backend(
+    simulations: int,
+) -> None:
     """Exercises the real DML backend on a reproducible continuous treatment."""
     generator = np.random.default_rng(108)
     confounder = generator.normal(size=512)
@@ -655,14 +810,44 @@ def test_heterogeneous_estimator_fits_the_pinned_econml_backend() -> None:
         }
     )
 
-    result = EmbeddingConfounderEstimator(
-        refutation_simulations=0
-    ).estimate_effect(frame, "treatment", "outcome", "embedding")
+    sample = pd.DataFrame.sample
+    subsets: list[pd.Index[int]] = []
+
+    def capture(
+        data: pd.DataFrame, *, frac: float, random_state: np.random.RandomState
+    ) -> pd.DataFrame:
+        before = np.random.get_state()
+        subset = sample(data, frac=frac, random_state=random_state)
+        np.testing.assert_equal(np.random.get_state(), before)
+        subsets.append(subset.index)
+        return subset
+
+    with patch.object(pd.DataFrame, "sample", new=capture):
+        result = EmbeddingConfounderEstimator(
+            refutation_simulations=simulations
+        ).estimate_effect(frame, "treatment", "outcome", "embedding")
+
+    expected = np.random.RandomState(0)
+    assert len(subsets) == simulations
+    for indices in subsets:
+        replay = frame.sample(frac=0.8, random_state=expected)
+        assert indices.equals(replay.index)
+    if simulations:
+        assert not subsets[0].sort_values().equals(subsets[1].sort_values())
 
     assert result is not None
     assert result.ate == pytest.approx(1.5, abs=0.3)
     assert result.p_value is not None
     assert result.p_value < 0.05
+    assert result.refutation is not None
+    assert result.refutation.method == "data_subset_refuter"
+    if simulations:
+        probability = result.refutation.p_value
+        assert probability is not None
+        assert result.refutation_passed == (probability > 0.05)
+    else:
+        assert result.refutation.status == "not_run"
+        assert not result.refutation_passed
 
 
 def test_embedding_boundary_rejects_an_existing_feature_column(

@@ -70,6 +70,7 @@ py_test(
     legacy_create_init = False,
     deps = [
         "//platform/amarth/src/amarth",
+        "@pip//dowhy",
         "@pip//networkx",
         "@pip//numpy",
         "@pip//pandas",
