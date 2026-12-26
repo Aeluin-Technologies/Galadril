@@ -125,6 +125,20 @@ also prevents estimation. With `strict_dag=False` an acyclic input keeps
 all supplied orientations, including disputed ones. The estimator never
 chooses or removes an edge to resolve a conflict.
 
+Version 2 of `amarth.additive` records the [DoWhy backdoor
+adjustment](https://www.pywhy.org/dowhy/v0.14/_modules/dowhy/graph.html)
+in sorted order. The identification detail `dowhy_backdoor:[]` means the
+provider selected no covariates. Version 1 reported treatment parents,
+which can differ from the selected adjustment. Keep that distinction when
+reading historical reports. Missing or repeated names, unobserved variables,
+the treatment, the outcome or any treatment descendant invalidate the
+receipt. [NetworkX](https://networkx.org/documentation/stable/reference/algorithms/generated/networkx.algorithms.d_separation.is_d_separator.html)
+checks d-separation after outgoing treatment edges are removed from a copy.
+Failure yields `unverified_backdoor_adjustment` and withholds downstream
+results for this method, graph and scale. The check concerns the total
+effect under the assumed graph. It cannot verify the graph, overlap,
+structural equations or individual counterfactuals.
+
 For forward interventions and factual counterfactuals, `WhatIfSimulator`
 fits a continuous, invertible additive-noise model to a caller-supplied DAG
 and numerical observations. Each graph label must identify a column. Labels

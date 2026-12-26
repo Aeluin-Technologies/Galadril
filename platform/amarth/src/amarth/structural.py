@@ -182,12 +182,35 @@ def _placebo(
     )
 
 
+def _verified_adjustment(
+    dag: _Dag, treatment: str, outcome: str, selected: tuple[str, ...] | None
+) -> tuple[str, ...] | None:
+    """Check DoWhy's selected set against the assumed observed DAG.
+
+    An explicit empty set can close every backdoor path. Missing evidence
+    cannot. Descendants must be checked before cutting the causal paths.
+    """
+    if selected is None or len(set(selected)) != len(selected):
+        return None
+    for node in selected:
+        if node not in dag or node in (treatment, outcome):
+            return None
+        if nx.has_path(dag, treatment, node):
+            return None
+
+    backdoor = dag.copy()
+    backdoor.remove_edges_from(dag.out_edges(treatment))
+    if not nx.is_d_separator(backdoor, {treatment}, {outcome}, set(selected)):
+        return None
+    return tuple(sorted(selected))
+
+
 class AdditiveModel:
     """Estimate linear structural effects with joint uncertainty and replay factual noise."""
 
     contract = Method(
         name="amarth.additive",
-        version="1",
+        version="2",
         capabilities=(
             "total",
             "direct",
@@ -255,13 +278,22 @@ class AdditiveModel:
                     "no_adjustment",
                 ),
             )
+        adjustment = _verified_adjustment(dag, x, y, estimate.adjustment)
+        if adjustment is None:
+            return (
+                scope.record(
+                    self.contract,
+                    "identification",
+                    "abstained",
+                    "unverified_backdoor_adjustment",
+                ),
+            )
         rows = [
             scope.record(
                 self.contract,
                 "identification",
                 "identified",
-                "backdoor_parents:"
-                + ",".join(str(p) for p in dag.predecessors(x)),
+                f"dowhy_backdoor:[{','.join(adjustment)}]",
             )
         ]
         bounds = _resample(scope, names, dag, data)
