@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Hashable, Iterator
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from typing import TypedDict
 from unittest.mock import Mock, patch
 
@@ -404,12 +404,34 @@ def test_windowed_discovery_uses_resampling_fallback_and_prior_support() -> (
     assert result["consensus_dag"].edges["x", "y"]["prior_supported"] is True
 
 
+@pytest.mark.parametrize("strict", [True, False])
+def test_same_instant_never_supplies_a_temporal_lag(strict: bool) -> None:
+    """Alias timestamps must not acquire an ordering from their row positions."""
+    origin = datetime(2026, 1, 1, tzinfo=UTC)
+    stamps = [origin + timedelta(seconds=index) for index in range(30)]
+    stamps[-1] = stamps[0].astimezone(timezone(timedelta(hours=2)))
+    frame = _time_frame(30, "cause", "outcome").assign(timestamp=stamps)
+    original = frame.copy(deep=True)
+    with (
+        patch("amarth.router.discover_graph") as discovery,
+        pytest.raises(ValueError, match="distinct timestamps"),
+    ):
+        AmarthRouter(strict_dag=strict).analyze(
+            frame, "outcome", time_col="timestamp", sampling_interval_seconds=1
+        )
+    discovery.assert_not_called()
+    pd.testing.assert_frame_equal(frame, original)
+
+
 def test_sparse_temporal_windows_only_group_observed_rows() -> None:
     """Avoids allocating a fixed interval for every gap between observations."""
     frame = pd.DataFrame(
         {
-            "timestamp": [pd.Timestamp("2026-01-01", tz="UTC")] * 30
-            + [pd.Timestamp("2026-01-02", tz="UTC")] * 30,
+            "timestamp": pd.date_range(
+                "2026-01-01", periods=30, freq="10ns", tz="UTC"
+            ).append(
+                pd.date_range("2026-01-02", periods=30, freq="10ns", tz="UTC")
+            ),
             "cause": np.arange(60, dtype=float),
             "outcome": np.arange(60, dtype=float),
         }
