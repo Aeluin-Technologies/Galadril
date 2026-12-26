@@ -22,3 +22,26 @@ py_test(
         "test_private.py",
     ],
 )
+
+py_test(
+    name = "test_transport",
+    size = "small",
+    srcs = [
+        "test_transport.py",
+        "transport.py",
+    ],
+)
+
+py_test(
+    name = "test_pilot",
+    size = "small",
+    srcs = [
+        "grader.py",
+        "pilot.py",
+        "test_pilot.py",
+    ],
+    deps = [
+        "//benchmarks/science/eskg:measure",
+        "//benchmarks/science/eskg/representation:views",
+    ],
+)
