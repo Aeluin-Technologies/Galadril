@@ -4,6 +4,7 @@ from itertools import combinations
 from unittest import TestCase, main
 
 from science.amarth_eval.scorer import (
+    CalibrationRule,
     Disposition,
     Prediction,
     Reference,
@@ -15,6 +16,31 @@ from science.contracts import Edge
 
 
 class EvaluationTest(TestCase):
+    def test_selective_calibration_requires_predeclared_coverage(self) -> None:
+        rule = CalibrationRule(
+            minimum_coverage=0.5, maximum_brier=0.25, maximum_risk=0.25
+        )
+        labels = {"a": Reference(True), "b": Reference(False)}
+        abstain = Prediction(Disposition.ABSTAIN)
+        yes = Prediction(Disposition.ALARM, probability=0.5)
+        for other in (abstain, Prediction(Disposition.FAILED)):
+            self.assertFalse(
+                rule.accepts(evaluate(labels, {"a": other, "b": other}))
+            )
+            self.assertTrue(
+                rule.accepts(evaluate(labels, {"a": yes, "b": other}))
+            )
+        for invalid in (
+            Prediction(Disposition.CLEAR),
+            Prediction(Disposition.ALARM, probability=0),
+            Prediction(Disposition.CLEAR, probability=1),
+        ):
+            self.assertFalse(
+                rule.accepts(evaluate(labels, {"a": yes, "b": invalid}))
+            )
+        with self.assertRaises(ValueError):
+            CalibrationRule(0, 0, 0)
+
     def test_scoring_key_changes_score_only(self) -> None:
         frozen = Prediction(Disposition.ALARM, ("a", "b", "c"), 0.75)
         sealed = {"unit": frozen}
