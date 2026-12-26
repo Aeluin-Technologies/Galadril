@@ -533,3 +533,44 @@ async fn composition_requires_complete_approvals_and_exact_active_effects()
     drop(storage.container);
     Ok(())
 }
+
+/// The live lease must commit to the same bytes consumed by the worker.
+#[tokio::test]
+async fn typed_publication_requires_exact_protocol_and_pins_runtime_bytes()
+-> Result<()> {
+    use galadril_registry::grpc::PROJECTION_PROTOCOL;
+    use galadril_registry::proto::GetGolBindingRequest;
+
+    let (pair, _storage) = LinkedPair::with_wiring(Wiring::Parent).await?;
+    let grpc = RegistryGrpc::new(Arc::clone(&pair.service))
+        .with_gateway_key(&[7; 32])?;
+    let expected = format!("{:x}", Sha256::digest(pair.runtime().await?));
+    let lookup = |versions: &[&str]| -> Result<_> {
+        let mut query = request(GetGolBindingRequest {
+            tenant_id: TENANT.into(),
+            pipeline_id: "chain".into(),
+            pipeline_revision_id: pair.revision.clone(),
+            block_id: "decision".into(),
+        })?;
+        for version in versions {
+            query
+                .metadata_mut()
+                .append(PROJECTION_PROTOCOL, version.parse()?);
+        }
+        Ok(query)
+    };
+    for headers in [&[][..], &["1"], &["2", "2"], &["2", "1"]] {
+        let status = grpc
+            .get_gol_binding(lookup(headers)?)
+            .await
+            .err()
+            .context("accepted an unnegotiated typed binding")?;
+        assert_eq!(status.code(), tonic::Code::FailedPrecondition);
+    }
+    let live = grpc.get_gol_binding(lookup(&["2"])?).await?.into_inner();
+    assert_eq!(live.projection_version, Some(2));
+    assert_eq!(live.projection_publication_sha256, Some(expected));
+    pair.revoke().await?;
+    ensure!(grpc.get_gol_binding(lookup(&["2"])?).await.is_err());
+    Ok(())
+}
