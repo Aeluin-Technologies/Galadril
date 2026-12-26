@@ -19,3 +19,6 @@ pub use domain::walk::{Contribution, Mass, Profile, Status};
 
 #[cfg(test)]
 mod tests;
+pub use application::blocks::{
+    BlockSearch, BlockStats, Blocked, Session, SessionFeatures,
+};
