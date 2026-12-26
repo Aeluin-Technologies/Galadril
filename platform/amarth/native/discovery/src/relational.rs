@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use amarth_graph::{Edge, Grounding, Mark, Revision, Role, VariableId as Id};
 
 use crate::search::{Session, pair, pairs};
-use crate::{Cost, Decision, Error, Evidence, Query, Request, subsets};
+use crate::{Cost, Decision, Error, Evidence, Query, Request, Stop, subsets};
 
 mod classes;
 
@@ -49,6 +49,12 @@ pub struct Path {
 /// Private synthetic result. No checked unrestricted PAG or schema-wide claim.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Projection {
+    /// Pinned execution and study assumptions.
+    pub request: Request,
+    /// Admitted synthetic design and ceilings.
+    pub design: Design,
+    /// Original schema and dependency binding.
+    pub rule: amarth_graph::RelationalRule,
     /// Grounding revision, including dependency and schema.
     pub grounding: Revision,
     /// Input relationship skeleton.
@@ -168,13 +174,14 @@ pub fn project(
     r: &Request,
     g: &Grounding,
     d: Design,
-    evidence: &mut dyn Evidence,
+    oracle: &mut dyn GroundOracle,
 ) -> Result<Projection, Error> {
-    evidence.check(r).map_err(Error::Stopped)?;
+    let mut bound = Bound { oracle, g, d };
+    bound.check(r).map_err(Error::Stopped)?;
     let ids = validate(r, g, d)?;
     let mut s = Session {
         request: r,
-        evidence,
+        evidence: &mut bound,
         cost: Cost::default(),
         tests: BTreeMap::new(),
     };
@@ -223,6 +230,9 @@ pub fn project(
         .collect::<Result<_, _>>()?;
     s.evidence.check(r).map_err(Error::Stopped)?;
     Ok(Projection {
+        request: r.clone(),
+        design: d,
+        rule: g.rule(),
         grounding: g.graph().revision(),
         skeleton: g.skeleton(),
         variables: g.graph().variables().to_vec(),
@@ -234,4 +244,32 @@ pub fn project(
         lookups: result.lookups,
         compatible: result.compatible,
     })
+}
+
+/// Live admission for the relational projection in addition to the CI study.
+pub trait GroundOracle: Evidence {
+    /// Check the exact role grounding and synthetic design on this invocation.
+    /// # Errors
+    /// Deny missing or revoked authority and changed inputs.
+    fn check_grounding(
+        &self,
+        grounding: &Grounding,
+        design: Design,
+    ) -> Result<(), Stop>;
+}
+
+struct Bound<'a> {
+    oracle: &'a mut dyn GroundOracle,
+    g: &'a Grounding,
+    d: Design,
+}
+impl Evidence for Bound<'_> {
+    fn check(&self, r: &Request) -> Result<(), Stop> {
+        self.oracle.check(r)?;
+        self.oracle.check_grounding(self.g, self.d)
+    }
+
+    fn test(&mut self, query: &Query) -> Result<Decision, Stop> {
+        self.oracle.test(query)
+    }
 }

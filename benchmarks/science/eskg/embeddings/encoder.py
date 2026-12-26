@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import hashlib
 import math
+from collections.abc import Callable
 from importlib.metadata import version
 from pathlib import Path
 from typing import Final
 
-from galadril_scribe.retrieval import fuse_ranks
+from pydantic import BaseModel, ConfigDict, NonNegativeInt, model_validator
 
 Vector = tuple[float, ...]
 Matrix = tuple[Vector, ...]
@@ -62,6 +63,8 @@ def hybrid_order(
     lexical: tuple[int, ...], semantic: tuple[int, ...]
 ) -> tuple[int, ...]:
     """Fuse the supplied candidate lists using the deployed Scribe RRF rule."""
+    from galadril_scribe.retrieval import fuse_ranks
+
     for row in (lexical, semantic):
         if (
             len(row) > 256
@@ -87,10 +90,71 @@ def _verify(path: Path) -> None:
         raise ValueError("Incorrect benchmark runtime")
 
 
+THREADS: Final = 2
+
+
+def profile(metal: bool) -> str:
+    """Identify both the preprocessing contract and the execution mode."""
+    return hashlib.sha256(
+        f"{REVISION}:{DIGEST}:{RUNTIME}:q8_0:{metal}:{THREADS}:last:l2:{CONTEXT}:{DIMENSIONS}:{TASK}".encode()
+    ).hexdigest()
+
+
+class Usage(BaseModel):
+    """Cumulative submitted tokens and observed device high water in bytes."""
+
+    model_config = ConfigDict(frozen=True, strict=True, extra="forbid")
+    document: NonNegativeInt = 0
+    auxiliary: NonNegativeInt = 0
+    probes: NonNegativeInt = 0
+    prefix: NonNegativeInt = 0
+    query: NonNegativeInt = 0
+    device_peak: NonNegativeInt = 0
+
+    @model_validator(mode="after")
+    def check_limits(self) -> Usage:
+        """Reject a combined auxiliary overflow even across separate calls."""
+        if (
+            self.document > 2**21
+            or self.auxiliary + self.probes + self.prefix + self.query > 2**21
+            or self.device_peak > 6 * 2**30
+        ):
+            raise ValueError("Exceeded feature budget")
+        return self
+
+    def debit(
+        self,
+        *,
+        document: int = 0,
+        auxiliary: int = 0,
+        probes: int = 0,
+        prefix: int = 0,
+        query: int = 0,
+        device_peak: int = 0,
+    ) -> Usage:
+        """Reserve a nonnegative increment before inference."""
+        if min(document, auxiliary, probes, prefix, query, device_peak) < 0:
+            raise ValueError("Invalid feature debit")
+        return Usage(
+            document=self.document + document,
+            auxiliary=self.auxiliary + auxiliary,
+            probes=self.probes + probes,
+            prefix=self.prefix + prefix,
+            query=self.query + query,
+            device_peak=max(device_peak, self.device_peak),
+        )
+
+
 class Encoder:
     """Single-owner, offline text encoder. Call close on every terminal path."""
 
-    def __init__(self, directory: Path, *, metal: bool = False) -> None:
+    def __init__(
+        self,
+        directory: Path,
+        *,
+        metal: bool = False,
+        device: Callable[[], int] | None = None,
+    ) -> None:
         path = directory.resolve(strict=True) / WEIGHT
         _verify(path)
         from galadril_inference.models.embedding.qwen3 import (
@@ -100,14 +164,20 @@ class Encoder:
 
         if metal and not llama_supports_gpu_offload():
             raise ValueError("Accelerator unavailable")
+        if (device is not None) != metal:
+            raise ValueError("Missing or unexpected accelerator meter")
+        self._device = device
+        self.meter = Usage(device_peak=device() if device else 0)
         self._closed = False
         self._vocabulary = Llama(
-            model_path=str(path), vocab_only=True, verbose=False
+            model_path=str(path),
+            vocab_only=True,
+            verbose=False,
+            n_threads=THREADS,
+            n_threads_batch=THREADS,
         )
         self._model = Qwen3EmbeddingModel()
-        self.profile = hashlib.sha256(
-            f"{REVISION}:{DIGEST}:{RUNTIME}:q8_0:{metal}:last:l2:{CONTEXT}:{DIMENSIONS}:{TASK}".encode()
-        ).hexdigest()
+        self.profile = profile(metal)
         try:
             self._model.load(
                 str(path.parent),
@@ -115,7 +185,13 @@ class Encoder:
                 n_gpu_layers=-1 if metal else 0,
                 n_ctx=CONTEXT,
                 local_snapshot=True,
+                threads=THREADS,
             )
+            if device is not None:
+                allocated = device()
+                if allocated <= self.meter.device_peak:
+                    raise ValueError("Accelerator allocation unavailable")
+                self.meter = self.meter.debit(device_peak=allocated)
             _verify(path)
         except BaseException:
             self.close()
@@ -142,6 +218,7 @@ class Encoder:
         if query and len(value) > 2048:
             raise ValueError("Query template exceeds character limit")
         count = len(self._vocabulary.tokenize(value.encode()))
+        self.meter = self.meter.debit(probes=count)
         if not 1 <= count <= (2048 if query else CONTEXT):
             raise ValueError("Text exceeds token limit")
         return count
@@ -151,6 +228,7 @@ class Encoder:
         if self._closed or not 1 <= limit <= 512 or len(text) > 16384:
             raise ValueError("Invalid packing request")
         tokens = self._vocabulary.tokenize(text.encode(), add_bos=False)
+        self.meter = self.meter.debit(prefix=len(tokens))
         if len(tokens) <= limit:
             return text
         for size in range(limit, 0, -1):
@@ -160,25 +238,41 @@ class Encoder:
                 continue
             if not text.startswith(part):
                 raise ValueError("Tokenizer changed source text")
-            if (
-                len(self._vocabulary.tokenize(part.encode(), add_bos=False))
-                <= limit
-            ):
+            retained = len(
+                self._vocabulary.tokenize(part.encode(), add_bos=False)
+            )
+            self.meter = self.meter.debit(prefix=retained)
+            if retained <= limit:
                 return part
         return ""
 
-    def encode(self, texts: tuple[str, ...], *, query: bool = False) -> Matrix:
+    def encode(
+        self,
+        texts: tuple[str, ...],
+        *,
+        query: bool = False,
+        auxiliary: bool = False,
+    ) -> Matrix:
         """Embed in source order without truncation, cross-history cache or fallback."""
-        if not 1 <= len(texts) <= (1 if query else 256):
+        if (query and auxiliary) or not 1 <= len(texts) <= (
+            1 if query else 6144 if auxiliary else 256
+        ):
             raise ValueError("Invalid batch size")
         counts = tuple(self.count(t, query=query) for t in texts)
         output: list[Vector] = []
         for text, count in zip(texts, counts, strict=True):
+            self.meter = self.meter.debit(
+                document=0 if query or auxiliary else count,
+                auxiliary=count if auxiliary else 0,
+                query=count if query else 0,
+            )
             rows, tokens = self._model.pooled_batch(
                 (text,),
                 dimensions=DIMENSIONS,
                 instruction=TASK if query else "",
             )
+            if self._device is not None:
+                self.meter = self.meter.debit(device_peak=self._device())
             if tokens != count or len(rows) != 1:
                 raise ValueError("Embedding contract changed")
             output.append(_validated(rows[0]))

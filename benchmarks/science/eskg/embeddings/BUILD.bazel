@@ -10,6 +10,7 @@ py_library(
         "//machine-learning/galadril-inference/src/galadril_inference/models/embedding:qwen",
         "//machine-learning/scribe/python/galadril_scribe",
         "@pip//llama_cpp_python",
+        "@pip//pydantic",
     ],
 )
 
@@ -18,4 +19,26 @@ py_test(
     size = "small",
     srcs = ["test_encoder.py"],
     deps = [":encoder"],
+)
+
+py_library(
+    name = "worker",
+    srcs = ["worker.py"],
+    imports = [".."],
+    visibility = ["//benchmarks/science/eskg:__subpackages__"],
+    deps = [
+        ":encoder",
+        "//benchmarks/science/eskg/meter:metal",
+        "@pip//pydantic",
+    ],
+)
+
+py_test(
+    name = "test_worker",
+    size = "small",
+    srcs = ["test_worker.py"],
+    deps = [
+        ":encoder",
+        ":worker",
+    ],
 )
