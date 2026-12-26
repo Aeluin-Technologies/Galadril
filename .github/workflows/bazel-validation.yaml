@@ -51,13 +51,19 @@ jobs:
         run: |
           set -euo pipefail
           bash build/quality/verify-gol.sh
-          bazel test --config=ci --config=release --config=ci-test \
+          : "${BUILDBUDDY_API_KEY:?BuildBuddy credentials required}"
+          bazel test --config=ci --config=release --noannounce_rc \
             --nostamp --nocache_test_results --keep_going --test_output=summary \
-            --strategy=TestRunner=remote --noremote_local_fallback \
+            --spawn_strategy=remote --strategy=TestRunner=remote --noremote_local_fallback \
             --remote_header="x-buildbuddy-api-key=$BUILDBUDDY_API_KEY" \
             //platform/registry:gol_linkage_test \
             //platform/vision/tests:coverage_gate \
             //platform/vision/rust:gol_composition_test \
+            //services/gateway:gateway_test \
+            //services/gateway:evidence_query_test \
+            //tests/e2e:hotpot_benchmark_test \
+            //tests/e2e:retrieval_benchmark_test \
+            //tests/e2e:official_memory_test \
             //tests/e2e:knowledge_lifecycle_test
 
       - name: Run the complete lifecycle benchmark
