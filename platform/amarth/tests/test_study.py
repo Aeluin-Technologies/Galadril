@@ -203,12 +203,15 @@ def test_conditional_effect_requires_a_declared_sampling_design(
     )
 
 
-def test_conditional_effect_checks_support_within_replicated_levels() -> None:
+@pytest.mark.parametrize("singleton", [False, True])
+def test_conditional_effect_checks_support_within_replicated_levels(
+    singleton: bool,
+) -> None:
     """A nonlinear deterministic assignment survives a linear rank check."""
     window = _window(160)
     samples: list[Observation] = []
     for i, row in enumerate(window.observations):
-        z = float(i % 5 - 2)
+        z = 2.5 if singleton and i == 0 else float(i % 5 - 2)
         x = z**2 - 2
         samples.append(
             row.model_copy(
@@ -231,6 +234,19 @@ def test_conditional_effect_checks_support_within_replicated_levels() -> None:
     assert not any(
         row.kind in ("total", "heterogeneity") for row in report.records
     )
+
+
+def test_cross_fit_rejects_replayed_observation_at_a_later_tick() -> None:
+    """A later timestamp does not make an already admitted record independent."""
+    plan = _plan(graphs=[_conditional_graph()], modifier="z")
+    window = _window(160, interaction=True)
+    rows = window.observations
+    replay = rows[0].model_copy(update={"observed_at": rows[-1].observed_at})
+    with pytest.raises(ValueError, match="sampling record"):
+        investigate(
+            plan,
+            window.model_copy(update={"observations": (*rows[:-1], replay)}),
+        )
 
 
 def test_effect_modification_uses_cross_fitting() -> None:
@@ -451,6 +467,11 @@ def test_independent_units_are_paired_within_one_record() -> None:
     report = investigate(plan, grouped)
     assert report.records == baseline.records
     assert _value(report, "heterogeneity") == _value(baseline, "heterogeneity")
+    with pytest.raises(ValueError, match="sampling record"):
+        investigate(
+            plan,
+            grouped.model_copy(update={"observations": (*samples, samples[0])}),
+        )
     limited = investigate(
         _plan(independent_units=keys, max_samples=127, **options), grouped
     )

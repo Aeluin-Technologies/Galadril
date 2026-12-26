@@ -363,7 +363,7 @@ class ConditionalEffect:
 
     contract = Method(
         name="amarth.conditional",
-        version="3",
+        version="4",
         capabilities=("total", "heterogeneity", "robustness"),
         assumptions=(
             "causal_sufficiency",
@@ -417,11 +417,11 @@ class ConditionalEffect:
                     "requires_pre_treatment_modifier",
                 ),
             )
-        # With replicated levels, a contrast outside a level's measured
-        # treatment range would extrapolate even if marginal overlap holds.
-        # Unique continuous values require a separate design justification.
+        # A single unreplicated level must never disable the support check
+        # for the whole population. A wholly continuous modifier still needs
+        # independent design evidence for conditional overlap.
         strata = scope.frame.groupby(z, observed=True)[x]
-        if strata.size().min() >= 2 and (
+        if scope.frame[z].nunique() < len(scope.frame) and (
             strata.min().max() > min(plan.control, plan.intervention)
             or strata.max().min() < max(plan.control, plan.intervention)
         ):
