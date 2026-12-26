@@ -62,7 +62,9 @@ Benjamini-Hochberg adjustment across all ordered pairs at lags 1 through
 `tau_max`, including self-history. Lag zero is excluded. FDR control depends
 on valid tests and appropriate dependence assumptions. A missing or malformed
 probability tensor, invalid positive-lag probability or adjustment below the
-raw value raises `ValueError` before edge selection.
+raw value raises `ValueError` before edge selection. Positive-lag ParCorr
+statistics must also be finite and in `[-1, 1]`. The pinned SciPy
+`pearsonr` already clips rounding errors at these bounds.
 
 For each distinct source and target, Amarth retains candidates with
 `q_value <= mci_alpha` and absolute partial correlation at least

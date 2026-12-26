@@ -20,12 +20,16 @@ type _Shape = tuple[int, int, int]
 type _Tensor = np.ndarray[_Shape, np.dtype[np.float64]]
 
 
+def _is_array(
+    value: object,
+) -> TypeGuard[np.ndarray[tuple[int, ...], np.dtype[np.generic]]]:
+    return isinstance(value, np.ndarray)
+
+
 def _is_tensor(value: object, shape: _Shape) -> TypeGuard[_Tensor]:
     """Check Tigramite's source, target and lag axes before indexing."""
     return (
-        isinstance(value, np.ndarray)
-        and value.dtype == np.float64
-        and value.shape == shape
+        _is_array(value) and value.dtype == np.float64 and value.shape == shape
     )
 
 
@@ -93,7 +97,10 @@ class PcmciDiscoverer:
         shape = (len(variables), len(variables), self.tau_max + 1)
         p_matrix = _probabilities(result.get("p_matrix"), shape)
         value_matrix = result.get("val_matrix")
-        if not _is_tensor(value_matrix, shape):
+        # ParCorr uses scipy.stats.pearsonr, which clips roundoff to [-1, 1].
+        if not _is_tensor(value_matrix, shape) or not np.all(
+            np.abs(value_matrix[:, :, 1:]) <= 1.0
+        ):
             raise ValueError("Invalid PCMCI statistic matrix")
 
         # Correct the full family, including self-history, before selection.
@@ -116,10 +123,8 @@ class PcmciDiscoverer:
                     continue
                 candidates: list[tuple[float, int, float]] = []
                 for lag in range(1, self.tau_max + 1):
-                    q_value = float(q_matrix[source_index, target_index, lag])
-                    effect = float(
-                        value_matrix[source_index, target_index, lag]
-                    )
+                    q_value = q_matrix.item(source_index, target_index, lag)
+                    effect = value_matrix.item(source_index, target_index, lag)
                     if (
                         q_value <= self.mci_alpha
                         and abs(effect) >= self.min_effect_size
@@ -141,9 +146,9 @@ class PcmciDiscoverer:
                     weight=effect,
                     effect_size=effect,
                     optimal_lag=lag,
-                    p_value=float(p_matrix[source_index, target_index, lag]),
+                    p_value=p_matrix.item(source_index, target_index, lag),
                     q_value=q_value,
-                    confidence_score=float(np.clip(1.0 - q_value, 0.0, 1.0)),
+                    confidence_score=1.0 - q_value,
                     status="temporal_confirmed",
                     method="tigramite.pcmci",
                 )
