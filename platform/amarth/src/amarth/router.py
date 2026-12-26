@@ -482,6 +482,14 @@ class AmarthRouter:
             if source_name not in variables or target_name not in variables:
                 continue
             attributes = dict(data)
+            # Structural eligibility belongs to a validated model revision.
+            for field_name in (
+                "supports_counterfactual",
+                "counterfactual_ready",
+                "counterfactual_flags",
+                "counterfactual_model",
+            ):
+                attributes.pop(field_name, None)
             attributes["prior_supported"] = True
             attributes.setdefault("method", "eskg.prior")
             attributes.setdefault("status", "prior_confirmed")

@@ -101,7 +101,9 @@ The router emits `counterfactual_ready = false` and
 `supports_counterfactual = false` even for acyclic priors, stable temporal
 links and effects that passed refutation. It has no evidence of fitted,
 validated structural mechanisms or recovery of an individual's noise.
-A missing link flag defaults to false. Existing stored flags are unchanged.
+A missing link flag defaults to false. The static graph projection strips
+prior eligibility flags and model names from copied edges. It leaves the
+caller's graph and existing stored flags unchanged.
 
 Strict mode rejects a cycle in the selected prior or temporal consensus.
 The router cannot record a revision with removed edges and a new validation
