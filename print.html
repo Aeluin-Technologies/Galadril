@@ -36,10 +36,10 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "light";
-            window.path_to_searchindex_js = "searchindex-8af84e83.js";
+            window.path_to_searchindex_js = "searchindex-b364116a.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="toc-b6bcedfc.js"></script>
+        <script src="toc-86bc4fb5.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -8006,15 +8006,15 @@ snapshot lifetime. There is no unbounded artifact history, compatibility JSON
 ontology model, parser in Vision, or executable action implementation here.</p>
 <div style="break-before: page; page-break-before: always;"></div>
 <h1 id="gol-in-galadril"><a class="header" href="#gol-in-galadril">GOL in Galadril</a></h1>
-<p><a href="https://github.com/Aeluin-Technologies/GOL/blob/daf52f9ac70aa3b8435a0d8acdd14ecfed15e2ea/README.md">The GOL project</a> maintains the <a href="https://github.com/Aeluin-Technologies/GOL/blob/daf52f9ac70aa3b8435a0d8acdd14ecfed15e2ea/docs/specification.md">language specification</a>,
+<p><a href="https://github.com/Aeluin-Technologies/GOL/blob/aebe92f9320ba064c392c303b94651576a4e4e52/README.md">The GOL project</a> maintains the <a href="https://github.com/Aeluin-Technologies/GOL/blob/aebe92f9320ba064c392c303b94651576a4e4e52/docs/specification.md">language specification</a>,
 compiler, authorization kernel, verified archive reader and projection SDK.
 The historical Rust name <code>galadril-ontology</code> remains stable.
-The host pins <a href="https://github.com/Aeluin-Technologies/GOL/tree/v0.2.1">signed GOL 0.2.1</a>.
-<a href="https://github.com/Aeluin-Technologies/GOL/actions/runs/51865978328">Upstream CI</a>
-verified the same tree as the tag. See <a href="https://github.com/Aeluin-Technologies/GOL/blob/daf52f9ac70aa3b8435a0d8acdd14ecfed15e2ea/docs/proof-model.md">flow proofs</a>
+The host pins <a href="https://github.com/Aeluin-Technologies/GOL/tree/v0.3.0">signed GOL 0.3.0</a>.
+<a href="https://github.com/Aeluin-Technologies/GOL/actions/runs/51878733684">Upstream CI</a>
+verified the same tree as the tag. See <a href="https://github.com/Aeluin-Technologies/GOL/blob/aebe92f9320ba064c392c303b94651576a4e4e52/docs/proof-model.md">flow proofs</a>
 and <a href="#gol-command-checkpoint-and-evidence-invariants">command recovery</a>. The extraction evidence
 below covers the earlier 0.1.1 release.</p>
-<p>The 0.2.1 compiler propagates local nominal and owned attribute floors.
+<p>The 0.3.0 compiler retains the 0.2.1 propagation of local nominal and owned attribute floors.
 Follow the <a href="#registry-upgrade">Registry upgrade procedure</a>
 before activating a reader. Gateway shares immutable definition decoders
 for the first 64 tenant and ontology pairs in a process. Each active pin
@@ -8024,6 +8024,13 @@ in-flight readers of retired pins and the existing range cache. The other
 stores use cold decoding. Every read still verifies the pin and bytes.
 Permissions, computed labels and authorization decisions stay outside this
 cache.</p>
+<p>The native <a href="https://github.com/Aeluin-Technologies/GOL/blob/aebe92f9320ba064c392c303b94651576a4e4e52/docs/knowledge-archive.md">GOLC v2 profiles</a>
+bind typed schemas, finite rules and action-level composition plans. Published
+v1 archives retain their interpretation. Recompile sources and rebind deployments
+under the <a href="#registry-upgrade">new authority</a>. See the
+<a href="../../platform/registry/KNOWLEDGE.html">Registry composition checks</a> and
+<a href="../../platform/vision/rust/GOL_PROJECTIONS.html">Vision projection boundary</a>.
+A checked proof does not grant authority to read a record or execute an effect.</p>
 <p>The upstream v0.2.1 suite verified 34 IFC obligations. Its coverage artifact
 matches all 126 listed files. LCOV SHA-256 is
 <code>a4de0c29513da65c4546d5bd70c40033203cd422164c1a4f60a1928250231602</code>.
@@ -8081,6 +8088,97 @@ trees, including generated wire code. Crapper reported 47 of 805 functions
 above 30. CI annotates these findings. The strict CRAP threshold is not
 met. The dependency audit retained four maintenance warnings.</li>
 </ul>
+<div style="break-before: page; page-break-before: always;"></div>
+<h1 id="certified-knowledge-in-plugin-applications"><a class="header" href="#certified-knowledge-in-plugin-applications">Certified knowledge in plugin applications</a></h1>
+<p>A proof answers a question about an authenticated model. A read decision
+controls who may see its answer. An execution permit controls which code
+may run. Keep all three decisions separate, including after recovery.</p>
+<h2 id="from-publication-to-a-corrected-conclusion"><a class="header" href="#from-publication-to-a-corrected-conclusion">From publication to a corrected conclusion</a></h2>
+<ol>
+<li>Package the complete GOL sources in the approved plugin. Declare a
+finite input vocabulary, output predicates and positive rules on a
+locally owned entity. Give the entity an explicit read route and
+authorize the observation field, purpose and destination. The
+<a href="../../tests/e2e/fixtures/paths/galadril_plugins/paths/graph.gol">network fixture</a>
+derives reachability through a chain and represents contrary evidence
+explicitly. The source defines the meaning of the opposing assertion.</li>
+<li>Follow the <a href="#registry-upgrade">authority upgrade</a>.
+Registry binds the immutable source and archive generation. The
+operator separately approves the plugin capability, version, artifact,
+frontend roots and installation. A tenant cannot change a rule by
+attaching it to a query.</li>
+<li>Reserve the instance in its authorized installation and workspace.
+Commit a complete set of observations using the <a href="../../platform/plugin_sdk/README.html#certified-knowledge-on-a-plugin-instance">SDK</a>.
+If a worker proposes them, the <a href="../../platform/vision/README.html#approved-observations-and-certified-knowledge">Vision host</a>
+compares the proposal with an independently reviewed command before
+the write. A subsequent proof failure does not roll the write back.
+Reconcile the original request ID and revision before resubmitting.</li>
+<li>Query the exact program and tuple through the authenticated
+<a href="../../services/gateway/KNOWLEDGE.html">Gateway</a>. The host reads
+the complete authorized partition, seals the checked certificate with
+its dependency history and rechecks access. Studio retains the locator
+only in memory. An authorized verifier needs both the GOLE certificate
+and an independently authenticated snapshot.</li>
+<li>For a correction, replace the observations at the expected revision.
+Supply the immediate predecessor locator to revise the same question.
+To replay an unchanged revision, supply the current locator instead.
+Never fall back to a full query after a denied replay or correction.
+The host admits at most 16 contiguous revisions in a chain. A new
+independent calculation has its own security history and cannot be
+used to relabel an earlier execution.</li>
+</ol>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Positive evidence</th><th>Opposing evidence</th><th>Result on an authorized complete snapshot</th></tr>
+</thead>
+<tbody>
+<tr><td>Present</td><td>Absent</td><td><code>supported</code></td></tr>
+<tr><td>Absent</td><td>Present</td><td><code>refuted</code></td></tr>
+<tr><td>Present</td><td>Present</td><td><code>conflicting</code></td></tr>
+<tr><td>Absent</td><td>Absent</td><td><code>unknown</code></td></tr>
+</tbody>
+</table>
+</div>
+<p>An inaccessible relation, incomplete history, invalid field or unavailable
+authority yields no logical result. Revoking a grant never retracts a fact.
+A retraction changes the next logical snapshot while preserving historical
+evidence. The revision sequence of an instance is separate from application
+valid time and the production time of an observation. This adapter does
+not infer either timestamp from the ledger.</p>
+<h2 id="composed-execution"><a class="header" href="#composed-execution">Composed execution</a></h2>
+<p><a href="../../platform/registry/KNOWLEDGE.html">Registry</a> links the active
+action plans, checks property writers and versions, and binds executable
+steps to approved publications. <a href="../../platform/vision/rust/GOL_PROJECTIONS.html">Vision</a>
+validates actual inputs and proposed outputs against the committed type
+profile. <a href="../../services/gateway/README.html#typed-gol-worker-admission">Gateway</a>
+requires the same active publication digest for a typed lease, checkpoint or
+effect. Roll out Registry, Gateway and Vision in that order. A pre-v2
+Registry must leave the serving pool before typed publications are enabled.</p>
+<p>An accepted logical recursion has no authority to schedule
+another action. Mutual plugin references are safe only when the expanded
+operational graph remains acyclic and every installation constraint is
+satisfied. The executable profile supports single-parent algorithms.
+General joins and transformation bridges require further host support.</p>
+<h2 id="reproduction-and-limits"><a class="header" href="#reproduction-and-limits">Reproduction and limits</a></h2>
+<p>Run <code>//tests/e2e:knowledge_lifecycle_test</code> in the disposable integration
+stack. It exercises publication, proposal review, contradictory evidence,
+a Gateway restart, recovery, loss of a grant, correction and removal of the
+last supporting premise. A signed-in Chromium session recovers the
+conflicting conclusion after restart and compares the certificate with
+the one returned through the SDK. The proposal and host adapter run in the test
+process. This scenario does not qualify a distributed Vision deployment.
+The separate <code>//platform/registry:gol_linkage_test</code> uses published
+artifacts and a synthetic installation catalog. It checks version negotiation,
+digest agreement and discovery of unrelated pipelines across revocation.
+The Vision composition test exercises the PostgreSQL ledger with simulated
+admission and algorithm implementations. It distinguishes a control edge
+from consuming the transformed parent value. The manual GitHub Actions
+workload <code>knowledge</code> runs all three scenarios and the Python coverage gate
+on Linux through BuildBuddy without reusing test results.</p>
+<p>Retain the exact source
+identity and test invocation with each qualification. Do not retain
+session cookies, locators, raw evidence or keys in public diagnostics.</p>
 <div style="break-before: page; page-break-before: always;"></div>
 <h1 id="gol-source-grammar"><a class="header" href="#gol-source-grammar">GOL source grammar</a></h1>
 <p>Studio displays the compiler’s UTF-8 diagnostics after mapping them to editor selections. Registry owns the admitted source and invokes the Rust parser. See <a href="#gol-dashboard-and-public-api">authoring</a>.</p>
@@ -8455,8 +8553,8 @@ own grants. Typed ingestion values must remain immutable on replay; generic
 instance patching needs authoritative current state and is not implemented here.</p>
 <h2 id="registry-upgrade"><a class="header" href="#registry-upgrade">Registry upgrade</a></h2>
 <p>Registry binds the deployment revision, including the ordered scalar copy
-contracts, to the nominal floor propagation profile. The contract fingerprint
-is SHA-256 over ASCII <code>galadril.gol.nominal-floors.v1</code>, one zero byte and
+contracts, to the GOLC v2 knowledge and nominal floor profile. The contract fingerprint
+is SHA-256 over ASCII <code>galadril.gol.knowledge.golc2.v1</code>, one zero byte and
 the typed configuration serialized by the shared serializer. Registry
 and Gateway compute the same profile at startup. Compilation approvals
 bind this fingerprint. Catalog entries with an old publication remain
@@ -8512,7 +8610,7 @@ index of live, durable and in-flight roots. Back up the volume with the
 journal. Keep old keys and pages for recovery, and halt issuance before
 a rollback to an older reader.</p>
 <p>With a volume, large receipts, stage checkpoints and native baselines use
-<a href="https://github.com/Aeluin-Technologies/GOL/blob/daf52f9ac70aa3b8435a0d8acdd14ecfed15e2ea/docs/provenance-pages.md">GOLP v1</a>.
+<a href="https://github.com/Aeluin-Technologies/GOL/blob/aebe92f9320ba064c392c303b94651576a4e4e52/docs/provenance-pages.md">GOLP v1</a>.
 Non-lineage value receipts still require at most 4,096 obligations. The
 extended graph variant permits at most 16,384 concrete checks, 8 MiB of
 expanded strings and 8 MiB of serialized evidence. The graph retains

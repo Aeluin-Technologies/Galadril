@@ -35,10 +35,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "light";
-            window.path_to_searchindex_js = "../searchindex-8af84e83.js";
+            window.path_to_searchindex_js = "../searchindex-b364116a.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-b6bcedfc.js"></script>
+        <script src="../toc-86bc4fb5.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -181,15 +181,15 @@
                 <div id="mdbook-content" class="content">
                     <main>
                         <h1 id="gol-in-galadril"><a class="header" href="#gol-in-galadril">GOL in Galadril</a></h1>
-<p><a href="https://github.com/Aeluin-Technologies/GOL/blob/daf52f9ac70aa3b8435a0d8acdd14ecfed15e2ea/README.md">The GOL project</a> maintains the <a href="https://github.com/Aeluin-Technologies/GOL/blob/daf52f9ac70aa3b8435a0d8acdd14ecfed15e2ea/docs/specification.md">language specification</a>,
+<p><a href="https://github.com/Aeluin-Technologies/GOL/blob/aebe92f9320ba064c392c303b94651576a4e4e52/README.md">The GOL project</a> maintains the <a href="https://github.com/Aeluin-Technologies/GOL/blob/aebe92f9320ba064c392c303b94651576a4e4e52/docs/specification.md">language specification</a>,
 compiler, authorization kernel, verified archive reader and projection SDK.
 The historical Rust name <code>galadril-ontology</code> remains stable.
-The host pins <a href="https://github.com/Aeluin-Technologies/GOL/tree/v0.2.1">signed GOL 0.2.1</a>.
-<a href="https://github.com/Aeluin-Technologies/GOL/actions/runs/51865978328">Upstream CI</a>
-verified the same tree as the tag. See <a href="https://github.com/Aeluin-Technologies/GOL/blob/daf52f9ac70aa3b8435a0d8acdd14ecfed15e2ea/docs/proof-model.md">flow proofs</a>
+The host pins <a href="https://github.com/Aeluin-Technologies/GOL/tree/v0.3.0">signed GOL 0.3.0</a>.
+<a href="https://github.com/Aeluin-Technologies/GOL/actions/runs/51878733684">Upstream CI</a>
+verified the same tree as the tag. See <a href="https://github.com/Aeluin-Technologies/GOL/blob/aebe92f9320ba064c392c303b94651576a4e4e52/docs/proof-model.md">flow proofs</a>
 and <a href="gol-command-invariants.html">command recovery</a>. The extraction evidence
 below covers the earlier 0.1.1 release.</p>
-<p>The 0.2.1 compiler propagates local nominal and owned attribute floors.
+<p>The 0.3.0 compiler retains the 0.2.1 propagation of local nominal and owned attribute floors.
 Follow the <a href="gol-runtime-effects.html#registry-upgrade">Registry upgrade procedure</a>
 before activating a reader. Gateway shares immutable definition decoders
 for the first 64 tenant and ontology pairs in a process. Each active pin
@@ -199,6 +199,13 @@ in-flight readers of retired pins and the existing range cache. The other
 stores use cold decoding. Every read still verifies the pin and bytes.
 Permissions, computed labels and authorization decisions stay outside this
 cache.</p>
+<p>The native <a href="https://github.com/Aeluin-Technologies/GOL/blob/aebe92f9320ba064c392c303b94651576a4e4e52/docs/knowledge-archive.md">GOLC v2 profiles</a>
+bind typed schemas, finite rules and action-level composition plans. Published
+v1 archives retain their interpretation. Recompile sources and rebind deployments
+under the <a href="gol-runtime-effects.html#registry-upgrade">new authority</a>. See the
+<a href="../../../platform/registry/KNOWLEDGE.html">Registry composition checks</a> and
+<a href="../../../platform/vision/rust/GOL_PROJECTIONS.html">Vision projection boundary</a>.
+A checked proof does not grant authority to read a record or execute an effect.</p>
 <p>The upstream v0.2.1 suite verified 34 IFC obligations. Its coverage artifact
 matches all 126 listed files. LCOV SHA-256 is
 <code>a4de0c29513da65c4546d5bd70c40033203cd422164c1a4f60a1928250231602</code>.
@@ -265,7 +272,7 @@ met. The dependency audit retained four maintenance warnings.</li>
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                             </a>
 
-                            <a rel="next prefetch" href="../architecture/gol_grammar.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                            <a rel="next prefetch" href="../architecture/gol-knowledge.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
                             </a>
 
@@ -279,7 +286,7 @@ met. The dependency audit retained four maintenance warnings.</li>
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                     </a>
 
-                    <a rel="next prefetch" href="../architecture/gol_grammar.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                    <a rel="next prefetch" href="../architecture/gol-knowledge.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
                     </a>
             </nav>
