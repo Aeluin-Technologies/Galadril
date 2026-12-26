@@ -1,0 +1,166 @@
+use crate::domain::{influence::check, invariants::contiguous};
+use crate::{Cut, INDEX_LIMIT, Plan};
+use eskg_core::{Cancellation, ChangeBatch, Error, Key, Ref};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Trusted composition port. Evaluation must be pure and bounded. The host
+/// must authenticate complete inputs, historical reuse and every control read.
+/// Verification and installation here never authorize external effects.
+pub trait Owner: Cancellation {
+    /// Complete scientific output, including witnesses, status and obligations.
+    type Output;
+
+    /// Revalidate both cuts under live authority before any reuse.
+    ///
+    /// # Errors
+    /// Refuse stale pins, denied history and unavailable authority.
+    fn readmit(&self, old: Option<&Cut>, next: &Cut) -> Result<(), Error>;
+
+    /// Stage a new result. Solve recursion only via its certified owner.
+    ///
+    /// # Errors
+    /// Refuse incomplete or cancelled evaluations and resource exhaustion.
+    fn evaluate(
+        &self,
+        work: Work<'_, Self::Output>,
+    ) -> Result<Self::Output, Error>;
+
+    /// Independently check scope, solver receipts and full manifest agreement.
+    ///
+    /// # Errors
+    /// Refuse stale results, missing controls and unverifiable evidence.
+    fn verify(&self, next: &Cut, value: &Self::Output) -> Result<(), Error>;
+}
+
+/// Borrowed private work. No previous output is supplied for cold evaluation.
+pub struct Work<'a, V> {
+    /// Previous verified output for local repair.
+    pub previous: Option<&'a V>,
+    /// Complete target cut.
+    pub next: &'a Cut,
+    /// Exact occurrence changes on an update.
+    pub changes: Option<&'a ChangeBatch>,
+    /// Consumers and inputs to replace or remove.
+    pub dirty: &'a BTreeSet<Ref>,
+    /// Required scientific dependencies.
+    pub operations: &'a BTreeSet<eskg_core::InfluenceKind>,
+    /// Updated selector cardinalities, including empty selections.
+    pub counts: &'a BTreeMap<Ref, u64>,
+}
+
+/// One in-memory private generation. Exclusive mutation serializes success
+/// and prevents stale worker completions. A host must separately fence
+/// disclosure, persist a journal and drop state on authority loss.
+pub struct Projection<O: Owner> {
+    cut: Cut,
+    output: O::Output,
+    counts: BTreeMap<Ref, u64>,
+    plan: Plan,
+    issued: BTreeSet<Key>,
+    last: Option<Key>,
+}
+
+impl<O: Owner> Projection<O> {
+    /// Reconstruct and verify a cold generation from an admitted checkpoint.
+    ///
+    /// # Errors
+    /// Rejects missing dependencies, invalid cycles, refusal and incomplete work.
+    pub fn build(mut cut: Cut, owner: &O) -> Result<Self, Error> {
+        check(owner)?;
+        owner.readmit(None, &cut)?;
+        cut.validate(owner)?;
+        let plan = Plan::rebuild(None, &cut);
+        let counts = cut.counts(owner)?;
+        let output = stage(owner, None, &cut, None, &plan, &counts)?;
+        Ok(Self {
+            cut,
+            output,
+            counts,
+            plan,
+            issued: BTreeSet::new(),
+            last: None,
+        })
+    }
+
+    /// Access private output after live readmission. No external release permit.
+    ///
+    /// # Errors
+    /// Returns denial or cancellation without returning a cached value.
+    pub fn output(&self, owner: &O) -> Result<&O::Output, Error> {
+        check(owner)?;
+        owner.readmit(None, &self.cut)?;
+        check(owner)?;
+        Ok(&self.output)
+    }
+
+    /// Repair at the next contiguous frontier. An identical latest retry
+    /// returns its recorded plan. Superseded keys require host reconciliation.
+    ///
+    /// # Errors
+    /// Rejects conflicting retries, gaps, inaccessible history and verification
+    /// failures. Errors leave the private generation unchanged.
+    pub fn apply(
+        &mut self,
+        key: Key,
+        mut next: Cut,
+        owner: &O,
+    ) -> Result<&Plan, Error> {
+        check(owner)?;
+        owner.readmit(Some(&self.cut), &next)?;
+        check(owner)?;
+        next.validate(owner)?;
+        if self.issued.contains(&key) {
+            if self.last.as_ref() == Some(&key) && self.cut == next {
+                return Ok(&self.plan);
+            }
+            return Err(Error::Conflict);
+        }
+        if self.issued.len() >= INDEX_LIMIT {
+            return Err(Error::Budget);
+        }
+        if !contiguous(self.cut.snapshot.frontier(), next.snapshot.frontier())
+        {
+            return Err(Error::Conflict);
+        }
+        let changes =
+            self.cut.snapshot.changes_to(&next.snapshot, key.clone())?;
+        let mut counts = self.counts.clone();
+        let plan = self.cut.transition(&next, &changes, &mut counts, owner)?;
+        let output =
+            stage(owner, Some(self), &next, Some(&changes), &plan, &counts)?;
+
+        self.issued.insert(key.clone());
+        self.last = Some(key);
+        self.cut = next;
+        self.counts = counts;
+        self.plan = plan;
+        self.output = output;
+        Ok(&self.plan)
+    }
+}
+
+fn stage<O: Owner>(
+    owner: &O,
+    prior: Option<&Projection<O>>,
+    next: &Cut,
+    changes: Option<&ChangeBatch>,
+    plan: &Plan,
+    counts: &BTreeMap<Ref, u64>,
+) -> Result<O::Output, Error> {
+    check(owner)?;
+    let output = owner.evaluate(Work {
+        previous: prior
+            .filter(|_| !plan.rebuild_required())
+            .map(|view| &view.output),
+        next,
+        changes,
+        dirty: plan.dirty(),
+        operations: plan.operations(),
+        counts,
+    })?;
+    check(owner)?;
+    owner.verify(next, &output)?;
+    owner.readmit(prior.map(|view| &view.cut), next)?;
+    check(owner)?;
+    Ok(output)
+}
