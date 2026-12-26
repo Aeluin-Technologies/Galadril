@@ -24,23 +24,25 @@ from galadril_scribe.official_hipporag import (
     triple,
 )
 from galadril_scribe.retrieval import Fact, Passage
+from official_client import (
+    HiddenError as HiddenError,
+)
+from official_client import (
+    MissingSeeds as MissingSeeds,
+)
+from official_client import (
+    Ranking as Ranking,
+)
+from official_client import (
+    Refused as Refused,
+)
+from official_client import (
+    Triples,
+    Vector,
+)
 
 _COMMIT = "d5c8329422e0a0b834a15874545cb6a74b4f9b26"
 _RETRIEVER = "3935854368bb11e960323c31fb3cc67bee9e393079ce522711586d5e643bdb46"
-type Triples = tuple[tuple[str, str, str], ...]
-type Vector = tuple[float, ...]
-
-
-class Refused(ValueError):
-    """The grader counts this history as a failure with zero credit."""
-
-
-class HiddenError(Refused):
-    """The retriever swallowed an error before returning a ranking."""
-
-
-class MissingSeeds(Refused):
-    """No seeds survived despite the nonempty approved inventory."""
 
 
 class _Failures(logging.Filter):
@@ -59,16 +61,6 @@ class Scope:
     passages: tuple[Passage, ...]
     keys: tuple[str, ...]
     inputs: tuple[str, ...]
-
-
-@dataclass(frozen=True, slots=True)
-class Ranking:
-    """Passage ordinals before budgeted session collapse and observed execution path."""
-
-    order: tuple[int, ...]
-    used_graph: bool
-    upstream_order: tuple[int, ...]
-    aliases: int
 
 
 def prepare(texts: tuple[str, ...], facts: tuple[Triples, ...]) -> Scope:
@@ -218,8 +210,8 @@ class Index:
                 {p.text for p in self._scope.passages}
             )
             return Ranking(
-                tuple(positions[key] for key, _ in canonical),
-                self._engine.used_graph,
-                order,
-                aliases,
+                order=tuple(positions[key] for key, _ in canonical),
+                used_graph=self._engine.used_graph,
+                upstream_order=order,
+                aliases=aliases,
             )

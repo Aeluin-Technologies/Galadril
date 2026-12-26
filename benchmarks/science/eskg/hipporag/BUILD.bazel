@@ -2,12 +2,24 @@
 load("@rules_python//python:defs.bzl", "py_library", "py_test")
 
 py_library(
+    name = "official_client",
+    testonly = True,
+    srcs = ["official_client.py"],
+    imports = ["."],
+    visibility = ["//benchmarks/science/eskg:__subpackages__"],
+    deps = ["@pip//pydantic"],
+)
+
+py_library(
     name = "official_adapter",
     testonly = True,
     srcs = ["official.py"],
     imports = ["."],
     visibility = ["//benchmarks/science/eskg:__subpackages__"],
-    deps = ["//machine-learning/scribe/python/galadril_scribe"],
+    deps = [
+        ":official_client",
+        "//machine-learning/scribe/python/galadril_scribe",
+    ],
 )
 
 py_test(
@@ -16,4 +28,18 @@ py_test(
     srcs = ["test_official.py"],
     legacy_create_init = False,
     deps = [":official_adapter"],
+)
+
+py_test(
+    name = "test_transport",
+    size = "medium",
+    srcs = [
+        "test_transport.py",
+        "worker.py",
+    ],
+    legacy_create_init = False,
+    deps = [
+        ":official_adapter",
+        ":official_client",
+    ],
 )
