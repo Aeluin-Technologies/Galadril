@@ -9,6 +9,7 @@ rust_library(
     compile_data = ["receipt.golt"],
     crate_root = "src/lib.rs",
     edition = "2024",
+    visibility = ["//platform/amarth/tests:__pkg__"],
     deps = [
         "@crates//:galadril-ontology",
         "@crates//:serde_json",

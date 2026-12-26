@@ -6,6 +6,7 @@ py_library(
         "paired.py",
         "plots.py",
         "proposal.py",
+        "transfer.py",
     ],
     imports = ["../.."],
     visibility = ["//platform/amarth:__subpackages__"],

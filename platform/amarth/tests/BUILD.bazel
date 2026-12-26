@@ -1,7 +1,41 @@
 load("@rules_python//python:defs.bzl", "py_test")
+load("@rules_rust//rust:defs.bzl", "rust_binary")
 
 # gazelle:resolve py amarth.estimation.dowhy //platform/amarth/src/amarth
 # gazelle:resolve py amarth.estimation.heterogeneous //platform/amarth/src/amarth
+
+rust_binary(
+    name = "review_oats",
+    testonly = True,
+    srcs = glob(["receipts/*.rs"]),
+    compile_data = [
+        "fixtures/yates.oats.txt",
+        "fixtures/yates.replay.json",
+        "//platform/amarth:PAIRED_TRIAL.md",
+    ],
+    crate_root = "receipts/main.rs",
+    edition = "2024",
+    deps = [
+        "//platform/knowledge/receipts:study_receipts",
+        "@crates//:galadril-ontology",
+        "@crates//:serde",
+        "@crates//:serde_json",
+        "@crates//:sha2",
+    ],
+)
+
+py_test(
+    name = "test_transfer",
+    srcs = ["test_transfer.py"],
+    data = [
+        ":review_oats",
+        "fixtures/yates.oats.txt",
+        "fixtures/yates.replay.json",
+        "//platform/amarth:PAIRED_TRIAL.md",
+    ],
+    legacy_create_init = False,
+    deps = ["//platform/amarth/src/amarth/trials"],
+)
 
 py_test(
     name = "test_paired",

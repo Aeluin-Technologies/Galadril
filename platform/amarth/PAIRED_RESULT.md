@@ -61,3 +61,33 @@ Source currency is separate from scientific support. A revised file makes
 this evidence obsolete for that revision while preserving the original
 result. No cross-service authentication, GOL attestation, identity inference
 or Vision publication is claimed.
+
+## What survives a read?
+
+Run `//platform/amarth/tests:test_transfer` on BuildBuddy alongside
+`//platform/amarth/tests:test_paired` and
+`//platform/knowledge/receipts:study_receipts_test`. The Python
+[producer](src/amarth/trials/transfer.py) requires a fresh exact replay.
+It preserves the original archive as UTF-8 and presents the source and
+protocol digests with 18 allocations in report order. Each allocation
+contains four physical row and column pairs, in increasing dose order.
+
+The test-only [Rust reader](tests/receipts/main.rs) trusts the pinned
+public fixtures independently of the submitted document. It
+[indexes the original TSV](tests/receipts/layout.rs) by whole plot and
+dose, checks all 18 differences and builds the expected sequence of
+36 addresses in DoWhy input order, control then treated. The reported
+difference is treated minus control. Intermediate allocations remain in
+the 72-entry roster because the estimand conditions on those assignments.
+An occurrence is SHA-256 of the 32-byte source digest followed by the
+one-byte physical row and one-byte column, both one-based.
+
+GOL checks three distinct immutable [receipts](../knowledge/receipts/README.md)
+over the same experiment. `Mechanism` refers to the assumed design graph,
+`Identification` to the adjustment under the recorded assumptions and
+`Estimate` to the conditional contrast. All three share the same 72 roots.
+The controlled authority checks these roots, one slot obligation and the
+request at both read and release. A failure in any slot withholds the
+entire acknowledgment. This establishes agreement with a public reference.
+The reader cannot authenticate a live issuer or distinguish a replayed
+matching submission from a freshly generated one. No result is published.
