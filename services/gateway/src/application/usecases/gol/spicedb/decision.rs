@@ -292,6 +292,50 @@ mod tests {
         ));
     }
 
+    #[tokio::test]
+    async fn repeated_schema_checks_share_only_one_exact_open() {
+        let request = CheckPermissionRequest {
+            resource: Some(ObjectReference {
+                object_type: "record".into(),
+                object_id: "__schema".into(),
+            }),
+            permission: "describe".into(),
+            consistency: Some(WireConsistency {
+                requirement: Some(consistency::Requirement::AtExactSnapshot(
+                    ZedToken { token: "A".into() },
+                )),
+            }),
+            ..Default::default()
+        };
+        let exact = Consistency::AtExactSnapshot("A".into());
+        let open = ReadSnapshot::default();
+        for index in 0..32 {
+            let outcome = open
+                .check(request.clone(), &exact, |_| async {
+                    assert_eq!(index, 0);
+                    Some(response(Permissionship::HasPermission, "A"))
+                })
+                .await;
+            assert!(
+                matches!(outcome, PermissionOutcome::Allow(revision) if revision == exact)
+            );
+        }
+        let other = CheckPermissionRequest {
+            permission: "transfer".into(),
+            ..request.clone()
+        };
+        for (snapshot, rpc) in
+            [(&open, other), (&ReadSnapshot::default(), request)]
+        {
+            let outcome = snapshot
+                .check(rpc, &exact, |_| async {
+                    Some(response(Permissionship::NoPermission, "A"))
+                })
+                .await;
+            assert!(matches!(outcome, PermissionOutcome::Deny));
+        }
+    }
+
     #[test]
     fn exact_response_exposes_only_bounded_evidence() {
         let request = CheckPermissionRequest {
