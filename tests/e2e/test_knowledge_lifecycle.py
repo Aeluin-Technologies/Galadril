@@ -2,6 +2,7 @@
 
 import asyncio
 import base64
+import hashlib
 import json
 from dataclasses import dataclass
 from uuid import uuid4
@@ -9,6 +10,8 @@ from uuid import uuid4
 import httpx
 import pytest
 from assertions import eventually
+from authentication import browser_cookie_snapshot
+from browser import run_browser_suite
 from clients import (
     TENANT_ID,
     UPLOADER_ID,
@@ -233,6 +236,19 @@ async def _corrections(graph: _Graph) -> None:
         description="Gateway after persisted knowledge recovery",
     )
     assert await graph.store.knowledge(row, _QUERY, proof=both.proof) == both
+    await run_browser_suite(
+        "knowledge-live.spec.ts",
+        {
+            "cookies": browser_cookie_snapshot(UPLOADER_ID, TENANT_ID),
+            "workspace": graph.workspace,
+            "activation": graph.installation,
+            "instance": row.instance_id,
+            "revision": str(row.revision),
+            "certificateDigest": hashlib.sha256(
+                both.certificate.encode("ascii")
+            ).hexdigest(),
+        },
+    )
     await graph.require_revocation(row, both)
 
     # The remaining A-B cycle cannot support either conclusion about C.
