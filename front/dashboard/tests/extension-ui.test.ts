@@ -1,4 +1,8 @@
 import {
+  knowledgeSelector,
+  certifiedResult,
+} from "../app/utils/plugin-knowledge.ts";
+import {
   instanceContext,
   orderPage,
   projectWorkspace,
@@ -1154,4 +1158,71 @@ test("the activation is a live request pin independent of the installation and p
   assert.throws(() =>
     parseInstances([entry], approved, { ...pin, installationId }, schema),
   );
+});
+
+test("knowledge selects one tuple and never invents wildcards", () => {
+  const selector = knowledgeSelector(" Paths ", "Reach", " A , B ");
+  assert.deepEqual(selector, {
+    program: "Paths",
+    predicate: "Reach",
+    arguments: ["A", "B"],
+  });
+  const longest = "a".repeat(64);
+  assert.ok(
+    knowledgeSelector(
+      longest,
+      longest,
+      Array<string>(8).fill(longest).join(","),
+    ),
+  );
+  for (const malformed of ["", "?", "_:", "1", "x\u202e", longest + "a"]) {
+    assert.equal(knowledgeSelector(malformed, "P", "A"), undefined);
+    assert.equal(knowledgeSelector("P", malformed, "A"), undefined);
+    assert.equal(knowledgeSelector("P", "P", malformed), undefined);
+  }
+  for (const malformed of ["A,,B", "A,", ",A", "A,B,C,D,E,F,G,H,I"])
+    assert.equal(knowledgeSelector("P", "P", malformed), undefined);
+});
+
+test("only a current complete response distinguishes the four knowledge outcomes", () => {
+  const response = {
+    status: "supported",
+    revision: "7",
+    proof: "cHJvb2Y",
+    certificate: "Y2VydA",
+  };
+  for (const status of ["supported", "refuted", "conflicting", "unknown"]) {
+    const expected = { ...response, status };
+    const accepted = certifiedResult(expected, 7);
+    assert.deepEqual(accepted, expected);
+    assert.deepEqual(certifiedResult(expected, 7, accepted), expected);
+  }
+  const previous = certifiedResult(response, 7);
+  for (const changed of [
+    { status: "unknown" },
+    { proof: "YQ" },
+    { certificate: "YQ" },
+  ])
+    assert.throws(() =>
+      certifiedResult({ ...response, ...changed }, 7, previous),
+    );
+  for (const invalid of [
+    null,
+    {},
+    [],
+    { ...response, diagnostic: "hidden" },
+    { ...response, status: "denied" },
+    { ...response, status: undefined },
+    { ...response, revision: 7 },
+    { ...response, revision: "07" },
+    { ...response, revision: "8" },
+    { ...response, proof: "A".repeat(1028) },
+    { ...response, certificate: "A".repeat(10976) },
+  ])
+    assert.throws(() => certifiedResult(invalid, 7));
+  for (const malformed of ["", false, {}, "AA+", "AA=", "AAAAA", "A_", "AAB"])
+    for (const name of ["proof", "certificate"])
+      assert.throws(() =>
+        certifiedResult({ ...response, [name]: malformed }, 7),
+      );
 });

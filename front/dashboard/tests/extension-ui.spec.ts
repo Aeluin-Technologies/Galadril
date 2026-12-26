@@ -901,3 +901,195 @@ test("approved instance page edits a pinned record and discards links after revo
   await expect(table).toHaveCount(0);
   await expect(page.getByText("9007199254740994")).toHaveCount(0);
 });
+
+test("certified knowledge rechecks a saved proof and clears it on denial", async ({
+  page,
+}) => {
+  const path = "/extensions/weather/measurements";
+  await installExtensionShell(page, weatherRoutes);
+  const release = {
+    ...weatherExtension,
+    installationId: "66e1fe70-cdef-4574-98de-99fadd46641d",
+    installationVersion: "0.1",
+    frontend: {
+      version: 1,
+      permission: "ingest",
+      actions: [],
+      entries: [
+        {
+          id: "measurements",
+          kind: "page",
+          title: "Measurements",
+          route: path,
+        },
+      ],
+      business_context: {
+        version: 1,
+        ontology_id: "fixture.network",
+        roots: ["Graph"],
+        relations: [],
+        documents: false,
+        max_nodes: 8,
+      },
+    },
+  };
+  const definition = {
+    ontology_id: "fixture.network",
+    module_version: "1.0.0",
+    generation: "a".repeat(32),
+    sha256: "f".repeat(64),
+    source_revision: "r1",
+    symbol: "Graph",
+    kind: "entity",
+  };
+  const schema = {
+    name: definition.symbol,
+    kind: definition.kind,
+    properties: [{ name: "observations", type_name: "String" }],
+    roles: [],
+  };
+  const instance = {
+    tenant_id: "lab",
+    actor_id: "reader",
+    installation_id: release.installationId,
+    workspace_id: release.installationId,
+    instance_id: "f7522106-eb73-4e16-bd50-9812ff071cce",
+    state: "active",
+    revision: 7,
+    definition,
+    body: {
+      fields: {
+        observations: JSON.stringify([
+          { predicate: "Edge", arguments: ["A", "B"], refuted: false },
+        ]),
+      },
+      roles: {},
+      documents: [],
+      assertions: [],
+    },
+  };
+  const result = {
+    status: "supported",
+    revision: "7",
+    proof: "cHJvb2Y",
+    certificate: "Y2VydA",
+  };
+  const updated = {
+    status: "unknown",
+    revision: "8",
+    proof: "dHdv",
+    certificate: "bmV3",
+  };
+  let attempts = 0;
+  await page.route("**/auth/session", (route) =>
+    route.fulfill({ json: extensionSession("lab", "reader") }),
+  );
+  await page.route("**/graphql", (route) => {
+    const input = graphQL(route.request().postDataJSON());
+    const discovery = extensionQuery(route, input, [release]);
+    if (discovery) return discovery;
+    if (input.query.includes("commitPluginInstance")) {
+      expectExtensionOperation(input, release);
+      expect(parseObject(input.variables.request)).toMatchObject({
+        instance_id: instance.instance_id,
+        expected_revision: 7,
+        body: { fields: { observations: "[]" } },
+      });
+      instance.revision = 8;
+      instance.body.fields.observations = "[]";
+      return route.fulfill({
+        json: { data: { commitPluginInstance: JSON.stringify(instance) } },
+      });
+    }
+    if (!input.query.includes("pluginContext"))
+      return route.fulfill({ json: { data: {} } });
+    expectExtensionOperation(input, release);
+    expect(input.variables.workspaceId).toBe(release.installationId);
+    const request = parseObject(input.variables.request);
+    if (request.operation === "knowledge") {
+      expect(request).toEqual({
+        operation: "knowledge",
+        instance_id: instance.instance_id,
+        program: "Paths",
+        predicate: "Reach",
+        arguments: ["A", "B"],
+        ...(attempts === 1
+          ? { proof: result.proof }
+          : attempts === 2
+            ? { previous_proof: result.proof }
+            : attempts === 3
+              ? { proof: updated.proof }
+              : {}),
+      });
+      attempts++;
+      if (attempts === 4)
+        return route.fulfill({
+          json: {
+            errors: [
+              {
+                message: "hidden diagnosis",
+                extensions: { code: "FORBIDDEN" },
+              },
+            ],
+          },
+        });
+      return route.fulfill({
+        json: {
+          data: {
+            pluginContext: JSON.stringify(attempts === 3 ? updated : result),
+          },
+        },
+      });
+    }
+    const response =
+      request.operation === "describe"
+        ? { definition, schema }
+        : request.operation === "context"
+          ? { version: 1, instances: [instance] }
+          : [instance];
+    return route.fulfill({
+      json: { data: { pluginContext: JSON.stringify(response) } },
+    });
+  });
+  await page.goto(path);
+  const button = (name: string) =>
+    page.getByRole("button", { name, exact: true });
+  await button("Load records").click();
+  await button("Related records").click();
+  await button("Check a conclusion").click();
+  await page.getByRole("textbox", { name: "Rule program" }).fill("Paths");
+  await page.getByRole("textbox", { name: "Predicate" }).fill("Reach");
+  const values = page.getByRole("textbox", { name: "Arguments" });
+  await values.fill("A,,B");
+  await expect(button("Evaluate")).toBeDisabled();
+  await values.fill("A, B");
+  await button("Evaluate").click();
+  const outcome = page.getByText("Supported by the evidence.", { exact: true });
+  await expect(outcome).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 820 });
+  await button("Recheck saved proof").click();
+  await expect(
+    page.getByText("Saved proof verified for revision 7."),
+  ).toBeVisible();
+  await expect(outcome).toBeVisible();
+  await button("Edit").click();
+  await page.getByLabel("observations", { exact: true }).fill("[]");
+  await button("Save record").click();
+  await button("Related records").click();
+  await button("Check a conclusion").click();
+  await expect(outcome).toHaveCount(0);
+  await button("Update from revision 7").click();
+  const unknown = page.getByText(
+    "No evidence supports or refutes this conclusion.",
+    { exact: true },
+  );
+  await expect(unknown).toBeVisible();
+  await button("Recheck saved proof").click();
+  await expect(unknown).toHaveCount(0);
+  await expect(button("Related records")).toHaveCount(0);
+  await expect(outcome).toHaveCount(0);
+  await expect(page.locator("body")).not.toContainText(
+    /hidden diagnosis|cHJvb2Y|Y2VydA|No evidence/,
+  );
+  expect(attempts).toBe(4);
+});
