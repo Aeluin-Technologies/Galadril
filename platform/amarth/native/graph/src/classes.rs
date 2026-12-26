@@ -2,9 +2,10 @@
 
 use std::collections::BTreeMap;
 
+use Mark::{Circle, Head, Tail};
+
 use crate::separation::{Budget, Link, ancestral, links, search};
 use crate::{CandidateGraph, Family, GraphError, Mark};
-use Mark::{Circle, Head, Tail};
 
 /// Compare every ordered-by-key pair against all other conditioning subsets.
 /// A missing separator for a nonadjacent pair disproves maximality.
@@ -85,8 +86,8 @@ fn reconstruct(
             };
             code /= choices;
         }
-        if ancestral(&edges, budget)?
-            && let Some(key) = signature(&edges, n, budget)?
+        if ancestral(&edges, budget)? &&
+            let Some(key) = signature(&edges, n, budget)?
         {
             add_member(
                 &mut classes,

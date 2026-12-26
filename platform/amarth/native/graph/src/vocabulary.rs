@@ -2,13 +2,16 @@
 
 use crate::GraphError;
 
-/// Issuer coordinates. The trusted host must intern owner system and installation
-/// injectively within each tenant. Workspace and collection are separate handles.
+/// Issuer coordinates. The trusted host must intern owner system and
+/// installation injectively within each tenant. Workspace and collection are
+/// separate handles.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Scope(u64, u64, u64, u64);
 impl Scope {
     /// Bind an issuer namespace.
+    ///
     /// # Errors
+    ///
     /// Rejects missing (zero) coordinates.
     pub fn new(
         tenant: u64,
@@ -21,6 +24,7 @@ impl Scope {
         }
         Ok(Self(tenant, issuer, workspace, collection))
     }
+
     /// Return tenant, issuer, workspace and collection in order.
     pub fn coordinates(self) -> (u64, u64, u64, u64) {
         (self.0, self.1, self.2, self.3)
@@ -32,7 +36,9 @@ impl Scope {
 pub struct Revision(Scope, u64, u64);
 impl Revision {
     /// Pin an object and its immutable generation.
+    ///
     /// # Errors
+    ///
     /// Rejects missing keys or generations.
     pub fn new(
         scope: Scope,
@@ -44,14 +50,17 @@ impl Revision {
         }
         Ok(Self(scope, key, revision))
     }
+
     /// Issuer namespace.
     pub fn scope(self) -> Scope {
         self.0
     }
+
     /// Stable key.
     pub fn key(self) -> u64 {
         self.1
     }
+
     /// Revision number.
     pub fn generation(self) -> u64 {
         self.2
@@ -63,7 +72,9 @@ impl Revision {
 pub struct Study(Revision, Revision);
 impl Study {
     /// Bind a study to its authorized projection.
+    ///
     /// # Errors
+    ///
     /// Rejects mixed namespaces.
     pub fn new(
         study: Revision,
@@ -74,26 +85,32 @@ impl Study {
         }
         Ok(Self(study, projection))
     }
+
     /// Admitted namespace.
     pub fn scope(self) -> Scope {
         self.0.scope()
     }
+
     /// Immutable study.
     pub fn revision(self) -> Revision {
         self.0
     }
+
     /// Input projection cut.
     pub fn projection(self) -> Revision {
         self.1
     }
 }
 
-/// A variable key resolves definition, unit, scale and perspective in the study manifest.
+/// A variable key resolves definition, unit, scale and perspective in the
+/// study manifest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct VariableId(Study, u64, Option<i64>);
 impl VariableId {
     /// Resolve a static coordinate.
+    ///
     /// # Errors
+    ///
     /// Rejects zero handles.
     pub fn new(study: Study, key: u64) -> Result<Self, GraphError> {
         if key == 0 {
@@ -101,18 +118,22 @@ impl VariableId {
         }
         Ok(Self(study, key, None))
     }
+
     /// Select a distinct occurrence on the study clock.
     pub fn at(self, tick: i64) -> Self {
         Self(self.0, self.1, Some(tick))
     }
+
     /// Study and cut.
     pub fn study(self) -> Study {
         self.0
     }
+
     /// Manifest handle.
     pub fn key(self) -> u64 {
         self.1
     }
+
     /// Optional occurrence tick.
     pub fn tick(self) -> Option<i64> {
         self.2
@@ -160,7 +181,9 @@ pub enum Role {
 pub struct Variable(VariableId, Domain, Role);
 impl Variable {
     /// Declare a coordinate in the graph.
+    ///
     /// # Errors
+    ///
     /// Rejects empty domains and nonbinary indicators.
     pub fn new(
         id: VariableId,
@@ -170,21 +193,24 @@ impl Variable {
         if matches!(
             domain,
             Domain::Finite(0) | Domain::Ordered(0) | Domain::Vector(0)
-        ) || (matches!(role, Role::Selection | Role::Mask)
-            && domain != Domain::Binary)
+        ) || (matches!(role, Role::Selection | Role::Mask) &&
+            domain != Domain::Binary)
         {
             return Err(GraphError::InvalidValue);
         }
         Ok(Self(id, domain, role))
     }
+
     /// Occurrence key.
     pub fn id(self) -> VariableId {
         self.0
     }
+
     /// Measurement space.
     pub fn domain(self) -> Domain {
         self.1
     }
+
     /// Structural role.
     pub fn role(self) -> Role {
         self.2
@@ -222,7 +248,9 @@ pub enum Mark {
 pub struct Edge(VariableId, VariableId, Mark, Mark, Revision);
 impl Edge {
     /// Sort endpoints together with their marks.
+    ///
     /// # Errors
+    ///
     /// Rejects self-pairs, other cuts and foreign premises.
     pub fn new(
         a: VariableId,
@@ -240,8 +268,11 @@ impl Edge {
             std::cmp::Ordering::Equal => Err(GraphError::SelfEdge),
         }
     }
+
     /// Create a parent to child arrow.
+    ///
     /// # Errors
+    ///
     /// See [Self::new].
     pub fn directed(
         parent: VariableId,
@@ -250,8 +281,11 @@ impl Edge {
     ) -> Result<Self, GraphError> {
         Self::new(parent, Mark::Tail, child, Mark::Head, premise)
     }
+
     /// Create a bidirected link.
+    ///
     /// # Errors
+    ///
     /// See [Self::new].
     pub fn bidirected(
         a: VariableId,
@@ -260,26 +294,32 @@ impl Edge {
     ) -> Result<Self, GraphError> {
         Self::new(a, Mark::Head, b, Mark::Head, premise)
     }
+
     /// Lesser key.
     pub fn left(self) -> VariableId {
         self.0
     }
+
     /// Greater key.
     pub fn right(self) -> VariableId {
         self.1
     }
+
     /// Mark at lesser key.
     pub fn at_left(self) -> Mark {
         self.2
     }
+
     /// Mark at greater key.
     pub fn at_right(self) -> Mark {
         self.3
     }
+
     /// Evidence and assumption manifest.
     pub fn premise(self) -> Revision {
         self.4
     }
+
     /// Ordered parent and child only for an unambiguous arrow.
     pub fn direction(self) -> Option<(VariableId, VariableId)> {
         match (self.2, self.3) {
@@ -288,10 +328,12 @@ impl Edge {
             _ => None,
         }
     }
+
     /// Whether both marks are heads.
     pub fn is_bidirected(self) -> bool {
         self.2 == Mark::Head && self.3 == Mark::Head
     }
+
     /// Elapsed study ticks, preserving positive self-history.
     pub fn lag(self) -> Option<u64> {
         Some(self.0.tick()?.abs_diff(self.1.tick()?))

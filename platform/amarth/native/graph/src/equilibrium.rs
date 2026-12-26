@@ -38,8 +38,11 @@ impl Residual {
 }
 
 impl LinearBlock {
-    /// Certify existence and uniqueness via strict contraction on real coordinates.
+    /// Certify existence and uniqueness via strict contraction on real
+    /// coordinates.
+    ///
     /// # Errors
+    ///
     /// Rejects nonreal variables, foreign or duplicate inputs, unbounded rows
     /// and matrices without a strict contraction certificate.
     pub fn certify(
@@ -63,8 +66,8 @@ impl LinearBlock {
             if row.target.id().study() != study {
                 return Err(GraphError::ScopeMismatch);
             }
-            if row.target.domain() != Domain::Real
-                || row.target.id().tick().is_some()
+            if row.target.domain() != Domain::Real ||
+                row.target.id().tick().is_some()
             {
                 return Err(GraphError::Incompatible);
             }
@@ -104,7 +107,9 @@ impl LinearBlock {
     }
 
     /// Check integer-valued proposals without floating-point rounding.
+    ///
     /// # Errors
+    ///
     /// Rejects incomplete, repeated or unknown coordinates, inconsistent
     /// clamps and any intermediate arithmetic overflow.
     pub fn verify(

@@ -79,6 +79,7 @@ impl Grounding {
     pub fn graph(&self) -> &CheckedGraph {
         &self.graph
     }
+
     /// Relationship supporting a directed ground dependency.
     pub fn support(
         &self,
@@ -87,10 +88,12 @@ impl Grounding {
     ) -> Option<Revision> {
         self.supports.get(&(source, target)).copied()
     }
+
     /// Exact schema and dependency.
     pub fn rule(&self) -> RelationalRule {
         self.rule
     }
+
     /// Input skeleton revision.
     pub fn skeleton(&self) -> Revision {
         self.skeleton
@@ -109,6 +112,7 @@ impl RoleIndex {
             used: BTreeSet::new(),
         }
     }
+
     fn resolve(
         &mut self,
         key: Revision,
@@ -128,7 +132,9 @@ impl RoleIndex {
 
 impl RelationalRule {
     /// Ground a single-role path with no repeated pair or synthetic entities.
+    ///
     /// # Errors
+    ///
     /// Rejects missing or reused entities, unresolved roles, incompatible
     /// domains, conflicting edges, scope errors and cardinality violations.
     pub fn ground(
@@ -177,8 +183,8 @@ impl RelationalRule {
             let source =
                 terminals.resolve(link.terminal, self.terminal_cardinality)?;
             let target = bases.resolve(link.base, self.base_cardinality)?;
-            if !keys.insert(link.occurrence.key())
-                || supports.insert((source, target), link.occurrence).is_some()
+            if !keys.insert(link.occurrence.key()) ||
+                supports.insert((source, target), link.occurrence).is_some()
             {
                 return Err(GraphError::Conflict);
             }

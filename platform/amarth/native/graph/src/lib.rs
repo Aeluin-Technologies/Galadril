@@ -1,8 +1,8 @@
 //! Bounded structural checks on a single admitted Amarth study.
 //!
-//! The host resolves opaque handles against immutable manifests before constructing
-//! values and rechecks authorization at publication. Structural validation conveys
-//! neither identification nor permission to inspect data.
+//! The host resolves opaque handles against immutable manifests before
+//! constructing values and rechecks authorization at publication. Structural
+//! validation conveys neither identification nor permission to inspect data.
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
@@ -10,6 +10,7 @@ mod classes;
 mod dynamic;
 mod equilibrium;
 mod graph;
+mod rank;
 mod relational;
 mod separation;
 #[cfg(test)]

@@ -9,6 +9,7 @@ impl Budget {
     pub fn new(graph: &CandidateGraph) -> Self {
         Self(graph.limits().work.min(50_000_000))
     }
+
     pub fn spend(&mut self) -> Result<(), GraphError> {
         self.0 = self.0.checked_sub(1).ok_or(GraphError::Budget)?;
         Ok(())
@@ -80,8 +81,8 @@ fn ancestors(
         let start = set;
         for edge in edges {
             budget.spend()?;
-            if let Some((parent, child)) = edge.direction()
-                && child & set != 0
+            if let Some((parent, child)) = edge.direction() &&
+                child & set != 0
             {
                 set |= parent;
             }
@@ -146,15 +147,15 @@ impl Search<'_> {
             }
             if let Some(previous) = incoming {
                 let collider = previous == Mark::Head && at_x == Mark::Head;
-                if (collider && self.active & x == 0)
-                    || (!collider && self.conditioned & x != 0)
+                if (collider && self.active & x == 0) ||
+                    (!collider && self.conditioned & x != 0)
                 {
                     continue;
                 }
             }
             self.path.push(index);
-            if next == self.target
-                || self.connects(next, seen | next, Some(at_next))?
+            if next == self.target ||
+                self.connects(next, seen | next, Some(at_next))?
             {
                 return Ok(true);
             }
@@ -187,7 +188,9 @@ pub(super) fn search(
 impl CheckedGraph {
     /// Return the ordered edge indices of an active simple path. Absence means
     /// the complete bounded search established d- or m-separation.
+    ///
     /// # Errors
+    ///
     /// Rejects ambiguous classes, unknown or overlapping coordinates, graphs
     /// above 63 vertices and incomplete searches.
     pub fn connecting_path(
@@ -217,7 +220,9 @@ impl CheckedGraph {
     }
 
     /// Check d-separation for DAGs and m-separation for ADMGs and MAGs.
+    ///
     /// # Errors
+    ///
     /// See [Self::connecting_path]. Exhaustion never establishes separation.
     pub fn separated(
         &self,

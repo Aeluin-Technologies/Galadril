@@ -205,10 +205,10 @@ fn three_vertex_chain_classes_match_the_collider_oracle()
                 let edges =
                     vec![Edge::new(x, l, y, m, p)?, Edge::new(y, n, z, r, p)?];
                 let result = graph(family, &ids, edges)?.validate();
-                let valid = l == outer
-                    && r == outer
-                    && m == n
-                    && (m == Head || m == outer);
+                let valid = l == outer &&
+                    r == outer &&
+                    m == n &&
+                    (m == Head || m == outer);
                 if valid {
                     assert_eq!(
                         result?.receipt().signature().map(<[bool]>::len),
@@ -401,5 +401,84 @@ fn shared_relational_sources_remain_one_ground_coordinate()
         restricted.ground(s, pin(11)?, &skeleton, Limits::default()),
         Err(GraphError::Conflict)
     );
+    Ok(())
+}
+
+#[test]
+fn verify_complete_order_and_reject_wrong_edges() -> Result<(), GraphError> {
+    let forward = pair(Family::Dag, Mark::Tail, Mark::Head)?;
+    let reverse = pair(Family::Dag, Mark::Head, Mark::Tail)?;
+    let [(x, _), (y, _)] = nodes::<2>()?;
+    let checked = forward.clone().validate()?;
+    checked.verify(&forward)?;
+    assert_eq!(checked.verify(&reverse), Err(GraphError::Conflict));
+    assert_eq!(forward.verify_order(&[x, x]), Err(GraphError::Conflict));
+    assert_eq!(forward.verify_order(&[x]), Err(GraphError::Conflict));
+    assert_eq!(forward.verify_order(&[y, x]), Err(GraphError::Cycle));
+    Ok(())
+}
+
+#[test]
+fn candidate_validation_rejects_mirrored_conflict_and_invalid_manifests()
+-> Result<(), GraphError> {
+    let s = study()?;
+    let ids = nodes::<2>()?;
+    let [(a, _), (b, _)] = ids;
+    let p = s.revision();
+    let arrow = Edge::directed(a, b, p)?;
+    let mirrored = Edge::new(b, Mark::Head, a, Mark::Tail, p)?;
+    assert_eq!(arrow, mirrored);
+    for other in [mirrored, Edge::directed(b, a, p)?] {
+        assert_eq!(
+            graph(Family::Admg, &ids, vec![arrow, other])?.validate(),
+            Err(GraphError::Conflict)
+        );
+    }
+    assert_eq!(
+        graph(Family::Dag, &[(a, Role::Observed)], vec![arrow]),
+        Err(GraphError::UnknownVertex)
+    );
+    assert_eq!(
+        graph(
+            Family::Dag,
+            &[(a, Role::Observed), (a, Role::Hidden)],
+            vec![]
+        ),
+        Err(GraphError::DuplicateVertex)
+    );
+    assert_eq!(Edge::directed(a, a, p), Err(GraphError::SelfEdge));
+    assert_eq!(
+        Variable::new(a, Domain::Real, Role::Mask),
+        Err(GraphError::InvalidValue)
+    );
+    assert_eq!(
+        Variable::new(a, Domain::Vector(0), Role::Hidden),
+        Err(GraphError::InvalidValue)
+    );
+    assert_eq!(VariableId::new(s, 0), Err(GraphError::InvalidValue));
+    assert_eq!(Scope::new(0, 1, 1, 1), Err(GraphError::InvalidValue));
+    assert_eq!(
+        Revision::new(s.scope(), 1, 0),
+        Err(GraphError::InvalidValue)
+    );
+    Ok(())
+}
+
+#[test]
+fn alternative_bow_branches_matter_when_conditioned() -> Result<(), GraphError>
+{
+    let ids = nodes::<3>()?;
+    let [(a, _), (b, _), (c, _)] = ids;
+    let p = study()?.revision();
+    let edges = vec![
+        Edge::directed(b, a, p)?,
+        Edge::bidirected(a, b, p)?,
+        Edge::directed(c, b, p)?,
+    ];
+    let checked = graph(Family::Admg, &ids, edges)?.validate()?;
+    let open = checked.connecting_path(a, c, &[])?;
+    let conditioned = checked.connecting_path(a, c, &[b])?;
+    assert!(open.is_some() && conditioned.is_some());
+    assert_ne!(open, conditioned);
     Ok(())
 }

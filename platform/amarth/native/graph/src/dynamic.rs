@@ -31,7 +31,9 @@ pub struct DynamicScm {
 
 impl DynamicScm {
     /// Bind one transition per variable, retaining simultaneous dependencies.
+    ///
     /// # Errors
+    ///
     /// Rejects ambiguous bindings, unknown parents, incompatible clocks,
     /// same-tick cycles and oversized templates.
     pub fn new(
@@ -145,8 +147,11 @@ impl DynamicScm {
     }
 
     /// Expand ticks zero through horizon minus one. Supplied history becomes
-    /// explicit initial vertices. No stationary extrapolation supplies missing data.
+    /// explicit initial vertices. No stationary extrapolation supplies missing
+    /// data.
+    ///
     /// # Errors
+    ///
     /// Rejects unavailable history, mixed scopes and oversized expansions.
     pub fn unroll(
         &self,
