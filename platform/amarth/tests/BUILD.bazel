@@ -166,3 +166,16 @@ py_test(
         "@pip//tigramite",
     ],
 )
+
+py_test(
+    name = "test_regimes",
+    srcs = ["test_regimes.py"],
+    legacy_create_init = False,
+    deps = [
+        "//platform/amarth/src/amarth/discovery:regime_provider",
+        "//platform/amarth/src/amarth/discovery:temporal_provider",
+        "@pip//numpy",
+        "@pip//pydantic",
+        "@pip//tigramite",
+    ],
+)

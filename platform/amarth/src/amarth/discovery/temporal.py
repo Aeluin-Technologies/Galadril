@@ -126,8 +126,9 @@ class _Array(Protocol):
     def tolist(self) -> object: ...
 
 
-def _cube(value: object) -> object:
-    if not isinstance(value, _Array) or value.shape != (2, 2, 3):
+def read_cube(value: object, *, depth: int) -> object:
+    """Check the ordered bivariate tensor axes before parsing native entries."""
+    if not isinstance(value, _Array) or value.shape != (2, 2, depth):
         raise ValueError("Unexpected source, target or lag axes")
     return value.tolist()
 
@@ -163,11 +164,15 @@ def _decode(design: Design, sample: Sample, raw: dict[str, object]) -> Frame:
     mirrors = _LATENT if latent else _MIRRORS
     positive = {"", "-->", "o->", "<->", "x->"} if latent else {"", "-->"}
     marks = TypeAdapter(list[list[list[str]]]).validate_python(
-        _cube(raw.get("graph")), strict=True
+        read_cube(raw.get("graph"), depth=3), strict=True
     )
     numeric = TypeAdapter(list[list[list[FiniteFloat]]])
-    p = numeric.validate_python(_cube(raw.get("p_matrix")), strict=True)
-    v = numeric.validate_python(_cube(raw.get("val_matrix")), strict=True)
+    p = numeric.validate_python(
+        read_cube(raw.get("p_matrix"), depth=3), strict=True
+    )
+    v = numeric.validate_python(
+        read_cube(raw.get("val_matrix"), depth=3), strict=True
+    )
     logs = None
     triples = None
     if not latent:
@@ -213,17 +218,12 @@ def _decode(design: Design, sample: Sample, raw: dict[str, object]) -> Frame:
     return Frame(design, sample[0][0], len(sample), tuple(cells), triples)
 
 
-def fit_temporal(design: Design, sample: Sample) -> Frame:
-    """Fit one predeclared profile on ordered complete rows without resampling.
-
-    A row holds the recorded time and two observation values in manifest order.
-    Provider matrices remain descriptive. This entry point never emits a DAG.
-    """
-    design = Design.model_validate(design)
+def prepare_series(sample: Sample, step: int) -> tuple[Sample, DataFrame]:
+    """Validate regular bivariate observations before any Tigramite call."""
     if version("tigramite") != "5.2.10.1":
         raise ValueError("Unsupported temporal provider")
     rows = TypeAdapter(Sample).validate_python(sample, strict=True)
-    if any(b[0] - a[0] != design.step for a, b in pairwise(rows)):
+    if step <= 0 or any(b[0] - a[0] != step for a, b in pairwise(rows)):
         raise ValueError("Irregular observations")
     data = np.asarray([(x, y) for _, x, y in rows], dtype=np.float64)
     try:
@@ -237,7 +237,17 @@ def fit_temporal(design: Design, sample: Sample) -> Frame:
                 raise ValueError("Singular temporal design")
     except (FloatingPointError, np.linalg.LinAlgError) as error:
         raise ValueError("Unstable temporal design") from error
-    frame = DataFrame(data, var_names=("X0", "X1"))
+    return rows, DataFrame(data, var_names=("X0", "X1"))
+
+
+def fit_temporal(design: Design, sample: Sample) -> Frame:
+    """Fit one predeclared profile on ordered complete rows without resampling.
+
+    A row holds the recorded time and two observation values in manifest order.
+    Provider matrices remain descriptive. This entry point never emits a DAG.
+    """
+    design = Design.model_validate(design)
+    rows, frame = prepare_series(sample, design.step)
     test = ParCorr(significance="analytic")
     if design.method == "pcmci+":
         raw = PCMCI(
