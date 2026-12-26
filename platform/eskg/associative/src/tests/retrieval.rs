@@ -29,14 +29,15 @@ fn reference(kind: Kind, key: &str) -> Result<Ref, Error> {
 }
 
 fn snapshot(records: Vec<Record>) -> Result<Snapshot, Error> {
-    Ok(Snapshot {
-        scope: Key::new("scope")?,
-        profile: Key::new("profile")?,
-        cut: 1,
-        frontier: 1,
+    Snapshot::new(
+        "tenant",
+        Key::new("scope")?,
+        Key::new("profile")?,
+        1,
+        1,
         records,
-        selectors: vec![reference(Kind::Selector, "universe")?],
-    })
+        vec![reference(Kind::Selector, "universe")?],
+    )
 }
 
 fn record(reference: Ref) -> Record {
@@ -117,7 +118,7 @@ fn run<'a>(
         graph,
         links,
         &channels,
-        reference(Kind::Run, "result")?,
+        &reference(Kind::Run, "result")?,
         config,
         cancel,
     )
@@ -151,5 +152,162 @@ fn all_three_vertex_digraphs_match_rational_solve() -> Result<(), Error> {
             assert!((mass - found).abs() < 2e-12, "mask {mask}");
         }
     }
+    Ok(())
+}
+
+#[test]
+fn first_passing_step_and_final_evaluation_budget() -> Result<(), Error> {
+    let s = reference(Kind::Event, "s")?;
+    let a = reference(Kind::Passage, "a")?;
+    let graph = snapshot(vec![record(a.clone()), record(s.clone())])?;
+    let links = [edge(&s, &a, 0), edge(&a, &a, 0)];
+    let mut config = Profile {
+        iterations: 0,
+        max_work: 4,
+        ..profile()
+    };
+    let result = run(&graph, &links, &s, config, &Live)?;
+    assert_eq!(result.status, Status::Exhausted);
+    assert!(result.trace.is_empty() && result.score(&s).is_none());
+    config.approximate = true;
+    let early = run(&graph, &links, &s, config, &Live)?;
+    assert_eq!((early.status, early.step), (Status::Approximate, 0));
+    assert_eq!(early.score(&s).map(Mass::value), Some(1.));
+    config.iterations = 1;
+    assert_eq!(
+        run(&graph, &links, &s, config, &Live).err(),
+        Some(Error::Budget)
+    );
+    config.max_work = 8;
+    let fixed = run(&graph, &links, &s, config, &Live)?;
+    assert_eq!((fixed.status, fixed.step), (Status::Empirical, 1));
+    assert_eq!(fixed.trace.len(), 4);
+    config.restart = 1.;
+    let immediate = run(&graph, &links, &s, config, &Live)?;
+    assert_eq!((immediate.status, immediate.step), (Status::Empirical, 0));
+    Ok(())
+}
+
+#[test]
+fn two_cycle_matches_ordered_finite_iteration_bitwise() -> Result<(), Error> {
+    let a = reference(Kind::Passage, "a")?;
+    let b = reference(Kind::Passage, "b")?;
+    let graph = snapshot(vec![record(a.clone()), record(b.clone())])?;
+    let mut links = [edge(&b, &a, 0), edge(&a, &b, 0)];
+    let (mut left, mut right) = (1_f64, 0_f64);
+    for iterations in 0..32 {
+        links.reverse();
+        let config = Profile {
+            iterations,
+            approximate: true,
+            tolerance: 0.,
+            ..profile()
+        };
+        let result = run(&graph, &links, &a, config, &Live)?;
+        assert_eq!(result.step, iterations);
+        assert_eq!(
+            result.score(&a).map(|m| m.value().to_bits()),
+            Some(left.to_bits())
+        );
+        assert_eq!(
+            result.score(&b).map(|m| m.value().to_bits()),
+            Some(right.to_bits())
+        );
+        (left, right) = (0.15 + 0.85 * right, 0.85 * left);
+    }
+    Ok(())
+}
+
+#[test]
+fn repeated_roles_tie_and_empty_seed_abstains() -> Result<(), Error> {
+    let s = reference(Kind::Assertion, "s")?;
+    let a = reference(Kind::Passage, "a")?;
+    let b = reference(Kind::Passage, "b")?;
+    let graph = snapshot(vec![
+        record(s.clone()),
+        record(b.clone()),
+        record(a.clone()),
+    ])?;
+    let mut links = [
+        edge(&s, &b, 1),
+        edge(&s, &b, 2),
+        Link {
+            weight: 2.,
+            ..edge(&s, &a, 0)
+        },
+    ];
+    for link in &mut links {
+        link.channel = Relation::OutOfAssertion;
+    }
+    let config = Profile {
+        iterations: 1,
+        approximate: true,
+        ..profile()
+    };
+    let result = run(&graph, &links, &s, config, &Live)?;
+    assert_eq!(
+        result
+            .passages()
+            .map(|(id, m)| (id, m.value()))
+            .collect::<Vec<_>>(),
+        [(&a, 0.425), (&b, 0.425)]
+    );
+    let empty = recall(
+        &graph,
+        &links,
+        &[],
+        &reference(Kind::Run, "run")?,
+        config,
+        &Live,
+    )?;
+    assert_eq!(empty.status, Status::NoSeeds);
+    assert_eq!(empty.influences.len(), 4);
+    assert_eq!(empty.passages().count(), 0);
+    Ok(())
+}
+
+#[test]
+fn fail_closed_before_release() -> Result<(), Error> {
+    let a = reference(Kind::Passage, "a")?;
+    let b = reference(Kind::Passage, "b")?;
+    let graph = snapshot(vec![record(a.clone())])?;
+    for weight in [f64::INFINITY, f64::NAN, -1.] {
+        let link = Link {
+            weight,
+            ..edge(&a, &a, 0)
+        };
+        assert_eq!(
+            run(&graph, &[link], &a, profile(), &Live).err(),
+            Some(Error::InvalidTuple)
+        );
+    }
+    for link in [
+        edge(&a, &b, 0),
+        edge(&b, &a, 0),
+        Link {
+            evidence: &b,
+            ..edge(&a, &a, 0)
+        },
+    ] {
+        assert_eq!(
+            run(&graph, &[link], &a, profile(), &Live).err(),
+            Some(Error::Denied)
+        );
+    }
+    assert_eq!(
+        run(&graph, &[], &b, profile(), &Live).err(),
+        Some(Error::Denied)
+    );
+    struct Withdraw(std::cell::Cell<u32>);
+    impl Cancellation for Withdraw {
+        fn cancelled(&self) -> bool {
+            self.0.set(self.0.get() + 1);
+            self.0.get() >= 4
+        }
+    }
+    assert_eq!(
+        run(&graph, &[], &a, profile(), &Withdraw(0.into())).err(),
+        Some(Error::Cancelled)
+    );
     Ok(())
 }
