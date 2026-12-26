@@ -8,6 +8,7 @@ manifest:
   modules_mapping:
     Cython: cython
     PIL: pillow
+    absl: absl_py
     accelerate: accelerate
     adbc_driver_duckdb: duckdb
     aioboto3: aioboto3
@@ -215,6 +216,7 @@ manifest:
     idna: idna
     igraph: igraph
     imageio: imageio
+    immutabledict: immutabledict
     iniconfig: iniconfig
     insightface: insightface
     insightface_privateframe_bootstrap: insightface
@@ -319,6 +321,7 @@ manifest:
     opentelemetry.version: opentelemetry_api
     optuna: optuna
     orjson: orjson
+    ortools: ortools
     osqp: osqp
     outlines: outlines
     outlines_core: outlines_core
@@ -352,6 +355,7 @@ manifest:
     pyarrow: pyarrow
     pyasn1: pyasn1
     pyasn1_modules: pyasn1_modules
+    pybind11_abseil: ortools
     pyclipper: pyclipper
     pycparser: pycparser
     pydantic: pydantic
@@ -472,4 +476,4 @@ manifest:
     yarl: yarl
   pip_repository:
     name: pip
-integrity: 79284f1639b8290c340f8d0d9a853ff1cef9f0af8f8dcb5bfb96a3a38b8a2519
+integrity: eab86f1901e4c8c3905432ae010de0e4f2247aba4b85e1562993736e35bd8086
