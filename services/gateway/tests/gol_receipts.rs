@@ -1440,6 +1440,14 @@ impl receipts::EvidencePages for Pages {
         Ok(())
     }
 
+    fn insert_knowledge(
+        &self,
+        tenant: &str,
+        pages: &[([u8; 32], &[u8])],
+    ) -> Result<()> {
+        self.insert(tenant, pages)
+    }
+
     fn fetch(&self, _tenant: &str, id: [u8; 32]) -> Result<Vec<u8>> {
         self.0
             .lock()

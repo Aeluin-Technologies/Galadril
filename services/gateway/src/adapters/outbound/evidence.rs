@@ -102,6 +102,7 @@ impl Volume {
         &self,
         directory: &Path,
         pages: &[([u8; 32], &[u8])],
+        reserve: usize,
     ) -> Result<()> {
         ensure!(
             (1..=256).contains(&pages.len()),
@@ -140,6 +141,9 @@ impl Volume {
                 .checked_sub(1)
                 .context("Tenant evidence capacity")?;
         }
+        // Count all existing pages under the same cross-replica lock.
+        // At saturation, a fully deduplicated batch still needs zero slots.
+        let remaining = remaining.saturating_sub(reserve);
         let mut missing = std::collections::BTreeMap::new();
         for &(id, data) in pages {
             ensure!(
@@ -199,7 +203,18 @@ impl Volume {
 
 impl EvidencePages for Volume {
     fn insert(&self, tenant: &str, pages: &[([u8; 32], &[u8])]) -> Result<()> {
-        self.blocking(|| self.publish(&self.directory(tenant)?, pages))
+        self.blocking(|| self.publish(&self.directory(tenant)?, pages, 0))
+    }
+
+    fn insert_knowledge(
+        &self,
+        tenant: &str,
+        pages: &[([u8; 32], &[u8])],
+    ) -> Result<()> {
+        let reserve = self.limit - self.limit / 4;
+        self.blocking(|| {
+            self.publish(&self.directory(tenant)?, pages, reserve)
+        })
     }
 
     fn fetch(&self, tenant: &str, id: [u8; 32]) -> Result<Vec<u8>> {

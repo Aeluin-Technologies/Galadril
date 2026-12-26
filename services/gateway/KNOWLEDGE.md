@@ -109,6 +109,19 @@ under the registry persistence policy. Eight requests may be in flight per
 process. A capacity denial, cancellation or partial storage failure never
 mints a usable read grant.
 
+### Capacity of the shared evidence volume
+
+Both ordinary GOLP and knowledge publications share the first quarter of
+the 32,768-page tenant limit. Adding knowledge pages must leave at least
+24,576 free slots after the batch. All existing pages count toward the
+8,192-page shared threshold, including those for ordinary receipts.
+Ordinary publications can fill the reserved space up to the tenant limit.
+The check runs under the same directory lock on each replica. Existing
+identical pages may be reused and read even at saturation. This logical
+reserve does not isolate filesystem capacity, inode exhaustion or I/O
+latency. Operators must provision physical quotas and retain all pages
+needed for recovery.
+
 ## Independent verification of GOLE v1
 
 An authorized verifier needs the trusted active GOLC header pin, exact

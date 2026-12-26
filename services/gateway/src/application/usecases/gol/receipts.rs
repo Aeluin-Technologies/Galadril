@@ -834,6 +834,18 @@ pub(crate) trait EvidencePages: Send + Sync {
     ///
     /// Refuse conflicting contents, quota exhaustion and storage failures.
     fn insert(&self, tenant: &str, pages: &[([u8; 32], &[u8])]) -> Result<()>;
+    /// Publish knowledge pages without consuming operational reserves.
+    ///
+    /// # Errors
+    ///
+    /// Reject new pages above the shared budget. Existing identical pages
+    /// remain admissible while other uses consume their reserve.
+    fn insert_knowledge(
+        &self,
+        tenant: &str,
+        pages: &[([u8; 32], &[u8])],
+    ) -> Result<()>;
+
     /// Read a single bounded page. The caller verifies its content.
     ///
     /// # Errors
@@ -842,6 +854,7 @@ pub(crate) trait EvidencePages: Send + Sync {
     fn fetch(&self, tenant: &str, id: [u8; 32]) -> Result<Vec<u8>>;
 }
 
+const KNOWLEDGE_DOMAIN: &[u8] = b"knowledge";
 const DETACHED: &[u8] = b"\0GOLR\x01";
 
 pub(super) struct ReceiptSigner {
@@ -975,7 +988,7 @@ impl ReceiptSigner {
         let token = self.publish(
             &self.knowledge_key(),
             tenant,
-            b"knowledge",
+            KNOWLEDGE_DOMAIN,
             &Envelope {
                 bytes,
                 detached: true,
@@ -997,7 +1010,7 @@ impl ReceiptSigner {
         self.open(
             &self.knowledge_key(),
             tenant,
-            b"knowledge",
+            KNOWLEDGE_DOMAIN,
             std::str::from_utf8(&encoded)?,
             &mut ReadBudget::default(),
         )
@@ -1068,7 +1081,11 @@ impl ReceiptSigner {
         let scope = Scope::new(tenant.as_bytes(), &revision, domain)?;
         let manifest = Manifest::build(scope, bytes)?;
         let pages = manifest.pages(bytes)?.collect::<Vec<_>>();
-        store.insert(tenant, &pages)?;
+        if domain == KNOWLEDGE_DOMAIN {
+            store.insert_knowledge(tenant, &pages)?;
+        } else {
+            store.insert(tenant, &pages)?;
+        }
         let mut root = DETACHED.to_vec();
         root.extend_from_slice(&revision);
         root.extend(manifest.encode());

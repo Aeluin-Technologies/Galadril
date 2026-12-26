@@ -160,6 +160,14 @@ impl EvidencePages for Pages {
         Ok(())
     }
 
+    fn insert_knowledge(
+        &self,
+        tenant: &str,
+        pages: &[([u8; 32], &[u8])],
+    ) -> Result<()> {
+        self.insert(tenant, pages)
+    }
+
     fn fetch(&self, _: &str, id: [u8; 32]) -> Result<Vec<u8>> {
         self.0
             .lock()
@@ -432,6 +440,14 @@ struct RevokingPages(Arc<Policy>);
 
 impl EvidencePages for RevokingPages {
     fn insert(&self, _: &str, _: &[([u8; 32], &[u8])]) -> Result<()> {
+        anyhow::bail!("knowledge may not use operational reserve")
+    }
+
+    fn insert_knowledge(
+        &self,
+        _: &str,
+        _: &[([u8; 32], &[u8])],
+    ) -> Result<()> {
         self.0.0.store(true, Ordering::SeqCst);
         Ok(())
     }
