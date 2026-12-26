@@ -242,3 +242,70 @@ fn abstaining_recall_still_charges_every_empty_selector_comparison()
     );
     Ok(())
 }
+
+#[test]
+fn matching_omissions_in_both_report_and_cut_still_fail_admission()
+-> Result<(), Error> {
+    for frontier in [1, 2] {
+        let source = Corpus::new(frontier, "initial")?;
+        let report = source.run(&source.build()?, profile())?;
+        let winner = if frontier == 1 {
+            &source.moved
+        } else {
+            &source.fixed
+        };
+        assert_eq!(report.ranked.first().map(|(row, _)| *row), Some(winner));
+        for omitted in [
+            &source.moved,
+            &source.fixed,
+            &pin("early")?,
+            &pin("late")?,
+            &pin("stable")?,
+        ] {
+            let mut corrupted = report.clone();
+            corrupted.influences.retain(|edge| &edge.input != omitted);
+            assert_eq!(corrupted.influences.len(), 4);
+            assert_eq!(
+                Projection::build(corrupted.cut()?, &corrupted.admit()).err(),
+                Some(Error::Unavailable)
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_changed_score_with_all_passage_keys_intact_fails_verification()
+-> Result<(), Error> {
+    let source = Corpus::new(1, "initial")?;
+    let mut report = source.run(&source.build()?, profile())?;
+    report.ranked.first_mut().ok_or(Error::Unavailable)?.1 ^= 1;
+    assert_eq!(
+        Projection::build(report.cut()?, &report.admit()).err(),
+        Some(Error::Unavailable)
+    );
+    Ok(())
+}
+
+#[test]
+fn a_changed_count_with_all_selector_keys_intact_fails_verification()
+-> Result<(), Error> {
+    for frontier in [1, 2] {
+        let source = Corpus::new(frontier, "initial")?;
+        let report = source.run(&source.build()?, profile())?;
+        let owner = report.admit();
+        let view = Projection::build(report.cut()?, &owner)?;
+        for name in ["early", "late", "stable"] {
+            let mut corrupted = view.output(&owner)?.clone();
+            *corrupted
+                .counts
+                .get_mut(&pin(name)?)
+                .ok_or(Error::Unavailable)? ^= 1;
+            assert_eq!(
+                owner.verify(&report.cut()?, &corrupted),
+                Err(Error::Unavailable)
+            );
+        }
+    }
+    Ok(())
+}
