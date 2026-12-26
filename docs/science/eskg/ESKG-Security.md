@@ -5,6 +5,12 @@ Draft 2.0, revision 1. This profile extends the
 It defines conditions for qualification. The current host has no
 demonstrated common fence across all of these authorities.
 
+Apply [selection integrity](ESKG-Selection-Integrity.md) and
+[site authority](ESKG-Selection-Authority.md) before constructing the
+operation's snapshot. A readable passage without a selection grant must
+not consume a slot, even at zero mass. Structural uses need their own
+approval independent of the cited record.
+
 ## Observable contract
 
 Let A(p,c,o,H) be the history of complete authorized projections and

@@ -5,6 +5,12 @@ the [memory walk](../../src/architecture/eskg-memory.md#associative-recall)
 and [comparison protocol](../../../benchmarks/ESKG.md). It makes no claim
 of numerical parity, quality gain or production readiness.
 
+Apply [selection integrity](ESKG-Selection-Integrity.md) and
+[site authority](ESKG-Selection-Authority.md) before constructing the
+operation's snapshot. A readable passage without a selection grant must
+not consume a slot, even at zero mass. Structural uses need their own
+approval independent of the cited record.
+
 ## Admission and observables
 
 Given authenticated scope c, admitted universe U, recording cut r, temporal
