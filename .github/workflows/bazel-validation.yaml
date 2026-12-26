@@ -13,6 +13,10 @@ on:
           - benchmark
           - knowledge
         default: integration
+      include_global:
+        description: Run all Bazel tests on BuildBuddy from a Linux coordinator
+        type: boolean
+        default: false
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -22,6 +26,34 @@ permissions:
   contents: read
 
 jobs:
+  global:
+    if: inputs.workload == 'knowledge' && inputs.include_global
+    name: Full remote regression
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Setup Bazel
+        uses: bazel-contrib/setup-bazel@c5acdfb288317d0b5c0bbd7a396a3dc868bb0f86
+        with:
+          bazelisk-cache: true
+          repository-cache: true
+
+      - name: Run all targets including JVM descriptor discovery
+        env:
+          BUILDBUDDY_API_KEY: ${{ secrets.BUILDBUDDY_ORG_API_KEY }}
+        run: |
+          set -euo pipefail
+          : "${BUILDBUDDY_API_KEY:?BuildBuddy credentials required}"
+          bazel test //... --config=ci --config=ci-push --noannounce_rc \
+            --nostamp --nocache_test_results --keep_going --test_output=summary \
+            --spawn_strategy=remote --strategy=TestRunner=remote --noremote_local_fallback \
+            --remote_header="x-buildbuddy-api-key=$BUILDBUDDY_API_KEY"
+
   validation:
     name: ${{ inputs.workload == 'benchmark' && 'Lifecycle benchmark' || inputs.workload == 'knowledge' && 'Certified knowledge' || 'Full integration suite' }}
     runs-on: ubuntu-latest
@@ -119,17 +151,31 @@ jobs:
             //platform/amarth/native/reasoning
           )
           replay=//platform/eskg/maintenance/tests:replay_test
+          history=//platform/eskg/maintenance/tests:history_test
           walk=//platform/eskg/associative/benchmarks:walk_benchmark_test
+          comparisons=(
+            //benchmarks/science/amarth_eval:all
+            //benchmarks/science/amarth_inference:comparison_test
+            //benchmarks/science/eskg:test_measure
+            //benchmarks/science/eskg/m-preflight:test_preflight
+            //benchmarks/science/eskg/embeddings:all
+            //benchmarks/science/eskg/hipporag:all
+            //benchmarks/science/eskg/isolation:all
+            //benchmarks/science/eskg/matched:all
+            //benchmarks/science/eskg/meter:all
+            //benchmarks/science/eskg/native:all
+            //benchmarks/science/eskg/representation:all
+            //machine-learning/galadril-inference/tests/models:qwen_retrieval_test
+          )
           # Collect independent diagnostics even if one invocation fails.
           status=0
           bazel test "${remote[@]}" --nocache_test_results --test_output=summary \
-            "${packages[@]/%/:all}" "$replay" \
-            //benchmarks/science/amarth_eval:all \
-            //benchmarks/science/eskg:test_measure || status=$?
+            "${packages[@]/%/:all}" "$replay" "$history" "${comparisons[@]}" || status=$?
           bazel test "${remote[@]}" --nocache_test_results --compilation_mode=opt \
             --test_output=all --test_arg=--nocapture --test_arg=--test-threads=1 \
             "$walk" || status=$?
           bazel build "${remote[@]}" --config=engineering-rust \
             "${packages[@]/%/:all}" "${packages[@]/%/:engineering_docs}" \
-            "$replay" "$walk" || status=$?
+            "$replay" "$history" "$walk" //benchmarks/science/eskg/native:matched_test \
+            //platform/amarth/native/inference:comparison || status=$?
           exit "$status"
