@@ -203,19 +203,7 @@ impl CheckedGraph {
             return Err(GraphError::Incompatible);
         }
         let g = self.candidate();
-        let a = occurrence(g, x)?;
-        let b = occurrence(g, y)?;
-        if a == b || given.len() > g.variables().len() {
-            return Err(GraphError::InvalidValue);
-        }
-        let mut set = 0;
-        for &key in given {
-            let z = occurrence(g, key)?;
-            if z & (set | a | b) != 0 {
-                return Err(GraphError::InvalidValue);
-            }
-            set |= z;
-        }
+        let (a, b, set) = coordinates(g, x, y, given)?;
         search(&links(g)?, a, b, set, &mut Budget::new(g))
     }
 
@@ -231,5 +219,71 @@ impl CheckedGraph {
         given: &[VariableId],
     ) -> Result<bool, GraphError> {
         Ok(self.connecting_path(x, y, given)?.is_none())
+    }
+}
+
+fn coordinates(
+    g: &CandidateGraph,
+    x: VariableId,
+    y: VariableId,
+    given: &[VariableId],
+) -> Result<(u64, u64, u64), GraphError> {
+    let a = occurrence(g, x)?;
+    let b = occurrence(g, y)?;
+    if a == b || given.len() > g.variables().len() {
+        return Err(GraphError::InvalidValue);
+    }
+    let mut set = 0;
+    for &key in given {
+        let z = occurrence(g, key)?;
+        if z & (set | a | b) != 0 {
+            return Err(GraphError::InvalidValue);
+        }
+        set |= z;
+    }
+    Ok((a, b, set))
+}
+
+impl CheckedGraph {
+    /// Look up a certified separation in a static MAG, CPDAG or PAG.
+    /// For a class, the result holds across the entire verified class.
+    /// This does not select a representative or assert absence of selection.
+    ///
+    /// # Errors
+    ///
+    /// Rejects missing signatures, unresolved endpoints, overlap, and
+    /// duplicate or excessive conditioning coordinates.
+    pub fn signature_separated(
+        &self,
+        x: VariableId,
+        y: VariableId,
+        given: &[VariableId],
+    ) -> Result<bool, GraphError> {
+        let answers =
+            self.receipt().signature().ok_or(GraphError::Incompatible)?;
+        let n = self.variables().len();
+        if !(2..=8).contains(&n) || given.len() > n - 2 {
+            return Err(GraphError::InvalidValue);
+        }
+        let (a, b, set) = coordinates(self.candidate(), x, y, given)?;
+        let left = usize::try_from(a.min(b).trailing_zeros())
+            .map_err(|_| GraphError::InvalidValue)?;
+        let right = usize::try_from(a.max(b).trailing_zeros())
+            .map_err(|_| GraphError::InvalidValue)?;
+        // Count complete earlier rows of the strict upper triangle.
+        let pair =
+            (0..left).map(|i| n - i - 1).sum::<usize>() + (right - left - 1);
+        // Delete the two fixed zero bits, preserving the original order of
+        // all other coordinates and therefore ascending mask order.
+        let subset = (0..n)
+            .rev()
+            .filter(|&i| i != left && i != right)
+            .fold(0usize, |mask, i| {
+                (mask << 1) | usize::from(set & (1 << i) != 0)
+            });
+        let index =
+            crate::rank::signature_index(pair, 1usize << (n - 2), subset)
+                .ok_or(GraphError::NotCanonical)?;
+        answers.get(index).copied().ok_or(GraphError::NotCanonical)
     }
 }
