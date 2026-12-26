@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Buffer, Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import datetime
 from itertools import chain
 from math import isfinite
 from typing import (
@@ -578,16 +579,16 @@ class AmarthRouter:
         times = window.index
         if not isinstance(times, pd.DatetimeIndex) or times.empty:
             raise ValueError("expected a nonempty temporal window")
-        attributes = edge if edge is not None else {}
+        attributes: Mapping[str, object] = edge if edge is not None else {}
         lag = attributes.get("optimal_lag")
         return WindowEvidence(
-            first_sample=times[0],
-            last_sample=times[-1],
+            first_sample=_sample_time(times[0]),
+            last_sample=_sample_time(times[-1]),
             samples=len(window),
             supported=edge is not None,
             lag_steps=lag if type(lag) is int and lag >= 0 else None,
-            p_value=self._optional_probability(attributes.get("p_value")),
-            q_value=self._optional_probability(attributes.get("q_value")),
+            p_value=_window_probability(attributes.get("p_value")),
+            q_value=_window_probability(attributes.get("q_value")),
         )
 
     def _align_temporal_data[Node: Hashable](
@@ -778,6 +779,26 @@ def _project_embeddings(
     if reduced.shape != (len(matrix), width):
         raise ValueError("PCA returned an invalid embedding projection shape")
     return reduced
+
+
+def _sample_time(value: object) -> datetime:
+    """Require one observed timestamp for each discovery window endpoint."""
+    if not isinstance(value, datetime):
+        raise ValueError("invalid window sample time")
+    return value
+
+
+def _window_probability(value: object) -> float | None:
+    """Never clip malformed discovery results into apparent significance."""
+    if value is None:
+        return None
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not 0 <= value <= 1
+    ):
+        raise ValueError("invalid window probability")
+    return float(value)
 
 
 def _edge_method(attributes: Mapping[str, object], default: str) -> str:

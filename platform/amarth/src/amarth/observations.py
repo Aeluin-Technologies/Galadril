@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 from math import isfinite
+from statistics import median
 from typing import Literal
 
 import numpy as np
@@ -131,6 +132,17 @@ class WindowEvidence(BaseModel):
             for value in (self.lag_steps, self.p_value, self.q_value)
         ):
             raise ValueError("unsupported windows cannot have edge statistics")
+        if self.p_value is not None or self.q_value is not None:
+            if (
+                self.p_value is None
+                or self.q_value is None
+                or self.q_value < self.p_value
+            ):
+                raise ValueError(
+                    "expected paired raw and BH-adjusted probabilities"
+                )
+            if self.lag_steps is None or not 0 < self.lag_steps < self.samples:
+                raise ValueError("PCMCI tests require an observed positive lag")
         return self
 
 
@@ -181,6 +193,9 @@ class CausalLink(BaseModel):
             for a, b in zip(windows, windows[1:], strict=False)
         ):
             raise ValueError("discovery windows overlap or are out of order")
+        lags = [w.lag_steps for w in windows if w.lag_steps is not None]
+        if self.lag_steps != (int(median(lags)) if lags else 0):
+            raise ValueError("summary lag disagrees with supporting windows")
         local = windows[0] if len(windows) == 1 else None
         if (self.p_value, self.q_value) != (
             (local.p_value, local.q_value) if local else (None, None)

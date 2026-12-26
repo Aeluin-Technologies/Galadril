@@ -73,20 +73,35 @@ absolute correlation, then the earliest lag. The raw and adjusted values and
 signed statistic all refer to that lag. The legacy `confidence_score` of
 `1 - q_value` is a ranking heuristic without posterior calibration.
 
-The [router](src/amarth/router.py) aggregates retained edges into
-[`CausalLink`](src/amarth/observations.py) records with node provenance
-and lag in steps and seconds. For consensus edges it summarizes lag, effect,
-raw and adjusted values by separate medians across supporting windows, converting
-median lag to integer steps. These summaries can come from different windows
-and do not constitute a pooled test. The median score is multiplied by the
-fraction of windows supporting the edge.
+The [router](src/amarth/router.py) retains an ordered list of typed
+[`WindowEvidence`](src/amarth/observations.py) records on each consensus
+edge and its `CausalLink`. Each record identifies the first and last sampled
+timestamps, row count, edge support, lag and local MCI and BH values. A
+non-supporting window records no edge statistics. Its omission of the edge
+does not establish independence. Only analyzed windows enter the denominator,
+after minimum-sample filtering, fallback and any window budget.
 
-For legacy analyses, [Vision](../vision/src/galadril_vision/causal/runner.py)
-preserves both fields on CAUSES relationships and in root estimate columns. The
-[Gateway](../../services/gateway/src/application/usecases/causal.rs) checks
-column alignment and exposes both fields separately for
+The router keeps median effect and integer-truncated median lag over
+supporting windows for compatibility. These descriptive summaries may refer
+to different observations. Link-level p and q are available only for one
+analyzed window. Even one supporting window among several leaves both fields
+absent. For temporal links `score_kind=window_support_fraction` means the
+legacy `confidence_score` equals `stability`, the fraction of analyzed windows
+supporting the edge. This frequency provides neither a pooled significance
+test nor a calibrated probability of causation. Static prior scores retain
+their supplied meaning.
+
+[Vision](../vision/src/galadril_vision/causal/runner.py) projects this summary
+to the existing GOL contracts. Historical CAUSES properties qualify the
+discovery method with `/window_support_fraction`. The closed CausalLink and
+CausalRun schemas do not carry individual window records. Root estimate
+columns carry equal temporal scores and stabilities, without a score-kind
+field. [Gateway](../../services/gateway/src/application/usecases/causal.rs)
+checks column alignment and exposes nullable p and q separately for
 [GOL analytics](../../services/gateway/src/application/usecases/gol/host/sources/analytics.rs).
-The [window qualification](../vision/execution_adapter/qualification/pcmci_windows.py)
+Keep the authorized Amarth report for window-level audit. The legacy Vision
+cache revision advances to 9 to prevent reuse of earlier pooled summaries.
+The independent [window qualification](../vision/execution_adapter/qualification/pcmci_windows.py)
 uses only the adjusted value.
 
 Earlier adapter revisions copied the adjusted value into both fields.
