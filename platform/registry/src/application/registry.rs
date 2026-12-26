@@ -37,6 +37,23 @@ pub(crate) enum PipelineValidation {
     Runtime,
 }
 
+/// The compiled root and the remaining state of the exact tenant revision
+/// from which it was compiled. Only live deployment admission constructs it.
+pub(crate) struct AdmittedPipeline<'a> {
+    pub(crate) record: PipelineRecord,
+    tenant: &'a str,
+    pipeline: &'a str,
+    pinned: Snapshot,
+}
+
+impl<'a> AdmittedPipeline<'a> {
+    pub(crate) fn into_parts(
+        self,
+    ) -> (&'a str, &'a str, PipelineRecord, Snapshot) {
+        (self.tenant, self.pipeline, self.record, self.pinned)
+    }
+}
+
 pub(crate) struct CompilationInput<'a> {
     pub(crate) definition: &'a Value,
     pub(crate) source_pins: &'a SourcePins,
@@ -597,6 +614,18 @@ where
         pipeline_id: &str,
         revision_id: &str,
     ) -> Result<PipelineRecord> {
+        Ok(self
+            .admit_pipeline(tenant_id, pipeline_id, revision_id)
+            .await?
+            .record)
+    }
+
+    pub(crate) async fn admit_pipeline<'a>(
+        &self,
+        tenant_id: &'a str,
+        pipeline_id: &'a str,
+        revision_id: &str,
+    ) -> Result<AdmittedPipeline<'a>> {
         validate_identity(tenant_id, pipeline_id)?;
         ensure!(valid_revision(revision_id), "invalid revision ID");
         let current = self.store.load(tenant_id, None).await?;
@@ -616,13 +645,21 @@ where
             );
             anyhow::bail!("pipeline deployment unavailable");
         }
-        self.compile_pipeline_revision(
-            tenant_id,
-            pipeline_id,
-            revision_id,
-            PipelineValidation::Runtime,
-        )
-        .await
+        drop(current);
+        let (record, pinned) = self
+            .compile_pinned(
+                tenant_id,
+                pipeline_id,
+                revision_id,
+                PipelineValidation::Runtime,
+            )
+            .await?;
+        Ok(AdmittedPipeline {
+            record,
+            tenant: tenant_id,
+            pipeline: pipeline_id,
+            pinned,
+        })
     }
 
     /// Compiles a revision selected by a deployment snapshot or a release
@@ -634,8 +671,25 @@ where
         revision_id: &str,
         validation: PipelineValidation,
     ) -> Result<PipelineRecord> {
+        let (record, _) = self
+            .compile_pinned(tenant_id, pipeline_id, revision_id, validation)
+            .await?;
+        Ok(record)
+    }
+
+    async fn compile_pinned(
+        &self,
+        tenant_id: &str,
+        pipeline_id: &str,
+        revision_id: &str,
+        validation: PipelineValidation,
+    ) -> Result<(PipelineRecord, Snapshot)> {
         let mut snapshot =
             self.store.load(tenant_id, Some(revision_id)).await?;
+        ensure!(
+            snapshot.revision_id == revision_id,
+            "unexpected pipeline revision"
+        );
         let mut record = snapshot
             .state
             .pipelines
@@ -659,7 +713,7 @@ where
                 validation,
             )
             .await?;
-        Ok(record)
+        Ok((record, snapshot))
     }
 
     /// Loads each pinned dependency once; expansion still charges repeated

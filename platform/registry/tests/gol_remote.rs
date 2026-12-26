@@ -194,6 +194,7 @@ async fn require_republication_and_rebinding(
     writer: &Registry<memory::MemoryStore>,
     reader: &Registry<memory::MemoryStore>,
     old: &GolPublication,
+    pinned_reads: &std::sync::atomic::AtomicUsize,
 ) -> Result<GolPublication> {
     let pipeline = "migration";
     let draft =
@@ -247,9 +248,15 @@ async fn require_republication_and_rebinding(
     assert_eq!(current.generation, updated.generation);
     assert_eq!(current.source_revision, old.source_revision);
     reader.publish_pipeline(TENANT, pipeline, &revision).await?;
+    let before = pinned_reads.load(Ordering::Relaxed);
     let deployed = reader
         .gol_binding(TENANT, pipeline, &revision, "summary")
         .await?;
+    assert_eq!(
+        pinned_reads.load(Ordering::Relaxed) - before,
+        1,
+        "the deployed root and its local binding share one pinned snapshot"
+    );
     assert_eq!(deployed.generation, updated.generation);
     assert_eq!(deployed.source_revision, old.source_revision);
     let historical = reader
@@ -267,6 +274,7 @@ async fn stale_profile_remains_recompilable_but_is_unapproved() -> Result<()> {
         .await
         .map_err(|error| anyhow::anyhow!("{error}"))?;
     let store = memory::MemoryStore::default();
+    let pinned_reads = std::sync::Arc::clone(&store.pinned_reads);
     let writer = registry(store.clone(), fixture.client.clone())?;
     let draft = writer
         .save_gol_ontology(draft(LEAF, "1.0.0", "Leaf", "", None))
@@ -307,8 +315,13 @@ async fn stale_profile_remains_recompilable_but_is_unapproved() -> Result<()> {
             .await
             .is_err()
     );
-    let updated =
-        require_republication_and_rebinding(&writer, &reader, &old).await?;
+    let updated = require_republication_and_rebinding(
+        &writer,
+        &reader,
+        &old,
+        &pinned_reads,
+    )
+    .await?;
     let active = reader.gol_workspace(TENANT, LEAF, None).await?;
     assert_eq!(active.summary.status, "published");
     assert_eq!(

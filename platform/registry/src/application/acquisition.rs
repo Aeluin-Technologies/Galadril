@@ -64,12 +64,11 @@ impl<S: RevisionStore> Registry<S> {
     ) -> Result<()> {
         let pipeline = &spec.pipeline_id;
         let revision = &spec.revision_id;
-        let deployed =
-            self.runtime_pipeline(tenant, pipeline, revision).await?;
+        let deployed = self.admit_pipeline(tenant, pipeline, revision).await?;
         let routes = PublishedIngestion::from_pipeline(
             pipeline,
             revision,
-            &deployed.definition,
+            &deployed.record.definition,
         )?;
         let mut selected = routes.into_iter().filter(|route| {
             route.source_id == spec.source_id && !route.is_secondary()
@@ -77,13 +76,7 @@ impl<S: RevisionStore> Registry<S> {
         let route = selected.next().context("Source unavailable")?;
         ensure!(selected.next().is_none(), "Ambiguous source");
         let binding = self
-            .compiled_gol_binding(
-                tenant,
-                pipeline,
-                revision,
-                &route.block_id,
-                &deployed.definition,
-            )
+            .compiled_gol_binding(deployed, &route.block_id)
             .await?
             .binding;
         spec.verify_route(tenant, route, &binding)?;

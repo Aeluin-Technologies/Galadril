@@ -497,3 +497,4 @@ mod models;
 mod revocation;
 mod source_availability;
 mod transfer;
+mod worker;
