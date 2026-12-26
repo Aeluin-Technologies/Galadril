@@ -238,6 +238,10 @@ class AmarthRouter:
             raise ValueError(
                 "temporal analysis requires a timestamp for every row"
             )
+        # A caller-supplied cadence cannot order simultaneous observations.
+        # Only the observation-window adapter owns an aggregation policy.
+        if not timestamps.is_unique:
+            raise ValueError("temporal analysis requires distinct timestamps")
 
         normalized = df.assign(**{column: timestamps})
         if timestamps.is_monotonic_increasing:
