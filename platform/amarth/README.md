@@ -138,8 +138,16 @@ ontology or analytical `prior_graph`; Amarth will not invent directionality
 when temporal evidence is absent.
 
 Heterogeneous estimation uses EconML `LinearDML` with analytic inference,
-bounded cross-fitting, single-threaded LightGBM learners, and at most 16 PCA
-embedding components by default. DoWhy subset refutation is limited to five
+bounded cross-fitting and single-threaded LightGBM learners. Declare one
+scalar `pre_treatment_modifier` and supply the full observed DAG with one
+finite scalar column per node. The modifier must be a parent of the outcome
+and cannot descend from treatment. The caller must establish measurement
+timing and causal sufficiency. DoWhy selects adjustment variables separately.
+Amarth checks that adding the modifier keeps backdoor paths blocked.
+`prepare_embeddings` is descriptive only. The estimator rejects
+`embedding_col` because projecting a vector does not justify adjustment.
+
+DoWhy subset refutation is limited to five
 refits instead of its default 100. PCMCI evaluates at most 32 variables, 16
 windows, and five conditioning dimensions by default. These limits are
 configurable when a larger offline budget is desired.
