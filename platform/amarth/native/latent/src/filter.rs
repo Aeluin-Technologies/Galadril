@@ -95,19 +95,14 @@ fn marginal([zero, one]: [f64; 2], [a, b]: [f64; 2]) -> Result<f64, Error> {
     Ok((contribution(zero, a)? + contribution(one, b)?).min(1.))
 }
 
-// An endpoint carried to the next tick would permanently discard support
-// for the other state. Only a genuine zero mass licenses such an endpoint.
-fn preserve_support(
-    probability: f64,
-    zero_possible: bool,
-    one_possible: bool,
-) -> Result<f64, Error> {
-    if (probability == 1. && zero_possible) ||
-        (probability == 0. && one_possible)
-    {
+// A scalar returned to the caller might be used as the next prior. Compare
+// its reconstructed complement with the independently evaluated other tail.
+// Reserve 32 units of relative roundoff for this bounded one-step calculation.
+fn scalar([zero, one]: [f64; 2]) -> Result<f64, Error> {
+    if ((1. - one) - zero).abs() > 32. * f64::EPSILON * zero {
         return Err(Error::PrecisionLoss);
     }
-    Ok(probability)
+    Ok(one)
 }
 
 fn predict(states: [f64; 2], [c, d]: [f64; 2]) -> Result<f64, Error> {
@@ -118,14 +113,16 @@ fn predict(states: [f64; 2], [c, d]: [f64; 2]) -> Result<f64, Error> {
     } else {
         marginal(states, [c, d])?
     };
-    preserve_support(
-        probability,
-        (zero > 0. && c < 1.) || (one > 0. && d < 1.),
-        (zero > 0. && c > 0.) || (one > 0. && d > 0.),
-    )
+    if probability == 0. && ((zero > 0. && c > 0.) || (one > 0. && d > 0.)) {
+        return Err(Error::PrecisionLoss);
+    }
+    Ok(probability)
 }
 
-fn condition([zero, one]: [f64; 2], [a, b]: [f64; 2]) -> Result<f64, Error> {
+fn condition(
+    [zero, one]: [f64; 2],
+    [a, b]: [f64; 2],
+) -> Result<[f64; 2], Error> {
     let scale = a.max(b);
     if scale == 0. {
         return Err(Error::NoSupport);
@@ -136,7 +133,45 @@ fn condition([zero, one]: [f64; 2], [a, b]: [f64; 2]) -> Result<f64, Error> {
     if mass == 0. {
         return Err(Error::NoSupport);
     }
-    preserve_support(positive / mass, negative > 0., positive > 0.)
+    let posterior = [negative / mass, positive / mass];
+    if mass != 1. && posterior.into_iter().any(f64::is_subnormal) {
+        return Err(Error::PrecisionLoss);
+    }
+    Ok(posterior)
+}
+
+// Keep each tail independently. In particular a rounded probability of
+// one does not imply its counterpart is zero.
+pub(super) struct PairedUpdate {
+    pub(super) predictive: [f64; 2],
+    pub(super) posterior: [f64; 2],
+}
+
+pub(super) fn advance(
+    explanation: &Explanation<'_>,
+    model: BinaryStep,
+    prior: [f64; 2],
+    reading: Reading,
+) -> Result<PairedUpdate, Error> {
+    validate(explanation, model, reading)?;
+    let [a, b] = model.transition;
+    let [c, d] = model.emission;
+    let one = marginal(prior, [a, b])?;
+    let zero = marginal(prior, [1. - a, 1. - b])?;
+    let states = [zero, one];
+    let predictive =
+        [predict(states, [1. - c, 1. - d])?, predict(states, [c, d])?];
+    let posterior = match reading {
+        Reading::IgnorableGap => states,
+        Reading::Observed { value, .. } => {
+            let likelihood = if value { [c, d] } else { [1. - c, 1. - d] };
+            condition(states, likelihood)?
+        },
+    };
+    Ok(PairedUpdate {
+        predictive,
+        posterior,
+    })
 }
 
 /// Propagate a single adjacent-tick transition and condition only on a
@@ -147,31 +182,19 @@ fn condition([zero, one]: [f64; 2], [a, b]: [f64; 2]) -> Result<f64, Error> {
 /// # Errors
 /// Rejects wrong motifs, nonbinary states, late readings, invalid
 /// probabilities and observations with zero likelihood. Returns
-/// [Error::PrecisionLoss] if a nontrivial product underflows or an output
-/// would erase positive support for either outcome.
+/// [Error::PrecisionLoss] if a nontrivial product or normalization
+/// underflows or an output
+/// would lose more than 32 times machine epsilon in relative precision
+/// when reconstructing the other tail.
 pub fn filter(
     explanation: &Explanation<'_>,
     model: BinaryStep,
     reading: Reading,
 ) -> Result<Update, Error> {
-    validate(explanation, model, reading)?;
-    let [a, b] = model.transition;
-    let [c, d] = model.emission;
-    let p = model.prior;
-    let prior = [1. - p, p];
-    let one = marginal(prior, [a, b])?;
-    let zero = marginal(prior, [1. - a, 1. - b])?;
-    let states = [zero, one];
-    let predictive = predict(states, [c, d])?;
-    let posterior = match reading {
-        Reading::IgnorableGap => preserve_support(one, zero > 0., one > 0.)?,
-        Reading::Observed { value, .. } => {
-            let likelihood = if value { [c, d] } else { [1. - c, 1. - d] };
-            condition(states, likelihood)?
-        },
-    };
+    let update =
+        advance(explanation, model, [1. - model.prior, model.prior], reading)?;
     Ok(Update {
-        predictive,
-        posterior,
+        predictive: scalar(update.predictive)?,
+        posterior: scalar(update.posterior)?,
     })
 }

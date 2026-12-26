@@ -18,6 +18,7 @@ struct Gate<'a> {
     expected: &'a [Entry],
     spent: &'a Cell<bool>,
     denied: Option<Action>,
+    actor: Option<Pin>,
     limit: Limits,
     sink: Classification,
 }
@@ -32,13 +33,22 @@ impl<'a> Gate<'a> {
             expected,
             spent,
             denied: None,
+            actor: None,
             limit: LIMITS,
             sink: Classification::Public,
         }
     }
 }
 impl Owner<(u32, u32)> for Gate<'_> {
-    fn reserve(&mut self) -> Result<Manifest<'_, (u32, u32)>, Refused> {
+    fn matches_payload(
+        &self,
+        expected: &(u32, u32),
+        proposed: &(u32, u32),
+    ) -> bool {
+        expected == proposed
+    }
+
+    fn reserve(&self) -> Result<Manifest<'_, (u32, u32)>, Refused> {
         if self.spent.replace(true) {
             return Err(Refused);
         }
@@ -57,10 +67,13 @@ impl Owner<(u32, u32)> for Gate<'_> {
         &self,
         context: &Context,
         site: &Entry,
-        _: &Principal,
+        subject: &Principal,
         action: Action,
     ) -> Result<Limits, Refused> {
-        if self.denied == Some(action) ||
+        if (self.denied == Some(action) &&
+            self.actor
+                .as_ref()
+                .is_none_or(|actor| *actor == subject.actor)) ||
             context != self.context ||
             !self.expected.contains(site)
         {
@@ -69,7 +82,11 @@ impl Owner<(u32, u32)> for Gate<'_> {
         Ok(self.limit)
     }
 
-    fn fence(self, context: &Context, sites: &[Entry]) -> Result<(), Refused> {
+    fn fence(
+        &self,
+        context: &Context,
+        sites: &[Entry],
+    ) -> Result<(), Refused> {
         if self.context != context || self.expected != sites {
             return Err(Refused);
         }
@@ -274,5 +291,179 @@ fn checked_cumulative_ceilings_include_controls() -> Result<(), Refused> {
         sites.push(site(position, Role::Link, i64::MAX, (1, 2))?);
     }
     refused(owner(&request, &sites, false), &request, &sites);
+    Ok(())
+}
+
+#[derive(Clone, Debug)]
+struct Destination {
+    id: u32,
+    endpoint: u32,
+}
+impl PartialEq for Destination {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+    }
+}
+impl Eq for Destination {}
+
+struct Canonical<'a> {
+    context: &'a Context,
+    sites: &'a [Site<Destination>],
+}
+impl Owner<Destination> for Canonical<'_> {
+    fn matches_payload(
+        &self,
+        expected: &Destination,
+        proposed: &Destination,
+    ) -> bool {
+        expected.id == proposed.id && expected.endpoint == proposed.endpoint
+    }
+
+    fn reserve(&self) -> Result<Manifest<'_, Destination>, Refused> {
+        Ok(Manifest {
+            context: self.context,
+            sites: self.sites,
+            clearance: Clearance::new(Classification::Restricted),
+            ambient: Flow::new(Classification::Public),
+            sink: Flow::new(Classification::Public),
+            host: LIMITS,
+            profile: LIMITS,
+        })
+    }
+
+    fn approve(
+        &self,
+        _: &Context,
+        _: &Site<Destination>,
+        _: &Principal,
+        _: Action,
+    ) -> Result<Limits, Refused> {
+        Ok(LIMITS)
+    }
+
+    fn fence(
+        &self,
+        _: &Context,
+        _: &[Site<Destination>],
+    ) -> Result<(), Refused> {
+        Ok(())
+    }
+}
+
+#[test]
+fn identity_equality_cannot_substitute_a_directed_endpoint()
+-> Result<(), Refused> {
+    let (request, _) = setup()?;
+    let expected = [
+        site(0, Role::Control, 1, Destination { id: 1, endpoint: 0 })?,
+        site(1, Role::Link, 42, Destination { id: 2, endpoint: 7 })?,
+    ];
+    let mut proposal = expected.clone();
+    proposal.last_mut().ok_or(Refused)?.payload.endpoint = 9;
+    assert_eq!(proposal, expected);
+    let gate = Canonical {
+        context: &request,
+        sites: &expected,
+    };
+    let entered = Cell::new(false);
+    assert_eq!(
+        calculate(gate, &request, &proposal, |input| {
+            entered.set(true);
+            Ok(input.sites().last().ok_or(Refused)?.payload.endpoint)
+        }),
+        Err(Refused)
+    );
+    assert!(!entered.get());
+    Ok(())
+}
+
+#[test]
+fn each_original_writer_and_affected_owner_needs_independent_approval()
+-> Result<(), Refused> {
+    let (request, [control, mut link]) = setup()?;
+    let mut coauthor = link.producer.principal.clone();
+    coauthor.actor = Pin::new("WriterTwo")?;
+    let mut second_target = request.consumer.clone();
+    second_target.actor = Pin::new("TargetTwo")?;
+    link.writers.push(coauthor.clone());
+    link.owners.push(second_target.clone());
+    let expected = [control, link];
+    let proposed = expected.clone();
+    for (action, principal) in [
+        (Action::Influence, &coauthor),
+        (Action::Endorse, &second_target),
+        (Action::Read, &request.consumer),
+        (Action::Read, &request.requester),
+    ] {
+        let spent = Cell::new(false);
+        let gate = Gate {
+            denied: Some(action),
+            actor: Some(principal.actor.clone()),
+            ..Gate::new(&request, &expected, &spent)
+        };
+        refused(gate, &request, &proposed);
+    }
+    let spent = Cell::new(false);
+    calculate(
+        Gate::new(&request, &expected, &spent),
+        &request,
+        &proposed,
+        |admitted| {
+            assert!(std::ptr::eq(admitted.sites(), expected.as_slice()));
+            Ok(())
+        },
+    )?;
+    Ok(())
+}
+
+#[test]
+fn controls_cannot_restrict_one_branch_and_escape_through_another()
+-> Result<(), Refused> {
+    let (request, [mut control, link]) = setup()?;
+    control.control.purposes = Some(
+        ["Cohort".parse().map_err(|_| Refused)?]
+            .into_iter()
+            .collect(),
+    );
+    let roster = [control, link];
+    refused(owner(&request, &roster, false), &request, &roster);
+    let (request, [mut control, link]) = setup()?;
+    control.control.destinations = Some(
+        ["External".parse().map_err(|_| Refused)?]
+            .into_iter()
+            .collect(),
+    );
+    let roster = [control, link];
+    refused(owner(&request, &roster, false), &request, &roster);
+    Ok(())
+}
+
+#[test]
+fn cohort_uses_cannot_be_substituted_for_a_feature() -> Result<(), Refused> {
+    let request =
+        context(Purpose::Cohort, "1", "scope", "cohort", "study", 1)?;
+    let expected = [
+        site(0, Role::Control, 1, (0, 0))?,
+        site(1, Role::Cohort(CohortRole::Feature), 42, (1, 2))?,
+    ];
+    assert_eq!(
+        calculate(
+            owner(&request, &expected, false),
+            &request,
+            &expected,
+            |input| Ok(input.sites().last().ok_or(Refused)?.value)
+        )?,
+        42
+    );
+    for replacement in [
+        Role::Seed,
+        Role::Candidate,
+        Role::Cohort(CohortRole::Outcome),
+        Role::Cohort(CohortRole::Exclusion),
+    ] {
+        let mut proposed = expected.clone();
+        proposed.last_mut().ok_or(Refused)?.role = replacement;
+        refused(owner(&request, &expected, false), &request, &proposed);
+    }
     Ok(())
 }
