@@ -112,7 +112,10 @@ dependencies = [
 name = "amarth-reasoning"
 version = "0.1.0"
 dependencies = [
+ "amarth-discovery",
  "amarth-graph",
+ "amarth-inference",
+ "amarth-latent",
 ]
 
 [[package]]
