@@ -1,8 +1,9 @@
 //! Fixed-size single-factor diagnostics for centered, standardized sensors.
 use crate::Error;
 
-/// Necessary conditions for one standardized reflective factor with independent
-/// errors. No result validates those assumptions or identifies an intervention.
+/// Necessary conditions for one standardized reflective factor with
+/// independent errors. No result validates those assumptions or identifies an
+/// intervention.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum FactorCheck {
     /// At least one denominator cannot be separated from zero.
@@ -15,7 +16,8 @@ pub enum FactorCheck {
     ImpossibleLoading,
     /// The point loading implies a negative uniqueness within uncertainty.
     Unresolved,
-    /// Squared point loadings using the first triple and (1,2,4) for sensor four.
+    /// Squared point loadings using the first triple and (1,2,4) for sensor
+    /// four.
     Compatible {
         /// Ordered estimates for the first three indicators.
         squares: [f64; 3],
@@ -45,12 +47,12 @@ fn singular(first: [f64; 3], fourth: Option<[f64; 3]>) -> Result<bool, Error> {
             singular |= minor(determinant(triple))?;
         }
         let (a, b, c) = (x * w, y * v, z * u);
-        let full = determinant(first) - u * u - v * v - w * w
-            + 2.0 * (x * u * v + y * u * w + z * v * w)
-            + a * a
-            + b * b
-            + c * c
-            - 2.0 * (a * b + a * c + b * c);
+        let full = determinant(first) - u * u - v * v - w * w +
+            2.0 * (x * u * v + y * u * w + z * v * w) +
+            a * a +
+            b * b +
+            c * c -
+            2.0 * (a * b + a * c + b * c);
         singular |= minor(full)?;
     }
     Ok(singular)
@@ -109,8 +111,8 @@ pub fn diagnose(
     radius: f64,
 ) -> Result<FactorCheck, Error> {
     let entries = first.into_iter().chain(fourth.into_iter().flatten());
-    if !(0.0..=2.0).contains(&radius)
-        || entries.clone().any(|r| !(-1.0..=1.0).contains(&r))
+    if !(0.0..=2.0).contains(&radius) ||
+        entries.clone().any(|r| !(-1.0..=1.0).contains(&r))
     {
         return Err(Error::InvalidNumber);
     }
@@ -120,8 +122,8 @@ pub fn diagnose(
     if entries.into_iter().any(|r| r.abs() <= radius + ROUNDING) {
         return Ok(FactorCheck::Weak);
     }
-    if let Some(extra) = fourth
-        && violates_tetrad(first, extra, radius)
+    if let Some(extra) = fourth &&
+        violates_tetrad(first, extra, radius)
     {
         return Ok(FactorCheck::TetradViolation);
     }
@@ -162,8 +164,8 @@ pub fn compare_calibration(
 ) -> Result<Drift, Error> {
     let offset = (a - c).abs();
     let gain = ((b - a) - (d - c)).abs();
-    if radius < 0.
-        || ![offset, gain, 4. * radius].into_iter().all(f64::is_finite)
+    if radius < 0. ||
+        ![offset, gain, 4. * radius].into_iter().all(f64::is_finite)
     {
         return Err(Error::InvalidNumber);
     }

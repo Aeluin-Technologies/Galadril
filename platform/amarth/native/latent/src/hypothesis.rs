@@ -1,6 +1,7 @@
 //! Local structural motifs for comparing prespecified mechanisms.
-use crate::Error;
 use amarth_graph::{CheckedGraph, Family, Revision, Role, Study, VariableId};
+
+use crate::Error;
 
 /// A query-relative hypothesis with ordered variables `[X,H,Y]`. These motifs
 /// need not be mutually exclusive and impose no adjustment rule.
@@ -91,9 +92,9 @@ impl Evidence {
     fn matches(self, graph: &CheckedGraph) -> bool {
         let (Search::Proposed(plan) | Search::Undistinguished(plan)) =
             self.search;
-        self.study == graph.study()
-            && self.graph == graph.revision()
-            && [self.assumptions, self.support, self.refuter, plan]
+        self.study == graph.study() &&
+            self.graph == graph.revision() &&
+            [self.assumptions, self.support, self.refuter, plan]
                 .into_iter()
                 .chain(self.conflict)
                 .all(|item| item.scope() == self.study.scope())
@@ -114,18 +115,22 @@ impl Explanation<'_> {
     pub fn graph(&self) -> &CheckedGraph {
         self.graph
     }
+
     /// Ordered `[X,H,Y]` occurrence keys.
     pub fn variables(&self) -> [VariableId; 3] {
         self.variables
     }
+
     /// Validated local role.
     pub fn mechanism(&self) -> Mechanism {
         self.mechanism
     }
+
     /// Premises including conflict, refutation and the competing model.
     pub fn evidence(&self) -> Evidence {
         self.evidence
     }
+
     /// Prespecified measurement category when a plan exists.
     pub fn discriminator(&self) -> Option<Discriminator> {
         if matches!(self.evidence.search, Search::Undistinguished(_)) {
@@ -171,29 +176,29 @@ fn motif(
     let arrow =
         |a, b| graph.edges().iter().any(|e| e.direction() == Some((a, b)));
     match mechanism {
-        Mechanism::CommonFactor
-        | Mechanism::Confounder
-        | Mechanism::Measurement => arrow(h, x) && arrow(h, y),
+        Mechanism::CommonFactor |
+        Mechanism::Confounder |
+        Mechanism::Measurement => arrow(h, x) && arrow(h, y),
         Mechanism::Mediator => arrow(x, h) && arrow(h, y),
         Mechanism::Inclusion => arrow(x, h) && arrow(y, h),
         Mechanism::Moderator => {
-            matches!((h.tick(),x.tick()),(Some(before),Some(after)) if before<after)
-                && arrow(x, y)
-                && arrow(h, y)
+            matches!((h.tick(),x.tick()),(Some(before),Some(after)) if before<after) &&
+                arrow(x, y) &&
+                arrow(h, y)
         },
         Mechanism::Dynamic => {
-            x.key() == h.key()
-                && matches!((x.tick(),h.tick()),(Some(before),Some(after)) if before<after)
-                && arrow(x, h)
-                && arrow(h, y)
+            x.key() == h.key() &&
+                matches!((x.tick(),h.tick()),(Some(before),Some(after)) if before<after) &&
+                arrow(x, h) &&
+                arrow(h, y)
         },
         Mechanism::Regime => arrow(x, y) && arrow(h, y),
     }
 }
 
 /// Check the declared motif against an existing DAG. This checks necessary
-/// structural conditions only. An interaction, regime change or measurement law
-/// must be justified separately by the cited premises.
+/// structural conditions only. An interaction, regime change or measurement
+/// law must be justified separately by the cited premises.
 /// # Errors
 /// Rejects missing or aliased vertices, wrong roles, orientations, chronology,
 /// mismatched cuts, foreign premises and unsupported graph families.
@@ -204,11 +209,11 @@ pub fn explain(
     evidence: Evidence,
 ) -> Result<Explanation<'_>, Error> {
     let [x, h, y] = variables;
-    if graph.family() != Family::Dag
-        || x == h
-        || x == y
-        || h == y
-        || !evidence.matches(graph)
+    if graph.family() != Family::Dag ||
+        x == h ||
+        x == y ||
+        h == y ||
+        !evidence.matches(graph)
     {
         return Err(Error::InvalidDesign);
     }
@@ -217,8 +222,8 @@ pub fn explain(
     else {
         return Err(Error::InvalidDesign);
     };
-    if !roles_match([a, b, c], mechanism)
-        || !motif(graph, variables, mechanism)
+    if !roles_match([a, b, c], mechanism) ||
+        !motif(graph, variables, mechanism)
     {
         return Err(Error::InvalidDesign);
     }

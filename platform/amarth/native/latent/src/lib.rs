@@ -1,8 +1,10 @@
-//! Private diagnostics for already admitted measurements and declared hypotheses.
+//! Private diagnostics for already admitted measurements and declared
+//! hypotheses.
 //!
-//! The host resolves all manifests, including the coherent identity draw, before
-//! constructing inputs. It must replay after corrections and recheck all premises
-//! at fenced release. No authorization, identity, intervention or storage port.
+//! The host resolves all manifests, including the coherent identity draw,
+//! before constructing inputs. It must replay after corrections and recheck
+//! all premises at fenced release. No authorization, identity, intervention or
+//! storage port.
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
@@ -32,7 +34,8 @@ impl std::fmt::Display for Error {
 }
 impl std::error::Error for Error {}
 
-/// Equivalence remaining after fitting, as stated by the model's recovery theorem.
+/// Equivalence remaining after fitting, as stated by the model's recovery
+/// theorem.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Recovery {
     /// Arbitrary invertible changes of basis within a hidden block.
@@ -50,7 +53,8 @@ pub enum Recovery {
 pub enum Coordinate {
     /// Equivalent representations need not agree on the named coordinate.
     Ambiguous,
-    /// Physical interpretation depends on continued validity of the calibration.
+    /// Physical interpretation depends on continued validity of the
+    /// calibration.
     ConditionalOnCalibration,
 }
 

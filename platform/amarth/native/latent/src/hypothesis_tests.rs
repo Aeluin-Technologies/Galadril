@@ -1,9 +1,11 @@
-//! Distinguish opposite structural roles without manufacturing hidden vertices.
-use super::*;
+//! Distinguish opposite structural roles without manufacturing hidden
+//! vertices.
 use amarth_graph::{
     CandidateGraph, CheckedGraph, Domain, Edge, Family, Limits, Revision,
     Role, Scope, Study, Variable, VariableId,
 };
+
+use super::*;
 
 type Test = Result<(), Box<dyn std::error::Error>>;
 
@@ -230,8 +232,8 @@ fn forward_update_respects_labels_late_observations_and_missingness() -> Test {
         assert!((update.posterior + other.posterior - 1.).abs() < 1e-14);
         assert_eq!(update.predictive, other.predictive);
         assert!(
-            (update.posterior - if value { 9. / 14. } else { 1. / 6. }).abs()
-                < 1e-14
+            (update.posterior - if value { 9. / 14. } else { 1. / 6. }).abs() <
+                1e-14
         );
         assert_eq!(
             filter(&dynamics, model, Reading::Observed { value, recorded: 3 }),
@@ -267,5 +269,41 @@ fn forward_update_respects_labels_late_observations_and_missingness() -> Test {
         ),
         Err(Error::InvalidNumber)
     );
+    Ok(())
+}
+
+#[test]
+fn forward_update_preserves_subnormal_likelihood_ratios() -> Test {
+    let s = study(1, 1)?;
+    let x = VariableId::new(s, 1)?.at(1);
+    let h = x.at(2);
+    let y = VariableId::new(s, 2)?.at(2);
+    let graph = dag(
+        s,
+        &[(x, Role::Hidden), (h, Role::Hidden), (y, Role::Proxy)],
+        &[(x, h), (h, y)],
+    )?;
+    let dynamics =
+        explain(&graph, [x, h, y], Mechanism::Dynamic, evidence(s)?)?;
+    let reading = Reading::Observed {
+        value: true,
+        recorded: 2,
+    };
+    let tiny = f64::from_bits(1);
+    for (prior, emission, expected) in [
+        (0.25, [tiny; 2], 0.25),
+        (0.5, [tiny; 2], 0.5),
+        (0.25, [tiny, 3. * tiny], 0.5),
+        (0.25, [2. * tiny, tiny], 1. / 7.),
+    ] {
+        let model = BinaryStep {
+            prior,
+            transition: [0., 1.],
+            emission,
+        };
+        let update = filter(&dynamics, model, reading)?;
+        assert_eq!(update.posterior, expected);
+        assert!(update.predictive >= tiny);
+    }
     Ok(())
 }
