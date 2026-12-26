@@ -1,0 +1,18 @@
+load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
+load("//build/quality:rust.bzl", "engineering_rust_docs")
+
+rust_library(
+    name = "fci",
+    srcs = glob(["src/**/*.rs"]),
+    crate_name = "amarth_fci",
+    edition = "2024",
+    visibility = ["//platform/amarth:__subpackages__"],
+    deps = ["//platform/amarth/native/graph:graph"],
+)
+
+rust_test(
+    name = "fci_test",
+    crate = ":fci",
+)
+
+engineering_rust_docs(["fci"])
