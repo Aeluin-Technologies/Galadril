@@ -4,7 +4,7 @@ import unittest
 
 from grader import Arm, Outcome
 from measure import History, Turn
-from pilot import Campaign, Response, Variant, masked, run_history
+from pilot import Campaign, Response, Variant, masked, replay, run_history
 from representation.views import View
 
 
@@ -64,6 +64,25 @@ class PilotTest(unittest.TestCase):
         self.assertEqual(len(a.trace), 6)
         self.assertEqual(a.trace[0][0], ("I like blue. Understood.",))
         self.assertEqual(result.scores[Arm.WALK].context, 1.0)
+
+    def test_replay(self) -> None:
+        """Abort on a single changed result following annotation substitution."""
+
+        class Drift(Synthetic):
+            def execute(
+                self, arm: Arm, view: View, query: str, *, control: bool
+            ) -> Response:
+                result = super().execute(arm, view, query, control=control)
+                return Response(
+                    result.outcome, result.order[::-1], result.prefix_lengths
+                )
+
+        self.assertEqual(
+            len(replay(history(), 0, Variant.P1, Synthetic).scores), 6
+        )
+        pair = iter((Synthetic(), Drift()))
+        with self.assertRaises(ValueError):
+            replay(history(), 0, Variant.P1, lambda: next(pair))
 
     def test_completion(self) -> None:
         """No report on an incomplete or duplicated pilot."""

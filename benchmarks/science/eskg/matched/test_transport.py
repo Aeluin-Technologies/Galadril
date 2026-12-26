@@ -2,7 +2,7 @@
 
 import unittest
 
-from transport import exchange
+from transport import exchange, fused
 
 
 class FakeChannel:
@@ -23,6 +23,34 @@ class FakeChannel:
 
 
 class TransportTest(unittest.TestCase):
+    def test_joint_seal(self) -> None:
+        lexical, dense = FakeChannel(), FakeChannel()
+        dense.trace = lexical.trace
+        result = fused(
+            lexical,
+            dense,
+            b"documents",
+            b"vectors",
+            lambda: dense.trace.append("clock"),
+            lambda: b"query",
+            lambda ranks: b"query-vector " + ranks,
+        )
+        self.assertEqual(result, b"0")
+        self.assertEqual(
+            dense.trace,
+            [
+                "documents",
+                "seal",
+                "vectors",
+                "seal",
+                "clock",
+                "query",
+                "finish",
+                "query-vector 0",
+                "finish",
+            ],
+        )
+
     def test_order(self) -> None:
         channel = FakeChannel()
         result = exchange(
