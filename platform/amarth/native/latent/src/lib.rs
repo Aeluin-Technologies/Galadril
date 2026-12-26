@@ -65,3 +65,12 @@ impl Recovery {
         }
     }
 }
+
+#[cfg(test)]
+mod hypothesis_tests;
+
+mod hypothesis;
+pub use hypothesis::{
+    Alternative, Discriminator, Evidence, Explanation, Mechanism, Search,
+    explain,
+};
