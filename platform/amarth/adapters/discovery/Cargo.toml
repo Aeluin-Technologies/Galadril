@@ -1,0 +1,12 @@
+[package]
+name = "amarth-pcmci-plus"
+version.workspace = true
+edition = "2024"
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+amarth-graph = { path = "../../native/graph" }
+
+[lints]
+workspace = true
