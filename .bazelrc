@@ -67,8 +67,9 @@ test:ci-validation --test_tag_filters=integration,-benchmark
 test:ci-validation --nocache_test_results
 test:ci-benchmark --nocache_test_results
 
-# Split postprocessing so the remote merger receives the declared test outputs.
-coverage:ci --experimental_split_coverage_postprocessing
+# Collect each language's coverage inside the remote test with its runfiles.
+# The final remote merger consumes the declared LCOV outputs.
+coverage:ci --noexperimental_split_coverage_postprocessing
 coverage:ci --experimental_fetch_all_coverage_outputs
 coverage:ci --strategy=CoverageReport=remote
 coverage:ci --remote_download_regex=.*(coverage_report.dat|coverage.dat)$
