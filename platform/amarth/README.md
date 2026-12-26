@@ -144,15 +144,21 @@ finite scalar column per node. The modifier must be a parent of the outcome
 and cannot descend from treatment. The caller must establish measurement
 timing and causal sufficiency. DoWhy selects adjustment variables separately.
 Amarth checks that adding the modifier keeps backdoor paths blocked.
-Conditional study method version 3 requires each candidate graph to declare
+Conditional study method version 4 requires each candidate graph to declare
 `independent_sampling_units`, `pre_treatment_modifier`, `overlap` and
 `linear_effect_modification` alongside `causal_sufficiency` and
 `independent_errors`. Absence triggers abstention. A declaration records
 an assumption and still needs support from the design. Block size one
 cannot justify independent folds for repeated measurements of one unit.
-When every modifier level is replicated, the requested contrast must lie
-inside each level's empirical treatment range. This necessary screen
-cannot certify conditional overlap over continuous covariates. The adapter
+Admitted sampling records require nonempty, unique observation identifiers.
+One signed observation can contain multiple distinct declared unit slots.
+Distinct records can still concern the same individual. The design owner
+must establish independence across records and slots before using this profile.
+If any modifier value repeats, require the contrast to lie inside every
+level's empirical treatment range. A singleton then forces abstention.
+Fully distinct continuous values still require external overlap evidence.
+Neither marginal support nor this screen certifies conditional overlap
+across all adjustment covariates. The adapter
 requires exactly one finite effect per observed row before aggregation.
 `prepare_embeddings` is descriptive only. The estimator rejects
 `embedding_col` because projecting a vector does not justify adjustment.
