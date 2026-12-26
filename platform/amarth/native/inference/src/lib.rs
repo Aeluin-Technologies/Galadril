@@ -57,6 +57,8 @@ pub enum Error {
     NoSupport,
     /// Arithmetic or normalization failed.
     Numerical,
+    /// The caller stopped work before private staging.
+    Interrupted,
 }
 impl std::fmt::Display for Error {
     fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

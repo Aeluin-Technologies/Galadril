@@ -148,10 +148,16 @@ impl Layout {
         Ok(result)
     }
 
-    fn kernel(&self, law: &[f64], block: &Block) -> Result<Vec<f64>, Error> {
+    fn kernel(
+        &self,
+        law: &[f64],
+        block: &Block,
+        checkpoint: &mut impl FnMut() -> Result<(), Error>,
+    ) -> Result<Vec<f64>, Error> {
         let mut kernel = law.to_vec();
         let mut fixed = Set::new();
         for fix in &block.steps {
+            checkpoint()?;
             let denominator =
                 self.conditional(&kernel, fix.node, &(&fix.given | &fixed))?;
             for (w, p) in kernel.iter_mut().zip(denominator) {
@@ -180,6 +186,23 @@ impl Functional<'_, '_> {
     /// Rejects wrong pins, misordered axes, missing support, dense tables over
     /// 65536 cells, more than 8 million kernel cells and numerical failure.
     pub fn estimate(&self, sample: Sample<'_>) -> Result<Vec<f64>, Error> {
+        self.estimate_while(sample, || true)
+    }
+
+    /// As [Self::estimate], with cooperative cancellation before access,
+    /// between factors or fixing divisions, and before returning.
+    /// The caller still owns live admission and an atomic release fence.
+    /// # Errors
+    /// Propagates [Self::estimate] errors and returns [Error::Interrupted]
+    /// if the callback withdraws permission to continue.
+    pub fn estimate_while(
+        &self,
+        sample: Sample<'_>,
+        mut active: impl FnMut() -> bool,
+    ) -> Result<Vec<f64>, Error> {
+        let mut checkpoint =
+            || active().then_some(()).ok_or(Error::Interrupted);
+        checkpoint()?;
         let q = self.query();
         let layout = Layout::new(q, sample)?;
         let total = sample.counts.iter().map(|&c| f64::from(c)).sum::<f64>();
@@ -198,6 +221,7 @@ impl Functional<'_, '_> {
         let ancestors = match &self.0.expression {
             Expression::Dag(factors) => {
                 for (&node, given) in factors {
+                    checkpoint()?;
                     multiply(layout.conditional(&law, node, given)?)?;
                 }
                 None
@@ -209,12 +233,14 @@ impl Functional<'_, '_> {
                     return Err(Error::Incomplete);
                 }
                 for block in blocks {
-                    multiply(layout.kernel(&law, block)?)?;
+                    multiply(layout.kernel(&law, block, &mut checkpoint)?)?;
                 }
                 Some(ancestors)
             },
             Expression::Stuck { .. } => return Err(Error::InvalidProof),
         };
-        layout.marginal(&product, q, ancestors)
+        let results = layout.marginal(&product, q, ancestors)?;
+        checkpoint()?;
+        Ok(results)
     }
 }

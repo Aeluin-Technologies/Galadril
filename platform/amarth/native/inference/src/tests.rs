@@ -234,7 +234,7 @@ fn tiny_structural_models_match_surgical_interventions() -> Check {
         }
     }
     assert_eq!(verified + blocked, 384);
-    assert!(verified > 0 && blocked > 0);
+    assert_eq!((verified, blocked), (325, 59));
     Ok(())
 }
 
@@ -284,5 +284,171 @@ fn mutated_denominator_and_replaced_law_fail_replay() -> Check {
         .ok_or("steps missing")?;
     step.given.insert(step.node);
     assert!(matches!(verify(&q, &proof), Err(Error::InvalidProof)));
+    Ok(())
+}
+
+#[test]
+fn cancel_during_kernel_evaluation_discards_results() -> Check {
+    let [a, m, y] = ids()?;
+    let pin = a.study().revision();
+    let g = graph(
+        Family::Admg,
+        &[a, m, y],
+        vec![Edge::directed(a, m, pin)?, Edge::directed(m, y, pin)?],
+    )?;
+    let q = question(&g, a, y);
+    let proof = identify(&q)?;
+    let Verified::Functional(f) = verify(&q, &proof)? else {
+        return Err("missing functional".into());
+    };
+    let sample = Sample {
+        revision: q.law,
+        axes: &[a, m, y],
+        counts: &[1; 8],
+    };
+    let mut checks = 0;
+    let cancelled = f.estimate_while(sample, || {
+        checks += 1;
+        checks < 3
+    });
+    assert_eq!(cancelled, Err(Error::Interrupted));
+    assert_eq!(checks, 3);
+    assert_eq!(f.estimate(sample)?, vec![0.5, 0.5]);
+    assert_eq!(f.estimate_while(sample, || false), Err(Error::Interrupted));
+    Ok(())
+}
+
+#[test]
+fn reject_reordered_sample_revised_premises_and_foreign_law() -> Check {
+    let [a, _, y] = ids()?;
+    let g = graph(Family::Dag, &[a, y], Vec::new())?;
+    let mut q = question(&g, a, y);
+    let proof = identify(&q)?;
+    let Verified::Functional(f) = verify(&q, &proof)? else {
+        return Err("missing functional".into());
+    };
+    let mut sample = Sample {
+        revision: q.law,
+        axes: &[y, a],
+        counts: &[1; 4],
+    };
+    assert_eq!(f.estimate(sample), Err(Error::Invalid));
+    let axes = [a, y];
+    sample.axes = &axes;
+    sample.revision = q.premises;
+    assert_eq!(f.estimate(sample), Err(Error::Invalid));
+    q.premises = Revision::new(g.study().scope(), 1, 2)?;
+    assert!(matches!(verify(&q, &proof), Err(Error::InvalidProof)));
+    q.law = Revision::new(Scope::new(9, 2, 3, 4)?, 2, 1)?;
+    assert_eq!(identify(&q), Err(Error::Invalid));
+    Ok(())
+}
+
+#[test]
+fn partial_graph_and_hidden_nodes_are_out_of_profile() -> Check {
+    let [a, _, y] = ids()?;
+    let pin = a.study().revision();
+    let pag = graph(
+        Family::Pag,
+        &[a, y],
+        vec![Edge::new(
+            a,
+            amarth_graph::Mark::Circle,
+            y,
+            amarth_graph::Mark::Circle,
+            pin,
+        )?],
+    )?;
+    assert_eq!(identify(&question(&pag, a, y)), Err(Error::Unsupported));
+    let g = CandidateGraph::new(
+        a.study(),
+        pin,
+        Family::Dag,
+        vec![
+            Variable::new(a, Domain::Binary, Role::Hidden)?,
+            Variable::new(y, Domain::Binary, Role::Observed)?,
+        ],
+        Vec::new(),
+        Limits::default(),
+    )?
+    .validate()?;
+    assert_eq!(identify(&question(&g, a, y)), Err(Error::Unsupported));
+    Ok(())
+}
+
+#[test]
+fn exhaustion_is_distinct_from_no_support_and_obstruction() -> Check {
+    let [a, _, y] = ids()?;
+    let g = CandidateGraph::new(
+        a.study(),
+        a.study().revision(),
+        Family::Dag,
+        vec![
+            Variable::new(a, Domain::Finite(u32::MAX), Role::Observed)?,
+            Variable::new(y, Domain::Binary, Role::Observed)?,
+        ],
+        Vec::new(),
+        Limits::default(),
+    )?
+    .validate()?;
+    let q = question(&g, a, y);
+    let proof = identify(&q)?;
+    let Verified::Functional(f) = verify(&q, &proof)? else {
+        return Err("missing functional".into());
+    };
+    assert_eq!(
+        f.estimate(Sample {
+            revision: q.law,
+            axes: &[a, y],
+            counts: &[]
+        }),
+        Err(Error::Incomplete)
+    );
+    let vertices = (1..=17)
+        .map(|i| VariableId::new(a.study(), i))
+        .collect::<Result<Vec<_>, _>>()?;
+    let large = graph(Family::Dag, &vertices, Vec::new())?;
+    assert_eq!(identify(&question(&large, a, y)), Err(Error::Incomplete));
+    Ok(())
+}
+
+#[test]
+fn joint_outcomes_retain_canonical_axes_and_ternary_levels() -> Check {
+    let [a, m, y] = ids()?;
+    let pin = a.study().revision();
+    let g = CandidateGraph::new(
+        a.study(),
+        pin,
+        Family::Dag,
+        vec![
+            Variable::new(y, Domain::Binary, Role::Observed)?,
+            Variable::new(a, Domain::Binary, Role::Observed)?,
+            Variable::new(m, Domain::Ordered(3), Role::Observed)?,
+        ],
+        vec![
+            Edge::directed(a, m, pin)?,
+            Edge::directed(a, y, pin)?,
+            Edge::directed(m, y, pin)?,
+        ],
+        Limits::default(),
+    )?
+    .validate()?;
+    let mut q = question(&g, a, y);
+    q.outcomes.insert(m);
+    let proof = identify(&q)?;
+    let Verified::Functional(f) = verify(&q, &proof)? else {
+        return Err("missing joint distribution".into());
+    };
+    let actual = f.estimate(Sample {
+        revision: q.law,
+        axes: &[a, m, y],
+        counts: &[1, 1, 1, 1, 1, 1, 1, 2, 3, 4, 5, 6],
+    })?;
+    assert_eq!(actual.len(), 6);
+    for (p, n) in actual.iter().zip(1..=6) {
+        assert!((p - f64::from(n) / 21.0).abs() < 1e-14);
+    }
+    q.interventions.insert(a, 2);
+    assert_eq!(identify(&q), Err(Error::Invalid));
     Ok(())
 }
