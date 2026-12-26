@@ -982,10 +982,14 @@ def test_ci_requires_remote_builds_tests_and_coverage() -> None:
         "build:ci --strategy=TestRunner=remote",
         "build:ci --noremote_local_fallback",
         "coverage:ci --strategy=CoverageReport=remote",
-        "coverage:ci --experimental_split_coverage_postprocessing",
+        "coverage:ci --noexperimental_split_coverage_postprocessing",
         "coverage:ci --experimental_fetch_all_coverage_outputs",
     }
     assert required <= directives
+    assert (
+        "coverage:ci --experimental_split_coverage_postprocessing"
+        not in directives
+    )
     assert not any(line.endswith("=local") for line in directives)
     # Registering the image platforms here would give unrelated tests
     # the network access required by the Licorne source wheel.
