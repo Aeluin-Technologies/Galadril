@@ -145,9 +145,9 @@ pub(crate) fn solve<'a>(
     let mut remaining = profile.max_work;
     for step in 0..=profile.iterations {
         check(cancel)?;
-        remaining = remaining
-            .checked_sub(ids.len() + rows.arcs.len())
-            .ok_or(Error::Budget)?;
+        remaining =
+            crate::kernel::reserve(remaining, ids.len(), rows.arcs.len())
+                .ok_or(Error::Budget)?;
         update(rows, ids, &p, alpha, &x, &mut next, None)?;
         let residual =
             weight(x.iter().zip(&next).map(|(a, b)| (a - b).abs()).sum())?;

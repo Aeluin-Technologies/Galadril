@@ -91,10 +91,12 @@ fn ranked(
     Ok((kind.unwrap_or(u8::MAX), hits))
 }
 
-pub(crate) fn seeds(
+type Active = BTreeMap<u8, (f64, Vec<(usize, f64)>)>;
+
+fn available(
     channels: &[Channel<'_>],
     positions: &Positions<'_>,
-) -> Result<Option<Vec<f64>>, Error> {
+) -> Result<Active, Error> {
     let mut active = BTreeMap::new();
     for channel in channels {
         let coefficient = weight(channel.coefficient)?;
@@ -109,6 +111,14 @@ pub(crate) fn seeds(
             return Err(Error::InvalidTuple);
         }
     }
+    Ok(active)
+}
+
+pub(crate) fn seeds(
+    channels: &[Channel<'_>],
+    positions: &Positions<'_>,
+) -> Result<Option<Vec<f64>>, Error> {
+    let active = available(channels, positions)?;
     let total = weight(active.values().map(|(c, _)| c).sum())?;
     if total == 0. {
         return Ok(None);
@@ -122,4 +132,22 @@ pub(crate) fn seeds(
         }
     }
     Ok(Some(p))
+}
+
+pub(crate) fn reciprocal_ranks(
+    channels: &[Channel<'_>],
+    positions: &Positions<'_>,
+) -> Result<BTreeMap<usize, f64>, Error> {
+    let mut scores = BTreeMap::new();
+    let active = available(channels, positions)?;
+    if active.is_empty() {
+        return Err(Error::Unavailable);
+    }
+    for (coefficient, hits) in active.into_values() {
+        for (index, value) in hits {
+            let score = scores.entry(index).or_insert(0.);
+            *score = weight(*score + coefficient * value)?;
+        }
+    }
+    Ok(scores)
 }

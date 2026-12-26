@@ -93,12 +93,16 @@ pub(crate) fn transitions<'a>(
     let mut arcs = Vec::with_capacity(links.len());
     for &link in links {
         weight(link.weight)?;
-        if !positions.contains_key(link.evidence) {
+        let n = positions.len();
+        let position = |id: &Ref| positions.get(id).copied().unwrap_or(n);
+        let from = position(link.from);
+        let to = position(link.to);
+        if !crate::kernel::admitted(from, to, position(link.evidence), n) {
             return Err(Error::Denied);
         }
         arcs.push(Arc {
-            from: *positions.get(link.from).ok_or(Error::Denied)?,
-            to: *positions.get(link.to).ok_or(Error::Denied)?,
+            from,
+            to,
             link,
             probability: 0.,
         });

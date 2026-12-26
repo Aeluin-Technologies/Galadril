@@ -125,3 +125,86 @@ pub fn recall<'a>(
         passages,
     })
 }
+
+/// Rank fusion over the union of admitted capped lists. Missing entries
+/// contribute nothing. Channel offsets and coefficients are profile inputs.
+///
+/// # Errors
+/// Rejects empty active sets, invalid or unknown hits, missing membership
+/// pins, exceeded input budgets and cancellation.
+pub fn fuse<'a>(
+    graph: &'a Snapshot,
+    channels: &[Channel<'_>],
+    limit: usize,
+    cancel: &dyn Cancellation,
+) -> Result<Vec<crate::Hit<'a>>, Error> {
+    use crate::{Hit, Signal, domain::channels::reciprocal_ranks};
+    check(cancel)?;
+    if graph.selectors().is_empty() {
+        return Err(Error::Scope);
+    }
+    budget(graph, &[], channels, limit)?;
+    let positions = graph
+        .records()
+        .iter()
+        .enumerate()
+        .map(|(i, r)| (&r.reference, i))
+        .collect();
+    let mut scores: Vec<_> = reciprocal_ranks(channels, &positions)?
+        .into_iter()
+        .collect();
+    scores.sort_unstable_by(|(i, x), (j, y)| y.total_cmp(x).then(i.cmp(j)));
+    let mut hits = Vec::with_capacity(scores.len());
+    for (index, score) in scores {
+        let record = graph.records().get(index).ok_or(Error::InvalidTuple)?;
+        hits.push(Hit {
+            target: &record.reference,
+            signal: Signal::Fusion(score),
+        });
+    }
+    check(cancel)?;
+    Ok(hits)
+}
+
+/// Earliest simultaneous instant for a supplied sequence of admitted dated
+/// hops on one aligned clock. The host checks path connectivity and excludes
+/// structural hops. Unknown time cannot witness simultaneity.
+///
+/// # Errors
+/// Rejects an empty path, unavailable occurrences, missing membership pins,
+/// excessive path lengths and cancellation.
+pub fn common_instant(
+    graph: &Snapshot,
+    hops: &[&Ref],
+    window: eskg_core::Extent,
+    limit: usize,
+    cancel: &dyn Cancellation,
+) -> Result<Option<i64>, Error> {
+    use eskg_core::Extent;
+    check(cancel)?;
+    if graph.selectors().is_empty() || hops.is_empty() {
+        return Err(Error::Unavailable);
+    }
+    if hops.len() > limit {
+        return Err(Error::Budget);
+    }
+    let mut extents = vec![window];
+    for id in hops {
+        let index = graph
+            .records()
+            .binary_search_by(|record| record.reference.cmp(id))
+            .map_err(|_| Error::Denied)?;
+        extents.push(graph.records().get(index).ok_or(Error::Denied)?.extent);
+    }
+    let lower = extents
+        .iter()
+        .filter_map(|extent| match extent {
+            Extent::Period(p) => Some(p.start()),
+            Extent::Point(t) | Extent::From(t) => Some(*t),
+            Extent::Unknown => None,
+        })
+        .max();
+    let witness = lower.filter(|t| extents.iter().all(|e| e.contains(*t)));
+    check(cancel)?;
+    Ok(witness)
+}

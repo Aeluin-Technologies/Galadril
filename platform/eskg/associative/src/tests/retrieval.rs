@@ -311,3 +311,156 @@ fn fail_closed_before_release() -> Result<(), Error> {
     );
     Ok(())
 }
+
+#[test]
+fn exact_index_corrections_and_deletion_match_cold_replay() -> Result<(), Error>
+{
+    let a = reference(Kind::Passage, "a")?;
+    let b = reference(Kind::Passage, "b")?;
+    let revised = Ref::new("tenant", "workspace", Kind::Passage, "a", "v2")?;
+    let first = snapshot(vec![record(a.clone()), record(b.clone())])?;
+    let generation = |n, records| {
+        Snapshot::new(
+            "tenant",
+            Key::new("scope")?,
+            Key::new("profile")?,
+            n,
+            n,
+            records,
+            first.selectors().to_vec(),
+        )
+    };
+    let corrected =
+        generation(2, vec![record(revised.clone()), record(b.clone())])?;
+    let removed = generation(3, vec![record(b.clone())])?;
+    let x = Key::new("x")?;
+    let y = Key::new("y")?;
+    let left = Segment {
+        id: &a,
+        tokens: std::slice::from_ref(&x),
+        vector: &[1., 2.],
+    };
+    let right = Segment {
+        id: &b,
+        tokens: std::slice::from_ref(&y),
+        vector: &[2., 1.],
+    };
+    let changed = Segment {
+        id: &revised,
+        ..right
+    };
+    let initial = Index::build(&first, &[left, right], 2, 100, &Live)?;
+    let delta = first.changes_to(&corrected, Key::new("update")?)?;
+    let updated = initial.advance(&corrected, &delta, &[changed], &Live)?;
+    let rebuilt = Index::build(&corrected, &[right, changed], 2, 100, &Live)?;
+    assert_eq!(updated, rebuilt);
+    assert!(
+        updated
+            .lexical(std::slice::from_ref(&x), 1.2, 0.75, &Live)?
+            .is_empty()
+    );
+    assert_eq!(
+        updated
+            .lexical(std::slice::from_ref(&y), 1.2, 0.75, &Live)?
+            .len(),
+        2
+    );
+    let delta = corrected.changes_to(&removed, Key::new("delete")?)?;
+    let dropped = updated.advance(&removed, &delta, &[], &Live)?;
+    assert_eq!(dropped, Index::build(&removed, &[right], 2, 100, &Live)?);
+    assert_eq!(
+        dropped.distances(&[2., 1.], &Live)?,
+        [Hit {
+            target: &b,
+            signal: Signal::Distance(0.)
+        }]
+    );
+    Ok(())
+}
+
+#[test]
+fn adjacent_hops_have_no_common_instant() -> Result<(), Error> {
+    let a = reference(Kind::Event, "a")?;
+    let b = reference(Kind::Observation, "b")?;
+    let graph = snapshot(vec![
+        Record {
+            reference: a.clone(),
+            extent: Extent::period(1, 3)?,
+        },
+        Record {
+            reference: b.clone(),
+            extent: Extent::period(3, 5)?,
+        },
+    ])?;
+    let window = Extent::period(1, 5)?;
+    assert_eq!(common_instant(&graph, &[&a], window, 2, &Live)?, Some(1));
+    assert_eq!(common_instant(&graph, &[&b], window, 2, &Live)?, Some(3));
+    assert_eq!(common_instant(&graph, &[&a, &b], window, 2, &Live)?, None);
+    Ok(())
+}
+
+#[test]
+fn heterogeneous_seed_channels_and_rank_fusion() -> Result<(), Error> {
+    let a = reference(Kind::Passage, "a")?;
+    let b = reference(Kind::Passage, "b")?;
+    let graph = snapshot(vec![record(a.clone()), record(b.clone())])?;
+    let distance = [
+        Hit {
+            target: &a,
+            signal: Signal::Distance(0.1),
+        },
+        Hit {
+            target: &b,
+            signal: Signal::Distance(0.2),
+        },
+    ];
+    let lexical = [
+        Hit {
+            target: &a,
+            signal: Signal::Bm25(1.),
+        },
+        Hit {
+            target: &b,
+            signal: Signal::Bm25(2.),
+        },
+    ];
+    let channels = [
+        Channel {
+            hits: &lexical,
+            coefficient: 3.,
+            cap: 1,
+            offset: 1.,
+        },
+        Channel {
+            hits: &distance,
+            coefficient: 1.,
+            cap: 1,
+            offset: 1.,
+        },
+    ];
+    let fused = fuse(&graph, &channels, 20, &Live)?;
+    assert_eq!(
+        fused,
+        [
+            Hit {
+                target: &b,
+                signal: Signal::Fusion(1.5)
+            },
+            Hit {
+                target: &a,
+                signal: Signal::Fusion(0.5)
+            }
+        ]
+    );
+    let result = recall(
+        &graph,
+        &[],
+        &channels,
+        &reference(Kind::Run, "run")?,
+        profile(),
+        &Live,
+    )?;
+    assert_eq!(result.score(&a).map(Mass::value), Some(0.25));
+    assert_eq!(result.score(&b).map(Mass::value), Some(0.75));
+    Ok(())
+}

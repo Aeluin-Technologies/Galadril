@@ -9,11 +9,13 @@
 
 mod application;
 mod domain;
+mod kernel;
 
 pub use application::recall::*;
 pub use domain::{
     channels::{Channel, Hit, Signal},
     incidence::{Link, Relation},
+    index::{Index, Segment},
     walk::{Contribution, Mass, Profile, Status},
 };
 
