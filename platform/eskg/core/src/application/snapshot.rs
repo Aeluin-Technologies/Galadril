@@ -1,5 +1,6 @@
-use crate::Ref;
-use crate::{Extent, Key};
+use std::cmp::Ordering;
+
+use crate::{Error, Extent, Key, Kind, Ref};
 
 /// Live projection metadata without private commit counters or payloads.
 #[derive(Clone, Debug, Eq, PartialEq, Hash, Ord, PartialOrd)]
@@ -56,9 +57,6 @@ pub struct ChangeBatch {
     changes: Vec<Change>,
 }
 
-use crate::{Error, Kind};
-use std::cmp::Ordering;
-
 impl Snapshot {
     /// Assemble complete host-admitted inputs. The host must authenticate scope,
     /// validate transitive rights and bound allocation before supplying the arrays.
@@ -85,10 +83,15 @@ impl Snapshot {
         }
         records.sort_unstable();
         selectors.sort_unstable();
-        if records.windows(2).any(|pair|matches!(pair,[a,b] if a.reference.stable()==b.reference.stable()))
-|| selectors.windows(2).any(|pair|matches!(pair,[a,b] if a.stable()==b.stable())){
-return Err(Error::Conflict);
-}
+        let repeated_heads = records.windows(2).any(|pair| {
+            matches!(pair, [a, b] if a.reference.stable() == b.reference.stable())
+        });
+        let repeated_pins = selectors
+            .windows(2)
+            .any(|pair| matches!(pair, [a, b] if a.stable() == b.stable()));
+        if repeated_heads || repeated_pins {
+            return Err(Error::Conflict);
+        }
         Ok(Self {
             tenant,
             scope,

@@ -1,4 +1,5 @@
-use crate::Ref;
+use crate::{Error, History, Key, Ref, Snapshot, TimeFilter};
+
 /// Poll before each bounded unit and before handing off staged outputs.
 pub trait Cancellation {
     /// True once the caller has withdrawn the request.
@@ -38,8 +39,6 @@ pub struct Influence {
     /// Position within this group.
     pub occurrence: u32,
 }
-
-use crate::{Error, History, Key, Snapshot, TimeFilter};
 
 /// Host-authenticated partition request. Scope also binds purpose,
 /// destination, workload and mandatory input universe.
@@ -104,6 +103,9 @@ pub fn admit(
     }
     let mut records = Vec::new();
     for line in history.lines() {
+        if cancel.cancelled() {
+            return Err(Error::Cancelled);
+        }
         let Some(head) = history.head(line, request.cut)? else {
             continue;
         };
