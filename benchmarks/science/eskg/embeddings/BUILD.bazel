@@ -42,3 +42,22 @@ py_test(
         ":worker",
     ],
 )
+
+py_library(
+    name = "rank_worker",
+    srcs = ["rank_worker.py"],
+    imports = [".."],
+    visibility = ["//benchmarks/science/eskg:__subpackages__"],
+    deps = [
+        ":encoder",
+        ":worker",
+        "@pip//pydantic",
+    ],
+)
+
+py_test(
+    name = "test_rank_worker",
+    size = "small",
+    srcs = ["test_rank_worker.py"],
+    deps = [":rank_worker"],
+)

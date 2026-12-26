@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import struct
 import sys
+import tempfile
 from contextlib import redirect_stdout
 from dataclasses import dataclass
 from pathlib import Path
@@ -267,6 +268,8 @@ def main(args: list[str]) -> int:
     for target in args[:3]:
         require_denied(Path(target))
     print("DENIED", flush=True)
+    # S3Loader resolves the cache default at import. Avoid probing for a writable path.
+    tempfile.tempdir = str(Path.cwd())
     sink = sys.stdout.buffer
     with redirect_stdout(sys.stderr):
         device = None
