@@ -15,6 +15,8 @@ import pandas as pd
 import pytest
 from amarth.estimation.dowhy import DowhyEstimator, RefutationEvidence
 from amarth.estimation.heterogeneous import EmbeddingConfounderEstimator
+from amarth.experiment import Investigation, Scope
+from amarth.structural import ConditionalEffect
 
 
 def _causal_model(
@@ -342,6 +344,126 @@ def embedding_frame() -> pd.DataFrame:
             "mediator": [0.5, 1.0, 1.5],
         }
     )
+
+
+@pytest.mark.parametrize(
+    "edges",
+    [
+        None,
+        (("embedding", "outcome"),),
+        (("embedding", "treatment"),),
+        (("treatment", "outcome"),),
+        (("treatment", "embedding"), ("embedding", "outcome")),
+        (
+            ("embedding", "outcome"),
+            ("outcome", "treatment"),
+            ("treatment", "outcome"),
+        ),
+        (
+            ("embedding", "outcome"),
+            ("treatment", "outcome"),
+            ("hidden", "treatment"),
+        ),
+        (("embedding", "outcome"), ("treatment", "outcome")),
+        (
+            ("embedding", "outcome"),
+            ("embedding", "treatment"),
+            ("treatment", "outcome"),
+        ),
+    ],
+    ids=[
+        "no-hypothesis",
+        "missing-treatment",
+        "missing-outcome",
+        "missing-modifier",
+        "post-treatment",
+        "cyclic",
+        "unobserved-parent",
+        "vector-as-modifier",
+        "vector-as-adjustment",
+    ],
+)
+def test_dml_rejects_unjustified_vector_roles_before_identification(
+    embedding_frame: pd.DataFrame, edges: tuple[tuple[str, str], ...] | None
+) -> None:
+    """A vector cannot supply a missing DAG or silently replace its nodes."""
+    graph: nx.DiGraph[Hashable] | None = (
+        None if edges is None else nx.DiGraph(edges)
+    )
+    unavailable = _causal_model(
+        None, identify=Mock(side_effect=ValueError("not admitted"))
+    )
+    with (
+        patch(
+            "amarth.estimation.heterogeneous.CausalModel",
+            return_value=unavailable,
+        ) as provider,
+        pytest.raises(ValueError),
+    ):
+        EmbeddingConfounderEstimator().estimate_effect(
+            embedding_frame, "treatment", "outcome", "embedding", graph
+        )
+    provider.assert_not_called()
+
+
+@pytest.mark.parametrize("confounded", [False, True])
+def test_conditional_effect_preserves_declared_modifier_and_graph(
+    confounded: bool,
+) -> None:
+    """Changing effect heterogeneity alone must not create a common cause."""
+    edges = [("x", "y"), ("z", "y"), ("w", "y"), ("x", "m"), ("m", "y")]
+    if confounded:
+        edges.append(("z", "x"))
+    plan = Investigation.model_validate(
+        {
+            "version": 1,
+            "variables": [
+                {"name": n, "feature": f"sensor.{n}"} for n in "xzymw"
+            ],
+            "treatment": "x",
+            "outcome": "y",
+            "modifier": "z",
+            "control": -0.5,
+            "intervention": 0.5,
+            "graphs": [
+                {
+                    "name": "conditional",
+                    "edges": [{"source": u, "target": v} for u, v in edges],
+                    "assumptions": ["causal_sufficiency", "independent_errors"],
+                }
+            ],
+        }
+    )
+    frame = pd.DataFrame(
+        np.random.default_rng(42).normal(size=(160, 5)), columns=list("xzymw")
+    )
+    original = frame.copy()
+    scope = Scope(plan, 1, frame, plan.graphs[0])
+
+    def inspect_model(
+        *,
+        data: pd.DataFrame,
+        graph: nx.DiGraph[Hashable] | None,
+        effect_modifiers: list[str],
+        common_causes: list[Hashable] | None = None,
+        **_kwargs: object,
+    ) -> Mock:
+        assert graph is not None
+        assert set(graph.edges) == set(edges)
+        assert effect_modifiers == ["z"]
+        assert common_causes is None
+        pd.testing.assert_series_equal(data["z"], original["z"])
+        return _causal_model(
+            None, identify=Mock(side_effect=ValueError("no adjustment"))
+        )
+
+    with patch(
+        "amarth.estimation.heterogeneous.CausalModel", side_effect=inspect_model
+    ) as provider:
+        (finding,) = ConditionalEffect().evaluate(scope)
+    provider.assert_called_once()
+    assert finding.status == "abstained"
+    pd.testing.assert_frame_equal(frame, original)
 
 
 @pytest.mark.parametrize("subset", [True, False])
