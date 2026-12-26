@@ -254,8 +254,9 @@ fn a_link_never_confers_seed_authority() -> Result<(), Error> {
 
 #[test]
 fn ranking_reserves_the_complete_local_budget() -> Result<(), Error> {
-    use crate::budget::profile;
     use knowledge_contract_fixtures::LIMITS;
+
+    use crate::budget::profile;
     let mut limits = LIMITS;
     limits.iterations = 201;
     limits.hops = 201;
@@ -401,15 +402,15 @@ fn two_authorized_directions_reach_a_second_installation() -> Result<(), Error>
     assert!(
         approved
             .passages()
-            .any(|(id, m)| id == &remote
-                && (m.value() - expected).abs() < 2e-11)
+            .any(|(id, m)| id == &remote &&
+                (m.value() - expected).abs() < 2e-11)
     );
     assert!(
         approved
             .passages()
-            .any(|(id, m)| id.issuer() == "deployment"
-                && id.key() == "b"
-                && m.value() == 0.)
+            .any(|(id, m)| id.issuer() == "deployment" &&
+                id.key() == "b" &&
+                m.value() == 0.)
     );
     Ok(())
 }

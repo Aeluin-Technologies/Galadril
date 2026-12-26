@@ -189,7 +189,10 @@ impl Report<'_> {
     }
 
     /// Independent structural result, without authority or statistical
-    /// validity. # Errors
+    /// validity.
+    ///
+    /// # Errors
+    ///
     /// Gives the exact abstention disposition.
     pub fn checked(&self) -> Result<&CheckedGraph, Abstain> {
         self.class.as_ref().map_err(|why| *why)
