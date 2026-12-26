@@ -73,6 +73,8 @@
   - [Plugin Ontologies](architecture/plugin-ontologies.md)
   - [Mutation Consistency](architecture/mutation-consistency.md)
   - [ESKG Graph Contract](architecture/eskg.md)
+  - [ESKG research and integration audit](architecture/eskg-research.md)
+  - [ESKG memory design](architecture/eskg-memory.md)
   - [Published ingestion contracts](architecture/ingestion_contracts.md)
   - [File admission and recovery](architecture/secure_uploads.md)
   - [Intake Service](architecture/intake_service.md)
