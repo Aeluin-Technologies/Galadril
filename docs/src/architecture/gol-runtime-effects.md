@@ -65,8 +65,12 @@ instance patching needs authoritative current state and is not implemented here.
 Registry binds the deployment revision, including the ordered scalar copy
 contracts, to the nominal floor propagation profile. The contract fingerprint
 is SHA-256 over ASCII `galadril.gol.nominal-floors.v1`, one zero byte and
-the typed configuration serialized by the shared serializer. Gateway computes
-the same pin at startup. This check is independent of the GOLC wire version.
+the typed configuration serialized by the shared serializer. Registry
+and Gateway compute the same profile at startup. Compilation approvals
+bind this fingerprint. Catalog entries with an old publication remain
+visible to authorized editors as `unapproved` with their compare-and-swap
+generation. They cannot serve as new bindings, resolver transfers,
+publication dependencies or approved runtime generations. This check is independent of the GOLC wire version.
 Authenticated archives produced under the older profile still contain their
 original inferred labels. Upgrading a reader cannot repair them.
 

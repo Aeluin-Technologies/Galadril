@@ -424,7 +424,7 @@ async fn service_with_storage(
         workers: Workers::new()?,
         native_settlements: None,
         backend: Some(Backend {
-            compiler_revision: authority.compiler_revision()?,
+            compiler: authority.compiler_profile()?,
             provider: super::super::spicedb::SpiceDb::connect(
                 endpoint, "test_key", &authority,
             )

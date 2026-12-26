@@ -259,7 +259,47 @@ pub struct GolFieldCopy {
     encoding: GolEncoding,
 }
 
+/// Expected versions shared by Registry and Gateway at admission.
+#[derive(Clone)]
+pub struct GolCompilerProfile {
+    /// Effective authority digest including the compiler semantics.
+    pub revision: AuthorityRevision,
+    relationship: AuthorityRevision,
+    bridge: AuthorityRevision,
+    cedar: AuthorityRevision,
+}
+
+impl GolCompilerProfile {
+    /// Checks static approvals. Callers must also verify active generation,
+    /// provenance, module identities and live permissions.
+    #[must_use]
+    pub fn accepts(
+        &self,
+        versions: &galadril_ontology::authorization::Versions,
+    ) -> bool {
+        versions.contract == self.revision &&
+            versions.relationship_schema == self.relationship &&
+            versions.bridge == self.bridge &&
+            versions.cedar == self.cedar &&
+            versions.ifc == galadril_ontology::Version::new(2, 0, 0)
+    }
+}
+
 impl GolAuthorityConfig {
+    /// Resolves the approved profile once at service construction.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the configuration cannot be fingerprinted.
+    pub fn compiler_profile(&self) -> Result<GolCompilerProfile> {
+        Ok(GolCompilerProfile {
+            revision: self.compiler_revision()?,
+            relationship: self.relationship_schema.clone(),
+            bridge: self.bridge.clone(),
+            cedar: self.cedar_revision.clone(),
+        })
+    }
+
     /// Binds the approved configuration to the nominal propagation profile.
     /// The domain separator prevents a legacy archive from acquiring new
     /// guarantees merely because Gateway upgraded its reader. The typed

@@ -58,6 +58,10 @@ impl<S: RevisionStore> Registry<S> {
             .await?
             .open()
             .await?;
+        ensure!(
+            config.approves(archive.as_ref()),
+            "GOL archive profile changed"
+        );
         let candidates = archive
             .provenance()
             .context("published GOL provenance unavailable")?
@@ -121,6 +125,10 @@ impl<S: RevisionStore> Registry<S> {
                         .context("bound GOL generation unavailable");
                 },
             };
+            ensure!(
+                config.approves(archive.as_ref()),
+                "GOL archive profile changed"
+            );
             ensure!(
                 archive.provenance().is_some_and(|provenance| {
                     provenance.source_revision.as_ref() ==
@@ -187,6 +195,10 @@ impl<S: RevisionStore> Registry<S> {
             .open_generation(binding.generation.parse()?)
             .await
             .context("Resource resolver GOL generation unavailable")?;
+        ensure!(
+            config.approves(archive.as_ref()),
+            "GOL archive profile changed"
+        );
         let provenance = archive
             .provenance()
             .context("Resource resolver GOL provenance unavailable")?;

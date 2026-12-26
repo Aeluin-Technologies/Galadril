@@ -17,25 +17,41 @@ use crate::domain::gol::{
 pub struct GolPublicationConfig {
     pub(super) artifacts: Arc<dyn GolArtifactRepository>,
     pub(super) authority: GolAuthorityConfig,
+    pub(super) compiler: crate::domain::gol::GolCompilerProfile,
     pub(super) external_types: ExternalTypeRegistry,
     pub(super) metadata: Arc<dyn MetadataProvisioner>,
 }
 
 impl GolPublicationConfig {
     /// Wires the trusted publication ports and compiler approvals.
-    #[must_use]
+    ///
+    /// # Errors
+    ///
+    /// Rejects a deployment without a reproducible compiler profile.
     pub fn from_ports(
         artifacts: Arc<dyn GolArtifactRepository>,
         authority: GolAuthorityConfig,
         external_types: ExternalTypeRegistry,
         metadata: Arc<dyn MetadataProvisioner>,
-    ) -> Self {
-        Self {
+    ) -> anyhow::Result<Self> {
+        Ok(Self {
+            compiler: authority.compiler_profile()?,
             artifacts,
             authority,
             external_types,
             metadata,
-        }
+        })
+    }
+
+    pub(super) fn approves(
+        &self,
+        archive: &dyn crate::application::ports::publication::GolArtifact,
+    ) -> bool {
+        let versions = archive.versions();
+        self.compiler.accepts(versions) &&
+            archive
+                .provenance()
+                .is_some_and(|p| p.modules == versions.ontologies)
     }
 }
 
@@ -70,7 +86,7 @@ pub struct GolSummary {
     pub active_generation: Option<String>,
     /// Source revision pinned by the active RustFS manifest.
     pub active_source_revision: Option<String>,
-    /// `draft` or `published`; validation is reported independently.
+    /// Draft, published or unapproved. Source validation is independent.
     pub status: String,
     /// Origin of the installed base source, retained through tenant edits.
     #[serde(default)]

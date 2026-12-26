@@ -25,8 +25,7 @@ use galadril_ontology::archive::remote::{
     Generation, RemoteArchive, RemoteOptions, RemoteStore,
 };
 use galadril_ontology::authorization::{
-    Access, AuthorityRevision, Clearance, Computation, Flow, Instance,
-    Operation, Route, SinkKind,
+    Access, Clearance, Computation, Flow, Instance, Operation, Route, SinkKind,
 };
 use galadril_ontology::export::{
     ExportOptions, ExportRequest, IntegerEncoding, SchemaPart, SchemaProfile,
@@ -36,7 +35,9 @@ use galadril_ontology::{
     FieldKind, Name, QualifiedName, Reference, SymbolKind, SymbolRef, TypeRef,
 };
 use galadril_registry::deployment_file::DeploymentFile;
-use galadril_registry::gol::{GolAuthorityConfig, registered_json_mappings};
+use galadril_registry::gol::{
+    GolAuthorityConfig, GolCompilerProfile, registered_json_mappings,
+};
 use galadril_registry::grpc::RegistryClient;
 use host::document_delivery::DocumentTransfers;
 pub(crate) use host::document_delivery::{
@@ -203,7 +204,7 @@ struct RelatedResourceBinding {
 }
 
 struct Backend {
-    compiler_revision: AuthorityRevision,
+    compiler: GolCompilerProfile,
     authority: GolAuthorityConfig,
     profile: RuntimeProfile,
     client: aws_sdk_s3::Client,
@@ -313,7 +314,7 @@ impl GolService {
                     attachment_receiver_key.as_ref(),
                 )?;
                 Some(Backend {
-                    compiler_revision: authority.compiler_revision()?,
+                    compiler: authority.compiler_profile()?,
                     authority,
                     profile,
                     client,
@@ -703,12 +704,7 @@ impl Backend {
         let provenance =
             archive.provenance().context("GOL provenance unavailable")?;
         ensure!(
-            versions.contract == self.compiler_revision &&
-                versions.relationship_schema ==
-                    self.authority.relationship_schema &&
-                versions.bridge == self.authority.bridge &&
-                versions.cedar == self.authority.cedar_revision &&
-                versions.ifc == galadril_ontology::Version::new(2, 0, 0) &&
+            self.compiler.accepts(versions) &&
                 versions.ontologies == provenance.modules,
             "GOL authority changed"
         );
