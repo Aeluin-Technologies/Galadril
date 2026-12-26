@@ -94,6 +94,23 @@ impl Lease {
     }
 }
 
+struct DeliveryAttempt<'a> {
+    tenant: &'a str,
+    source: &'a str,
+    revision: &'a str,
+    marker: [u8; 32],
+    now: Instant,
+}
+
+impl DeliveryAttempt<'_> {
+    fn matches(&self, worker: &Worker) -> bool {
+        worker.ingress_route.is_some() &&
+            worker.source_marker == self.marker &&
+            worker.admission.input.source_object_id.as_ref() == self.source &&
+            worker.admission.input.revision.as_ref() == self.revision
+    }
+}
+
 struct OpenedLease {
     tenant_id: String,
     metadata_target: Option<String>,
@@ -841,27 +858,17 @@ impl GolService {
             .lock()
             .map_err(|_| anyhow::anyhow!("GOL runtime unavailable"))?;
         entries.retain(|_, value| checkpoint::worker_is_retained(value, now));
-        for (token, worker) in entries.iter() {
-            if worker.ingress_route.is_some() &&
-                worker.source_marker == source_marker &&
-                worker.admission.input.source_object_id.as_ref() ==
-                    source_object_id &&
-                worker.admission.input.revision.as_ref() == revision
-            {
-                ensure!(
-                    !worker.invalid.load(Ordering::Acquire) &&
-                        worker.expires > now &&
-                        self.admissions
-                            .resolve(token, tenant, &source_object_id, now)?
-                            .is_some(),
-                    "Unsettled delivery"
-                );
-                if worker.admission.actor.clearance == actor.clearance &&
-                    worker.matches_background(facts)
-                {
-                    return Ok(token.clone());
-                }
-            }
+        let attempt = DeliveryAttempt {
+            tenant,
+            source: &source_object_id,
+            revision,
+            marker: source_marker,
+            now,
+        };
+        if let Some(token) =
+            self.reusable_delivery(&attempt, &entries, &actor, facts)?
+        {
+            return Ok(token);
         }
         ensure!(entries.len() < 1024, "GOL runtime capacity reached");
         let token = self.admissions.admit(
@@ -917,6 +924,39 @@ impl GolService {
             }),
         );
         Ok(token)
+    }
+
+    fn reusable_delivery(
+        &self,
+        attempt: &DeliveryAttempt<'_>,
+        entries: &BTreeMap<String, Arc<Worker>>,
+        actor: &Actor,
+        facts: &QueryContext,
+    ) -> Result<Option<String>> {
+        for (token, worker) in entries {
+            if !attempt.matches(worker) {
+                continue;
+            }
+            ensure!(
+                !worker.invalid.load(Ordering::Acquire) &&
+                    worker.expires > attempt.now &&
+                    self.admissions
+                        .resolve(
+                            token,
+                            attempt.tenant,
+                            attempt.source,
+                            attempt.now
+                        )?
+                        .is_some(),
+                "Unsettled delivery"
+            );
+            if worker.admission.actor.clearance == actor.clearance &&
+                worker.matches_background(facts)
+            {
+                return Ok(Some(token.clone()));
+            }
+        }
+        Ok(None)
     }
 
     /// A dedicated deployment credential authenticates the private worker
@@ -1123,6 +1163,15 @@ impl GolService {
         }
         ensure!(entries.len() < 1024, "GOL runtime capacity reached");
 
+        self.install_resumed(&mut entries, pending, now)
+    }
+
+    fn install_resumed(
+        &self,
+        entries: &mut BTreeMap<String, Arc<Worker>>,
+        pending: ResumedWorker,
+        now: Instant,
+    ) -> Result<String> {
         let ResumeAuthority {
             actor,
             input,
@@ -2520,7 +2569,46 @@ impl GolService {
     ) -> Result<Vec<bool>> {
         let context = &batch.worker.admission.context;
         let initial_label = context.current_label()?;
-        let mut epoch = initial_label.clone();
+        let (selected, epoch) = self
+            .select_candidates(
+                effects,
+                batch,
+                phase,
+                relationships,
+                initial_label.clone(),
+            )
+            .await?;
+        if epoch != initial_label {
+            self.recheck_selected_reads(
+                effects,
+                &selected,
+                batch,
+                phase,
+                relationships,
+            )
+            .await?;
+            ensure!(
+                context.current_label()? == epoch,
+                "GOL selected reads changed their release label"
+            );
+        }
+        tracing::debug!(
+            event.name = "gol.worker.read_selection",
+            candidates = effects.len(),
+            approved = selected.iter().filter(|allowed| **allowed).count()
+        );
+        Ok(selected)
+    }
+
+    async fn select_candidates(
+        &self,
+        effects: &[RequestedEffect],
+        batch: &mut EffectBatch<'_>,
+        phase: &mut &'static str,
+        relationships: &DecisionProvider<'_>,
+        mut epoch: Flow,
+    ) -> Result<(Vec<bool>, Flow)> {
+        let context = &batch.worker.admission.context;
         let mut selected = Vec::with_capacity(effects.len());
         for effect in effects {
             let decision = self
@@ -2546,29 +2634,31 @@ impl GolService {
                 epoch = context.current_label()?;
             }
         }
-        if epoch != initial_label {
-            for (effect, allowed) in effects.iter().zip(&selected) {
-                if *allowed {
-                    self.authorize_effects(
-                        std::slice::from_ref(effect),
-                        batch,
-                        phase,
-                        relationships,
-                    )
-                    .await?;
-                }
+
+        Ok((selected, epoch))
+    }
+
+    async fn recheck_selected_reads(
+        &self,
+        effects: &[RequestedEffect],
+        selected: &[bool],
+        batch: &mut EffectBatch<'_>,
+        phase: &mut &'static str,
+        relationships: &DecisionProvider<'_>,
+    ) -> Result<()> {
+        for (effect, allowed) in effects.iter().zip(selected) {
+            if *allowed {
+                self.authorize_effects(
+                    std::slice::from_ref(effect),
+                    batch,
+                    phase,
+                    relationships,
+                )
+                .await?;
             }
-            ensure!(
-                context.current_label()? == epoch,
-                "GOL selected reads changed their release label"
-            );
         }
-        tracing::debug!(
-            event.name = "gol.worker.read_selection",
-            candidates = effects.len(),
-            approved = selected.iter().filter(|allowed| **allowed).count()
-        );
-        Ok(selected)
+
+        Ok(())
     }
 
     /// Checks one admitted concrete route against one verified policy archive.
