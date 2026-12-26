@@ -48,3 +48,15 @@ py_test(
         "//benchmarks/science/eskg/representation:views",
     ],
 )
+
+py_test(
+    name = "test_cohort",
+    size = "small",
+    srcs = [
+        "cohort.py",
+        "private_source.py",
+        "test_cohort.py",
+    ],
+    imports = ["."],
+    deps = ["//benchmarks/science/eskg:measure"],
+)
