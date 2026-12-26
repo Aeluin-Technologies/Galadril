@@ -157,6 +157,10 @@ impl ReleaseSet {
         guard: &str,
     ) -> Result<()> {
         ensure!(
+            plan.schema_digest().is_some(),
+            "Executable composition requires a type schema"
+        );
+        ensure!(
             plan.bridges().is_empty(),
             "Unsupported executable transformation"
         );
@@ -172,6 +176,10 @@ impl ReleaseSet {
                 step.plugin.as_str() == capability_namespace(id) &&
                     release.composition_binding.as_ref() == Some(binding),
                 "Composition action differs from exact approved release"
+            );
+            ensure!(
+                step.predecessors.len() <= 1,
+                "Unsupported streaming join"
             );
             verify_projection(plan, step, release, anchor, guard)?;
             verify_dependencies(plan, step, release)?;
@@ -355,6 +363,7 @@ fn direct_action(step: &Value) -> bool {
             "model",
             "artifact_path",
             "model_requirement",
+            "resource_resolver",
             "routing",
             "pipeline_ref",
         ]

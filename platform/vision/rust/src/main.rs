@@ -464,7 +464,9 @@ fn binding(
     if config.resolution_mode.is_some() && kind != StepKind::Resolve {
         return Err(ConfigurationError::Publication.into());
     }
-    if (kind == StepKind::Algorithm) != config.plugin_artifact.is_some() {
+    if (kind == StepKind::Algorithm) != config.plugin_artifact.is_some() ||
+        (kind != StepKind::Algorithm && config.gol_projection.is_some())
+    {
         return Err(ConfigurationError::PluginIsolation.into());
     }
     if let Some(artifact) = config.plugin_artifact {
@@ -473,12 +475,13 @@ fn binding(
         }
         let profile = config.profile.ok_or(ConfigurationError::Runtime)?;
         let resources = config.resources.ok_or(ConfigurationError::Runtime)?;
-        let binding = ScientificBinding::plugin_algorithm(
+        let binding = ScientificBinding::plugin_algorithm_with_projection(
             publication,
             config.step.clone(),
             profile.clone(),
             resources,
             artifact.artifact_sha256.as_str(),
+            config.gol_projection,
         )?;
         let launch = PluginLaunch {
             artifact,

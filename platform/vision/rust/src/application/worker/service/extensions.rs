@@ -1,6 +1,9 @@
 //! Published worker outputs whose authority is limited to one domain
 //! projection.
 
+use galadril_registry::gol::projection::{
+    ProjectionApproval, ProjectionContract,
+};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
@@ -20,6 +23,10 @@ pub(super) struct PluginCapability {
 }
 
 impl PluginCapability {
+    pub(super) fn typed(&self) -> bool {
+        self.projection.contract.is_some()
+    }
+
     pub(super) fn artifact_sha256(&self) -> &crate::ArtifactDigest {
         &self.artifact_sha256
     }
@@ -28,6 +35,7 @@ impl PluginCapability {
         publication: &Publication,
         route: &StepRoute,
         approved_artifact_sha256: &crate::ArtifactDigest,
+        approval: Option<ProjectionApproval>,
     ) -> Result<Self, WorkerServiceError> {
         if route.kind() != StepKind::Algorithm ||
             route.model().is_some() ||
@@ -50,10 +58,34 @@ impl PluginCapability {
             .capability_version()
             .filter(|version| valid_capability_version(version))
             .ok_or(WorkerServiceError::UnsupportedStep)?;
+        let contract = match (&policy.gol_projection_sha256, approval) {
+            (None, None) => None,
+            (Some(expected), Some(approval)) => {
+                let parameters = route.parameters();
+                if parameters.len() != 1 ||
+                    parameters
+                        .get("gol_transfer_symbol_key")
+                        .and_then(Value::as_str)
+                        .is_none_or(str::is_empty) ||
+                    route.trigger() != crate::publication::Trigger::Manual ||
+                    route.requires_resolver_input_attestation() ||
+                    route.max_retries() != 0
+                {
+                    return Err(WorkerServiceError::UnsupportedStep);
+                }
+                let profile = approval
+                    .compile()
+                    .filter(|contract| contract.pin() == expected.as_str())
+                    .ok_or(WorkerServiceError::UnsupportedStep)?;
+                Some(Box::new(profile))
+            },
+            _ => return Err(WorkerServiceError::UnsupportedStep),
+        };
         let projection = PluginProjection::new(
             &policy.input_path,
             &policy.output_key,
             policy.projection_version,
+            contract,
         )?;
 
         Ok(Self {
@@ -137,6 +169,7 @@ fn valid_capability_version(version: &str) -> bool {
 struct PluginProjection {
     input: Box<[Box<str>]>,
     output_key: Box<str>,
+    contract: Option<Box<ProjectionContract>>,
 }
 
 impl PluginProjection {
@@ -144,6 +177,7 @@ impl PluginProjection {
         input: &str,
         output: &str,
         version: u8,
+        contract: Option<Box<ProjectionContract>>,
     ) -> Result<Self, WorkerServiceError> {
         let input =
             input.split('.').map(Box::<str>::from).collect::<Box<[_]>>();
@@ -154,7 +188,7 @@ impl PluginProjection {
             },
             _ => false,
         };
-        if version != 1 ||
+        if !matches!((version, &contract), (1, None) | (2, Some(_))) ||
             !allowed_prefix ||
             input.len() > 8 ||
             !input.iter().all(|segment| valid_field(segment)) ||
@@ -165,6 +199,7 @@ impl PluginProjection {
         Ok(Self {
             input,
             output_key: output.into(),
+            contract,
         })
     }
 
@@ -173,6 +208,11 @@ impl PluginProjection {
         original: &Map<String, Value>,
     ) -> Result<Value, WorkerServiceError> {
         value_at(original, &self.input)
+            .filter(|value| {
+                self.contract
+                    .as_ref()
+                    .is_none_or(|profile| profile.accepts_input(value))
+            })
             .cloned()
             .ok_or(WorkerServiceError::InvalidResult)
     }
@@ -187,6 +227,11 @@ impl PluginProjection {
         }
         let value = proposal
             .remove("proposal")
+            .filter(|value| {
+                self.contract
+                    .as_ref()
+                    .is_none_or(|profile| profile.accepts_output(value))
+            })
             .ok_or(WorkerServiceError::InvalidResult)?;
         let mut output = original.clone();
         let results = output

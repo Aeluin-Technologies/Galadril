@@ -619,8 +619,31 @@ where
 pub(crate) struct CapabilityBinding {
     pub(crate) artifact_sha256: crate::ArtifactDigest,
     pub(crate) projection_version: u8,
+    #[serde(default, deserialize_with = "projection_pin")]
+    pub(crate) gol_projection_sha256: Option<ProjectionPin>,
     pub(crate) input_path: String,
     pub(crate) output_key: String,
+}
+
+pub(crate) struct ProjectionPin(String);
+
+impl ProjectionPin {
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+fn projection_pin<'de, D>(
+    deserializer: D,
+) -> Result<Option<ProjectionPin>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let pin = String::deserialize(deserializer)?;
+    if !crate::domain::artifact::is_canonical_sha256(&pin) {
+        return Err(serde::de::Error::custom("invalid projection"));
+    }
+    Ok(Some(ProjectionPin(pin)))
 }
 
 #[derive(Default, Deserialize)]
@@ -685,8 +708,16 @@ impl StepDefinition {
                 self.capability_id
                     .as_ref()
                     .is_none_or(|id| id.trim().is_empty())) ||
-            (self.capability_binding.is_some() &&
-                self.kind != StepKind::Algorithm)
+            self.capability_binding.as_ref().is_some_and(|binding| {
+                self.kind != StepKind::Algorithm ||
+                    !matches!(
+                        (
+                            binding.projection_version,
+                            &binding.gol_projection_sha256
+                        ),
+                        (1, None) | (2, Some(_))
+                    )
+            })
         {
             return Err(PublicationError::InvalidDefinition);
         }

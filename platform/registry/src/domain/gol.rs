@@ -1,6 +1,7 @@
 //! Source-only authoring inputs and diagnostics from the sole GOL compiler.
 
 pub(crate) mod linkage;
+pub mod projection;
 mod source;
 
 use std::borrow::Cow;

@@ -313,6 +313,7 @@ fn composed_worker_requires_private_deployment_approval_matching_registry()
             "sources":[{"id":"source","topic":"raw","schema_path":"text.avsc"}],
             "pipeline":[{"step":"count","type":"algorithm","input_from":["source"],
                 "capability_id":"signalprobe.algorithm.count","capability_version":"7.2.1",
+                "ontology_required":true,"params":{"gol_transfer_symbol_key":"fixture.linkage::Sample"},
                 "capability_binding":{"artifact_sha256":digest,"projection_version":2,
                     "input_path":"data.raw","output_key":"count","gol_projection_sha256":profile.pin()}}]
         }))?,

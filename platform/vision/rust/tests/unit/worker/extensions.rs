@@ -21,7 +21,7 @@ fn a_dossier_proposal_cannot_replace_the_admitted_source()
     let original = object(
         json!({"record":source,"keep":true,"law_dossier":{"id":"input"}}),
     )?;
-    let projection = PluginProjection::new("data", "dossier", 1)?;
+    let projection = PluginProjection::new("data", "dossier", 1, None)?;
     let replacement = object(json!({
         "record":{"storage_path":"s3://lake/other/raw/file"},
         "proposal":{"id":"normalized"}
@@ -90,6 +90,7 @@ fn a_mail_proposal_cannot_create_host_ontology_fields()
         "record.raw_payload.metadata",
         "participants",
         1,
+        None,
     )?;
     assert!(
         projection
@@ -149,8 +150,12 @@ fn neutral_projection_only_updates_the_approved_namespace()
     let original = object(
         json!({"record":source,"keep":true,"algorithm_results":{"previous":{"count":2}}}),
     )?;
-    let projection =
-        PluginProjection::new("record.raw_payload.content", "neutral", 1)?;
+    let projection = PluginProjection::new(
+        "record.raw_payload.content",
+        "neutral",
+        1,
+        None,
+    )?;
     assert_eq!(projection.input(&original)?, json!("sample"));
 
     let forged =
@@ -164,11 +169,17 @@ fn neutral_projection_only_updates_the_approved_namespace()
         Some(&json!({"previous":{"count":2},"neutral":{"count":1}}))
     );
     assert!(
-        PluginProjection::new("record.storage_path", "neutral", 1).is_err()
+        PluginProjection::new("record.storage_path", "neutral", 1, None)
+            .is_err()
     );
     assert!(
-        PluginProjection::new("record.raw_payload.content", "neutral", 2)
-            .is_err()
+        PluginProjection::new(
+            "record.raw_payload.content",
+            "neutral",
+            2,
+            None
+        )
+        .is_err()
     );
     Ok(())
 }
@@ -201,7 +212,8 @@ fn neutral_binding_rejects_artifact_substitution_and_changed_publication()
         PluginCapability::compile(
             &pinned,
             original,
-            &crate::ArtifactDigest::try_from("b".repeat(64))?
+            &crate::ArtifactDigest::try_from("b".repeat(64))?,
+            None,
         )
         .is_err()
     );
@@ -210,6 +222,7 @@ fn neutral_binding_rejects_artifact_substitution_and_changed_publication()
         &pinned,
         original,
         &crate::ArtifactDigest::try_from(digest.clone())?,
+        None,
     )?;
     assert!(capability.matches(&pinned, original));
     let substituted = publication("7.2.2")?;
@@ -271,6 +284,7 @@ fn signed_projection_checks_port_and_action_types_before_each_effect()
             "sources":[{"id":"source","topic":"raw","schema_path":"raw.avsc"}],
             "pipeline":[{"step":"count","type":"algorithm","input_from":["source"],
                 "capability_id":"signalprobe.algorithm.count","capability_version":"1.0.0",
+                "ontology_required":true,"params":{"gol_transfer_symbol_key":"sensor::Sample"},
                 "capability_binding":policy}]
         }))?;
         Ok::<_, Box<dyn Error>>(Publication::from_runtime_definition(
@@ -291,6 +305,8 @@ fn signed_projection_checks_port_and_action_types_before_each_effect()
     assert!(compile(None).is_err());
     assert!(compile(Some(approval(11)?)).is_err());
     assert!(publication(2, None).is_err());
+    assert!(publication(2, Some(&"A".repeat(64))).is_err());
+    assert!(publication(3, Some(&pin)).is_err());
     assert!(publication(1, Some(&pin)).is_err());
     let legacy = publication(1, None)?;
     let legacy_step = legacy.step("count").ok_or("missing legacy step")?;

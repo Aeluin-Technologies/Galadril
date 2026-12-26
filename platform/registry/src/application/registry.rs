@@ -794,7 +794,7 @@ where
             {
                 self.installed_composition(tenant_id, &current.state)
                     .await?
-                    .verify_graph(&compiled, catalog)?;
+                    .seal_graph(&mut compiled, catalog)?;
             }
             let mut projected_bytes = 0usize;
             for source in compiled

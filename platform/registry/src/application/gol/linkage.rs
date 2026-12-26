@@ -188,12 +188,13 @@ impl Linked {
         Ok(Self { plan, publications })
     }
 
-    pub(crate) fn verify_graph(
+    pub(crate) fn seal_graph(
         &self,
-        definition: &Value,
+        definition: &mut Value,
         catalog: &ReleaseSet,
     ) -> Result<()> {
-        verify_graph(&self.plan, definition, catalog)
+        verify_graph(&self.plan, definition, catalog)?;
+        crate::domain::gol::projection::seal(&self.plan, definition)
     }
 }
 

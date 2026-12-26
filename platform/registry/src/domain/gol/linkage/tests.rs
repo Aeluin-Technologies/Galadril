@@ -255,3 +255,40 @@ fn explicit_null_cannot_disable_composition() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn canonical_type_pin_and_ordered_endpoint_vector_are_stable() -> Result<()> {
+    use sha2::{Digest, Sha256};
+
+    use crate::domain::gol::projection::ProjectionApproval;
+    let compile = |name: &str| {
+        serde_json::from_value::<ProjectionApproval>(json!({
+            "schema":r#"module m version "1.0.0"; record Box { y: bool; x: A; } refine A = i64[-1..1];"#,
+            "input_port":name,"read":"Box","write":"Box","output_port":"Box"
+        }))
+    };
+    let approved = compile("Box")?
+        .compile()
+        .context("missing compiled profile")?;
+    let mut frozen = b"GOLT\x01\0\0\0\x43".to_vec();
+    frozen.extend_from_slice(br#"module m version"1.0.0";refine A=i64[-1..1];record Box{x:A;y:bool;}"#);
+    let mut expected = Sha256::new();
+    expected.update(b"galadril.gol.projection.v2\0");
+    expected.update(Sha256::digest(frozen));
+    expected.update(b"Box\0Box\0Box\0Box\0");
+    assert_eq!(approved.pin(), format!("{:x}", expected.finalize()));
+    assert!(compile("Missing")?.compile().is_none());
+    let valid = json!({"type":"Box","fields":{"y":true,"x":1}});
+    assert!(approved.accepts_input(&valid));
+    assert!(approved.accepts_output(&valid));
+    for rejected in [
+        json!({"type":"Box","fields":{"x":2,"y":true}}),
+        json!({"type":"Box","fields":{"x":0}}),
+        json!({"type":"Box","fields":{"x":0,"y":false,"z":"extra"}}),
+        json!({"type":"Other","fields":{"x":0,"y":false}}),
+    ] {
+        assert!(!approved.accepts_input(&rejected));
+        assert!(!approved.accepts_output(&rejected));
+    }
+    Ok(())
+}
