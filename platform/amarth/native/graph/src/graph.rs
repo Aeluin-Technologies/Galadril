@@ -17,6 +17,20 @@ pub struct Limits {
     pub work: u64,
 }
 
+impl Limits {
+    pub(crate) fn check(
+        self,
+        vertices: usize,
+        edges: usize,
+    ) -> Result<(), GraphError> {
+        if vertices > self.vertices.min(65536)
+            || edges > self.edges.min(262144)
+        {
+            return Err(GraphError::Budget);
+        }
+        Ok(())
+    }
+}
 impl Default for Limits {
     fn default() -> Self {
         Self {
@@ -51,11 +65,7 @@ impl CandidateGraph {
         mut edges: Vec<Edge>,
         limits: Limits,
     ) -> Result<Self, GraphError> {
-        if variables.len() > limits.vertices.min(65536)
-            || edges.len() > limits.edges.min(262144)
-        {
-            return Err(GraphError::Budget);
-        }
+        limits.check(variables.len(), edges.len())?;
         if revision.scope() != study.scope()
             || variables.iter().any(|v| v.id().study() != study)
             || edges.iter().any(|e| e.left().study() != study)

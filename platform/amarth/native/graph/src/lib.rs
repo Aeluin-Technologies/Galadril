@@ -7,12 +7,16 @@
 #![deny(missing_docs)]
 
 mod classes;
+mod dynamic;
+mod equilibrium;
 mod graph;
 mod separation;
 #[cfg(test)]
 mod tests;
 mod vocabulary;
 
+pub use dynamic::{DynamicScm, Transition};
+pub use equilibrium::{Equation, LinearBlock, Residual};
 pub use graph::{CandidateGraph, CheckedGraph, Limits, Receipt};
 pub use vocabulary::{
     Domain, Edge, Family, Mark, Revision, Role, Scope, Study, Variable,

@@ -260,3 +260,90 @@ fn exhaustion_and_foreign_handles_fail_closed() -> Result<(), GraphError> {
     }
     Ok(())
 }
+
+#[test]
+fn dynamic_model_retains_every_lag_and_needs_history() -> Result<(), GraphError>
+{
+    let s = study()?;
+    let x = VariableId::new(s, 1)?;
+    let v = Variable::new(x, Domain::Real, Role::Observed)?;
+    let model = DynamicScm::new(
+        s,
+        vec![Transition {
+            target: v,
+            kernel: s.revision(),
+            parents: vec![(x, 1), (x, 2)],
+        }],
+        s.projection(),
+        Limits::default(),
+    )?;
+    let revision = Revision::new(s.scope(), 4, 1)?;
+    assert_eq!(
+        model.unroll(revision, 2, &[x.at(-1)]),
+        Err(GraphError::Chronology)
+    );
+    let checked = model.unroll(revision, 2, &[x.at(-1), x.at(-2)])?;
+    assert_eq!(checked.edges().len(), 4);
+    assert_eq!(checked.variables().len(), 4);
+    assert_eq!(
+        checked
+            .edges()
+            .iter()
+            .filter(|e| e.lag() == Some(2))
+            .count(),
+        2
+    );
+    Ok(())
+}
+
+#[test]
+fn exact_contraction_is_stable_under_clamping() -> Result<(), GraphError> {
+    let s = study()?;
+    let x =
+        Variable::new(VariableId::new(s, 1)?, Domain::Real, Role::Observed)?;
+    let y =
+        Variable::new(VariableId::new(s, 2)?, Domain::Real, Role::Observed)?;
+    let mut system = vec![
+        Equation {
+            target: x,
+            offset: 1,
+            coefficients: vec![(y.id(), -3)],
+        },
+        Equation {
+            target: y,
+            offset: 2,
+            coefficients: vec![(x.id(), 1)],
+        },
+    ];
+    assert_eq!(
+        LinearBlock::certify(
+            s,
+            s.revision(),
+            system.clone(),
+            3,
+            Limits::default()
+        ),
+        Err(GraphError::Incompatible)
+    );
+    let block = LinearBlock::certify(
+        s,
+        s.revision(),
+        std::mem::take(&mut system),
+        4,
+        Limits::default(),
+    )?;
+    let result = block.verify(&[(x.id(), 4), (y.id(), 3)], &[(x.id(), 4)])?;
+    assert_eq!(result.error_bound(), (0, 1));
+    assert_eq!(block.contraction(), (3, 4));
+    assert_eq!(
+        block
+            .verify(&[(x.id(), 4), (y.id(), 2)], &[(x.id(), 4)])?
+            .error_bound(),
+        (4, 1)
+    );
+    assert_eq!(
+        block.verify(&[(x.id(), 3), (y.id(), 3)], &[(x.id(), 4)]),
+        Err(GraphError::InvalidValue)
+    );
+    Ok(())
+}
