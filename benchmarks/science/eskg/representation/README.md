@@ -37,3 +37,34 @@ Keep half-open Unicode code-point offsets in the original turn. Each
 literal triple describes what the user wrote. It adds no independent
 evidence and supplies no semantic verification. This controlled extractor
 cannot stand in for official model extraction or recognition.
+
+## Literal inventory and budget boundaries
+
+The controlled grammar is case-sensitive and English-only. Match a complete
+sentence at turn start or after a period, exclamation mark or question mark
+followed by whitespace. Require a period or exclamation mark at the end and
+a whitespace boundary or end of turn. Whitespace normalization is identical
+to that of passage text. The subject is the literal pronoun I. The predicate
+list in [views.py](views.py) accepts selected first-person forms including
+explicit negative auxiliaries. The entire remaining object must contain
+an alphanumeric character and fit 256 code points. Preserve the wording,
+even for reports that conflict. Short forms, embedded punctuation and
+abbreviations can lose cues or produce misleading fragments. The common
+speaker can also create a hub. Audit both effects separately. Record
+discarded matching clauses in the overflow count. Empty inventories are
+legal. Model or permission failure cannot be recoded as empty extraction.
+
+The coordinator must reject invalid or duplicate inputs at the authenticated
+wire, bound decoding and enforce all matched model, template, adapter and
+resource ceilings. This module checks the 512-session and 4,096-unit counts,
+one MiB per normalized session and rendered piece, 16 MiB of rendered text,
+and nonempty turns. It also guards raw per-session turn and character counts
+at 2²⁰ before whitespace normalization. Charge framing and the query outside
+this module. Empty eligible histories have no pieces. Validate exhaustive
+output completeness separately for methods requiring every passage. The
+pooling operation accepts partial positive-only lists.
+
+The eight synthetic tests cover 120 complete permutations of five passage
+occurrences, time ties, duplicate sessions, late exclusion, unmatched turns,
+source offsets, negation, malformed projections and budget refusals. Use
+`//benchmarks/science/eskg/representation:test_views` via BuildBuddy.

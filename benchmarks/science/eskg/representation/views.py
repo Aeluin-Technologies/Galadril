@@ -241,8 +241,8 @@ def project(
     The host must independently enforce model, wall, scratch and output caps.
     """
     if (
-        not isinstance(time, Time)
-        or not isinstance(unit, Unit)
+        type(time) is not Time
+        or type(unit) is not Unit
         or type(enrich) is not bool
     ):
         raise ValueError("Unknown profile")
