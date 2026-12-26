@@ -1451,6 +1451,30 @@ impl receipts::EvidencePages for Pages {
 }
 
 #[test]
+fn knowledge_roots_require_durable_custody_and_cannot_replay_as_effects()
+-> Result<()> {
+    use std::sync::Arc;
+    let key = [17; 32];
+    let data = b"certified".to_vec();
+    let signer = ReceiptSigner::new(&key)?;
+    assert!(signer.seal_knowledge("a", data.clone()).is_err());
+    let pages = Arc::new(Pages::default());
+    let signer = signer.with_pages(Arc::clone(&pages) as _);
+    let root = signer.seal_knowledge("a", data.clone())?;
+    assert_eq!(signer.open_knowledge("a", &root)?, data);
+    assert!(signer.open_knowledge("b", &root).is_err());
+    let raw = String::from_utf8(URL_SAFE_NO_PAD.decode(&root)?)?;
+    assert!(signer.verify(&raw, "a", "record", &json!(null)).is_err());
+    assert!(
+        ReceiptSigner::new(&[8; 32])?
+            .with_pages(pages)
+            .open_knowledge("a", &root)
+            .is_err()
+    );
+    Ok(())
+}
+
+#[test]
 fn detached_receipt_replays_every_dependency_and_denies_loss() -> Result<()> {
     use std::sync::Arc;
     let pages = Arc::new(Pages::default());

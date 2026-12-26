@@ -385,6 +385,47 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn operational_pages_keep_their_reserve_after_knowledge_saturation()
+    -> Result<()> {
+        let volume = private_volume()?;
+        let root = volume.path().canonicalize()?;
+        let mut store = Volume::open(root.clone())?;
+        store.limit = 8;
+        let tenant = "first";
+        let knowledge = ([1; 32], b"proof".as_slice());
+        store.insert(tenant, &[([0; 32], b"value")])?;
+        ensure!(
+            store
+                .insert_knowledge(tenant, &[knowledge, ([2; 32], b"other")])
+                .is_err()
+        );
+        ensure!(store.fetch(tenant, knowledge.0).is_err());
+        store.insert_knowledge(tenant, &[knowledge])?;
+        ensure!(
+            store
+                .insert_knowledge(tenant, &[([2; 32], b"other")])
+                .is_err()
+        );
+        for id in 2..8 {
+            store.insert(tenant, &[([id; 32], b"ordinary")])?;
+        }
+        let mut reopened = Volume::open(root)?;
+        reopened.limit = 8;
+        ensure!(reopened.insert(tenant, &[([8; 32], b"excess")]).is_err());
+        ensure!(
+            reopened
+                .insert_knowledge(tenant, &[([9; 32], b"excess")])
+                .is_err()
+        );
+        reopened.insert_knowledge(tenant, &[knowledge])?;
+        ensure!(reopened.fetch(tenant, knowledge.0)? == knowledge.1);
+        ensure!(reopened.fetch(tenant, [7; 32])? == b"ordinary");
+        reopened.insert_knowledge("second", &[knowledge])?;
+        volume.close()?;
+        Ok(())
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn private_pages_survive_restart_and_reject_conflicts() -> Result<()>
     {
