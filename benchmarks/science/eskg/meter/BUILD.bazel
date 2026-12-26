@@ -14,3 +14,22 @@ py_test(
     srcs = ["test_metal.py"],
     deps = [":metal"],
 )
+
+py_library(
+    name = "meter",
+    srcs = [
+        "__init__.py",
+        "budget.py",
+        "darwin.py",
+        "policy.py",
+    ],
+    imports = [".."],
+    visibility = ["//benchmarks/science/eskg:__subpackages__"],
+)
+
+py_test(
+    name = "test_budget",
+    size = "small",
+    srcs = ["test_budget.py"],
+    deps = [":meter"],
+)
