@@ -13,6 +13,18 @@ py_library(
 )
 
 py_library(
+    name = "environment_provider",
+    srcs = ["environments.py"],
+    imports = ["../.."],
+    visibility = ["//platform/amarth:__subpackages__"],
+    deps = [
+        "@pip//causal_learn",
+        "@pip//numpy",
+        "@pip//pydantic",
+    ],
+)
+
+py_library(
     name = "discovery",
     srcs = [
         "__init__.py",
