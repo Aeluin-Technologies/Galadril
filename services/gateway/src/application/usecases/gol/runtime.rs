@@ -27,10 +27,47 @@ impl fmt::Display for RuntimeError {
 }
 impl std::error::Error for RuntimeError {}
 
-/// Authentication, classifications and pins cannot be supplied in this body.
+/// A worker's expectation is only a constraint on Registry's live answer.
+/// Explicit null, unknown versions and unversioned legacy responses fail
+/// closed.
+#[derive(Clone)]
+pub(super) struct ProjectionDigest(Box<str>);
+
+impl ProjectionDigest {
+    fn parse<'de, D: serde::Deserializer<'de>>(
+        input: D,
+    ) -> Result<Option<Self>, D::Error> {
+        let digest = Box::<str>::deserialize(input)?;
+        if !crate::application::ports::capability_activation::valid_release_sha256(&digest) {
+            return Err(serde::de::Error::custom("Invalid publication digest"));
+        }
+        Ok(Some(Self(digest)))
+    }
+
+    pub(super) fn matches(
+        expected: Option<&Self>,
+        binding: &galadril_registry::proto::GolBinding,
+    ) -> bool {
+        match (
+            expected,
+            binding.projection_version,
+            binding.projection_publication_sha256.as_deref(),
+        ) {
+            (None, Some(1), None) => true,
+            (Some(expected), Some(2), Some(active)) => {
+                expected.0.as_ref() == active
+            },
+            _ => false,
+        }
+    }
+}
+
+/// Authentication, classifications and authority remain host-owned.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct RuntimeRequest {
+    #[serde(default, deserialize_with = "ProjectionDigest::parse")]
+    pub(super) projection_publication_sha256: Option<ProjectionDigest>,
     pub tenant_id: String,
     pub pipeline_id: String,
     pub pipeline_revision_id: String,
@@ -62,6 +99,8 @@ pub(super) fn worker_metadata_targets<'a>(
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct ResumeRequest {
+    #[serde(default, deserialize_with = "ProjectionDigest::parse")]
+    pub(super) projection_publication_sha256: Option<ProjectionDigest>,
     pub tenant_id: String,
     pub pipeline_id: String,
     pub pipeline_revision_id: String,
@@ -129,6 +168,8 @@ pub(crate) struct IssueCheckpointRequest {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct RestoreCheckpointRequest {
+    #[serde(default, deserialize_with = "ProjectionDigest::parse")]
+    pub(super) projection_publication_sha256: Option<ProjectionDigest>,
     pub tenant_id: String,
     pub pipeline_id: String,
     pub pipeline_revision_id: String,

@@ -49,9 +49,9 @@ use super::receipts::{
 };
 use super::runtime::{
     BeginEffects, CompleteEffects, EffectAuthority, EffectRequest,
-    EffectResponse, EffectSubject, RequestedEffect, ResumeRequest,
-    ResumeResponse, RuntimeError, RuntimeLease, RuntimeRequest, RuntimeSymbol,
-    worker_metadata_targets,
+    EffectResponse, EffectSubject, ProjectionDigest, RequestedEffect,
+    ResumeRequest, ResumeResponse, RuntimeError, RuntimeLease, RuntimeRequest,
+    RuntimeSymbol, worker_metadata_targets,
 };
 use super::spicedb::DecisionProvider;
 use super::{GolService, owner, resolve, snapshot, symbol};
@@ -61,6 +61,22 @@ use crate::application::ports::gol_native_settlements::{
 use crate::application::ports::upload_journal::UploadJournal;
 use crate::application::usecases::authorization::{Permission, QueryContext};
 
+/// Only callers with a typed worker expectation negotiate v2. A legacy
+/// Registry may ignore the header, so check the response independently.
+fn binding_request(
+    body: GetGolBindingRequest,
+    expected: Option<&ProjectionDigest>,
+) -> tonic::Request<GetGolBindingRequest> {
+    let mut request = tonic::Request::new(body);
+    if expected.is_some() {
+        request.metadata_mut().insert(
+            galadril_registry::grpc::PROJECTION_PROTOCOL,
+            tonic::metadata::MetadataValue::from_static("2"),
+        );
+    }
+    request
+}
+
 /// Shares an immutable generation pin and its reader with in-flight requests.
 struct Lease {
     pipeline: String,
@@ -69,6 +85,7 @@ struct Lease {
     binding_pipeline: String,
     binding_block: String,
     resource_resolver: Option<ResourceResolverPin>,
+    projection: Option<ProjectionDigest>,
     ontology: String,
     source_revision: String,
     archive: RemoteArchive,
@@ -87,6 +104,7 @@ impl Lease {
             binding.generation == self.archive.generation().to_string() &&
             binding.source_revision == self.source_revision &&
             binding.symbols.iter().eq(self.targets.iter()) &&
+            ProjectionDigest::matches(self.projection.as_ref(), &binding) &&
             ResourceResolverPin::matches(
                 self.resource_resolver.as_ref(),
                 &binding,
@@ -1047,7 +1065,9 @@ impl GolService {
         &self,
         request: ResumeRequest,
     ) -> Result<ResumeResponse, RuntimeError> {
-        if request.input_digest.is_some() {
+        if request.input_digest.is_some() ||
+            request.projection_publication_sha256.is_some()
+        {
             return Err(RuntimeError::Invalid);
         }
 
@@ -1264,17 +1284,24 @@ impl GolService {
         let binding = self
             .registry
             .clone()
-            .get_gol_binding(GetGolBindingRequest {
-                tenant_id: request.tenant_id.clone(),
-                pipeline_id: request.pipeline_id.clone(),
-                pipeline_revision_id: request.pipeline_revision_id.clone(),
-                block_id: request.block_id.clone(),
-            })
+            .get_gol_binding(binding_request(
+                GetGolBindingRequest {
+                    tenant_id: request.tenant_id.clone(),
+                    pipeline_id: request.pipeline_id.clone(),
+                    pipeline_revision_id: request.pipeline_revision_id.clone(),
+                    block_id: request.block_id.clone(),
+                },
+                request.projection_publication_sha256.as_ref(),
+            ))
             .await
             .context("GOL binding unavailable")?
             .into_inner();
         ensure!(
-            binding.head_revision_id == request.pipeline_revision_id,
+            binding.head_revision_id == request.pipeline_revision_id &&
+                ProjectionDigest::matches(
+                    request.projection_publication_sha256.as_ref(),
+                    &binding
+                ),
             "GOL binding scope changed"
         );
         if binding.pipeline_id != request.pipeline_id {
@@ -1352,6 +1379,7 @@ impl GolService {
             binding_pipeline: binding.pipeline_id,
             binding_block: binding.block_id,
             resource_resolver,
+            projection: request.projection_publication_sha256,
             ontology: binding.ontology_id,
             source_revision: binding.source_revision,
             targets,
@@ -1575,6 +1603,7 @@ impl GolService {
             binding_pipeline: lease.binding_pipeline.clone(),
             binding_block: lease.binding_block.clone(),
             resource_resolver: lease.resource_resolver.clone(),
+            projection: lease.projection.clone(),
             ontology: lease.ontology.clone(),
             source_revision: lease.source_revision.clone(),
             archive,
@@ -2266,12 +2295,15 @@ impl GolService {
         let binding = self
             .registry
             .clone()
-            .get_gol_binding(GetGolBindingRequest {
-                tenant_id: tenant.to_owned(),
-                pipeline_id: lease.pipeline.clone(),
-                pipeline_revision_id: lease.revision.clone(),
-                block_id: lease.block.clone(),
-            })
+            .get_gol_binding(binding_request(
+                GetGolBindingRequest {
+                    tenant_id: tenant.to_owned(),
+                    pipeline_id: lease.pipeline.clone(),
+                    pipeline_revision_id: lease.revision.clone(),
+                    block_id: lease.block.clone(),
+                },
+                lease.projection.as_ref(),
+            ))
             .await
             .map_err(|error| match error.code() {
                 tonic::Code::FailedPrecondition |
@@ -3148,6 +3180,7 @@ mod tests {
             source_object_id: SOURCE.into(),
             admission: token.into(),
             metadata_target: None,
+            projection_publication_sha256: None,
         }
     }
 

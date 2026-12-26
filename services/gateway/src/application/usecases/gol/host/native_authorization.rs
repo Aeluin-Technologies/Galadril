@@ -138,6 +138,7 @@ impl GolService {
             "GOL Native running notification unavailable"
         );
         let command = self.verify_native_handoff(&ResumeRequest {
+            projection_publication_sha256: None,
             tenant_id: request.tenant_id.clone(),
             source_object_id: request.source_object_id.clone(),
             pipeline_id: request.pipeline_id.clone(),
@@ -265,6 +266,7 @@ impl GolService {
             &command,
             &mut authorization.dependencies,
             Some(&request.transfer_target),
+            None,
         )
         .await?;
         let mut origin = authorization.origin;
