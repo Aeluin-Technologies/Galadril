@@ -1,0 +1,37 @@
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
+
+genrule(
+    name = "native_reports",
+    testonly = True,
+    outs = ["reports.csv"],
+    cmd = "$(execpath //platform/amarth/native/inference:comparison) > $@",
+    tools = ["//platform/amarth/native/inference:comparison"],
+)
+
+py_library(
+    name = "comparison",
+    testonly = True,
+    srcs = ["comparison.py"],
+    imports = ["../.."],
+    deps = [
+        "@pip//dowhy",  # keep: loaded through a runtime protocol
+        "@pip//econml",  # keep: loaded through a runtime protocol
+        "@pip//networkx",
+        "@pip//numpy",
+        "@pip//pandas",  # keep: loaded through a runtime protocol
+        "@pip//pydantic",
+        "@pip//scikit_learn",  # keep: loaded through a runtime protocol
+    ],
+)
+
+py_test(
+    name = "comparison_test",
+    size = "medium",
+    srcs = ["comparison_test.py"],
+    data = [":native_reports"],
+    env = {
+        "OMP_NUM_THREADS": "1",
+        "OPENBLAS_NUM_THREADS": "1",
+    },
+    deps = [":comparison"],
+)

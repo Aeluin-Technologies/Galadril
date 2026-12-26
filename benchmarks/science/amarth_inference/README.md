@@ -1,0 +1,43 @@
+# Matched binary intervention benchmark
+
+Run `bazel test --config=remote //benchmarks/science/amarth_inference:comparison_test`.
+This test-only target builds a fresh Rust fixture generator. It supplies
+the exact same cell counts, target masses and verified native result to the
+comparison. No benchmark label enters the generator. External fits receive
+only the expanded observations. The expected effects live in the test.
+No live cohort, service access, graph repair or release is involved.
+
+The sole graph is W → A, W → Y, A → Y. Each complete independent row has
+one binary baseline, one binary assigned treatment and one binary outcome.
+Assume consistency, no interference, conditional exchangeability given W
+and stable conditional arm means in the target. For each treatment level
+the Rust fixture replays the DAG proof before calling `standardize`.
+Counts follow A, W, Y order with Y fastest. Both paths require at least
+two observations per arm and a 5% arm share in each stratum. A failed
+support check prevents both library fits. The expansion limit is 4096 rows.
+
+DoWhy 0.14 must identify exactly W as the adjustment set. Its regression
+uses an intercept, A, W and the A × W interaction. It predicts under each
+intervention at both W levels. EconML 0.17.0 uses a T-learner with linear
+regression per arm and W as its feature. Both specifications are saturated
+on this binary domain. Neither method samples, tunes or needs a seed.
+The comparator explicitly averages both stratum contrasts using the fixed
+target masses, which can differ from the observed proportions.
+
+| Rows | Target W=0 to W=1 | Stratum risk differences | Expected target difference |
+| ---: | --- | --- | ---: |
+| 400 | 3 to 1 | 0.5, −0.5 | 0.25 |
+| 120 | 3 to 1 | 0.7, −0.2 | 0.475 |
+| 120 | 1 to 3 | 0.7, −0.2 | 0.025 |
+| 16 | 1 to 1 | −0.5, −0.5 | −0.5 |
+| 16 | 1 to 1 | Empty arms | Refused |
+
+The two 120-row paths reuse exactly the same observations. Their observed
+W ratio is 90 to 30. A default empirical average would miss the third
+target by 0.45. A direct optimized Rust run with Python 3.13 on macOS
+arm64 gave absolute errors below 2e−15 for all reported points, against a
+prespecified tolerance of 1e−10. DoWhy issued an upstream pandas warning
+about the deprecated copy argument. This comparison checks point-estimate
+agreement only. It establishes neither external interval coverage nor
+validity of the causal assumptions. See the [native interval oracle](../../../platform/amarth/native/inference/README.md)
+for independent coverage evidence.
