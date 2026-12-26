@@ -380,3 +380,71 @@ fn one_scalar_cannot_reappear_under_a_conflicting_revision() -> Test<()> {
     assert!(assemble(owner(&ctx, &sites, false), &plan, &sites).is_err());
     Ok(())
 }
+
+/// Only one exclusion site constrains the cumulative operation.
+struct LimitedRoute<O> {
+    inner: O,
+    comparisons: u64,
+}
+
+impl<O: Owner<CohortSite>> Owner<CohortSite> for LimitedRoute<O> {
+    fn reserve(
+        &self,
+    ) -> Result<knowledge_contracts::Manifest<'_, CohortSite>, Refused> {
+        self.inner.reserve()
+    }
+
+    fn matches_payload(
+        &self,
+        expected: &CohortSite,
+        proposed: &CohortSite,
+    ) -> bool {
+        self.inner.matches_payload(expected, proposed)
+    }
+
+    fn approve(
+        &self,
+        context: &Context,
+        site: &Site<CohortSite>,
+        subject: &knowledge_contracts::Principal,
+        action: knowledge_contracts::Action,
+    ) -> Result<knowledge_contracts::Limits, Refused> {
+        let mut limits = self.inner.approve(context, site, subject, action)?;
+        if site.role == Role::Cohort(Use::Exclusion) &&
+            site.value == 1 &&
+            action == knowledge_contracts::Action::Import
+        {
+            limits.comparisons = self.comparisons;
+        }
+        Ok(limits)
+    }
+
+    fn fence(
+        &self,
+        context: &Context,
+        sites: &[Site<CohortSite>],
+    ) -> Result<(), Refused> {
+        self.inner.fence(context, sites)
+    }
+}
+
+#[test]
+fn exclusion_route_limits_all_study_comparisons() -> Test<()> {
+    let (ctx, plan, sites) = fixture()?;
+    let attempt = |comparisons| {
+        assemble(
+            LimitedRoute {
+                inner: owner(&ctx, &sites, false),
+                comparisons,
+            },
+            &plan,
+            &sites,
+        )
+    };
+    assert_eq!(sites.len(), 29);
+    let exact = 128 + 3 * 32 + 28 * 384;
+    assert!(attempt(0).is_err());
+    assert!(attempt(exact - 1).is_err());
+    assert_eq!(attempt(exact)?.rows().len(), 3);
+    Ok(())
+}
