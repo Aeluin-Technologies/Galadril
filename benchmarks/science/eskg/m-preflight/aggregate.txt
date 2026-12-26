@@ -1,0 +1,11 @@
+LongMemEval M cleaned, streaming preflight only. No ranking or inference.
+bytes 2737100077 SHA256 9d79e5524794a2e6900a3aa9cb7d9152c5a3e8319c9a87c25494ba1eacee495f
+histories 500 answerable 470 abstention 30
+sessions min/median/max 460 476.0 490 total 237655
+object bytes min/max 5126162 5863534
+worker rejects (n>128) 500
+index impossible before tokens (1025*n>150000) 500
+minimum occupied across histories before tokens 471500
+unsorted-time 211 future-time 118 late-evidence 42 unsorted-day 0 later-day 0
+duplicate-session-ID histories 449 ambiguous-evidence-ID histories 0 any-empty-session histories 0
+elapsed seconds 59.270
