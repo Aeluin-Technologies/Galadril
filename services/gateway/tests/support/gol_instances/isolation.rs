@@ -16,6 +16,22 @@ pub(super) async fn assert_isolation(
             .fetch_one(store.database.system())
             .await?;
     ensure!(unscoped == 0);
+    ensure!(
+        store.revisions(scope, &original.instance_id, 1, 1).await? ==
+            std::slice::from_ref(original)
+    );
+    ensure!(
+        store
+            .revisions(scope, &original.instance_id, 1, 17)
+            .await
+            .is_err()
+    );
+    ensure!(
+        store
+            .revisions(scope, &original.instance_id, 0, 1)
+            .await
+            .is_err()
+    );
     for other in [
         InstanceScope {
             tenant_id: "tenant_b".into(),
@@ -39,6 +55,12 @@ pub(super) async fn assert_isolation(
         },
     ] {
         ensure!(store.get(&other, &original.instance_id).await?.is_none());
+        ensure!(
+            store
+                .revisions(&other, &original.instance_id, 1, 1)
+                .await?
+                .is_empty()
+        );
         let mut own = create(&other);
         own.instance.instance_id.clone_from(&original.instance_id);
         store.commit(&other, &own, &Guard(true)).await?;

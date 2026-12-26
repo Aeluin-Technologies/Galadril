@@ -553,3 +553,58 @@ async fn analytics_rechecks_each_endpoint_and_never_grants_model_transfer()
     );
     Ok(())
 }
+
+#[test]
+fn knowledge_accepts_only_the_observation_selector() -> Result<()> {
+    let request = json!({
+        "operation": "knowledge",
+        "instance_id": Uuid::new_v4().to_string(),
+        "program": "Paths", "predicate": "Reach", "arguments": ["A", "B"],
+    });
+    let _: Query = serde_json::from_value(request.clone())?;
+    for field in [
+        "tenant_id",
+        "program_bytes",
+        "observations",
+        "certificate",
+        "revision",
+        "source",
+    ] {
+        let mut injected = request.clone();
+        injected
+            .as_object_mut()
+            .context("missing request")?
+            .insert(field.into(), json!("untrusted"));
+        ensure!(serde_json::from_value::<Query>(injected).is_err());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn knowledge_rechecks_the_head_before_releasing_any_answer() -> Result<()>
+{
+    let installation = install();
+    let row = item(&installation);
+    let id = row.instance_id.clone();
+    let context = QueryContext::default();
+    let user = actor(&context);
+    let (api, inventory) = service(vec![row], 1, None);
+    let query = || {
+        serde_json::from_value::<Query>(json!({
+            "operation": "knowledge", "instance_id": id, "program": "Paths",
+            "predicate": "Reach", "arguments": ["A","B"]
+        }))
+    };
+    ensure!(
+        api.query(&user, &installation, query()?).await? ==
+            json!("authorized")
+    );
+    inventory
+        .change_on_reload
+        .set(id.clone())
+        .map_err(|_| anyhow::anyhow!("duplicate race"))?;
+    ensure!(api.query(&user, &installation, query()?).await.is_err());
+    inventory.revoked.store(true, Ordering::SeqCst);
+    ensure!(api.query(&user, &installation, query()?).await.is_err());
+    Ok(())
+}
