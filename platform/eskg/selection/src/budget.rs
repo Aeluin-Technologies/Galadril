@@ -43,10 +43,10 @@ const EVALUATIONS: u64 = UPDATES as u64 + 1;
 /// over vertices and links per evaluation and final witness construction.
 pub(crate) fn profile(sites: usize, limits: Limits) -> Result<Profile, Error> {
     let n = u64::try_from(sites).map_err(|_| Error::Budget)?;
-    if n == 0
-        || n > limits.sites
-        || EVALUATIONS > limits.iterations
-        || EVALUATIONS > limits.hops
+    if n == 0 ||
+        n > limits.sites ||
+        EVALUATIONS > limits.iterations ||
+        EVALUATIONS > limits.hops
     {
         return Err(Error::Budget);
     }

@@ -54,7 +54,8 @@ pub struct Premises {
 pub struct Profile {
     /// Input study and projection.
     pub study: Study,
-    /// Immutable artifact, CI settings, mask, algorithm rules and run receipts.
+    /// Immutable artifact, CI settings, mask, algorithm rules and run
+    /// receipts.
     pub protocol: Revision,
     /// Reserved output key.
     pub output: Revision,
@@ -181,12 +182,14 @@ impl Report<'_> {
     pub fn frame(&self) -> &Frame<'_> {
         self.frame
     }
+
     /// Resolved worker marks even on explicit structural abstention.
     pub fn edges(&self) -> &[Edge] {
         &self.edges
     }
-    /// Independent structural result, without authority or statistical validity.
-    /// # Errors
+
+    /// Independent structural result, without authority or statistical
+    /// validity. # Errors
     /// Gives the exact abstention disposition.
     pub fn checked(&self) -> Result<&CheckedGraph, Abstain> {
         self.class.as_ref().map_err(|why| *why)

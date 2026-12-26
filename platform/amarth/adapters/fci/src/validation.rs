@@ -1,7 +1,9 @@
 //! Method-specific matrix decoding and structural checks.
-use super::*;
-use amarth_graph::{CandidateGraph, GraphError, Mark, Role};
 use std::collections::{BTreeMap, BTreeSet};
+
+use amarth_graph::{CandidateGraph, GraphError, Mark, Role};
+
+use super::*;
 
 fn bind(p: &Profile, f: &Frame<'_>) -> Result<(), Error> {
     let worker = match p.method {
@@ -9,10 +11,10 @@ fn bind(p: &Profile, f: &Frame<'_>) -> Result<(), Error> {
         Method::Fci => ("fci", "0.1.4.8"),
         Method::Rfci => ("rfci", "2.7-11"),
     };
-    if (f.entry, f.version) != worker
-        || p != &f.profile
-        || p.protocol.scope() != p.study.scope()
-        || p.output.scope() != p.study.scope()
+    if (f.entry, f.version) != worker ||
+        p != &f.profile ||
+        p.protocol.scope() != p.study.scope() ||
+        p.output.scope() != p.study.scope()
     {
         return Err(Error::Binding);
     }
@@ -25,12 +27,12 @@ fn bind(p: &Profile, f: &Frame<'_>) -> Result<(), Error> {
         a.valid_ci,
     ]
     .into_iter()
-    .any(|v| v != Some(true))
-        || p.selection == Selection::Unknown
-        || matches!(p.selection,Selection::Fixed(r) if r.scope()!=p.study.scope())
-        || (p.method == Method::Pc
-            && (a.sufficient != Some(true)
-                || p.selection != Selection::Absent))
+    .any(|v| v != Some(true)) ||
+        p.selection == Selection::Unknown ||
+        matches!(p.selection,Selection::Fixed(r) if r.scope()!=p.study.scope()) ||
+        (p.method == Method::Pc &&
+            (a.sufficient != Some(true) ||
+                p.selection != Selection::Absent))
     {
         return Err(Error::Design);
     }
@@ -42,16 +44,16 @@ fn bind(p: &Profile, f: &Frame<'_>) -> Result<(), Error> {
         return Err(Error::Budget);
     }
     if p.variables.iter().any(|v| {
-        v.id().study() != p.study
-            || v.id().tick().is_some()
-            || v.role() != Role::Observed
+        v.id().study() != p.study ||
+            v.id().tick().is_some() ||
+            v.role() != Role::Observed
     }) || p
         .variables
         .iter()
         .map(|v| v.id())
         .collect::<BTreeSet<_>>()
-        .len()
-        != n
+        .len() !=
+        n
     {
         return Err(Error::Layout);
     }
@@ -152,10 +154,10 @@ fn witnesses(f: &Frame<'_>, edges: &[Edge]) -> Result<bool, Error> {
         return Err(Error::Budget);
     }
     for &(x, m, y) in &f.ambiguous {
-        if x == y
-            || !adjacent.contains(&pair(x, m))
-            || !adjacent.contains(&pair(m, y))
-            || adjacent.contains(&pair(x, y))
+        if x == y ||
+            !adjacent.contains(&pair(x, m)) ||
+            !adjacent.contains(&pair(m, y)) ||
+            adjacent.contains(&pair(x, y))
         {
             return Err(Error::Evidence);
         }
@@ -168,21 +170,21 @@ fn witnesses(f: &Frame<'_>, edges: &[Edge]) -> Result<bool, Error> {
             remaining.checked_sub(s.given.len()).ok_or(Error::Budget)?;
         let key = pair(s.x, s.y);
         let given: BTreeSet<_> = s.given.iter().copied().collect();
-        if s.x == s.y
-            || !ids.contains(&s.x)
-            || !ids.contains(&s.y)
-            || adjacent.contains(&key)
-            || !given.is_subset(&ids)
-            || given.len() != s.given.len()
-            || given.contains(&s.x)
-            || given.contains(&s.y)
+        if s.x == s.y ||
+            !ids.contains(&s.x) ||
+            !ids.contains(&s.y) ||
+            adjacent.contains(&key) ||
+            !given.is_subset(&ids) ||
+            given.len() != s.given.len() ||
+            given.contains(&s.x) ||
+            given.contains(&s.y)
         {
             return Err(Error::Evidence);
         }
         if let Some(old) = receipts.get(&key) {
             ambiguous |= old.symmetric_difference(&given).any(|&m| {
-                adjacent.contains(&pair(s.x, m))
-                    && adjacent.contains(&pair(s.y, m))
+                adjacent.contains(&pair(s.x, m)) &&
+                    adjacent.contains(&pair(s.y, m))
             });
         } else {
             receipts.insert(key, given);
@@ -197,14 +199,14 @@ fn check_class(
     ambiguous: bool,
 ) -> Result<CheckedGraph, Abstain> {
     let p = &f.profile;
-    if f.completion == Completion::Truncated
-        || p.path.is_some()
-        || p.depth.is_some()
+    if f.completion == Completion::Truncated ||
+        p.path.is_some() ||
+        p.depth.is_some()
     {
         return Err(Abstain::Incomplete);
     }
-    if f.completion == Completion::Conflict
-        || (p.method == Method::Pc && edges.iter().any(|e| e.is_bidirected()))
+    if f.completion == Completion::Conflict ||
+        (p.method == Method::Pc && edges.iter().any(|e| e.is_bidirected()))
     {
         return Err(Abstain::Conflict);
     }
@@ -297,8 +299,8 @@ fn verify_separators(
             .fold(0_usize, |bits, (i, _)| bits | (1 << i));
         if by_pair
             .get(&pair(s.x, s.y))
-            .and_then(|values| values.get(mask))
-            != Some(&true)
+            .and_then(|values| values.get(mask)) !=
+            Some(&true)
         {
             return Err(Abstain::Conflict);
         }

@@ -1,6 +1,7 @@
 //! Independent endpoint vectors and finite adversarial permutations.
-use super::*;
 use amarth_graph::{Domain, GraphError, Mark, Role, Scope};
+
+use super::*;
 
 type Test = Result<(), Box<dyn std::error::Error>>;
 
@@ -92,8 +93,8 @@ fn actual_fci_matrix_matches_edge_list_and_whole_pag_after_every_permutation()
                     if order
                         .into_iter()
                         .collect::<std::collections::BTreeSet<_>>()
-                        .len()
-                        != 4
+                        .len() !=
+                        4
                     {
                         continue;
                     }
@@ -342,8 +343,8 @@ fn actual_hidden_parent_oracle_retains_circles_without_sufficiency() -> Test {
         result
             .edges()
             .iter()
-            .all(|e| e.at_left() == Mark::Circle
-                && e.at_right() == Mark::Circle)
+            .all(|e| e.at_left() == Mark::Circle &&
+                e.at_right() == Mark::Circle)
     );
     let mut pc = p;
     pc.method = Method::Pc;

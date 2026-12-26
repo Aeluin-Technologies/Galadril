@@ -24,18 +24,22 @@ impl Selection {
     pub fn passages(&self) -> impl Iterator<Item = (&Ref, Mass)> {
         self.passages.iter().map(|(id, mass)| (id, *mass))
     }
+
     /// Each influence site resolves to its exact position in the roster.
     pub fn influences(&self) -> &[Influence] {
         &self.influences
     }
+
     /// Empirical stopping reason or explicit abstention.
     pub fn status(&self) -> Status {
         self.status
     }
+
     /// Number of completed propagation updates.
     pub fn step(&self) -> u32 {
         self.step
     }
+
     /// L1 residual of the finite iterate, absent for empty seeds.
     pub fn residual(&self) -> Option<f64> {
         self.residual
@@ -69,8 +73,8 @@ fn stage(
     let limits = admission.limits();
     let guard = Guard::new(caller, limits);
     guard.check()?;
-    if admission.purpose() != Purpose::Ranking
-        || admission.context().profile.as_str() != PROFILE
+    if admission.purpose() != Purpose::Ranking ||
+        admission.context().profile.as_str() != PROFILE
     {
         return Err(Error::Scope);
     }

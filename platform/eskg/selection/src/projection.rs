@@ -53,11 +53,11 @@ pub(crate) struct Projection<'a> {
 fn participant(reference: &Ref) -> bool {
     matches!(
         reference.kind(),
-        Kind::Concept
-            | Kind::Event
-            | Kind::Observation
-            | Kind::Entity
-            | Kind::Passage
+        Kind::Concept |
+            Kind::Event |
+            Kind::Observation |
+            Kind::Entity |
+            Kind::Passage
     )
 }
 
@@ -65,8 +65,8 @@ fn vertex(role: Role, record: &Record) -> bool {
     match role {
         Role::Candidate => record.reference.kind() == Kind::Passage,
         Role::Record => {
-            participant(&record.reference)
-                && record.reference.kind() != Kind::Passage
+            participant(&record.reference) &&
+                record.reference.kind() != Kind::Passage
         },
         Role::Evidence => record.reference.kind() == Kind::Evidence,
         _ => false,
@@ -97,8 +97,8 @@ impl<'a> Roster<'a> {
                 self.selectors.push(id.clone())
             },
             (Input::Control(record), Role::Control | Role::Evidence)
-                if value == 1
-                    && !matches!(
+                if value == 1 &&
+                    !matches!(
                         record.reference.kind(),
                         Kind::Selector | Kind::Run
                     ) => {},
@@ -118,9 +118,9 @@ impl<'a> Roster<'a> {
                     ordinal,
                 },
                 Role::Link,
-            ) if participant(from)
-                && participant(to)
-                && evidence.kind() == Kind::Evidence =>
+            ) if participant(from) &&
+                participant(to) &&
+                evidence.kind() == Kind::Evidence =>
             {
                 self.links.push(Link {
                     from,
