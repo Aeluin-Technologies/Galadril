@@ -12,7 +12,7 @@ from typing import Never
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
-from amarth.observations import CausalLink, ObservationWindow
+from amarth.observations import CausalLink, ObservationWindow, WindowEvidence
 from galadril_ontology import (
     GatewayGolClient,
     GolDenied,
@@ -942,6 +942,83 @@ async def test_causal_runner_records_native_outcome(
 
 @pytest.mark.anyio
 @pytest.mark.usefixtures("admitted_sql_transport")
+async def test_multi_window_projection_preserves_only_descriptive_support() -> (
+    None
+):
+    """The closed GOL link schema cannot carry the local evidence records."""
+    start = datetime(2026, 9, 30, tzinfo=UTC)
+    link = CausalLink(
+        source_feature="signal",
+        target_feature="target",
+        target_node_ids=("one",),
+        lag_steps=1,
+        time_lag_seconds=1.0,
+        effect_size=0.4,
+        method="tigramite.pcmci",
+        confidence_score=0.5,
+        stability=0.5,
+        score_kind="window_support_fraction",
+        window_evidence=(
+            WindowEvidence(
+                first_sample=start,
+                last_sample=start + timedelta(seconds=29),
+                samples=30,
+                supported=True,
+                lag_steps=1,
+                p_value=0.01,
+                q_value=0.03,
+            ),
+            WindowEvidence(
+                first_sample=start + timedelta(seconds=30),
+                last_sample=start + timedelta(seconds=59),
+                samples=30,
+                supported=False,
+            ),
+        ),
+    )
+    client = _Client()
+    upsert = AsyncMock()
+    graph = Mock(spec=GraphStore, upsert_causal_link=upsert)
+    runner = _causal_runner(client, graph=graph, k_max=2)
+    spec = build_slice_spec_from_step_params(
+        {"target": "entity:one", "lookback": "1m", "bucket": "1s", "k_max": 2}
+    )
+    states = ((start, "State", {"confidence": 0.9}, "one", "event"),)
+    window = (("one",), ("event",), states, (), (), ())
+    analysis = {
+        "causal_links": [link],
+        "causal_effects": [],
+        "metadata": {"samples_processed": 60},
+    }
+    with (
+        patch.object(runner, "_graph_window", return_value=window),
+        patch("galadril_vision.causal.runner._analyze", return_value=analysis),
+    ):
+        result = await runner.run(spec=spec, at=start + timedelta(minutes=1))
+    assert result["status"] == "success"
+    upsert.assert_awaited_once()
+    assert upsert.await_args is not None
+    properties = _JSON_OBJECT.validate_python(
+        upsert.await_args.kwargs["properties"]
+    )
+    (summary,) = (
+        params[-1]
+        for query, params in client.connection.calls
+        if "INSERT INTO causal_runs" in query
+    )
+    assert isinstance(summary, str)
+    value = _JSON_OBJECT.validate_json(summary)["gol_value"]
+    assert isinstance(value, dict)
+    assert value["confidence_scores"] == value["stabilities"] == [0.5]
+    assert value["p_values"] == value["q_values"] == [None]
+    assert properties["method"] == "tigramite.pcmci/window_support_fraction"
+    assert properties["confidence_score"] == properties["stability"] == 0.5
+    assert properties["p_value"] is properties["q_value"] is None
+    assert "window_evidence" not in properties
+
+
+@pytest.mark.anyio
+@pytest.mark.usefixtures("admitted_sql_transport")
 async def test_vision_persists_delayed_feedback_as_descriptive_only() -> None:
     """Exercise the real temporal router with a periodic one-step delay."""
     client = _Client()
@@ -985,6 +1062,9 @@ async def test_vision_persists_delayed_feedback_as_descriptive_only() -> None:
         arguments = _JSON_OBJECT.validate_python(write.kwargs)
         properties = arguments["properties"]
         assert isinstance(properties, dict)
+        assert properties["method"] == "tigramite.pcmci/window_support_fraction"
+        assert properties["confidence_score"] == properties["stability"]
+        assert "window_evidence" not in properties
         lag = properties["time_lag_seconds"]
         assert isinstance(lag, float) and 1 <= lag <= 10
         assert properties["supports_counterfactual"] is False
@@ -1010,6 +1090,7 @@ async def test_vision_persists_delayed_feedback_as_descriptive_only() -> None:
     assert value["validated_effects"] == "0"
     assert value["counterfactual_ready"] is False
     assert value["counterfactual_flags"] == [False, False]
+    assert value["confidence_scores"] == value["stabilities"]
 
 
 @pytest.mark.anyio
@@ -1025,7 +1106,7 @@ async def test_legacy_router_uses_distinct_cache_revision() -> None:
         "galadril_vision.causal.runner._make_cache_key", new=versioned_key
     ):
         await _causal_runner(client).run()
-    assert client.connection.calls[0][1][1] == "revision-8"
+    assert client.connection.calls[0][1][1] == "revision-9"
 
 
 @pytest.mark.anyio
