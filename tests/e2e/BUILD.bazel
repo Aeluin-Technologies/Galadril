@@ -1426,6 +1426,24 @@ pipeline_e2e_test(
 )
 
 pipeline_e2e_test(
+    name = "knowledge_lifecycle_test",
+    src = "test_knowledge_lifecycle.py",
+    scribe = True,
+    deps = [
+        ":e2e_assertions",
+        ":e2e_clients",
+        ":gateway_scenario",
+        ":gol_authoring",
+        ":plugin_application",
+        "//platform/plugin_runtime:instances",
+        "//platform/plugin_sdk",
+        "//platform/vision/src/galadril_vision/knowledge",
+        "//tests/e2e/fixtures/paths:host",
+        "@pip//httpx",
+    ],
+)
+
+pipeline_e2e_test(
     name = "plugin_instances_test",
     src = "test_plugin_instances.py",
     scribe = True,
@@ -1471,6 +1489,7 @@ test_suite(
         ":e2e_support_test",
         ":embedding_spaces_test",
         ":gol_lifecycle_test",
+        ":knowledge_lifecycle_test",
         ":pengolo_execution_test",
         ":official_plugin_instances_test",
         ":plugin_instances_test",

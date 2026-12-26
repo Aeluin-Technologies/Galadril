@@ -1,0 +1,280 @@
+"""Publish native GOL rules and exercise the real authorized proof lifecycle."""
+
+import asyncio
+import base64
+import json
+from dataclasses import dataclass
+from uuid import uuid4
+
+import httpx
+import pytest
+from assertions import eventually
+from clients import (
+    TENANT_ID,
+    UPLOADER_ID,
+    GraphQLOperationError,
+    RelationshipSpec,
+    authenticated_token,
+    gateway_tls_context,
+)
+from galadril_plugin_runtime.instances import GatewayInstances, InstanceRejected
+from galadril_plugin_sdk.instances import (
+    DefinitionPin,
+    Instance,
+    InstanceBody,
+    InstanceCommit,
+)
+from galadril_plugin_sdk.knowledge import (
+    KnowledgeQuery,
+    KnowledgeResult,
+    Observation,
+    Observations,
+)
+from galadril_vision.knowledge import certify_proposal
+from gateway_scenario import GatewayScenario, gateway_scenario
+from gol_authoring import publish_gol_source
+from paths.paths_host import (
+    CAPABILITY,
+    VERSION,
+    approved_catalog,
+    business_context,
+    ontology_source,
+    propose,
+)
+from plugin_application import (
+    PluginApplication,
+    grant_project,
+    grant_source,
+    resource_id,
+)
+
+pytestmark = pytest.mark.anyio
+_OTHER = "knowledge_other_tenant"
+_QUERY = KnowledgeQuery(
+    program="Paths", predicate="Reach", arguments=("A", "C")
+)
+
+
+@pytest.fixture
+def anyio_backend() -> str:
+    """Gateway and the operator probes use the asyncio runtime."""
+    return "asyncio"
+
+
+def _edge(start: str, end: str, *, refuted: bool = False) -> Observation:
+    return Observation(
+        predicate="Edge", arguments=(start, end), refuted=refuted
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class _Graph:
+    scenario: GatewayScenario
+    app: PluginApplication
+    store: GatewayInstances
+    installation: str
+    release: str
+    workspace: str
+    instance: str
+    definition: DefinitionPin
+
+    async def replace(
+        self,
+        rows: tuple[Observation, ...],
+        previous: KnowledgeResult | None = None,
+    ) -> tuple[Instance, KnowledgeResult]:
+        """Run the packaged worker without credentials and review its proposal."""
+        source = Observations(rows=rows)
+        output = await asyncio.to_thread(propose, source, self.release)
+        revision = 0 if previous is None else int(previous.revision)
+        command = InstanceCommit(
+            instance_id=self.instance,
+            request_id=str(uuid4()),
+            definition=self.definition,
+            expected_revision=revision,
+            body=InstanceBody(fields={"observations": source.field_value()}),
+        )
+        result = await certify_proposal(
+            self.store,
+            output,
+            output_key="graph",
+            approved=command,
+            query=_QUERY,
+            previous_proof=None if previous is None else previous.proof,
+        )
+        row = await self.store.get(self.instance)
+        assert row.body == command.body
+        assert row.revision == revision + 1 == int(result.revision)
+        assert row.definition == self.definition
+        assert base64.urlsafe_b64decode(
+            result.certificate + "=" * (-len(result.certificate) % 4)
+        ).startswith(b"GOLE\x01")
+        replay = await self.store.knowledge(row, _QUERY, proof=result.proof)
+        assert replay == result
+        if previous is not None:
+            assert previous.certificate != result.certificate
+            await self.denied(previous.proof)
+            recomputed = await self.store.knowledge(row, _QUERY)
+            assert result.certificate == recomputed.certificate
+            assert result.status == recomputed.status
+        return row, result
+
+    async def denied(
+        self,
+        proof: str | None,
+        *,
+        token: str | None = None,
+        workspace: str | None = None,
+        target: str = "C",
+    ) -> None:
+        """Distinguish field denial from a network failure or unknown conclusion."""
+        request = {
+            "operation": "knowledge",
+            "instance_id": self.instance,
+            "program": "Paths",
+            "predicate": "Reach",
+            "arguments": ["A", target],
+        }
+        if proof is not None:
+            request["proof"] = proof
+        with pytest.raises(GraphQLOperationError) as rejected:
+            await self.scenario.gateway.execute(
+                token or self.scenario.uploader_token,
+                """
+                query Recover($capability:String!, $version:String!, $revision:String!,
+                  $workspace:String!, $request:JSON!) {
+                    pluginContext(capabilityId:$capability, version:$version,
+                      revision:$revision, workspaceId:$workspace, request:$request)
+                }
+                """,
+                {
+                    "capability": CAPABILITY,
+                    "version": VERSION,
+                    "revision": self.installation,
+                    "workspace": workspace or self.workspace,
+                    "request": json.dumps(request),
+                },
+            )
+        rejected.value.require_forbidden(("pluginContext",))
+
+    async def require_revocation(
+        self, row: Instance, answer: KnowledgeResult
+    ) -> None:
+        """Remove the only object grant while keeping the signed proof and source."""
+        key = resource_id(
+            self.installation, self.workspace, self.instance, self.definition
+        )
+        writer = RelationshipSpec(
+            "gol_resource", key, "writers", "user", UPLOADER_ID
+        )
+        await self.scenario.spicedb.delete(writer)
+        assert not await self.scenario.spicedb.allowed(
+            resource_type="gol_resource",
+            resource_id=key,
+            permission="read",
+            user_id=UPLOADER_ID,
+        )
+        await self.denied(None)
+        await self.denied(answer.proof)
+        await self.scenario.spicedb.touch(writer)
+        assert (
+            await self.store.knowledge(row, _QUERY, proof=answer.proof)
+            == answer
+        )
+
+
+async def _install(
+    scenario: GatewayScenario, http: httpx.AsyncClient
+) -> _Graph:
+    app = PluginApplication(CAPABILITY, VERSION, business_context())
+    installation, release = await app.activate(scenario, "ACTIVE")
+    publication = await publish_gol_source(
+        scenario.gateway,
+        scenario.uploader_token,
+        app.context.ontology_id,
+        ontology_source(),
+    )
+    await grant_project(scenario, installation)
+    await grant_source(scenario, installation)
+    workspace = str(uuid4())
+    store = app.client(http, scenario.uploader_token, installation, workspace)
+    pin = (await store.describe("Graph")).definition
+    assert pin.generation == publication.generation
+    assert pin.source_revision == publication.source_revision
+    instance = await app.reserve(scenario, installation, workspace, "Graph")
+    return _Graph(
+        scenario, app, store, installation, release, workspace, instance, pin
+    )
+
+
+async def _corrections(graph: _Graph) -> None:
+    """Compare every maintained closure with a fresh proof and reject stale locators."""
+    cycle = (_edge("A", "B"), _edge("B", "A"))
+    primary = (*cycle, _edge("B", "C"))
+    alternate = (_edge("A", "D"), _edge("D", "C"))
+    negative = _edge("A", "C", refuted=True)
+    _, initial = await graph.replace((*primary, *alternate))
+    assert initial.status == "supported"
+    _, retained = await graph.replace(primary, initial)
+    assert retained.status == "supported"
+    row, both = await graph.replace((*primary, negative), retained)
+    assert both.status == "conflicting"
+    unrelated = KnowledgeQuery(
+        program="Paths", predicate="Reach", arguments=("C", "A")
+    )
+    assert (await graph.store.knowledge(row, unrelated)).status == "unknown"
+    await graph.denied(both.proof, target="B")
+    await graph.scenario.environment.restart_upload_gateway()
+    await eventually(
+        lambda: graph.scenario.gateway.gol_authoring_ready(
+            graph.scenario.uploader_token
+        ),
+        timeout_seconds=90.0,
+        description="Gateway after persisted knowledge recovery",
+    )
+    assert await graph.store.knowledge(row, _QUERY, proof=both.proof) == both
+    await graph.require_revocation(row, both)
+
+    # The remaining A-B cycle cannot support either conclusion about C.
+    _, refuted = await graph.replace((*cycle, negative), both)
+    assert refuted.status == "refuted"
+    _, unknown = await graph.replace((), refuted)
+    assert unknown.status == "unknown"
+    await graph.denied(unknown.proof, token=graph.scenario.outsider_token)
+    await graph.denied(unknown.proof, workspace=str(uuid4()))
+    await graph.denied(
+        unknown.proof, token=authenticated_token(UPLOADER_ID, tenant_id=_OTHER)
+    )
+    changed = "A" if unknown.proof[0] != "A" else "B"
+    await graph.denied(changed + unknown.proof[1:])
+    with pytest.raises(InstanceRejected):
+        await graph.store.model_context(graph.instance)
+    await graph.app.activate(graph.scenario, "REVOKED", graph.installation)
+    await graph.denied(unknown.proof)
+    await graph.denied(None)
+
+
+async def test_native_knowledge_lifecycle() -> None:
+    """Exercise Registry, Gateway, approval, durable history and live authority."""
+    async with (
+        gateway_scenario(
+            approved_catalog=approved_catalog(), tenant_aliases=(_OTHER,)
+        ) as scenario,
+        httpx.AsyncClient(
+            verify=gateway_tls_context(), timeout=60, trust_env=False
+        ) as http,
+    ):
+        await scenario.spicedb.touch(
+            *(
+                RelationshipSpec("tenant", _OTHER, role, "user", UPLOADER_ID)
+                for role in ("member", "administrator")
+            )
+        )
+        graph = await _install(scenario, http)
+        await _corrections(graph)
+
+
+if __name__ == "__main__":
+    raise SystemExit(
+        pytest.main([__file__, "--import-mode=importlib", "--capture=no"])
+    )
