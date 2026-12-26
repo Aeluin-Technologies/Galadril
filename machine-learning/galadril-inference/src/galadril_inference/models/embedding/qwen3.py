@@ -90,6 +90,7 @@ class _LoadConfiguration:
     context_tokens: int
     mode: _EmbeddingMode
     local_snapshot: bool = False
+    threads: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -154,9 +155,11 @@ class Qwen3EmbeddingModel(BaseModel):
         embedding_mode: str = "pooled",
         *,
         local_snapshot: bool = False,
+        threads: int | None = None,
     ) -> None:
         """Publish a complete replacement before retiring the previous context.
 
+        Threads bounds both decoding and batch work. None preserves native defaults.
         Concurrent predictions retain exclusive native access until they finish.
         A failed download or model construction leaves the old generation ready.
         A native retirement failure is logged while the replacement stays ready.
@@ -170,6 +173,11 @@ class Qwen3EmbeddingModel(BaseModel):
         if not 1 <= n_ctx <= 32768:
             raise ModelLoadError(_MODEL_NAME, "Invalid embedding context size")
 
+        if threads is not None and (
+            type(threads) is not int or not 1 <= threads < 2**31
+        ):
+            raise ModelLoadError(_MODEL_NAME, "Invalid embedding thread count")
+
         configuration = _LoadConfiguration(
             Path(artifact_path).resolve(),
             model_tier.lower(),
@@ -178,6 +186,7 @@ class Qwen3EmbeddingModel(BaseModel):
             n_ctx,
             mode,
             local_snapshot,
+            threads,
         )
 
         with self._lock:
@@ -226,6 +235,8 @@ class Qwen3EmbeddingModel(BaseModel):
                 embedding=True,
                 n_ctx=n_ctx,
                 n_batch=n_ctx,
+                n_threads=configuration.threads,
+                n_threads_batch=configuration.threads,
                 n_ubatch=n_ctx if pooled else min(512, n_ctx),
                 n_gpu_layers=configuration.gpu_layers,
                 pooling_type=3 if pooled else 0,

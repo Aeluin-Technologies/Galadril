@@ -5,13 +5,14 @@ module. The caller owns model provenance, query timing, budgets and sandboxing.
 A history requires a new index and an empty disposable parent for private files.
 """
 
+import logging
 from collections.abc import Iterator
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from dataclasses import dataclass
 from hashlib import sha256
 from importlib import import_module
+from io import StringIO
 from math import isfinite
-from os import devnull
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import TracebackType
@@ -23,15 +24,34 @@ from galadril_scribe.official_hipporag import (
     triple,
 )
 from galadril_scribe.retrieval import Fact, Passage
+from official_client import (
+    HiddenError as HiddenError,
+)
+from official_client import (
+    MissingSeeds as MissingSeeds,
+)
+from official_client import (
+    Ranking as Ranking,
+)
+from official_client import (
+    Refused as Refused,
+)
+from official_client import (
+    Triples,
+    Vector,
+)
 
 _COMMIT = "d5c8329422e0a0b834a15874545cb6a74b4f9b26"
 _RETRIEVER = "3935854368bb11e960323c31fb3cc67bee9e393079ce522711586d5e643bdb46"
-type Triples = tuple[tuple[str, str, str], ...]
-type Vector = tuple[float, ...]
 
 
-class Refused(ValueError):
-    """The grader counts this history as a failure with zero credit."""
+class _Failures(logging.Filter):
+    failed = False
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if record.levelno >= logging.ERROR:
+            self.failed = True
+        return False
 
 
 @dataclass(frozen=True, slots=True)
@@ -41,14 +61,6 @@ class Scope:
     passages: tuple[Passage, ...]
     keys: tuple[str, ...]
     inputs: tuple[str, ...]
-
-
-@dataclass(frozen=True, slots=True)
-class Ranking:
-    """Passage ordinals before budgeted session collapse and observed execution path."""
-
-    order: tuple[int, ...]
-    used_graph: bool
 
 
 def prepare(texts: tuple[str, ...], facts: tuple[Triples, ...]) -> Scope:
@@ -85,16 +97,23 @@ def _check_pin() -> None:
         raise Refused
 
 
+class _Discard(StringIO):
+    def write(self, text: str, /) -> int:
+        return len(text)
+
+
 @contextmanager
 def _private() -> Iterator[None]:
     # The worker is single-threaded. Upstream progress and failures can include text.
     with (
-        open(devnull, "w", encoding="utf-8") as sink,
+        _Discard() as sink,
         redirect_stdout(sink),
         redirect_stderr(sink),
     ):
         try:
             yield
+        except Refused:
+            raise
         except Exception:
             raise Refused from None
 
@@ -165,7 +184,21 @@ class Index:
         with _private():
             if not query.strip():
                 raise Refused
-            rows = self._engine.retrieve(query, vector, recognized=recognized)
+            logger = logging.getLogger(OfficialHippoRAG.implementation_module)
+            if not logger.isEnabledFor(logging.ERROR):
+                raise Refused
+            monitor = _Failures()
+            logger.addFilter(monitor)
+            try:
+                rows = self._engine.retrieve(
+                    query, vector, recognized=recognized
+                )
+            finally:
+                logger.removeFilter(monitor)
+            if monitor.failed:
+                raise HiddenError
+            if recognized and not self._engine.used_graph:
+                raise MissingSeeds
             # With all facts approved, only an empty inventory can use ordinary DPR.
             if self._engine.used_graph != bool(recognized):
                 raise Refused
@@ -175,4 +208,15 @@ class Index:
                 isfinite(score) for _, score in rows
             ):
                 raise Refused
-            return Ranking(order, self._engine.used_graph)
+            canonical = sorted(
+                rows, key=lambda row: (-row[1], positions[row[0]])
+            )
+            aliases = len(positions) - len(
+                {p.text for p in self._scope.passages}
+            )
+            return Ranking(
+                order=tuple(positions[key] for key, _ in canonical),
+                used_graph=self._engine.used_graph,
+                upstream_order=order,
+                aliases=aliases,
+            )

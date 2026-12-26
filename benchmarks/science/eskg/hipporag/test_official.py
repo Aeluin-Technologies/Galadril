@@ -5,7 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from official import Index, Refused, prepare
+from official import HiddenError, Index, MissingSeeds, Refused, prepare
 
 _PROFILE = "c" * 64
 _TEXTS = ("Alice works at the lab.", "The lab is in Lyon.", "Elsewhere.")
@@ -18,6 +18,13 @@ _FACTS = (
 
 class Retrieval(unittest.TestCase):
     """Distinguish graph runs from upstream dense fallback and failed attempts."""
+
+    def test_sink(self) -> None:
+        """Silence upstream progress without permission to open a device."""
+        from official import _private
+
+        with patch("builtins.open", side_effect=PermissionError), _private():
+            print("synthetic-progress")
 
     def test_graph(self) -> None:
         """Run real upstream indexing with local grounded triples and recognition."""
@@ -46,7 +53,9 @@ class Retrieval(unittest.TestCase):
             ranking = index.retrieve("Alice", (1.0, 0.0))
             self.assertFalse(ranking.used_graph)
             self.assertEqual(ranking.order[:2], (0, 3))
-            self.assertEqual(sorted(ranking.order), [0, 1, 2, 3])
+            self.assertEqual(ranking.order, (0, 3, 1, 2))
+            self.assertEqual(sorted(ranking.upstream_order), [0, 1, 2, 3])
+            self.assertEqual(ranking.aliases, 1)
 
     def test_silent_fallback(self) -> None:
         """Upstream swallows reranking errors. Such a failure must receive zero credit."""
@@ -58,7 +67,21 @@ class Retrieval(unittest.TestCase):
                 "galadril_scribe.official_hipporag._Recognition.__call__",
                 side_effect=ValueError("private"),
             ),
-            self.assertRaises(Refused),
+            self.assertRaises(HiddenError),
+        ):
+            index.retrieve("Alice", (1.0, 0.0))
+
+    def test_seed_loss(self) -> None:
+        """A missing selection without an upstream error is a separate failure."""
+        scope = prepare(_TEXTS, _FACTS)
+        with (
+            TemporaryDirectory() as root,
+            Index(Path(root), scope, vectors(scope.inputs), _PROFILE) as index,
+            patch(
+                "galadril_scribe.official_hipporag._Recognition.__call__",
+                return_value=([], [], {}),
+            ),
+            self.assertRaises(MissingSeeds),
         ):
             index.retrieve("Alice", (1.0, 0.0))
 

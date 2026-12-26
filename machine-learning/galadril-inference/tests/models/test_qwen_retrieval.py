@@ -98,6 +98,12 @@ def test_pooled_native_batch_can_hold_the_complete_context(
     instance.load(str(artifact.parent), n_ctx=8192)
 
     assert received["n_batch"] == received["n_ubatch"] == 8192
+    assert received.get("n_threads") is received.get("n_threads_batch") is None
+    instance.load(str(artifact.parent), n_ctx=8192, threads=4)
+    assert received["n_threads"] == received["n_threads_batch"] == 4
+    for invalid in (False, 0, -1, 2**31):
+        with pytest.raises(ModelLoadError):
+            instance.load(str(artifact.parent), threads=invalid)
     instance.cleanup()
 
 

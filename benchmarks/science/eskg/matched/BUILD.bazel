@@ -1,0 +1,24 @@
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
+
+# gazelle:ignore
+py_library(
+    name = "grader",
+    srcs = ["grader.py"],
+    imports = ["."],
+)
+
+py_test(
+    name = "test_grader",
+    size = "small",
+    srcs = ["test_grader.py"],
+    deps = [":grader"],
+)
+
+py_test(
+    name = "test_private",
+    size = "small",
+    srcs = [
+        "private_source.py",
+        "test_private.py",
+    ],
+)

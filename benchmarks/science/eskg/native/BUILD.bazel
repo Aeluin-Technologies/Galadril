@@ -1,3 +1,4 @@
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
 load("@rules_rust//rust:defs.bzl", "rust_test")
 
 rust_test(
@@ -10,4 +11,18 @@ rust_test(
         "//platform/eskg/associative",
         "//platform/eskg/core",
     ],
+)
+
+py_library(
+    name = "wire",
+    srcs = ["wire.py"],
+    imports = ["."],
+    visibility = ["//benchmarks/science/eskg:__subpackages__"],
+)
+
+py_test(
+    name = "test_wire",
+    size = "small",
+    srcs = ["test_wire.py"],
+    deps = [":wire"],
 )
