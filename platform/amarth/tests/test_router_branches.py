@@ -710,6 +710,18 @@ def test_single_support_does_not_promote_local_significance() -> None:
         (False, None, None, None),
     ]
     assert [w.samples for w in link.window_evidence] == [30] * 4
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    for index, window in enumerate(link.window_evidence):
+        assert window.first_sample == start + timedelta(minutes=30 * index)
+        assert window.last_sample == start + timedelta(minutes=30 * index + 29)
+    assert type(link).model_validate_json(link.model_dump_json()) == link
+    for changes in (
+        {"p_value": 0.01},
+        {"confidence_score": 0.96},
+        {"window_evidence": tuple(reversed(link.window_evidence))},
+    ):
+        with pytest.raises(ValueError):
+            type(link).model_validate({**link.model_dump(), **changes})
     edge = result["consensus_dag"].edges["a", "b"]
     assert edge["p_value"] is edge["q_value"] is None
     assert edge["window_evidence"] == link.window_evidence

@@ -17,6 +17,7 @@ from typing import (
 import networkx as nx
 import numpy as np
 import pandas as pd
+from pydantic import TypeAdapter
 from sklearn.decomposition import PCA
 from structlog.stdlib import get_logger
 
@@ -25,6 +26,7 @@ from amarth.estimation.dowhy import CausalEstimateResult, DowhyEstimator
 from amarth.observations import (
     CausalLink,
     ObservationWindow,
+    WindowEvidence,
     prepare_observation_window,
 )
 
@@ -38,6 +40,7 @@ class _EmbeddingProjector(Protocol):
 
 
 logger = get_logger(__name__)
+_WINDOW_EVIDENCE = TypeAdapter(tuple[WindowEvidence, ...])
 
 
 class _InferredParameters(TypedDict):
@@ -72,12 +75,9 @@ class AnalysisResult(TypedDict):
 
 @dataclass(slots=True)
 class _EdgeStatistics:
-    count: int = 0
+    support: dict[int, Mapping[str, object]] = field(default_factory=dict)
     lags: list[float] = field(default_factory=list)
     effects: list[float] = field(default_factory=list)
-    p_values: list[float] = field(default_factory=list)
-    q_values: list[float] = field(default_factory=list)
-    confidences: list[float] = field(default_factory=list)
     method: str = "tigramite.pcmci"
 
 
@@ -429,7 +429,9 @@ class AmarthRouter:
             )
             for window in candidate_windows
         ]
-        consensus = self._aggregate_dags(dags, stability_threshold)
+        consensus = self._aggregate_dags(
+            dags, candidate_windows, stability_threshold
+        )
         if not self.strict_dag and not nx.is_directed_acyclic_graph(consensus):
             _require_lagged_support(dags, consensus, tau_max)
         if prior_graph is not None:
@@ -495,6 +497,8 @@ class AmarthRouter:
                 "counterfactual_ready",
                 "counterfactual_flags",
                 "counterfactual_model",
+                "window_evidence",
+                "score_kind",
             ):
                 attributes.pop(field_name, None)
             attributes["prior_supported"] = True
@@ -505,13 +509,16 @@ class AmarthRouter:
         return graph
 
     def _aggregate_dags[Node: Hashable](
-        self, dags: Sequence[nx.DiGraph[Node]], stability_threshold: float
+        self,
+        dags: Sequence[nx.DiGraph[Node]],
+        windows: Sequence[pd.DataFrame],
+        stability_threshold: float,
     ) -> nx.DiGraph[Hashable]:
-        """Summarize supporting windows and weight the score by stability."""
+        """Keep local tests separate from empirical support across all windows."""
         if not dags:
             return nx.DiGraph()
         stats: dict[tuple[str, str], _EdgeStatistics] = {}
-        for dag in dags:
+        for index, dag in enumerate(dags):
             for source, target, data in dag.edges(data=True):
                 edge = stats.setdefault(
                     (str(source), str(target)),
@@ -519,13 +526,10 @@ class AmarthRouter:
                         method=_edge_method(data, "tigramite.pcmci")
                     ),
                 )
-                edge.count += 1
+                edge.support[index] = data
                 for values, data_key in (
                     (edge.lags, "optimal_lag"),
                     (edge.effects, "effect_size"),
-                    (edge.p_values, "p_value"),
-                    (edge.q_values, "q_value"),
-                    (edge.confidences, "confidence_score"),
                 ):
                     value = data.get(data_key)
                     if isinstance(value, (int, float)):
@@ -534,14 +538,14 @@ class AmarthRouter:
         consensus: nx.DiGraph[Hashable] = nx.DiGraph()
         consensus.add_nodes_from(dags[0].nodes)
         for (source, target), edge in stats.items():
-            stability = edge.count / len(dags)
+            stability = len(edge.support) / len(dags)
             if stability < stability_threshold:
                 continue
-            base_confidence = (
-                float(np.median(edge.confidences))
-                if edge.confidences
-                else stability
+            evidence = tuple(
+                self._window_evidence(window, edge.support.get(index))
+                for index, window in enumerate(windows)
             )
+            local = evidence[0] if len(evidence) == 1 else None
             consensus.add_edge(
                 source,
                 target,
@@ -549,9 +553,11 @@ class AmarthRouter:
                 optimal_lag=self._median_int(edge.lags),
                 effect_size=self._median_float(edge.effects),
                 weight=self._median_float(edge.effects),
-                p_value=self._median_optional(edge.p_values),
-                q_value=self._median_optional(edge.q_values),
-                confidence_score=_unit_interval(base_confidence * stability),
+                p_value=local.p_value if local else None,
+                q_value=local.q_value if local else None,
+                confidence_score=stability,
+                score_kind="window_support_fraction",
+                window_evidence=evidence,
                 method=edge.method,
                 status="stable_temporal",
             )
@@ -565,11 +571,24 @@ class AmarthRouter:
     def _median_float(values: list[float]) -> float:
         return float(np.median(values)) if values else 0.0
 
-    @staticmethod
-    def _median_optional(
-        values: list[float],
-    ) -> float | None:
-        return float(np.median(values)) if values else None
+    def _window_evidence(
+        self, window: pd.DataFrame, edge: Mapping[str, object] | None
+    ) -> WindowEvidence:
+        """Retain the actual sampled bounds after filtering and subsampling."""
+        times = window.index
+        if not isinstance(times, pd.DatetimeIndex) or times.empty:
+            raise ValueError("expected a nonempty temporal window")
+        attributes = edge if edge is not None else {}
+        lag = attributes.get("optimal_lag")
+        return WindowEvidence(
+            first_sample=times[0],
+            last_sample=times[-1],
+            samples=len(window),
+            supported=edge is not None,
+            lag_steps=lag if type(lag) is int and lag >= 0 else None,
+            p_value=self._optional_probability(attributes.get("p_value")),
+            q_value=self._optional_probability(attributes.get("q_value")),
+        )
 
     def _align_temporal_data[Node: Hashable](
         self, df: pd.DataFrame, dag: nx.DiGraph[Node], target: Node
@@ -647,7 +666,12 @@ class AmarthRouter:
         """Validates numerical edge evidence before constructing a persisted link."""
         lag = _edge_lag(attributes)
         effect = attributes.get("effect_size", attributes.get("weight", 0.0))
+        windows = _WINDOW_EVIDENCE.validate_python(
+            attributes.get("window_evidence", ()), strict=True
+        )
         return CausalLink(
+            window_evidence=windows,
+            score_kind="window_support_fraction" if windows else "provided",
             source_feature=source,
             target_feature=target,
             confidence_score=_unit_interval(_edge_confidence(attributes)),
