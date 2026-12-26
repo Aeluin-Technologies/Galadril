@@ -1,7 +1,7 @@
 //! Frozen differential controls and bounded native measurements.
 #![forbid(unsafe_code)]
 
-use eskg_core::Error;
+use eskg_core::{Cancellation, Error, Key, Kind, Record, Ref, Snapshot};
 
 mod updates;
 mod walk;
@@ -40,9 +40,14 @@ fn extracted_hipporag_undirected_control() -> Result<(), Error> {
     for (seed, scores) in expected {
         let actual = walk::small(seed)?;
         assert_eq!(actual.len(), scores.len());
+        let mut maximum = 0_f64;
         for (reference, observed) in scores.iter().zip(&actual) {
+            maximum = maximum.max((reference - observed).abs());
             assert!((reference - observed).abs() <= 2e-11);
         }
+        println!(
+            "extracted_prpack seed={seed} components=8 max_abs_error={maximum:.4e}"
+        );
         for (&a, &b) in scores.iter().zip(&actual) {
             for (&c, &d) in scores.iter().zip(&actual) {
                 if a > c {
@@ -84,4 +89,27 @@ fn incremental_postings_match_reconstruction() -> Result<(), Error> {
         assert_eq!(result.replacements, 2 * edits);
     }
     Ok(())
+}
+
+struct Active;
+impl Cancellation for Active {
+    fn cancelled(&self) -> bool {
+        false
+    }
+}
+
+fn id(kind: Kind, key: &str, revision: &str) -> Result<Ref, Error> {
+    Ref::new("bench", "generated", kind, key, revision)
+}
+
+fn snapshot(records: Vec<Record>, cut: u64) -> Result<Snapshot, Error> {
+    Snapshot::new(
+        "bench",
+        Key::new("synthetic")?,
+        Key::new("native-v1")?,
+        cut,
+        cut,
+        records,
+        vec![id(Kind::Selector, "readable", &cut.to_string())?],
+    )
 }
