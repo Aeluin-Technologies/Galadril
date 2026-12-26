@@ -10,6 +10,7 @@ import unittest
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from meter import Budget, BudgetError, Report
@@ -83,6 +84,41 @@ class BudgetTest(unittest.TestCase):
             self.assertEqual(expected["document"], cost.document)
             self.assertEqual(expected["auxiliary"], cost.auxiliary)
             self.assertEqual(expected["generated"], cost.generated)
+
+    def test_uniform_controller_reservation(self) -> None:
+        reserved = 512 << 20
+        for high_water in (128 << 20, reserved):
+            with (
+                patch(
+                    "meter.budget.resource.getrusage",
+                    return_value=SimpleNamespace(ru_maxrss=high_water),
+                ),
+                Budget(
+                    os.getpid(), self.root, reserve_controller=True
+                ) as budget,
+            ):
+                budget.query()
+            receipt = budget.report()
+            self.assertEqual(receipt.peak_rss_bytes, reserved)
+            self.assertEqual(receipt.controller_reservation_bytes, reserved)
+            with self.assertRaisesRegex(BudgetError, "reservation"):
+                Budget(os.getpid(), self.root, shared=receipt)
+            with Budget(
+                os.getpid(), self.root, reserve_controller=True, shared=receipt
+            ) as consumer:
+                consumer.query()
+            self.assertEqual(consumer.report().peak_rss_bytes, reserved)
+
+    def test_controller_excess_stops_admission(self) -> None:
+        with (
+            patch(
+                "meter.budget.resource.getrusage",
+                return_value=SimpleNamespace(ru_maxrss=(512 << 20) + 1),
+            ),
+            self.assertRaisesRegex(BudgetError, "controller_memory"),
+            Budget(os.getpid(), self.root, reserve_controller=True),
+        ):
+            self.fail("controller breached its fixed reservation")
 
     def test_invalid_store_rejected(self) -> None:
         path = self.root / "file"

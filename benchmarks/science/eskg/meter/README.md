@@ -10,7 +10,7 @@ Use `report()` only after successful exit. Authenticate immutable feature receip
 
 ## Interpretation
 
-* Darwin process high-water RSS comes from `getrusage` and `wait4` in bytes. Sum controller and overlapping worker maxima conservatively, then add device peak bytes even when sharing physical pages. Controller RSS is a lifetime high water. Controller and worker CPU seconds are separate and included in the total.
+* Darwin process high-water RSS comes from `getrusage` and `wait4` in bytes. Sum controller and overlapping worker maxima conservatively, then add device peak bytes even when sharing physical pages. Controller RSS is a lifetime high water. For a reused controller set `reserve_controller=True` uniformly on all producers and consumers. This charges a constant 512 MiB controller allowance in `peak_rss_bytes` while keeping the total ceiling unchanged. Treat `controller_memory` as a campaign failure if the lifetime peak exceeds that reservation. Receipts cannot cross reservation policies. Controller and worker CPU seconds are separate and included in the total.
 * Track observed thread counts including the watchdog and controller. Poll at nominal 10 ms intervals plus lifecycle checkpoints. Report actual sample count and maximum gap. Sampling can miss startup and brief allocations, thread spikes, deleted files and work during controller scheduling delays. Metal observations occur only at encoder checkpoints. No bound is inferred between observations.
 * Count each disposable tree entry by the larger of logical length and allocated blocks. Reject links and special files. Lost observations, unmeasurable peaks, failed checks and incomplete lifecycles must not produce successful receipts.
 
