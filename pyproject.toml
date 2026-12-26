@@ -136,7 +136,7 @@ members = [
     "machine-learning/eru",
     "platform/*",
 ]
-exclude = ["platform/telemetry", "platform/document-compiler", "platform/ingestion", "platform/execution"]
+exclude = ["platform/telemetry", "platform/document-compiler", "platform/ingestion", "platform/execution", "platform/knowledge"]
 
 [dependency-groups]
 engineering = [
