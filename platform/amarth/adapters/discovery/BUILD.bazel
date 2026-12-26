@@ -1,0 +1,18 @@
+load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
+load("//build/quality:rust.bzl", "engineering_rust_docs")
+
+rust_library(
+    name = "pcmci_plus",
+    srcs = glob(["src/**/*.rs"]),
+    crate_name = "amarth_pcmci_plus",
+    edition = "2024",
+    visibility = ["//platform/amarth:__subpackages__"],
+    deps = ["//platform/amarth/native/graph:graph"],
+)
+
+rust_test(
+    name = "pcmci_plus_test",
+    crate = ":pcmci_plus",
+)
+
+engineering_rust_docs(["pcmci_plus"])
