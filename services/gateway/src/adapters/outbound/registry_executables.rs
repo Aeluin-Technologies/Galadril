@@ -467,10 +467,12 @@ fn classify_resolution(
             match binding {
                 Some(Binding::AlgorithmProposal(binding)) => {
                     ensure!(
-                        binding.projection_version == 1 &&
-                            valid_sha256(&binding.artifact_sha256) &&
-                            !binding.input_path.is_empty() &&
-                            !binding.output_key.is_empty(),
+                        valid_sha256(&binding.artifact_sha256) &&
+                            galadril_registry::gol::projection::valid_algorithm_projection(
+                                binding.projection_version,
+                                &binding.input_path,
+                                &binding.output_key,
+                            ),
                         "Approved executable binding unavailable"
                     );
                     Ok(ExecutableClass::Approved {
