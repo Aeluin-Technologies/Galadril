@@ -7,6 +7,11 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, FiniteFloat
 
+type Position = tuple[
+    Annotated[int, Field(ge=1, le=18)], Annotated[int, Field(ge=1, le=4)]
+]
+type Allocation = tuple[Position, Position, Position, Position]
+
 
 class _Plot(BaseModel):
     """Use only the allocation fields and primary response from the original TSV."""
@@ -22,16 +27,22 @@ class _Plot(BaseModel):
     grain: Annotated[FiniteFloat, Field(ge=0)]
 
     @property
+    def position(self) -> Position:
+        """One physical subplot, independent of TSV row order."""
+        return self.row, self.col
+
+    @property
     def whole_plot(self) -> tuple[int, int]:
         """One main plot is a contiguous two-by-two tile in the published map."""
         return (self.row - 1) // 2, (self.col - 1) // 2
 
 
 class Pair(BaseModel):
-    """An ordered extreme-dose contrast in one whole plot."""
+    """Extreme dose contrast with addresses in 0, 0.2, 0.4, 0.6 order."""
 
     model_config = ConfigDict(frozen=True, strict=True, extra="forbid")
     label: str
+    positions: Allocation
     treated: FiniteFloat
     control: FiniteFloat
 
@@ -68,7 +79,7 @@ def pairs(data: bytes) -> tuple[Pair, ...]:
                 "grain": grain,
             }
         )
-        key = (item.row, item.col)
+        key = item.position
         plot = assignments.setdefault((item.block, item.gen), {})
         if key in locations or item.nitro in plot:
             raise ValueError("Repeated location or assignment")
@@ -86,6 +97,12 @@ def pairs(data: bytes) -> tuple[Pair, ...]:
         result.append(
             Pair(
                 label=f"B{block}_{variety}",
+                positions=(
+                    group["0"].position,
+                    group["0.2"].position,
+                    group["0.4"].position,
+                    group["0.6"].position,
+                ),
                 treated=group["0.6"].grain,
                 control=group["0"].grain,
             )
