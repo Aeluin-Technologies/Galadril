@@ -1080,7 +1080,7 @@ test("certified knowledge rechecks a saved proof and clears it on denial", async
   await expect(outcome).toHaveCount(0);
   await button("Update from revision 7").click();
   const unknown = page.getByText(
-    "No evidence supports or refutes this conclusion.",
+    "Neither support nor refutation was derived for this revision.",
     { exact: true },
   );
   await expect(unknown).toBeVisible();
@@ -1089,7 +1089,7 @@ test("certified knowledge rechecks a saved proof and clears it on denial", async
   await expect(button("Related records")).toHaveCount(0);
   await expect(outcome).toHaveCount(0);
   await expect(page.locator("body")).not.toContainText(
-    /hidden diagnosis|cHJvb2Y|Y2VydA|No evidence/,
+    /hidden diagnosis|cHJvb2Y|Y2VydA|Neither support/,
   );
   expect(attempts).toBe(4);
 });

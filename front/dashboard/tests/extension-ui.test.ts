@@ -1,5 +1,6 @@
 import {
   knowledgeSelector,
+  previousProof,
   certifiedResult,
 } from "../app/utils/plugin-knowledge.ts";
 import {
@@ -1225,4 +1226,36 @@ test("only a current complete response distinguishes the four knowledge outcomes
       assert.throws(() =>
         certifiedResult({ ...response, [name]: malformed }, 7),
       );
+});
+
+test("a saved proof follows only one correction of the exact source and record", () => {
+  const selector = knowledgeSelector("Paths", "Reach", "A,B");
+  assert.ok(selector);
+  const saved = {
+    instance: "one",
+    generation: "generation",
+    sourceRevision: "source",
+    digest: "digest",
+    revision: 7,
+    selector,
+    proof: "cHJvb2Y",
+  };
+  const root = {
+    id: saved.instance,
+    generation: saved.generation,
+    sourceRevision: saved.sourceRevision,
+    sha256: saved.digest,
+    revision: 8,
+  };
+  assert.equal(previousProof(saved, root), saved);
+  assert.equal(previousProof(undefined, root), undefined);
+  for (const change of [
+    { id: "two" },
+    { generation: "other" },
+    { sourceRevision: "other" },
+    { sha256: "other" },
+    { revision: 7 },
+    { revision: 9 },
+  ])
+    assert.equal(previousProof(saved, { ...root, ...change }), undefined);
 });

@@ -15,6 +15,7 @@ const {
   schema,
   rows,
   linked,
+  savedProof,
   cursor,
   draft,
   filter,
@@ -35,7 +36,12 @@ const symbols = computed(() =>
     value: name,
   })),
 );
-const tool = ref<"vault" | "question" | "search" | "rank">();
+const tool = ref<"vault" | "question" | "search" | "rank" | "knowledge">();
+const hasObservations = computed(() =>
+  schema.value?.fields.some(
+    ({ name, type }) => name === "observations" && type === "String",
+  ),
+);
 watch(
   linked,
   () => {
@@ -294,6 +300,13 @@ const cancel = () => {
           <template v-if="linked[0]">
             <div class="studio-extension-actions">
               <UiButton
+                v-if="hasObservations"
+                variant="secondary"
+                :aria-expanded="tool === 'knowledge'"
+                @click="tool = tool === 'knowledge' ? undefined : 'knowledge'"
+                >{{ $t("knowledge.open") }}</UiButton
+              >
+              <UiButton
                 variant="secondary"
                 @click="tool = tool === 'question' ? undefined : 'question'"
                 >{{ $t("instances.ask") }}</UiButton
@@ -318,6 +331,14 @@ const cancel = () => {
                 >{{ $t("instances.vault") }}</UiButton
               >
             </div>
+            <ExtensionKnowledge
+              v-if="hasObservations && tool === 'knowledge'"
+              v-model:saved="savedProof"
+              :root="linked[0]"
+              :workspace-id="workspaceId"
+              :release="release"
+              @denied="denied"
+            />
             <ExtensionQuestion
               v-if="tool === 'question'"
               :root="linked[0]"

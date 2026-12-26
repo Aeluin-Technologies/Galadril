@@ -1,3 +1,4 @@
+import type { SavedProof } from "~/utils/plugin-knowledge";
 import type { BusinessContext, ExtensionRelease } from "~/utils/extension-ui";
 import {
   instanceBody,
@@ -34,6 +35,7 @@ export const usePluginInstances = (props: {
   const schema = shallowRef<InstanceSchema>();
   const rows = shallowRef<InstanceRow[]>([]);
   const linked = shallowRef<LinkedRecord[]>([]);
+  const savedProof = shallowRef<SavedProof>();
   const cursor = ref<string>();
   const draft = ref<InstanceDraft>();
   const filter = ref("");
@@ -47,6 +49,7 @@ export const usePluginInstances = (props: {
     controller?.abort();
     controller = undefined;
     proposedId.value = "";
+    savedProof.value = undefined;
     draft.value = undefined;
     schema.value = undefined;
     rows.value = [];
@@ -61,6 +64,7 @@ export const usePluginInstances = (props: {
     [filter, value],
     () => {
       cursor.value = undefined;
+      savedProof.value = undefined;
       linked.value = [];
     },
     { flush: "sync" },
@@ -94,6 +98,12 @@ export const usePluginInstances = (props: {
     if (!schema.value || pending.value) return;
     status.value = "idle";
     linked.value = [];
+    if (
+      !row ||
+      row.id !== savedProof.value?.instance ||
+      row.revision !== savedProof.value?.revision
+    )
+      savedProof.value = undefined;
     draft.value = instanceDraft(schema.value, row);
     if (!row) draft.value.id = proposedId.value;
   };
@@ -109,6 +119,11 @@ export const usePluginInstances = (props: {
       reset();
       return;
     }
+    if (
+      !write &&
+      (operation !== "context" || row?.id !== savedProof.value?.instance)
+    )
+      savedProof.value = undefined;
     const scope = {
       tenant: current.tenant,
       subject: current.subject,
@@ -220,6 +235,7 @@ export const usePluginInstances = (props: {
           : undefined;
     } catch (error) {
       if (signal.aborted) return;
+      savedProof.value = undefined;
       if (error instanceof InputRejected) status.value = "invalid";
       else if (error instanceof RevisionConflict) status.value = "conflict";
       else {
@@ -240,6 +256,7 @@ export const usePluginInstances = (props: {
     schema,
     rows,
     linked,
+    savedProof,
     cursor,
     draft,
     filter,
