@@ -5,6 +5,7 @@ module. The caller owns model provenance, query timing, budgets and sandboxing.
 A history requires a new index and an empty disposable parent for private files.
 """
 
+import logging
 from collections.abc import Iterator
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from dataclasses import dataclass
@@ -34,6 +35,23 @@ class Refused(ValueError):
     """The grader counts this history as a failure with zero credit."""
 
 
+class HiddenError(Refused):
+    """The retriever swallowed an error before returning a ranking."""
+
+
+class MissingSeeds(Refused):
+    """No seeds survived despite the nonempty approved inventory."""
+
+
+class _Failures(logging.Filter):
+    failed = False
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if record.levelno >= logging.ERROR:
+            self.failed = True
+        return False
+
+
 @dataclass(frozen=True, slots=True)
 class Scope:
     """Ordered embedded input values with the exact upstream storage keys."""
@@ -49,6 +67,8 @@ class Ranking:
 
     order: tuple[int, ...]
     used_graph: bool
+    upstream_order: tuple[int, ...]
+    aliases: int
 
 
 def prepare(texts: tuple[str, ...], facts: tuple[Triples, ...]) -> Scope:
@@ -95,6 +115,8 @@ def _private() -> Iterator[None]:
     ):
         try:
             yield
+        except Refused:
+            raise
         except Exception:
             raise Refused from None
 
@@ -165,7 +187,21 @@ class Index:
         with _private():
             if not query.strip():
                 raise Refused
-            rows = self._engine.retrieve(query, vector, recognized=recognized)
+            logger = logging.getLogger(OfficialHippoRAG.implementation_module)
+            if not logger.isEnabledFor(logging.ERROR):
+                raise Refused
+            monitor = _Failures()
+            logger.addFilter(monitor)
+            try:
+                rows = self._engine.retrieve(
+                    query, vector, recognized=recognized
+                )
+            finally:
+                logger.removeFilter(monitor)
+            if monitor.failed:
+                raise HiddenError
+            if recognized and not self._engine.used_graph:
+                raise MissingSeeds
             # With all facts approved, only an empty inventory can use ordinary DPR.
             if self._engine.used_graph != bool(recognized):
                 raise Refused
@@ -175,4 +211,15 @@ class Index:
                 isfinite(score) for _, score in rows
             ):
                 raise Refused
-            return Ranking(order, self._engine.used_graph)
+            canonical = sorted(
+                rows, key=lambda row: (-row[1], positions[row[0]])
+            )
+            aliases = len(positions) - len(
+                {p.text for p in self._scope.passages}
+            )
+            return Ranking(
+                tuple(positions[key] for key, _ in canonical),
+                self._engine.used_graph,
+                order,
+                aliases,
+            )
