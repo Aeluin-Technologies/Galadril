@@ -2504,6 +2504,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "eskg_associative"
+version = "0.1.0"
+dependencies = [
+ "eskg_core",
+]
+
+[[package]]
+name = "eskg_core"
+version = "0.1.0"
+
+[[package]]
+name = "eskg_maintenance"
+version = "0.1.0"
+dependencies = [
+ "eskg_core",
+]
+
+[[package]]
 name = "etcetera"
 version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
