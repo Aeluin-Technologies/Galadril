@@ -886,6 +886,68 @@ mod tests {
     }
 
     #[test]
+    fn typed_projection_requires_an_exact_live_approval() -> Result<()> {
+        let requested = ExecutableCapability {
+            id: "fixture.algorithm.review",
+            version: Some("1.0.0"),
+        };
+        let approved = |version, path: &str| ExecutableCapabilityResolution {
+            capability_id: requested.id.into(),
+            capability_version: requested.version.map(str::to_owned),
+            state: ExecutableCapabilityState::Active.into(),
+            activation_revision: Some(
+                "11111111-1111-4111-8111-111111111111".into(),
+            ),
+            release: Some(ExecutableCapabilityRelease {
+                frontend_json: None,
+                capability_id: requested.id.into(),
+                capability_version: "1.0.0".into(),
+                binding: Some(Binding::AlgorithmProposal(
+                    AlgorithmProposalBinding {
+                        artifact_sha256: "a".repeat(64),
+                        projection_version: version,
+                        input_path: path.into(),
+                        output_key: "second".into(),
+                    },
+                )),
+            }),
+            ..ExecutableCapabilityResolution::default()
+        };
+        let path = "algorithm_results.first";
+        let class = classify_resolution(requested, approved(2, path))?;
+        let binding = json!({
+            "artifact_sha256": "a".repeat(64), "projection_version": 2,
+            "input_path": path, "output_key": "second"
+        });
+        class.verify_published_binding(Some(&binding))?;
+        for (field, value) in [
+            ("projection_version", json!(1)),
+            ("input_path", json!("algorithm_results.other")),
+            ("input_path", json!("data")),
+            ("gol_projection_sha256", json!("f".repeat(64))),
+        ] {
+            let mut changed = binding.clone();
+            changed
+                .as_object_mut()
+                .context("Expected binding")?
+                .insert(field.into(), value);
+            assert!(class.verify_published_binding(Some(&changed)).is_err());
+        }
+        for (version, input) in [
+            (1, path),
+            (3, path),
+            (2, "algorithm_results.first.raw"),
+            (2, "algorithm_results.second"),
+        ] {
+            assert!(
+                classify_resolution(requested, approved(version, input))
+                    .is_err()
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn verifies_active_source_from_exact_registry_release() -> Result<()> {
         let expected = ExecutableCapability {
             id: "fixture.input.signal",
