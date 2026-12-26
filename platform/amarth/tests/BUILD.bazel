@@ -4,6 +4,20 @@ load("@rules_python//python:defs.bzl", "py_test")
 # gazelle:resolve py amarth.estimation.heterogeneous //platform/amarth/src/amarth
 
 py_test(
+    name = "test_paired",
+    srcs = ["test_paired.py"],
+    data = [
+        "fixtures/yates.oats.txt",
+        "fixtures/yates.replay.json",
+    ],
+    legacy_create_init = False,
+    deps = [
+        "//platform/amarth/src/amarth",
+        "//platform/amarth/src/amarth/trials",
+    ],
+)
+
+py_test(
     name = "test_observations",
     srcs = ["test_observations.py"],
     legacy_create_init = False,

@@ -1,0 +1,20 @@
+load("@rules_python//python:defs.bzl", "py_library")
+
+py_library(
+    name = "trials",
+    srcs = [
+        "paired.py",
+        "plots.py",
+        "proposal.py",
+    ],
+    imports = ["../.."],
+    visibility = ["//platform/amarth:__subpackages__"],
+    deps = [
+        "//platform/amarth/src/amarth",
+        "@pip//networkx",
+        "@pip//numpy",
+        "@pip//pandas",
+        "@pip//pydantic",
+        "@pip//scipy",
+    ],
+)
