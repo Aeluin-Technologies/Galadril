@@ -36,3 +36,59 @@ fn parity_keeps_whole_tuples() -> Result<(), Error> {
     }
     Ok(())
 }
+
+fn snapshot(cut: u64, records: Vec<Record>) -> Result<Snapshot, Error> {
+    Snapshot::new(
+        "tenant",
+        Key::new("scope")?,
+        Key::new("profile")?,
+        cut,
+        cut,
+        records,
+        vec![reference(Kind::Selector, "empty", &cut.to_string())?],
+    )
+}
+
+#[test]
+fn diff_checks_bindings_and_completeness() -> Result<(), Error> {
+    let first = Record {
+        reference: reference(Kind::Observation, "7", "1")?,
+        extent: Extent::Point(1),
+    };
+    let moved = Record {
+        reference: reference(Kind::Observation, "7", "2")?,
+        extent: Extent::Point(3),
+    };
+    let old = snapshot(1, vec![first.clone()])?;
+    let next = snapshot(2, vec![moved.clone()])?;
+    let empty = snapshot(3, vec![])?;
+    let operation = Key::new("edit")?;
+    assert_eq!(
+        old.changes_to(&empty, operation.clone()),
+        Err(Error::Conflict)
+    );
+    assert_eq!(
+        old.changes_to(&next, operation.clone())?.changes(),
+        &[Change {
+            before: Some(first.clone()),
+            after: Some(moved.clone())
+        }]
+    );
+    assert_eq!(
+        next.changes_to(&empty, operation.clone())?.changes(),
+        &[Change {
+            before: Some(moved),
+            after: None
+        }]
+    );
+    assert!(snapshot(1, vec![first.clone(), first.clone()]).is_err());
+    let modified = Record {
+        extent: Extent::Unknown,
+        ..first
+    };
+    assert!(
+        old.changes_to(&snapshot(2, vec![modified])?, operation)
+            .is_err()
+    );
+    Ok(())
+}
