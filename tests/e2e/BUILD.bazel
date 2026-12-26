@@ -1270,6 +1270,13 @@ pipeline_e2e_test(
 )
 
 pipeline_e2e_test(
+    name = "eskg_authority_test",
+    src = "test_eskg_authority.py",
+    vision_database = True,
+    deps = [":e2e_assertions", ":e2e_clients", ":gateway_scenario", "@pip//psycopg"],
+)
+
+pipeline_e2e_test(
     name = "embedding_spaces_test",
     src = "test_embedding_spaces.py",
     scribe = True,
@@ -1496,6 +1503,7 @@ test_suite(
         ":authentication_e2e_test",
         ":e2e_support_test",
         ":embedding_spaces_test",
+        ":eskg_authority_test",
         ":gol_lifecycle_test",
         ":knowledge_lifecycle_test",
         ":pengolo_execution_test",
