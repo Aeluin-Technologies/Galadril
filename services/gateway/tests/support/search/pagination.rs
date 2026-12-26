@@ -1,5 +1,77 @@
 use super::*;
 
+fn visible_events(hidden: usize) -> SearchService {
+    SearchService::new(
+        Arc::new(MemoryStates),
+        Arc::new(MemorySearch { hidden }),
+        Arc::new(MemoryEmbedding),
+        Arc::new(EntityOnlyAuthorization),
+    )
+}
+
+#[tokio::test]
+async fn hidden_batches_never_consume_visible_event_positions() -> Result<()> {
+    let context = QueryContext::default();
+    let query = StructuredSearchQuery {
+        event_type: Some("projection"),
+        ..StructuredSearchQuery::default()
+    };
+    let baseline = visible_events(0)
+        .structured_search_page("tenant_a", "user_a", &context, query, 1, None)
+        .await?;
+    let cursor = baseline.after.as_deref().context("missing continuation")?;
+    ensure!(
+        matches!(baseline.items.as_slice(), [GlobalSearchHit::Event { event_id, .. }] if event_id == "public-a")
+    );
+    for hidden in [1, SEARCH_BATCH, SEARCH_BATCH + 1, 2 * SEARCH_BATCH] {
+        let search = visible_events(hidden);
+        let page = search
+            .structured_search_page(
+                "tenant_a", "user_a", &context, query, 1, None,
+            )
+            .await?;
+        assert_eq!(page.items, baseline.items);
+        assert_eq!(page.after, baseline.after);
+        let tail = search
+            .structured_search_page(
+                "tenant_a",
+                "user_a",
+                &context,
+                query,
+                1,
+                Some(cursor),
+            )
+            .await?;
+        ensure!(
+            matches!(tail.items.as_slice(), [GlobalSearchHit::Event { event_id, .. }] if event_id == "public-b")
+        );
+        ensure!(tail.after.is_none());
+        let first = search
+            .structured_search("tenant_a", "user_a", &context, query, 1)
+            .await?;
+        assert_eq!(first, baseline.items);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn explicit_limit_counts_only_authorized_events() -> Result<()> {
+    let rows = visible_events(SEARCH_BATCH + 1)
+        .search_events_explicit(
+            "tenant_a",
+            "user_a",
+            &QueryContext::default(),
+            Some("projection"),
+            None,
+            1,
+        )
+        .await?;
+    ensure!(
+        matches!(rows.as_slice(), [row] if row.event_id == "public-a" && row.properties == serde_json::json!({}))
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn search_pages_resume_across_sources_and_reauthorize() -> Result<()> {
     let allowed = service(AuthorizationDecision::Allow);
