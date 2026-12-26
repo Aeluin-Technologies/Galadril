@@ -74,3 +74,36 @@ structural equality of its engine payloads, uses deterministic placeholder
 identities and supplies no authentication, durable accounting or actual
 revocation fence. The negative control with identity-only equality uses
 a separate owner and a complete endpoint comparison.
+
+## Verus scope
+
+Run `verus proofs/admission.rs --no-cheating` from this package using
+0.2026.10.04.426d8b0. The harness imports the same scalar operations that
+the admission loop and cumulative quota counters execute.
+
+* `debit` accepts exactly the mathematical sums within the ceiling,
+  including zero cost and the maximum word. Two charges compose without
+  overflow. A budget rejection cannot be repaired by resealing.
+* `advance` grows the exact contiguous prefix by one and accumulates its
+  control witness. `seal` admits only a complete prefix, compatible sink
+  and successful accounting. `settle` closes the attempt regardless of
+  the final fence outcome. A second settlement or a gap cannot succeed.
+* The harness models one cost dimension of an owner-filtered history.
+  Its loop calls the production debit on each included occurrence. Verus
+  proves by induction that for arbitrary finite raw histories with equal
+  ordered admitted cost sequences and equal ceilings, the final sum or
+  exhaustion is identical. This covers omission of ineligible rows from
+  that counter. Missing required sites instead fail roster comparison.
+
+The argument assumes a faithful authenticated projection, immutable
+canonical inputs, truthful approval, label, compatibility and fence
+decisions, and complete dispatch of each relevant charge. It does not
+verify the host, GOL implementation, Rust containers, callbacks, clock,
+durability, raw authorization work, output equivalence of the engines
+or physical release serialization. A fabricated owner manifest that omits
+a required site on both sides is outside these premises.
+
+Rust differential checks compare 512 scalar cases with a widened integer
+oracle, 64 admission bit patterns with a conjunction oracle, and 128
+combinations of mandatory omission and optional denial with a fixed
+three-site calculation. The paired test uses synthetic owner filtering.

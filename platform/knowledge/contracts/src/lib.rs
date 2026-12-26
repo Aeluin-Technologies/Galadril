@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
+mod invariants;
 mod limits;
 mod model;
 mod operation;

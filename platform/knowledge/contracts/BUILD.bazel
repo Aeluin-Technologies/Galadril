@@ -11,6 +11,7 @@ rust_library(
     name = "contracts",
     srcs = glob(["src/**/*.rs"]),
     crate_name = "knowledge_contracts",
+    rustc_flags = ["--check-cfg=cfg(verus_keep_ghost)", "--check-cfg=cfg(test)"],
     deps = all_crate_deps(normal = True),
 )
 
@@ -23,6 +24,7 @@ rust_test(
 rust_test(
     name = "scalar_test",
     crate = ":contracts",
+    rustc_flags = ["--check-cfg=cfg(verus_keep_ghost)", "--check-cfg=cfg(test)"],
 )
 
 rust_library(
