@@ -600,6 +600,7 @@ def test_aggregate_dags_calibrates_statistics_and_breaks_cycles() -> None:
     assert link.lag_steps == 2
     assert link.effect_size == pytest.approx(0.8)
     assert link.p_value == pytest.approx(0.02)
+    assert link.q_value == pytest.approx(0.03)
 
 
 def test_aggregate_dags_handles_empty_and_missing_statistics() -> None:

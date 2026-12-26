@@ -24,6 +24,7 @@ py_test(
         "@pip//numpy",
         "@pip//pandas",
         "@pip//pytest",
+        "@pip//tigramite",
     ],
 )
 
