@@ -4294,6 +4294,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn sealed_worker_rejects_foreign_projection_and_effect_under_the_gate()
+    -> Result<()> {
+        let directory = Arc::new(IdentityProbe::default());
+        let (service, token, worker) =
+            runtime_fixture(Arc::clone(&directory))?;
+        *worker
+            .sealed
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Fixture checkpoint poisoned"))? =
+            Some(SealedStage {
+                result_hash: [9; 32],
+                transfer_target: "fixture::Source".into(),
+                checkpoint: "checkpoint".into(),
+            });
+
+        let mut projection = runtime_request(&token);
+        projection.metadata_target = Some("fixture::Other".into());
+        let mut phase = "entry";
+        assert!(service.open_worker(projection, &mut phase).await.is_err());
+        assert_eq!(phase, "boundary");
+        assert!(worker.gate.try_lock().is_ok());
+
+        let effect = serde_json::from_value(serde_json::json!({
+            "tenantId": TENANT, "pipelineId": PIPELINE, "pipelineRevisionId": REVISION,
+            "blockId": BLOCK, "sourceObjectId": SOURCE, "admission": token,
+            "contextId": "fixture_context", "generationId": "fixture_generation",
+            "effects": [{
+                "operation":"transfer", "target":"fixture::Other",
+                "destination":"kafka", "purpose":"pipeline_dispatch"
+            }]
+        }))?;
+        assert!(service.begin_effects(effect, &mut phase).await.is_err());
+        assert_eq!(phase, "effect_ownership");
+        assert!(worker.gate.try_lock().is_ok());
+        assert_eq!(directory.calls.load(Ordering::Relaxed), 0);
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn runtime_effect_replay_stays_closed_after_calculation_invalidation()
     -> Result<()> {
         let directory = Arc::new(IdentityProbe::default());
