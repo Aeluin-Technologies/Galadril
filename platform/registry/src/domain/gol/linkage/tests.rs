@@ -25,13 +25,23 @@ const PLAN: &str = r#"
 "#;
 
 fn catalog(digest: &str, parent: &str) -> Result<ExecutableCapabilityCatalog> {
+    projection_catalog(digest, parent, 1, "data.raw")
+}
+
+fn projection_catalog(
+    digest: &str,
+    parent: &str,
+    version: u8,
+    input: &str,
+) -> Result<ExecutableCapabilityCatalog> {
     let release = |id: &str, field: &str| {
+        let path = if id == NEXT { input } else { "data.raw" };
         json!({
             "capability_id":id,"capability_version":VERSION,
             "composition_binding":{"ontology_id":"sensor", "source_sha256":digest},
             "capability_binding":{
-                "artifact_sha256":"a".repeat(64),"projection_version":1,
-                "input_path":"data.raw","output_key":field
+                "artifact_sha256":"a".repeat(64),"projection_version":version,
+                "input_path":path,"output_key":field
             }
         })
     };
@@ -290,5 +300,42 @@ fn canonical_type_pin_and_ordered_endpoint_vector_are_stable() -> Result<()> {
         assert!(!approved.accepts_input(&rejected));
         assert!(!approved.accepts_output(&rejected));
     }
+    Ok(())
+}
+
+#[test]
+fn parent_output_requires_the_exact_typed_installation() -> Result<()> {
+    let digest = "a".repeat(64);
+    let input = "algorithm_results.reading";
+    let body = PLAN
+        .replace(
+            "read report.write from data.raw",
+            "read report.write from algorithm_results.reading",
+        )
+        .replace(r#"i64 version "1.0.0""#, r#"i64 version "2.0.0""#);
+    let catalog = projection_catalog(&digest, ID, 2, input)?;
+    check(&catalog, &body)?;
+    assert!(check(&catalog, PLAN).is_err());
+    assert!(
+        check(
+            &projection_catalog(&digest, "capture.other", 2, input)?,
+            &body
+        )
+        .is_err()
+    );
+    assert!(projection_catalog(&digest, ID, 1, input).is_err());
+    for path in [
+        "algorithm_results",
+        "algorithm_results.reading.extra",
+        "algorithm_results.",
+        "algorithm_results.reading[0]",
+        "record.algorithm_results.reading",
+    ] {
+        assert!(projection_catalog(&digest, ID, 2, path).is_err());
+    }
+    let external = body.replace("read report.write from algorithm_results.reading", "source algorithm_results.foreign: i64 version \"2.0.0\" label Public requires transfer; read report.write from algorithm_results.foreign");
+    let foreign =
+        projection_catalog(&digest, ID, 2, "algorithm_results.foreign")?;
+    assert!(check(&foreign, &external).is_err());
     Ok(())
 }

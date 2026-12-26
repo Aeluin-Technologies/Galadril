@@ -26,7 +26,7 @@ use galadril_vision::worker_service::{
     BrokerFailure, CommandPublisher, DeliveryOutcome, ScientificBinding,
     WorkerDestination, WorkerPublication, WorkerService, WorkerServiceError,
 };
-use gol_linkage_fixture::{LinkedPair, TENANT};
+use gol_linkage_fixture::{LinkedPair, TENANT, Wiring};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use testcontainers_modules::postgres::Postgres;
@@ -70,11 +70,19 @@ fn binding(
     step: &str,
     artifact: &str,
     limit: u8,
+    wiring: Wiring,
 ) -> Result<ScientificBinding> {
-    let approval = serde_json::from_value::<ProjectionApproval>(json!({
+    let mut profile = json!({
         "schema":format!(r#"module fixture.linkage version "1.0.0"; refine Percent = i64[0..{limit}] @label(Public) @requires(transfer);"#),
         "input_port":"Percent","read":"Percent","write":"Percent","output_port":"Percent"
-    }))?;
+    });
+    if wiring == Wiring::Parent && step == "decision" {
+        profile
+            .as_object_mut()
+            .context("profile")?
+            .insert("parent_output".into(), json!("first"));
+    }
+    let approval = serde_json::from_value::<ProjectionApproval>(profile)?;
     Ok(ScientificBinding::plugin_algorithm_with_projection(
         publication,
         RuntimeName::try_from(step)?,
@@ -86,13 +94,29 @@ fn binding(
 }
 
 fn observation(id: &PublicationId, value: i64) -> Result<PipelineCommand> {
-    Ok(PipelineCommand::decode(&serde_json::to_vec(&json!({
+    source_command(id, value, None)
+}
+
+fn source_command(
+    id: &PublicationId,
+    value: i64,
+    injected: Option<Value>,
+) -> Result<PipelineCommand> {
+    let mut event = json!({
         "schema_version":1,"event_id":Uuid::new_v4(),"correlation_id":Uuid::new_v4(),
         "occurred_at":"2026-12-05T10:00:00Z","tenant_id":TENANT,
         "pipeline":id.execution_identity(),"step":"sample","step_type":"algorithm",
         "resource_class":"cpu","lineage":"test-admission","attributes":{"source_id":"input"},
         "payload":{"data":{"raw":value},"record":{"tenant_id":TENANT,"storage_path":format!("s3://lake/{TENANT}/raw/file")}}
-    }))?)?)
+    });
+    if let Some(result) = injected {
+        event
+            .get_mut("payload")
+            .and_then(Value::as_object_mut)
+            .context("payload")?
+            .insert("algorithm_results".into(), result);
+    }
+    Ok(PipelineCommand::decode(&serde_json::to_vec(&event)?)?)
 }
 
 async fn ledger(
@@ -123,16 +147,26 @@ async fn ledger(
 #[tokio::test]
 async fn sealed_plugins_follow_the_live_registry_and_a_checkpointed_parent()
 -> Result<()> {
-    let (registry, _storage) = LinkedPair::start().await?;
+    qualify(Wiring::Control, 84).await
+}
+
+#[tokio::test]
+async fn the_second_plugin_receives_only_the_sealed_parent_value() -> Result<()>
+{
+    qualify(Wiring::Parent, 86).await
+}
+
+async fn qualify(wiring: Wiring, expected: i64) -> Result<()> {
+    let (registry, _storage) = LinkedPair::with_wiring(wiring).await?;
     let id = PublicationId::new(TENANT, "chain", &registry.revision)?;
     let wire = registry.runtime().await?;
     let publication = Publication::from_runtime_definition(id.clone(), &wire)?;
     let first = "a".repeat(64);
     let second = "b".repeat(64);
-    assert!(binding(&publication, "sample", &first, 101).is_err());
-    assert!(binding(&publication, "decision", &first, 100).is_err());
-    let capture = binding(&publication, "sample", &first, 100)?;
-    let inspect = binding(&publication, "decision", &second, 100)?;
+    assert!(binding(&publication, "sample", &first, 101, wiring).is_err());
+    assert!(binding(&publication, "decision", &first, 100, wiring).is_err());
+    let capture = binding(&publication, "sample", &first, 100, wiring)?;
+    let inspect = binding(&publication, "decision", &second, 100, wiring)?;
     let postgres = Postgres::default().with_tag("18.6-alpine").start().await?;
     let lease = LeaseDuration::new(Duration::from_secs(60))?;
     let store = ledger(
@@ -159,6 +193,16 @@ async fn sealed_plugins_follow_the_live_registry_and_a_checkpointed_parent()
     let lane = ResourceClass::Cpu;
     let sent = WorkerDestination::Commands(lane);
 
+    if wiring == Wiring::Parent {
+        for injection in [json!({"first":42}), json!({"foreign":42})] {
+            let forged = source_command(&id, 42, Some(injection))?;
+            assert_eq!(
+                service.handle(&catalogue, lane, forged, &capture).await?,
+                DeliveryOutcome::FailurePublished
+            );
+            broker.take(WorkerDestination::DeadLetter)?;
+        }
+    }
     for invalid in [-1, 101] {
         assert_eq!(
             service
@@ -199,21 +243,23 @@ async fn sealed_plugins_follow_the_live_registry_and_a_checkpointed_parent()
         Some(&json!({"first":43}))
     );
     let child = broker.take(sent)?;
-    let mut forged = child.clone();
-    *forged
-        .pointer_mut("/payload/data/raw")
-        .context("missing downstream payload")? = json!(5);
-    assert!(matches!(
-        service
-            .handle(
-                &catalogue,
-                lane,
-                PipelineCommand::decode(&serde_json::to_vec(&forged)?)?,
-                &inspect
-            )
-            .await,
-        Err(WorkerServiceError::InvalidResult)
-    ));
+    for field in ["/payload/data/raw", "/payload/algorithm_results/first"] {
+        let mut forged = child.clone();
+        *forged
+            .pointer_mut(field)
+            .context("missing downstream payload")? = json!(5);
+        assert!(matches!(
+            service
+                .handle(
+                    &catalogue,
+                    lane,
+                    PipelineCommand::decode(&serde_json::to_vec(&forged)?)?,
+                    &inspect
+                )
+                .await,
+            Err(WorkerServiceError::InvalidResult)
+        ));
+    }
     let bytes = serde_json::to_vec(&child)?;
     let successor = || PipelineCommand::decode(&bytes);
     assert_eq!(
@@ -226,7 +272,7 @@ async fn sealed_plugins_follow_the_live_registry_and_a_checkpointed_parent()
         broker
             .take(WorkerDestination::Results)?
             .pointer("/output/algorithm_results"),
-        Some(&json!({"first":43,"second":84}))
+        Some(&json!({"first":43,"second":expected}))
     );
     assert_eq!(
         controller.calls()?,
@@ -247,7 +293,7 @@ async fn sealed_plugins_follow_the_live_registry_and_a_checkpointed_parent()
         broker
             .take(WorkerDestination::Results)?
             .pointer("/output/algorithm_results"),
-        Some(&json!({"first":43,"second":84}))
+        Some(&json!({"first":43,"second":expected}))
     );
     assert_eq!(controller.calls()?.len(), 3);
 

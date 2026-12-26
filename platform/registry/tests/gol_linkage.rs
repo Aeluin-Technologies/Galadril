@@ -97,7 +97,37 @@ impl MetadataProvisioner for Metadata {
     }
 }
 
-fn catalog(source: &str, output: &str) -> Result<ExecutableCapabilityCatalog> {
+/// The approved capabilities either share a source or pass a typed value.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub enum Wiring {
+    /// The second step consumes the original source after a control edge.
+    Control,
+    /// The second step consumes the sole output from the first one.
+    Parent,
+}
+
+impl Wiring {
+    fn source(self) -> String {
+        match self {
+            Self::Control => SOURCE.to_owned(),
+            Self::Parent => SOURCE
+                .replace(
+                    "read review.inspect from data.raw",
+                    "read review.inspect from algorithm_results.first",
+                )
+                .replace(
+                    r#"Percent version "1.0.0""#,
+                    r#"Percent version "2.0.0""#,
+                ),
+        }
+    }
+}
+
+fn catalog(
+    source: &str,
+    output: &str,
+    wiring: Wiring,
+) -> Result<ExecutableCapabilityCatalog> {
     let mut digest = Sha256::new();
     for field in ["contract.gol", source] {
         digest.update(u64::try_from(field.len())?.to_le_bytes());
@@ -106,11 +136,17 @@ fn catalog(source: &str, output: &str) -> Result<ExecutableCapabilityCatalog> {
     let pin = json!({"ontology_id":ONTOLOGY, "source_sha256":format!("{:x}", digest.finalize())});
     let approval = |id: &str, key: &str| {
         let artifact = if id == FIRST { "a" } else { "b" };
+        let version = if wiring == Wiring::Parent { 2 } else { 1 };
+        let path = if wiring == Wiring::Parent && id == SECOND {
+            "algorithm_results.first"
+        } else {
+            "data.raw"
+        };
         json!({
             "capability_id":id,"capability_version":VERSION,
             "capability_binding":{
-                "artifact_sha256":artifact.repeat(64),"projection_version":1,
-                "input_path":"data.raw","output_key":key
+                "artifact_sha256":artifact.repeat(64),"projection_version":version,
+                "input_path":path,"output_key":key
             },
             "composition_binding":pin
         })
@@ -301,7 +337,17 @@ impl LinkedPair {
     ///
     /// Fails if RustFS, the compiler, the activation CAS or publication fails.
     pub async fn start() -> Result<(Self, Storage)> {
+        Self::with_wiring(Wiring::Control).await
+    }
+
+    /// Install a complete publication with one exact operator-selected edge.
+    ///
+    /// # Errors
+    ///
+    /// Fails if publication, activation, restart or storage fails.
+    pub async fn with_wiring(wiring: Wiring) -> Result<(Self, Storage)> {
         use ExecutableCapabilityState::Active;
+        let source = wiring.source();
         let fixture = rustfs::start()
             .await
             .map_err(|error| anyhow::anyhow!("{error}"))?;
@@ -309,10 +355,10 @@ impl LinkedPair {
         let service = registry(
             store.clone(),
             fixture.client.clone(),
-            catalog(SOURCE, "second")?,
+            catalog(&source, "second", wiring)?,
         )?;
         assert!(transition(&service, FIRST, Active).await.is_err());
-        let generation = publish(&service, SOURCE, None, None).await?;
+        let generation = publish(&service, &source, None, None).await?;
         ensure!(
             !rustfs::object_keys(&fixture.client)
                 .await
@@ -322,7 +368,7 @@ impl LinkedPair {
         let mismatched = registry(
             store.clone(),
             rustfs::client(&fixture.endpoint),
-            catalog(SOURCE, "other")?,
+            catalog(&source, "other", wiring)?,
         )?;
         assert!(transition(&mismatched, FIRST, Active).await.is_err());
         assert!(transition(&service, SECOND, Active).await.is_err());
@@ -340,7 +386,7 @@ impl LinkedPair {
         let restarted = registry(
             store,
             rustfs::client(&fixture.endpoint),
-            catalog(SOURCE, "second")?,
+            catalog(&source, "second", wiring)?,
         )?;
 
         Ok((
