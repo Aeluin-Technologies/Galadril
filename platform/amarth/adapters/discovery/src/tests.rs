@@ -121,6 +121,21 @@ fn preserve_every_cell_with_mixed_significance_and_self_history() -> Test {
     Ok(())
 }
 
+const RAW_P: [f64; 12] = [
+    1.,
+    0.19435590530913824,
+    0.737510297258593,
+    1.220288317135862e-35,
+    2.436988552895828e-40,
+    5.581395334043954e-20,
+    1.220288317135862e-35,
+    0.9927694716039485,
+    0.5460019671023277,
+    1.,
+    0.17296343671953954,
+    7.865153483216763e-07,
+];
+
 #[test]
 fn never_infer_raw_values_from_the_corrected_matrix() -> Test {
     let mut p = profile()?;
@@ -130,25 +145,11 @@ fn never_infer_raw_values_from_the_corrected_matrix() -> Test {
     f.profile = p.clone();
     assert!(import(&p, &f).is_err());
     f.fdr_method = "none";
-    let raw = [
-        1.,
-        0.19435590530913824,
-        0.737510297258593,
-        1.220288317135862e-35,
-        2.436988552895828e-40,
-        5.581395334043954e-20,
-        1.220288317135862e-35,
-        0.9927694716039485,
-        0.5460019671023277,
-        1.,
-        0.17296343671953954,
-        7.865153483216763e-07,
-    ];
-    for (c, value) in f.cells.iter_mut().zip(raw) {
+    for (c, value) in f.cells.iter_mut().zip(RAW_P) {
         c.p_matrix = value;
     }
     let result = import(&p, &f)?;
-    for (c, value) in result.cells().iter().zip(raw) {
+    for (c, value) in result.cells().iter().zip(RAW_P) {
         if c.source != c.target {
             assert_eq!(c.significance, Significance::RawP(value));
         }
@@ -247,20 +248,14 @@ fn rejects_bad_numeric_ranges_and_mirrors() -> Test {
 fn preserve_conflicts_and_unresolved_marks_separately_from_interim_codes()
 -> Test {
     let p = profile()?;
-    for token in ["x-x", "o-o", "o?o"] {
+    for token in ["x-x", "o-o"] {
         let mut f = fixture(&p)?;
         for c in &mut f.cells {
             if c.source.tick() == Some(0) && c.source != c.target {
                 c.mark = token;
             }
         }
-        let mut expected = p.clone();
-        if token == "o?o" {
-            assert_eq!(import(&p, &f), Err(Error::Mark));
-            expected.stage = Stage::Skeleton;
-            f.profile = expected.clone();
-        }
-        let result = import(&expected, &f)?;
+        let result = import(&p, &f)?;
         assert_eq!(
             result
                 .cells()
@@ -334,5 +329,34 @@ fn refuse_a_directed_within_tick_cycle() -> Test {
         }
     }
     assert_eq!(import(&p, &f), Err(Error::Cycle));
+    Ok(())
+}
+
+#[test]
+fn skeleton_cannot_certify_lagged_bh() -> Test {
+    let mut p = profile()?;
+    let mut f = fixture(&p)?;
+    let marks = [
+        "", "", "", "o?o", "-?>", "-?>", "o?o", "", "", "", "", "-?>",
+    ];
+    for ((c, value), mark) in f.cells.iter_mut().zip(RAW_P).zip(marks) {
+        c.p_matrix = value;
+        c.mark = mark;
+    }
+    assert_eq!(import(&p, &f), Err(Error::Mark));
+    p.stage = Stage::Skeleton;
+    f.profile = p.clone();
+    assert!(matches!(import(&p, &f), Err(Error::Binding)));
+
+    p.correction = Correction::None;
+    f.profile = p.clone();
+    f.fdr_method = "none";
+    let result = import(&p, &f)?;
+    for (cell, raw) in result.cells().iter().zip(&f.cells) {
+        assert_eq!(cell.mark.code(), raw.mark);
+        if cell.source != cell.target {
+            assert_eq!(cell.significance, Significance::RawP(raw.p_matrix));
+        }
+    }
     Ok(())
 }

@@ -52,9 +52,10 @@ fn binding(p: &Profile, f: &Frame<'_>) -> Result<(), Error> {
     if f.cells.len() != count || f.axes != ["source", "target", "lag"] {
         return Err(Error::Layout);
     }
-    let correction = match p.correction {
-        Correction::None => "none",
-        Correction::LaggedBh => "fdr_bh",
+    let correction = match (p.stage, p.correction) {
+        (_, Correction::None) => "none",
+        (Stage::Final, Correction::LaggedBh) => "fdr_bh",
+        (Stage::Skeleton, Correction::LaggedBh) => return Err(Error::Binding),
     };
     if f.method != "run_pcmciplus" ||
         f.version != "5.2.10.1" ||

@@ -45,7 +45,7 @@ pub enum Correction {
 /// Interim marks cannot leak into a completed matrix.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum Stage {
-    /// Skeleton before collider processing.
+    /// Skeleton before collider processing. Only uncorrected runs qualify.
     Skeleton,
     /// Returned PCMCI+ graph.
     Final,

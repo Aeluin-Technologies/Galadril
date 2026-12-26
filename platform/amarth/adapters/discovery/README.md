@@ -17,6 +17,14 @@ correction or a forged worker identity cannot be detected from numbers
 alone. Require byte and allocation ceilings before transport decoding,
 fresh admission and a fenced release at the host.
 
+In Tigramite 5.2.10.1 the return from `_pcalg_skeleton` precedes correction.
+The enclosing `_pcmciplus_mci_skeleton_phase` applies BH before returning.
+Both boundaries carry the same interim marks. On the fixture below the
+lag-one value for the first self-history changed from 0.19435590530913824
+to 0.31096944849462116. An interim frame cannot attest which boundary
+produced its matrix, so only runs configured with `fdr_method="none"`
+qualify for skeleton import. Final frames retain both correction profiles.
+
 The frame holds graph strings, p_matrix, val_matrix, sepsets and ordered
 ambiguous triples. This profile requires conf_matrix to be absent or None.
 Each cell carries the source at minus lag and the target at tick zero.
