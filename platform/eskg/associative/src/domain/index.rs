@@ -202,15 +202,13 @@ impl<'a> Index<'a> {
                 continue;
             };
             let df = count(bucket.len())?;
-            let idf = ((n - df + 0.5) / (df + 0.5)).ln_1p();
+            let idf = inverse_frequency(n, df);
             for (&id, &frequency) in bucket {
                 let doc = self.documents.get(id).ok_or(Error::Conflict)?;
                 let length = count(doc.tokens.len())?;
                 let tf = f64::from(frequency);
-                let denominator =
-                    weight(tf + k1 * (1. - b + b * length / average))?;
                 let score = scores.entry(id).or_insert(0.);
-                *score = weight(*score + idf * tf * (k1 + 1.) / denominator)?;
+                *score = bm25(*score, idf, tf, length, average, k1, b)?;
             }
         }
         let hits = scores
@@ -243,10 +241,7 @@ impl<'a> Index<'a> {
         let mut hits = Vec::with_capacity(self.documents.len());
         for doc in self.documents.values() {
             check(cancel)?;
-            let mut distance = 0_f64;
-            for (a, b) in doc.vector.iter().zip(query) {
-                distance = weight(distance.hypot(a - b))?;
-            }
+            let distance = euclidean(doc.vector, query)?;
             hits.push(Hit {
                 target: doc.id,
                 signal: Signal::Distance(distance),
@@ -255,4 +250,32 @@ impl<'a> Index<'a> {
         check(cancel)?;
         Ok(hits)
     }
+}
+
+pub(crate) fn inverse_frequency(n: f64, df: f64) -> f64 {
+    ((n - df + 0.5) / (df + 0.5)).ln_1p()
+}
+
+pub(crate) fn bm25(
+    score: f64,
+    idf: f64,
+    tf: f64,
+    length: f64,
+    average: f64,
+    k1: f64,
+    b: f64,
+) -> Result<f64, Error> {
+    let denominator = weight(tf + k1 * (1. - b + b * length / average))?;
+    weight(score + idf * tf * (k1 + 1.) / denominator)
+}
+
+pub(crate) fn euclidean(left: &[f64], right: &[f64]) -> Result<f64, Error> {
+    if left.len() != right.len() {
+        return Err(Error::InvalidTuple);
+    }
+    let mut distance = 0_f64;
+    for (a, b) in left.iter().zip(right) {
+        distance = weight(distance.hypot(a - b))?;
+    }
+    Ok(distance)
 }
