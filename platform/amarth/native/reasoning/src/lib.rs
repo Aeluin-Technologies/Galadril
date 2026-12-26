@@ -7,6 +7,7 @@
 
 mod diagnostics;
 mod gain;
+mod ranking;
 mod review;
 mod study;
 #[cfg(test)]
@@ -14,6 +15,7 @@ mod tests;
 
 pub use diagnostics::{Comparison, Residuals, SignTest, Status, sensitivity};
 pub use gain::Gain;
+pub use ranking::{StateEvidence, rank_states};
 pub use review::{Alternative, Explanation, Measurement, Review};
 pub use study::{Block, Design, Model, Report, Support, challenge};
 

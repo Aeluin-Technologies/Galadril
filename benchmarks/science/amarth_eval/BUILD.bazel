@@ -31,3 +31,31 @@ py_test(
     srcs = ["effects_test.py"],
     deps = [":amarth_eval"],
 )
+
+py_library(
+    name = "diagnosis",
+    testonly = True,
+    srcs = [
+        "diagnosis.py",
+        "timed.py",
+    ],
+    visibility = ["//visibility:private"],
+    deps = [
+        ":amarth_eval",
+        "//benchmarks/science:contracts",
+        "//benchmarks/science/causrca",
+        "//benchmarks/science/causrca_eval",
+        "//benchmarks/science/metrics",
+    ],
+)
+
+py_test(
+    name = "diagnosis_test",
+    size = "small",
+    srcs = ["diagnosis_test.py"],
+    deps = [
+        ":diagnosis",
+        "//benchmarks/science:contracts",
+        "//benchmarks/science/causrca",
+    ],
+)
