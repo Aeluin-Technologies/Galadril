@@ -1,0 +1,188 @@
+use super::*;
+use std::cell::Cell;
+
+#[test]
+fn interval_overlap_matches_enumerated_shared_instants() -> Result<(), Error> {
+    let mut extents = vec![Extent::Unknown];
+    for a in -4..=4 {
+        extents.extend([Extent::Point(a), Extent::From(a)]);
+        for b in -4..=4 {
+            assert_eq!(Extent::period(a, b).is_ok(), a < b);
+            if a < b {
+                extents.push(Extent::period(a, b)?);
+            }
+        }
+    }
+    for &a in &extents {
+        for &b in &extents {
+            let expected = (-5..=5).any(|t| a.contains(t) && b.contains(t));
+            assert_eq!(a.overlaps(b), expected, "{a:?}, {b:?}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn all_cuts_match_replayed_point_updates() -> Result<(), Error> {
+    for mut tape in 0..256_u32 {
+        let mut history = History::new("tenant")?;
+        let mut replay = vec![(0, None)];
+        let mut previous = None;
+        for revision in 1..=4 {
+            let current =
+                reference(Kind::Observation, "key", &revision.to_string())?;
+            let time = i64::from(tape % 4);
+            tape /= 4;
+            let cut = history.apply(vec![Edit::write(
+                previous,
+                current.clone(),
+                Extent::Point(time),
+            )])?;
+            replay.push((cut, Some(time)));
+            previous = Some(current);
+        }
+        let retired = reference(Kind::Observation, "key", "retired")?;
+        let end = history.apply(vec![Edit::retire(
+            previous.ok_or(Error::Unavailable)?,
+            retired.clone(),
+        )])?;
+        replay.push((end, None));
+        for (cut, expected) in replay {
+            for t in -1..=4 {
+                assert_eq!(
+                    history
+                        .select_at(retired.stable(), cut, TimeFilter::At(t))?
+                        .is_some(),
+                    expected == Some(t)
+                );
+            }
+        }
+        assert!(
+            history
+                .apply(vec![Edit::write(
+                    Some(retired),
+                    reference(Kind::Observation, "key", "reused")?,
+                    Extent::Point(1)
+                )])
+                .is_err()
+        );
+    }
+    Ok(())
+}
+
+fn generated(mask: u8) -> Result<Vec<Record>, Error> {
+    (0..4)
+        .rev()
+        .filter(|i| mask & (1 << i) != 0)
+        .map(|i| {
+            Ok(Record {
+                reference: reference(Kind::Entity, &i.to_string(), "1")?,
+                extent: Extent::Point(i),
+            })
+        })
+        .collect()
+}
+
+#[test]
+fn replay_all_subset_deltas() -> Result<(), Error> {
+    for a in 0..16 {
+        for b in 0..16 {
+            let old = snapshot(1, generated(a)?)?;
+            let new = snapshot(2, generated(b)?)?;
+            let batch = old.changes_to(&new, Key::new("retry")?)?;
+            let mut state = old
+                .records()
+                .iter()
+                .collect::<std::collections::BTreeSet<_>>();
+            for change in batch.changes() {
+                if let Some(row) = &change.before {
+                    assert!(state.remove(row));
+                }
+                if let Some(row) = &change.after {
+                    assert!(state.insert(row));
+                }
+            }
+            assert!(state.into_iter().eq(new.records()));
+            assert_eq!(
+                batch.changes().len(),
+                usize::try_from((a ^ b).count_ones())
+                    .map_err(|_| Error::Budget)?
+            );
+            assert_eq!(batch.before_selectors(), old.selectors());
+            assert_eq!(batch.after_selectors(), new.selectors());
+        }
+    }
+    Ok(())
+}
+
+struct Revoke(Cell<bool>);
+impl AdmitCut for Revoke {
+    fn check(&self, _: &Admission) -> Result<(), Error> {
+        if self.0.get() {
+            Err(Error::Denied)
+        } else {
+            Ok(())
+        }
+    }
+    fn includes(&self, _: &Admission, _: &Ref) -> Result<bool, Error> {
+        self.0.set(true);
+        Ok(true)
+    }
+}
+struct Cancel;
+impl Cancellation for Cancel {
+    fn cancelled(&self) -> bool {
+        true
+    }
+}
+#[test]
+fn admission_cancels_before_read_and_rechecks_at_handoff() -> Result<(), Error>
+{
+    let mut history = History::new("tenant")?;
+    history.apply(vec![Edit::write(
+        None,
+        reference(Kind::Passage, "7", "1")?,
+        Extent::Point(1),
+    )])?;
+    let request = Admission {
+        tenant: Key::new("tenant")?,
+        scope: Key::new("restricted")?,
+        profile: Key::new("profile")?,
+        cut: 1,
+        frontier: 1,
+        filter: None,
+        selectors: vec![],
+        limit: 1,
+    };
+    let gate = Revoke(Cell::new(false));
+    assert_eq!(
+        admit(&history, request.clone(), &gate, &Cancel),
+        Err(Error::Cancelled)
+    );
+    assert!(!gate.0.get());
+    assert_eq!(
+        admit(&history, request, &gate, &Restricted),
+        Err(Error::Denied)
+    );
+    Ok(())
+}
+
+#[test]
+fn scoped_keys_are_injective_and_bounded() -> Result<(), Error> {
+    let line = reference(Kind::Entity, "7", "1")?;
+    for other in [
+        Ref::new("other", "installation", Kind::Entity, "7", "1")?,
+        Ref::new("tenant", "other", Kind::Entity, "7", "1")?,
+        reference(Kind::Observation, "7", "1")?,
+        reference(Kind::Entity, "07", "1")?,
+    ] {
+        assert_ne!(line.stable(), other.stable());
+    }
+    for key in ["", "\u{0}", "x\ny", " x", "x ", "\t", "\u{2003}", "\u{7f}"] {
+        assert_eq!(Key::new(key), Err(Error::InvalidKey));
+    }
+    assert_ne!(Key::new("é")?, Key::new("e\u{301}")?);
+    assert!(Key::new(&"é".repeat(128)).is_ok());
+    assert_eq!(Key::new(&"é".repeat(129)), Err(Error::InvalidKey));
+    Ok(())
+}

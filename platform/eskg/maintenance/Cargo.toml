@@ -1,0 +1,11 @@
+[package]
+name = "eskg_maintenance"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+eskg_core = { path = "../core" }
+
+[lints]
+workspace = true
