@@ -7,7 +7,10 @@ rust_library(
     crate_name = "amarth_graph",
     edition = "2024",
     rustc_flags = ["--check-cfg=cfg(verus_keep_ghost)", "--check-cfg=cfg(test)"],
-    visibility = ["//platform/amarth:__subpackages__"],
+    visibility = [
+        "//benchmarks/science/coupling:__pkg__",
+        "//platform/amarth:__subpackages__",
+    ],
 )
 
 rust_test(

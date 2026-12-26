@@ -156,6 +156,7 @@ jobs:
           comparisons=(
             //benchmarks/science/amarth_eval:all
             //benchmarks/science/amarth_inference:comparison_test
+            //benchmarks/science/coupling:cut_test
             //benchmarks/science/eskg:test_measure
             //benchmarks/science/eskg/m-preflight:test_preflight
             //benchmarks/science/eskg/embeddings:all
@@ -177,5 +178,5 @@ jobs:
           bazel build "${remote[@]}" --config=engineering-rust \
             "${packages[@]/%/:all}" "${packages[@]/%/:engineering_docs}" \
             "$replay" "$history" "$walk" //benchmarks/science/eskg/native:matched_test \
-            //platform/amarth/native/inference:comparison || status=$?
+            //benchmarks/science/coupling:cut_test //platform/amarth/native/inference:comparison || status=$?
           exit "$status"

@@ -6,7 +6,10 @@ rust_library(
     srcs = glob(["src/**/*.rs"]),
     crate_name = "amarth_cohort",
     edition = "2024",
-    visibility = ["//platform/amarth:__subpackages__"],
+    visibility = [
+        "//benchmarks/science/coupling:__pkg__",
+        "//platform/amarth:__subpackages__",
+    ],
     deps = [
         "//platform/amarth/native/graph",
         "//platform/amarth/native/inference",
