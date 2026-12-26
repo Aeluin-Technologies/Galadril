@@ -58,7 +58,11 @@ pub trait Owner<P> {
     ///
     /// # Errors
     /// Deny incomplete, stale, unsupported or previously consumed operations.
-    fn reserve(&mut self) -> Result<Manifest<'_, P>, Refused>;
+    fn reserve(&self) -> Result<Manifest<'_, P>, Refused>;
+    /// Verify canonical, immutable equality covering every discriminator,
+    /// including direction, ordinals and value commitments. Identity-only
+    /// equality is insufficient. Neither payload may use interior mutation.
+    fn matches_payload(&self, expected: &P, proposed: &P) -> bool;
     /// Require a current, independently verified decision for this exact
     /// subject, action, role, direction, deployment, value and context.
     /// Include validity, revocation domain, route and principal limits.
@@ -79,7 +83,7 @@ pub trait Owner<P> {
     /// Fail on cancellation, stale or indeterminate rights, or no common
     /// fence.
     fn fence(
-        self,
+        &self,
         context: &Context,
         sites: &[Site<P>],
     ) -> Result<(), Refused>;
@@ -160,35 +164,12 @@ fn check_site<P>(
     check_scalar(site.value, site.producer.bounds, site.consumer.bounds)
 }
 
-fn compatible<P: Eq>(
-    manifest: Manifest<'_, P>,
+fn compatible<P>(
     context: &Context,
     sites: &[Site<P>],
-) -> Result<Limits, Refused> {
-    let limits = manifest.host.intersect(manifest.profile);
-    if sites.len() != manifest.sites.len() ||
-        u64::try_from(sites.len()).map_err(|_| Refused)? > limits.sites ||
-        sites.len() > 65_536
-    {
-        return Err(Refused);
-    }
-    let mut flow =
-        Computation::from_inputs(manifest.clearance, manifest.ambient)
-            .map_err(|_| Refused)?;
-    for site in manifest.sites {
-        for label in [&site.control, &site.producer.flow, &site.consumer.flow]
-        {
-            flow.observe(label).map_err(|_| Refused)?;
-        }
-    }
-    if context != manifest.context ||
-        sites != manifest.sites ||
-        context.requester.tenant != context.tenant ||
-        context.consumer.tenant != context.tenant ||
-        !sites.iter().any(|s| s.role == Role::Control)
-    {
-        return Err(Refused);
-    }
+    flow: &Computation,
+    sink: &Flow,
+) -> Result<(), Refused> {
     let connection = Connection {
         purpose: match context.purpose {
             Purpose::Ranking => "Ranking",
@@ -208,13 +189,9 @@ fn compatible<P: Eq>(
             return Err(Refused);
         }
     }
-    flow.check_write(
-        &manifest.sink,
-        &connection.destination,
-        &connection.purpose,
-    )
-    .map_err(|_| Refused)?;
-    Ok(limits)
+    flow.check_write(sink, &connection.destination, &connection.purpose)
+        .map_err(|_| Refused)?;
+    Ok(())
 }
 
 fn decisions<P>(
@@ -232,6 +209,9 @@ fn decisions<P>(
             Ok(())
         };
         require(&context.requester, Action::Read)?;
+        if context.consumer != context.requester {
+            require(&context.consumer, Action::Read)?;
+        }
         require(&site.producer.principal, Action::Export)?;
         require(&site.consumer.principal, Action::Import)?;
         require(&context.consumer, Action::Transform)?;
@@ -255,19 +235,70 @@ fn decisions<P>(
 /// Return a uniform refusal on any mismatch, failed decision, failed flow
 /// check, incomplete calculation, exceeded ceiling or failed final fence.
 pub fn calculate<P: Eq, T>(
-    mut owner: impl Owner<P>,
+    owner: impl Owner<P>,
     context: &Context,
     sites: &[Site<P>],
     stage: impl FnOnce(&Admitted<'_, P>) -> Result<T, Refused>,
 ) -> Result<T, Refused> {
-    let limits = compatible(owner.reserve()?, context, sites)?;
-    let limits = decisions(&owner, context, sites, limits)?;
-    account(sites, limits)?;
+    let manifest = owner.reserve()?;
+    let expected = manifest.sites;
+    let pinned = manifest.context;
+    let limits = manifest.host.intersect(manifest.profile);
+    let mut flow =
+        Computation::from_inputs(manifest.clearance, manifest.ambient)
+            .map_err(|_| Refused)?;
+    preflight(expected, limits)?;
+    preflight(sites, limits)?;
+    for site in expected {
+        for label in [&site.control, &site.producer.flow, &site.consumer.flow]
+        {
+            flow.observe(label).map_err(|_| Refused)?;
+        }
+    }
+    if context != pinned ||
+        pinned.requester.tenant != pinned.tenant ||
+        pinned.consumer.tenant != pinned.tenant ||
+        expected.len() != sites.len() ||
+        !expected.iter().any(|s| s.role == Role::Control)
+    {
+        return Err(Refused);
+    }
+    let limits = decisions(&owner, pinned, expected, limits)?;
+    if expected != sites ||
+        expected
+            .iter()
+            .zip(sites)
+            .any(|(a, b)| !owner.matches_payload(&a.payload, &b.payload))
+    {
+        return Err(Refused);
+    }
+    compatible(pinned, expected, &flow, &manifest.sink)?;
+    account(expected, limits)?;
     let output = stage(&Admitted {
-        context,
-        sites,
+        context: pinned,
+        sites: expected,
         limits,
     })?;
-    owner.fence(context, sites)?;
+    owner.fence(pinned, expected)?;
+    drop(owner);
     Ok(output)
+}
+
+fn preflight<P>(sites: &[Site<P>], limits: Limits) -> Result<(), Refused> {
+    const MAX_SITES: usize = 65_536;
+    if sites.len() > MAX_SITES ||
+        u64::try_from(sites.len()).map_err(|_| Refused)? > limits.sites
+    {
+        return Err(Refused);
+    }
+    let mut remaining = 3 * MAX_SITES;
+    let mut bytes = limits.bytes;
+    for site in sites {
+        bytes = bytes.checked_sub(site.bytes).ok_or(Refused)?;
+        for count in [site.writers.len(), site.owners.len(), site.roots.len()]
+        {
+            remaining = remaining.checked_sub(count).ok_or(Refused)?;
+        }
+    }
+    Ok(())
 }

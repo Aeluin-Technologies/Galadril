@@ -149,8 +149,8 @@ struct Synthetic<'a, P> {
     sites: &'a [Site<P>],
     revoked: bool,
 }
-impl<P> Owner<P> for Synthetic<'_, P> {
-    fn reserve(&mut self) -> Result<Manifest<'_, P>, Refused> {
+impl<P: Eq> Owner<P> for Synthetic<'_, P> {
+    fn reserve(&self) -> Result<Manifest<'_, P>, Refused> {
         Ok(Manifest {
             context: self.context,
             sites: self.sites,
@@ -160,6 +160,10 @@ impl<P> Owner<P> for Synthetic<'_, P> {
             host: LIMITS,
             profile: LIMITS,
         })
+    }
+
+    fn matches_payload(&self, expected: &P, proposed: &P) -> bool {
+        expected == proposed
     }
 
     fn approve(
@@ -172,7 +176,7 @@ impl<P> Owner<P> for Synthetic<'_, P> {
         Ok(LIMITS)
     }
 
-    fn fence(self, _: &Context, _: &[Site<P>]) -> Result<(), Refused> {
+    fn fence(&self, _: &Context, _: &[Site<P>]) -> Result<(), Refused> {
         if self.revoked { Err(Refused) } else { Ok(()) }
     }
 }
@@ -222,7 +226,7 @@ pub fn run_revoked<P: Eq, T>(
 
 /// Supply independent evidence for a synthetic owner consumed by an engine
 /// adapter. Setting revoked rejects the result at private acceptance.
-pub fn owner<'a, P>(
+pub fn owner<'a, P: Eq>(
     context: &'a Context,
     sites: &'a [Site<P>],
     revoked: bool,
