@@ -615,13 +615,21 @@ class AmarthRouter:
             raise ValueError("expected a nonempty temporal window")
         attributes: Mapping[str, object] = edge if edge is not None else {}
         lag = attributes.get("optimal_lag")
+        raw = _window_probability(attributes.get("p_value"))
+        statistic = attributes.get("effect_size") if raw is not None else None
+        if statistic is not None and (
+            isinstance(statistic, bool)
+            or not isinstance(statistic, (float, int))
+        ):
+            raise ValueError("invalid window statistic")
         return WindowEvidence(
             first_sample=_sample_time(times[0]),
             last_sample=_sample_time(times[-1]),
             samples=len(window),
             supported=edge is not None,
             lag_steps=lag if type(lag) is int and lag >= 0 else None,
-            p_value=_window_probability(attributes.get("p_value")),
+            statistic=statistic,
+            p_value=raw,
             q_value=_window_probability(attributes.get("q_value")),
         )
 
