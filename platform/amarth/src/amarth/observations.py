@@ -104,6 +104,7 @@ class PreparedObservationWindow(BaseModel):
 class WindowEvidence(BaseModel):
     """One analyzed interval, bounded by its first and last observed rows.
 
+    The statistic is the signed partial correlation at the selected lag.
     Unsupported means the discovery graph omitted this edge. It conveys
     neither a test result nor evidence of absence.
     """
@@ -115,6 +116,7 @@ class WindowEvidence(BaseModel):
     samples: int = Field(gt=0)
     supported: bool
     lag_steps: int | None = Field(default=None, ge=0)
+    statistic: float | None = Field(default=None, strict=True, ge=-1.0, le=1.0)
     p_value: float | None = Field(default=None, ge=0.0, le=1.0)
     q_value: float | None = Field(default=None, ge=0.0, le=1.0)
 
@@ -129,10 +131,19 @@ class WindowEvidence(BaseModel):
             raise ValueError("invalid discovery window bounds")
         if not self.supported and any(
             value is not None
-            for value in (self.lag_steps, self.p_value, self.q_value)
+            for value in (
+                self.lag_steps,
+                self.statistic,
+                self.p_value,
+                self.q_value,
+            )
         ):
             raise ValueError("unsupported windows cannot have edge statistics")
-        if self.p_value is not None or self.q_value is not None:
+        if (
+            self.statistic is not None
+            or self.p_value is not None
+            or self.q_value is not None
+        ):
             if (
                 self.p_value is None
                 or self.q_value is None

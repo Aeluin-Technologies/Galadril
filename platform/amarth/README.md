@@ -93,7 +93,9 @@ signed statistic all refer to that lag. The legacy `confidence_score` of
 The [router](src/amarth/router.py) retains an ordered list of typed
 [`WindowEvidence`](src/amarth/observations.py) records on each consensus
 edge and its `CausalLink`. Each record identifies the first and last sampled
-timestamps, row count, edge support, lag and local MCI and BH values. A
+timestamps, row count, edge support, lag, signed partial correlation and
+local MCI and BH values. Legacy reports without a recorded statistic leave
+it absent. Never reconstruct it from the median across windows. A
 non-supporting window records no edge statistics. Its omission of the edge
 does not establish independence. Only analyzed windows enter the denominator,
 after cadence checks, minimum-sample filtering and any window budget.
