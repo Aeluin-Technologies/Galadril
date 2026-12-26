@@ -47,9 +47,13 @@ def open_bazel_test_coverage_directory(
     if configuration.parent.name != "bazel-out":
         raise ValueError("Expected a Bazel output configuration directory")
 
-    output = (
-        configuration / "testlogs" / "_coverage" / package / target / "test"
-    )
+    # Bazel may expose coverage as a declared output of the remote test.
+    # Derive both exact layouts from the trusted runfiles and target. Never
+    # resolve or normalize the caller's path before the equality check.
+    logs = configuration / "testlogs"
+    output = logs / package / target / "_coverage"
+    if requested != str(output):
+        output = logs / "_coverage" / package / target / "test"
     if requested != str(output):
         raise ValueError(
             "Coverage directory does not match the Bazel test output"
