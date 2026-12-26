@@ -307,3 +307,58 @@ fn forward_update_preserves_subnormal_likelihood_ratios() -> Test {
     }
     Ok(())
 }
+
+#[test]
+fn forward_update_cannot_drop_reachable_state_mass() -> Test {
+    let s = study(1, 1)?;
+    let x = VariableId::new(s, 1)?.at(1);
+    let h = x.at(2);
+    let y = VariableId::new(s, 2)?.at(2);
+    let graph = dag(
+        s,
+        &[(x, Role::Hidden), (h, Role::Hidden), (y, Role::Proxy)],
+        &[(x, h), (h, y)],
+    )?;
+    let dynamics =
+        explain(&graph, [x, h, y], Mechanism::Dynamic, evidence(s)?)?;
+    let reading = Reading::Observed {
+        value: true,
+        recorded: 2,
+    };
+    let m = f64::from_bits(1);
+    for (prior, transition, emission) in [
+        (m, [0., 0.5], [m, 1.]),
+        (m, [1., 0.5], [1., m]),
+        (m, [0., 0.75], [m, 1.]),
+        (0.25, [0., 1.], [1., m]),
+        (0.5, [0., 1.], [m, 1.]),
+    ] {
+        let model = BinaryStep {
+            prior,
+            transition,
+            emission,
+        };
+        assert_eq!(
+            filter(&dynamics, model, reading),
+            Err(Error::PrecisionLoss)
+        );
+    }
+    let model = BinaryStep {
+        prior: m,
+        transition: [1., 0.],
+        emission: [1., 1.],
+    };
+    assert_eq!(
+        filter(&dynamics, model, Reading::IgnorableGap),
+        Err(Error::PrecisionLoss)
+    );
+    for prior in [0., 1.] {
+        let certain = BinaryStep {
+            prior,
+            transition: [0., 1.],
+            emission: [1., 1.],
+        };
+        assert_eq!(filter(&dynamics, certain, reading)?.posterior, prior);
+    }
+    Ok(())
+}
