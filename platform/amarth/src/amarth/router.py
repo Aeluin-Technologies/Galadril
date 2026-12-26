@@ -37,14 +37,6 @@ class _EmbeddingProjector(Protocol):
     def fit_transform(self, values: _EmbeddingMatrix, /) -> object: ...
 
 
-class _DirectedCycleFinder(Protocol):
-    """NetworkX cycle traversal without orientation annotations."""
-
-    def __call__[Node: Hashable](
-        self, graph: nx.DiGraph[Node], /
-    ) -> Iterable[tuple[Node, Node]]: ...
-
-
 logger = get_logger(__name__)
 
 
@@ -146,11 +138,13 @@ class AmarthRouter:
         Temporal discovery aligns in stable timestamp order after parsing
         timestamps as UTC. Static discovery normalizes prior labels to scalar
         column names. The supplied frame and graph remain owned by the caller.
+        Permissive mode retains cyclic evidence for description only. Neither
+        path fits or validates a structural model for counterfactuals.
 
         Raises:
             ValueError: A temporal input lacks valid timestamps, a projected
-                embedding feature would overwrite a column, or the outcome
-                cannot be resolved.
+                embedding feature would overwrite a column, the outcome
+                cannot be resolved, or strict mode encounters a cycle.
         """
         logger.info("amarth_router_started", rows=len(df), cols=len(df.columns))
         vectors = tuple(
@@ -179,18 +173,26 @@ class AmarthRouter:
                 prior_graph=prior_graph,
                 target_outcome=resolved_target,
             )
-            df_aligned = self._align_temporal_data(
-                df_features, consensus_dag, resolved_target
-            )
         else:
             consensus_dag = self._static_discovery(df_features, prior_graph)
-            df_aligned = df_features
 
-        effects = self._estimate_effects(
-            df=df_aligned,
-            dag=consensus_dag,
-            target_outcome=resolved_target,
-        )
+        df_aligned = df_features
+        effects: list[CausalEstimateResult] = []
+        if nx.is_directed_acyclic_graph(consensus_dag):
+            if time_col:
+                df_aligned = self._align_temporal_data(
+                    df_features, consensus_dag, resolved_target
+                )
+            effects = self._estimate_effects(
+                df=df_aligned,
+                dag=consensus_dag,
+                target_outcome=resolved_target,
+            )
+        elif self.strict_dag:
+            raise ValueError(
+                "Strict mode rejects a cycle without a tracked graph revision"
+            )
+
         interval_seconds = sampling_interval_seconds or self._infer_interval(
             df_features, time_col
         )
@@ -217,9 +219,7 @@ class AmarthRouter:
                 "embedding_columns": vectors,
                 "target_outcome": resolved_target,
                 "sampling_interval_seconds": interval_seconds,
-                "counterfactual_ready": nx.is_directed_acyclic_graph(
-                    consensus_dag
-                ),
+                "counterfactual_ready": False,
                 "inferred_params": params,
             },
         }
@@ -487,8 +487,6 @@ class AmarthRouter:
             attributes.setdefault("status", "prior_confirmed")
             attributes.setdefault("confidence_score", 1.0)
             graph.add_edge(source_name, target_name, **attributes)
-        if self.strict_dag and not nx.is_directed_acyclic_graph(graph):
-            return self._break_cycles(graph)
         return graph
 
     def _aggregate_dags[Node: Hashable](
@@ -542,8 +540,6 @@ class AmarthRouter:
                 method=edge.method,
                 status="stable_temporal",
             )
-        if self.strict_dag and not nx.is_directed_acyclic_graph(consensus):
-            return self._break_cycles(consensus)
         return consensus
 
     @staticmethod
@@ -614,7 +610,6 @@ class AmarthRouter:
         feature_node_ids: dict[str, tuple[str, ...]],
     ) -> list[CausalLink]:
         """Converts discovery edges into graph-store-ready causal contracts."""
-        supports_counterfactual = nx.is_directed_acyclic_graph(dag)
         return [
             self._causal_link(
                 str(source),
@@ -622,7 +617,6 @@ class AmarthRouter:
                 attributes,
                 sampling_interval_seconds,
                 feature_node_ids,
-                supports_counterfactual,
             )
             for source, target, attributes in dag.edges(data=True)
         ]
@@ -634,7 +628,6 @@ class AmarthRouter:
         attributes: Mapping[str, object],
         interval: float,
         feature_node_ids: dict[str, tuple[str, ...]],
-        supports_counterfactual: bool,
     ) -> CausalLink:
         """Validates numerical edge evidence before constructing a persisted link."""
         lag = _edge_lag(attributes)
@@ -654,7 +647,7 @@ class AmarthRouter:
             method=_edge_method(attributes, "eskg.prior"),
             source_node_ids=self._feature_provenance(source, feature_node_ids),
             target_node_ids=self._feature_provenance(target, feature_node_ids),
-            supports_counterfactual=supports_counterfactual,
+            supports_counterfactual=False,
         )
 
     @staticmethod
@@ -697,16 +690,6 @@ class AmarthRouter:
         timestamps = pd.to_datetime(df[time_col], utc=True).sort_values()
         intervals = timestamps.diff().dropna().dt.total_seconds()
         return float(intervals.median()) if not intervals.empty else 0.0
-
-    def _break_cycles[Node: Hashable](
-        self, dag: nx.DiGraph[Node]
-    ) -> nx.DiGraph[Node]:
-        """Removes the least confident edge until DoWhy receives a valid DAG."""
-        clean = dag.copy()
-        while not nx.is_directed_acyclic_graph(clean):
-            source, target = _weakest_cycle_edge(clean)
-            clean.remove_edge(source, target)
-        return clean
 
 
 def _embedding_matrix(
@@ -776,12 +759,3 @@ def _edge_confidence(attributes: Mapping[str, object]) -> float:
 
 def _unit_interval(value: float) -> float:
     return min(1.0, max(0.0, value))
-
-
-def _weakest_cycle_edge[Node: Hashable](
-    graph: nx.DiGraph[Node], find_cycle: _DirectedCycleFinder = nx.find_cycle
-) -> tuple[Node, Node]:
-    """Ranks the edges of one directed cycle on validated confidence only."""
-    return min(
-        find_cycle(graph), key=lambda edge: _edge_confidence(graph.edges[edge])
-    )

@@ -116,7 +116,7 @@ class CausalLink(BaseModel):
     method: str
     source_node_ids: tuple[str, ...] = ()
     target_node_ids: tuple[str, ...] = ()
-    supports_counterfactual: bool = True
+    supports_counterfactual: bool = False
 
 
 def _bucket_index(

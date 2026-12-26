@@ -74,10 +74,9 @@ signed statistic all refer to that lag. The legacy `confidence_score` of
 `1 - q_value` is a ranking heuristic without posterior calibration.
 
 The [router](src/amarth/router.py) aggregates retained edges into
-[`CausalLink`](src/amarth/observations.py) records with node provenance,
-lag in steps and seconds, and a separate DAG eligibility flag for
-counterfactuals. For consensus edges it summarizes lag, effect, raw and
-adjusted values by separate medians across supporting windows, converting
+[`CausalLink`](src/amarth/observations.py) records with node provenance
+and lag in steps and seconds. For consensus edges it summarizes lag, effect,
+raw and adjusted values by separate medians across supporting windows, converting
 median lag to integer steps. These summaries can come from different windows
 and do not constitute a pooled test. The median score is multiplied by the
 fraction of windows supporting the edge.
@@ -95,6 +94,21 @@ Existing records remain unchanged. Equality can also occur legitimately,
 so use producer provenance to identify affected records. Recovering a raw
 value requires rerunning the authorized source window with its original
 settings and the corrected adapter.
+
+### Structural eligibility
+
+The router emits `counterfactual_ready = false` and
+`supports_counterfactual = false` even for acyclic priors, stable temporal
+links and effects that passed refutation. It has no evidence of fitted,
+validated structural mechanisms or recovery of an individual's noise.
+A missing link flag defaults to false. Existing stored flags are unchanged.
+
+Strict mode rejects a cycle in the selected prior or temporal consensus.
+The router cannot record a revision with removed edges and a new validation
+decision. In permissive mode it keeps the cyclic graph and its descriptive
+links, skips lag alignment and effect estimation, and counts the unshifted
+samples. Feedback at positive lags can be meaningful even when collapsing
+the time axis yields a cycle.
 
 For forward interventions and factual counterfactuals, `WhatIfSimulator`
 fits a continuous, invertible additive-noise model to a caller-supplied DAG
