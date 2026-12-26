@@ -325,6 +325,16 @@ impl<S: RevisionStore> Registry<S> {
             return Ok(());
         }
         let current = self.store.load(tenant, None).await?;
+        // A retired epoch can remove its entire plan from the active set.
+        // Classify that case before resolving the plan. This is the stored
+        // definition of one pipeline, before child expansion. Compilation
+        // separately checks all origins on the expanded graph.
+        catalog.verify_activation(
+            definition,
+            &state.capability_activations,
+            &BTreeMap::new(),
+            &current.state.capability_activations,
+        )?;
         let linked =
             self.installed_composition(tenant, &current.state).await?;
         for step in steps {
