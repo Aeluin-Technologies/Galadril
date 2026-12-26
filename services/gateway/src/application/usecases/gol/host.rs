@@ -4127,6 +4127,51 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn restored_projection_cannot_switch_publications_before_open()
+    -> Result<()> {
+        let (service, token, worker) =
+            runtime_fixture(Arc::new(IdentityProbe::default()))?;
+        let mut wire = serde_json::json!({
+            "tenantId":TENANT, "pipelineId":PIPELINE,"pipelineRevisionId":REVISION,
+            "blockId":BLOCK, "sourceObjectId":SOURCE, "admission":token,
+            "metadataTarget":"fixture::Source", "projectionPublicationSha256":"a".repeat(64)
+        });
+        let expected: RuntimeRequest = serde_json::from_value(wire.clone())?;
+        *worker
+            .sealed
+            .lock()
+            .map_err(|_| anyhow::anyhow!("fixture checkpoint poisoned"))? =
+            Some(SealedStage {
+                projection: expected.projection_publication_sha256.clone(),
+                result_hash: [9; 32],
+                transfer_target: "fixture::Source".into(),
+                checkpoint: "checkpoint".into(),
+            });
+        worker.check_open_projection(&expected)?;
+        wire.as_object_mut().context("request")?.insert(
+            "projectionPublicationSha256".into(),
+            serde_json::json!("b".repeat(64)),
+        );
+        let mut phase = "entry";
+        assert!(
+            service
+                .open_worker(serde_json::from_value(wire.clone())?, &mut phase)
+                .await
+                .is_err()
+        );
+        assert_eq!(phase, "boundary");
+        wire.as_object_mut()
+            .context("request")?
+            .remove("projectionPublicationSha256");
+        assert!(
+            worker
+                .check_open_projection(&serde_json::from_value(wire)?)
+                .is_err()
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn sealed_worker_rejects_foreign_projection_and_effect_under_the_gate()
     -> Result<()> {
         let directory = Arc::new(IdentityProbe::default());

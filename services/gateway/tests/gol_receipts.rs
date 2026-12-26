@@ -536,6 +536,7 @@ fn stage_checkpoint_binds_exact_result_and_preserves_every_dependency()
     let result_hash = [5; 32];
     let command_proof_hash = [6; 32];
     let binding = StageCheckpointBinding {
+        projection_publication_sha256: None,
         tenant: "tenant_a",
         source: &origin.source_object_id,
         pipeline: &origin.pipeline_id,
@@ -553,6 +554,24 @@ fn stage_checkpoint_binds_exact_result_and_preserves_every_dependency()
             dependencies: &dependencies,
         },
     )?;
+    let (encoded, signature) = token
+        .split_once('.')
+        .ok_or_else(|| anyhow::anyhow!("missing signature"))?;
+    let payload = URL_SAFE_NO_PAD.decode(encoded)?;
+    let legacy: Value = serde_json::from_slice(&payload)?;
+    assert_eq!(legacy.get("format"), Some(&json!(1)));
+    assert!(legacy.get("projection_publication_sha256").is_none());
+    let key = hmac::Key::new(hmac::HMAC_SHA256, &[17; 32]);
+    let domain = hmac::sign(&key, b"galadril.gol.stage-checkpoint.v1");
+    assert!(
+        hmac::verify(
+            &hmac::Key::new(hmac::HMAC_SHA256, domain.as_ref()),
+            &payload,
+            &URL_SAFE_NO_PAD.decode(signature)?
+        )
+        .is_ok()
+    );
+    check_typed_checkpoint_restart(&binding, &origin, &flow, &dependencies)?;
     let study = study_inputs(96)?;
     let large = signer.issue_stage_checkpoint(
         &binding,
@@ -571,6 +590,7 @@ fn stage_checkpoint_binds_exact_result_and_preserves_every_dependency()
     let paged = ReceiptSigner::new(&[17; 32])?
         .with_pages(std::sync::Arc::new(Pages::default()));
     let study = study_inputs(160)?;
+    check_typed_checkpoint_restart(&binding, &origin, &flow, &study)?;
     let detached = paged.issue_stage_checkpoint(
         &binding,
         &StageCheckpointEvidence {
@@ -1002,6 +1022,7 @@ fn native_baseline_preserves_context_under_an_isolated_exact_binding()
         );
     }
     let stage = StageCheckpointBinding {
+        projection_publication_sha256: None,
         tenant: binding.tenant,
         source: binding.source,
         pipeline: binding.pipeline,
@@ -1628,5 +1649,62 @@ fn detached_receipt_replays_every_dependency_and_denies_loss() -> Result<()> {
                 .is_err()
         );
     }
+    Ok(())
+}
+
+/// Keep revision, command, target, result and key fixed across the restart.
+/// The only changed input is the compiled publication byte identity.
+fn check_typed_checkpoint_restart(
+    legacy: &receipts::StageCheckpointBinding<'_>,
+    origin: &LineageOrigin,
+    flow: &Flow,
+    dependencies: &std::collections::BTreeSet<Dependency>,
+) -> Result<()> {
+    use std::sync::Arc;
+
+    use receipts::{StageCheckpointBinding, StageCheckpointEvidence};
+
+    let pages = Arc::new(Pages::default());
+    let restart = || -> Result<ReceiptSigner> {
+        Ok(ReceiptSigner::new(&[17; 32])?.with_pages(Arc::clone(&pages) as _))
+    };
+    let evidence = StageCheckpointEvidence {
+        origin,
+        flow,
+        dependencies,
+    };
+    let sha = "a".repeat(64);
+    let next = "b".repeat(64);
+    let typed = StageCheckpointBinding {
+        projection_publication_sha256: Some(&sha),
+        ..*legacy
+    };
+    let changed = StageCheckpointBinding {
+        projection_publication_sha256: Some(&next),
+        ..typed
+    };
+    let issuer = restart()?;
+    let old = issuer.issue_stage_checkpoint(legacy, &evidence)?;
+    let token = issuer.issue_stage_checkpoint(&typed, &evidence)?;
+    let reader = restart()?;
+    assert!(reader.verify_stage_checkpoint(&old, legacy).is_ok());
+    assert!(reader.verify_stage_checkpoint(&old, &typed).is_err());
+    assert!(reader.verify_stage_checkpoint(&token, legacy).is_err());
+    assert!(reader.verify_stage_checkpoint(&token, &changed).is_err());
+    assert!(
+        reader.verify_stage_checkpoint(&token, &typed)?.dependencies ==
+            *dependencies
+    );
+    assert!(
+        issuer
+            .issue_stage_checkpoint(
+                &StageCheckpointBinding {
+                    projection_publication_sha256: Some("bad"),
+                    ..typed
+                },
+                &evidence
+            )
+            .is_err()
+    );
     Ok(())
 }
