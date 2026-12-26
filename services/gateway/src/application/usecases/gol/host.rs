@@ -106,6 +106,11 @@ struct DependencyAuthority<'a> {
     facts: &'a QueryContext,
 }
 
+struct EffectSelections {
+    receipts: Vec<Option<String>>,
+    allowed_reads: Option<Vec<bool>>,
+}
+
 struct EffectBatch<'a> {
     read_budget: ReadBudget,
     worker: &'a Worker,
@@ -152,6 +157,46 @@ struct Worker {
 }
 
 impl Worker {
+    fn check_effect_ownership(&self, request: &BeginEffects) -> Result<()> {
+        ensure!(
+            self.sealed
+                .lock()
+                .map_err(|_| anyhow::anyhow!("GOL checkpoint unavailable"))?
+                .as_ref()
+                .map_or_else(
+                    || self.accepts_effect(request.native_running.is_some()),
+                    |sealed| Ok(request.native_running.is_none() &&
+                        request.effects.iter().all(|effect| {
+                            effect
+                                .is_checkpoint_release(&sealed.transfer_target)
+                        })),
+                )?,
+            "GOL sealed stage only authorizes its broker transfer"
+        );
+
+        Ok(())
+    }
+
+    fn effect_lease(&self, request: &BeginEffects) -> Result<Arc<Lease>> {
+        let lease = self
+            .leases
+            .lock()
+            .map_err(|_| anyhow::anyhow!("GOL runtime unavailable"))?
+            .get(&request.context_id)
+            .cloned()
+            .context("GOL lease unavailable")?;
+        ensure!(
+            lease.pipeline == request.pipeline_id &&
+                lease.revision == request.pipeline_revision_id &&
+                lease.block == request.block_id &&
+                lease.archive.generation().to_string() ==
+                    request.generation_id,
+            "GOL lease unavailable"
+        );
+
+        Ok(lease)
+    }
+
     /// An incomplete history cannot authorize later control-dependent effects.
     /// Invalidate this admission before releasing the unchanged history.
     fn retain_dependencies(
@@ -2058,65 +2103,10 @@ impl GolService {
         request: BeginEffects,
         phase: &mut &'static str,
     ) -> Result<EffectResponse> {
-        *phase = "effect_request";
-        request.validate()?;
-        self.validate_attachment_receiver(&request)?;
-        *phase = "admission";
-        let worker = self.worker(
-            &request.admission,
-            &request.tenant_id,
-            &request.source_object_id,
-        )?;
-        ensure!(
-            !request.attests_input() || worker.resume.is_none(),
-            RuntimeError::Denied
-        );
-        *phase = "effect_boundary";
-        let boundary = self.worker_boundary(&worker).await?;
-        *phase = "effect_ownership";
-        ensure!(
-            worker
-                .sealed
-                .lock()
-                .map_err(|_| anyhow::anyhow!("GOL checkpoint unavailable"))?
-                .as_ref()
-                .map_or_else(
-                    || worker.accepts_effect(request.native_running.is_some()),
-                    |sealed| Ok(request.native_running.is_none() &&
-                        request.effects.iter().all(|effect| {
-                            effect
-                                .is_checkpoint_release(&sealed.transfer_target)
-                        })),
-                )?,
-            "GOL sealed stage only authorizes its broker transfer"
-        );
-
-        *phase = "worker_source";
-        self.verify_worker(&worker, &request.pipeline_id).await?;
-        *phase = "lease_binding";
-        let lease = worker
-            .leases
-            .lock()
-            .map_err(|_| anyhow::anyhow!("GOL runtime unavailable"))?
-            .get(&request.context_id)
-            .cloned()
-            .context("GOL lease unavailable")?;
-        ensure!(
-            lease.pipeline == request.pipeline_id &&
-                lease.revision == request.pipeline_revision_id &&
-                lease.block == request.block_id &&
-                lease.archive.generation().to_string() ==
-                    request.generation_id,
-            "GOL lease unavailable"
-        );
-        *phase = "native_settlement";
-        let native_running =
-            self.check_native_running(&worker, &request, &lease).await?;
-        *phase = "parent_pipeline";
-        if lease.binding_pipeline != lease.pipeline {
-            self.verify_pipeline_execute(&worker, &lease.binding_pipeline)
-                .await?;
-        }
+        let (worker, boundary) =
+            self.lock_effect_worker(&request, phase).await?;
+        let (lease, native_running) =
+            self.bind_effect_lease(&worker, &request, phase).await?;
         *phase = "worker_identity";
         let backend = self.backend()?;
         let actor = self
@@ -2129,61 +2119,21 @@ impl GolService {
             .await
             .ok_or(RuntimeError::Unavailable)?;
         *phase = "dependencies";
-        let mut archives = BTreeMap::new();
-        let rechecked = self
-            .recheck_dependencies(&worker, &mut archives, Some(&relationships))
-            .await?;
-        let current = match archives.entry(lease.ontology.clone()) {
-            std::collections::btree_map::Entry::Occupied(entry) => {
-                Arc::clone(entry.get())
-            },
-            std::collections::btree_map::Entry::Vacant(entry) => Arc::clone(
-                entry.insert(Arc::new(
-                    backend
-                        .open(&request.tenant_id, &lease.ontology, None)
-                        .await?,
-                )),
-            ),
-        };
-        let mut batch = EffectBatch {
-            read_budget: ReadBudget::default(),
-            worker: &worker,
-            lease: &lease,
-            actor: &actor,
-            current,
-            archives,
-            rechecked,
-            source_override: None,
-        };
-        let (mut receipts, allowed_reads) = if request.select_readable {
-            let selected = self
-                .select_readable(
-                    &request.effects,
-                    &mut batch,
-                    phase,
-                    &relationships,
-                )
-                .await?;
-            (vec![None; selected.len()], Some(selected))
-        } else {
-            (
-                self.authorize_effects(
-                    &request.effects,
-                    &mut batch,
-                    phase,
-                    &relationships,
-                )
-                .await?,
-                None,
+        let mut batch = self
+            .prepare_effect_batch(
+                backend,
+                &worker,
+                &lease,
+                &actor,
+                &request.tenant_id,
+                &relationships,
             )
-        };
-        // A new permit needs the current Registry decision for the original
-        // publication, including every pinned capability activation.
-        *phase = "live_binding";
-        self.recheck_effect_binding(&request.tenant_id, &lease)
             .await?;
-        *phase = "embedding_profile";
-        self.resolve_embedding_effects(&request, &mut receipts)
+        let EffectSelections {
+            receipts,
+            allowed_reads,
+        } = self
+            .evaluate_effect_batch(&request, &mut batch, phase, &relationships)
             .await?;
         let native_authorization = native_running
             .as_ref()
@@ -2192,68 +2142,15 @@ impl GolService {
             })
             .transpose()?;
         *phase = "release";
-        let (permit, attachment_grant) = if let Some(attachment) =
-            batch.source_override.as_ref()
-        {
-            let (permit, grant) = self.mint_attachment_effect(
-                &request, &worker, attachment, boundary,
-            )?;
-            (permit, Some(grant))
-        } else if let (Some(store), Some(attestation), Some(authorization)) = (
-            &self.native_settlements,
-            native_running.as_ref(),
-            native_authorization.as_deref(),
-        ) {
-            ensure!(
-                worker.covers_native_pending_window(Instant::now()),
-                RuntimeError::Denied
-            );
-            let id = Uuid::new_v4();
-            let hash = request
-                .completion_hash(&id.simple().to_string())
-                .ok_or(RuntimeError::Invalid)?;
-            let reserved = store
-                .reserve(attestation.reservation(hash, authorization))
-                .await
-                .map_err(|_| RuntimeError::Unavailable)?;
-            ensure!(reserved, RuntimeError::Denied);
-
-            // The durable clock starts before the local hold. Until both
-            // exist the worker gate is held here and no permit leaves Gateway.
-            let issued = if worker.covers_native_pending_window(Instant::now())
-            {
-                self.workers.permits.begin_reserved_native(
-                    &request.tenant_id,
-                    &request.context_id,
-                    Arc::clone(&worker.invalid),
-                    boundary,
-                    id,
-                )
-            } else {
-                Err(RuntimeError::Denied.into())
-            };
-            if issued.is_err() {
-                let _rejected = store
-                    .complete(&request.tenant_id, hash, false)
-                    .await
-                    .map_err(|_| RuntimeError::Unavailable)?;
-            }
-            (issued?, None)
-        } else {
-            (
-                self.workers.permits.begin(
-                    &request.tenant_id,
-                    &request.context_id,
-                    Arc::clone(&worker.invalid),
-                    boundary,
-                    self.workers
-                        .permits
-                        .worker_start(Instant::now(), worker.expires)?,
-                    native_authorization.clone(),
-                )?,
-                None,
+        let (permit, attachment_grant) = self
+            .release_permit(
+                &request,
+                &batch,
+                boundary,
+                native_running.as_ref(),
+                native_authorization.as_deref(),
             )
-        };
+            .await?;
         let mut history = worker
             .effects
             .lock()
@@ -2278,6 +2175,228 @@ impl GolService {
             native_authorization: None,
             attachment_grant,
         })
+    }
+
+    async fn lock_effect_worker(
+        &self,
+        request: &BeginEffects,
+        phase: &mut &'static str,
+    ) -> Result<(Arc<Worker>, tokio::sync::OwnedMutexGuard<()>)> {
+        *phase = "effect_request";
+        request.validate()?;
+        self.validate_attachment_receiver(request)?;
+        *phase = "admission";
+        let worker = self.worker(
+            &request.admission,
+            &request.tenant_id,
+            &request.source_object_id,
+        )?;
+        ensure!(
+            !request.attests_input() || worker.resume.is_none(),
+            RuntimeError::Denied
+        );
+        *phase = "effect_boundary";
+        let boundary = self.worker_boundary(&worker).await?;
+        *phase = "effect_ownership";
+
+        worker.check_effect_ownership(request)?;
+        Ok((worker, boundary))
+    }
+
+    async fn bind_effect_lease<'a>(
+        &self,
+        worker: &'a Worker,
+        request: &'a BeginEffects,
+        phase: &mut &'static str,
+    ) -> Result<(
+        Arc<Lease>,
+        Option<native_authorization::NativeRunningAttestation<'a>>,
+    )> {
+        *phase = "worker_source";
+        self.verify_worker(worker, &request.pipeline_id).await?;
+        *phase = "lease_binding";
+        let lease = worker.effect_lease(request)?;
+        *phase = "native_settlement";
+        let native_running =
+            self.check_native_running(worker, request, &lease).await?;
+        *phase = "parent_pipeline";
+        if lease.binding_pipeline != lease.pipeline {
+            self.verify_pipeline_execute(worker, &lease.binding_pipeline)
+                .await?;
+        }
+
+        Ok((lease, native_running))
+    }
+
+    async fn prepare_effect_batch<'a>(
+        &self,
+        backend: &super::Backend,
+        worker: &'a Worker,
+        lease: &'a Lease,
+        actor: &'a Actor,
+        tenant_id: &str,
+        relationships: &DecisionProvider<'_>,
+    ) -> Result<EffectBatch<'a>> {
+        let mut archives = BTreeMap::new();
+        let rechecked = self
+            .recheck_dependencies(worker, &mut archives, Some(relationships))
+            .await?;
+        let current = match archives.entry(lease.ontology.clone()) {
+            std::collections::btree_map::Entry::Occupied(entry) => {
+                Arc::clone(entry.get())
+            },
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                Arc::clone(entry.insert(Arc::new(
+                    backend.open(tenant_id, &lease.ontology, None).await?,
+                )))
+            },
+        };
+        Ok(EffectBatch {
+            read_budget: ReadBudget::default(),
+            worker,
+            lease,
+            actor,
+            current,
+            archives,
+            rechecked,
+            source_override: None,
+        })
+    }
+
+    async fn evaluate_effect_batch(
+        &self,
+        request: &BeginEffects,
+        batch: &mut EffectBatch<'_>,
+        phase: &mut &'static str,
+        relationships: &DecisionProvider<'_>,
+    ) -> Result<EffectSelections> {
+        let (mut receipts, allowed_reads) = if request.select_readable {
+            let selected = self
+                .select_readable(&request.effects, batch, phase, relationships)
+                .await?;
+            (vec![None; selected.len()], Some(selected))
+        } else {
+            (
+                self.authorize_effects(
+                    &request.effects,
+                    batch,
+                    phase,
+                    relationships,
+                )
+                .await?,
+                None,
+            )
+        };
+        // A new permit needs the current Registry decision for the original
+        // publication, including every pinned capability activation.
+        *phase = "live_binding";
+        self.recheck_effect_binding(&request.tenant_id, batch.lease)
+            .await?;
+        *phase = "embedding_profile";
+        self.resolve_embedding_effects(request, &mut receipts)
+            .await?;
+
+        Ok(EffectSelections {
+            receipts,
+            allowed_reads,
+        })
+    }
+
+    async fn release_permit(
+        &self,
+        request: &BeginEffects,
+        batch: &EffectBatch<'_>,
+        boundary: tokio::sync::OwnedMutexGuard<()>,
+        native_running: Option<
+            &native_authorization::NativeRunningAttestation<'_>,
+        >,
+        native_authorization: Option<&str>,
+    ) -> Result<(String, Option<String>)> {
+        let worker = batch.worker;
+        let issued = if let Some(attachment) = batch.source_override.as_ref() {
+            let (permit, grant) = self.mint_attachment_effect(
+                request, worker, attachment, boundary,
+            )?;
+            (permit, Some(grant))
+        } else if let (Some(store), Some(attestation), Some(authorization)) = (
+            &self.native_settlements,
+            native_running,
+            native_authorization,
+        ) {
+            let permit = self
+                .reserve_native_permit(
+                    request,
+                    worker,
+                    boundary,
+                    store.as_ref(),
+                    attestation,
+                    authorization,
+                )
+                .await?;
+            (permit, None)
+        } else {
+            (
+                self.workers.permits.begin(
+                    &request.tenant_id,
+                    &request.context_id,
+                    Arc::clone(&worker.invalid),
+                    boundary,
+                    self.workers
+                        .permits
+                        .worker_start(Instant::now(), worker.expires)?,
+                    native_authorization.map(str::to_owned),
+                )?,
+                None,
+            )
+        };
+
+        Ok(issued)
+    }
+
+    async fn reserve_native_permit(
+        &self,
+        request: &BeginEffects,
+        worker: &Worker,
+        boundary: tokio::sync::OwnedMutexGuard<()>,
+        store: &dyn super::NativeSettlements,
+        attestation: &native_authorization::NativeRunningAttestation<'_>,
+        authorization: &str,
+    ) -> Result<String> {
+        ensure!(
+            worker.covers_native_pending_window(Instant::now()),
+            RuntimeError::Denied
+        );
+        let id = Uuid::new_v4();
+        let hash = request
+            .completion_hash(&id.simple().to_string())
+            .ok_or(RuntimeError::Invalid)?;
+        let reserved = store
+            .reserve(attestation.reservation(hash, authorization))
+            .await
+            .map_err(|_| RuntimeError::Unavailable)?;
+        ensure!(reserved, RuntimeError::Denied);
+
+        // The durable clock starts before the local hold. Until both
+        // exist the worker gate is held here and no permit leaves Gateway.
+        let issued = if worker.covers_native_pending_window(Instant::now()) {
+            self.workers.permits.begin_reserved_native(
+                &request.tenant_id,
+                &request.context_id,
+                Arc::clone(&worker.invalid),
+                boundary,
+                id,
+            )
+        } else {
+            Err(RuntimeError::Denied.into())
+        };
+        if issued.is_err() {
+            let _rejected = store
+                .complete(&request.tenant_id, hash, false)
+                .await
+                .map_err(|_| RuntimeError::Unavailable)?;
+        }
+
+        issued
     }
 
     /// A denial can remove one read, but its control flow still belongs to
