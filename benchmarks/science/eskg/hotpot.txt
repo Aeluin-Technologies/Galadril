@@ -1,0 +1,12 @@
+5637d8d200c714735323b1c0966c15e484b2118f
+3aad79bc3c896c11d72d4e27ded485806a240b38
+0c1a29af8160a0789dabbb812e68a15b48d752d7
+rustc 1.99.0 (b940084d7 2026-09-28)
+numeric input SHA256 c1f7a1ff3606edc634901f7cf1953511b2cc333b94583d5caf09ed31705c27ba
+mention pairs 189 nonempty graphs 36
+max absolute difference from extracted PRPACK 4.1194825328716433e-13
+baseline recall@5 {'lexical': 0.8, 'semantic': 0.8875, 'hybrid': 0.8875, 'hybrid_bge': 0.9875}
+baseline joint@5 {'lexical': 0.6, 'semantic': 0.775, 'hybrid': 0.8, 'hybrid_bge': 0.975}
+all 40 recall@5 joint@5 MRR nDCG@5 delta_dense 0.8875 0.775 0.95 0.84435 0.0 better/equal/worse 6 28 6
+bridge 20 recall@5 joint@5 MRR nDCG@5 delta_dense 0.925 0.85 0.9 0.851525 0.125 better/equal/worse 6 13 1
+comparison 20 recall@5 joint@5 MRR nDCG@5 delta_dense 0.85 0.7 1.0 0.837176 -0.125 better/equal/worse 0 15 5

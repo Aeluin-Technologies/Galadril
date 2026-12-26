@@ -1,0 +1,2 @@
+retail 32 {'dense': 0.3177083333333333, 'official': 0.8229166666666667, 'official_eskg': 0.8437500000000001, 'official_reranked': 0.8333333333333333, 'official_eskg_reranked': 0.8333333333333333}
+native customer projection 32 queries 24 undirected edges 0.59375

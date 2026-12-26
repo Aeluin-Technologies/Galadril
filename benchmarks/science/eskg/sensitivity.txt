@@ -1,0 +1,7 @@
+paired 100
+paired 200
+paired 300
+paired 400
+paired 500
+sorted 470 latest, bm25, proxy, seed, walk Recall@5 0.151844 0.913191 0.748688 0.867837 0.610851
+asof 470 latest, bm25, proxy, seed, walk Recall@5 0.153617 0.852624 0.704149 0.81266 0.56617
