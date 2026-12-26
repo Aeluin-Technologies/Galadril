@@ -100,6 +100,10 @@ def profile(metal: bool) -> str:
     ).hexdigest()
 
 
+class Quota(ValueError):
+    """A known token or input limit prevents completing the current history."""
+
+
 class Usage(BaseModel):
     """Cumulative submitted tokens and observed device high water in bytes."""
 
@@ -135,6 +139,19 @@ class Usage(BaseModel):
         """Reserve a nonnegative increment before inference."""
         if min(document, auxiliary, probes, prefix, query, device_peak) < 0:
             raise ValueError("Invalid feature debit")
+        if (
+            self.document + document > 2**21
+            or self.auxiliary
+            + self.probes
+            + self.prefix
+            + self.query
+            + auxiliary
+            + probes
+            + prefix
+            + query
+            > 2**21
+        ):
+            raise Quota("Feature token budget exhausted")
         return Usage(
             document=self.document + document,
             auxiliary=self.auxiliary + auxiliary,
@@ -216,11 +233,11 @@ class Encoder:
             raise ValueError("Invalid embedding request")
         value = f"Instruct: {TASK}\nQuery: {text}" if query else text
         if query and len(value) > 2048:
-            raise ValueError("Query template exceeds character limit")
+            raise Quota("Query template exceeds character limit")
         count = len(self._vocabulary.tokenize(value.encode()))
         self.meter = self.meter.debit(probes=count)
         if not 1 <= count <= (2048 if query else CONTEXT):
-            raise ValueError("Text exceeds token limit")
+            raise Quota("Text exceeds token limit")
         return count
 
     def prefix(self, text: str, limit: int = 512) -> str:
@@ -265,6 +282,8 @@ class Encoder:
                 document=0 if query or auxiliary else count,
                 auxiliary=count if auxiliary else 0,
                 query=count if query else 0,
+                # pooled_batch also validates token length before native embed.
+                probes=count,
             )
             rows, tokens = self._model.pooled_batch(
                 (text,),

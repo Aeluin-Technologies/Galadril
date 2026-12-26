@@ -14,6 +14,7 @@ from embeddings.encoder import (
     DIMENSIONS,
     Encoder,
     Matrix,
+    Quota,
     Usage,
     Vector,
     _validated,
@@ -147,7 +148,7 @@ def decode_history(
         or usage.query != 0
         or not len(texts) <= usage.document <= 8192 * len(texts)
         or not len(auxiliary) <= usage.auxiliary <= 8192 * len(auxiliary)
-        or usage.probes != usage.document + usage.auxiliary
+        or usage.probes != 2 * (usage.document + usage.auxiliary)
         or usage.prefix < len(texts)
     ):
         raise ValueError("Inconsistent history response")
@@ -176,7 +177,9 @@ def decode_query(line: bytes, previous: Features) -> Question:
         or previous.profile != profile(usage.device_peak > 0)
         or usage
         != previous.usage.debit(
-            query=usage.query, probes=usage.query, device_peak=usage.device_peak
+            query=usage.query,
+            probes=2 * usage.query,
+            device_peak=usage.device_peak,
         )
     ):
         raise ValueError("Inconsistent query response")
@@ -197,7 +200,30 @@ class _Backend(Protocol):
     ) -> Matrix: ...
 
 
+def decode_refusal(line: bytes) -> Usage:
+    """Recover the last admitted cumulative usage from a terminal refusal."""
+    if len(line) > _SMALL or not line.startswith(b"REFUSED "):
+        raise ValueError("Invalid refusal")
+    usage = Usage.model_validate_json(line[8:])
+    if line != _refusal(usage):
+        raise ValueError("Noncanonical refusal")
+    return usage
+
+
+def _refusal(usage: Usage) -> bytes:
+    return f"REFUSED {usage.model_dump_json()}\n".encode()
+
+
 def serve(encoder: _Backend, source: BinaryIO, sink: BinaryIO) -> None:
+    """Refuse only known limits and let protocol or runtime failures propagate."""
+    try:
+        _serve(encoder, source, sink)
+    except Quota:
+        sink.write(_refusal(encoder.meter))
+        sink.flush()
+
+
+def _serve(encoder: _Backend, source: BinaryIO, sink: BinaryIO) -> None:
     """Seal the pre-query history before receiving the terminal query and EOF."""
     history = _parse(_History, source.readline(_INPUT + 1), _INPUT)
     lengths = tuple(len(encoder.prefix(t)) for t in history.anchors)
