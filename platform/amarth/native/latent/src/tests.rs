@@ -107,3 +107,25 @@ fn infeasible_moments_are_input_errors() {
     );
     assert_eq!(diagnose([1., 1., -1.], None, 0.), Err(Error::InvalidMatrix));
 }
+
+#[test]
+fn independent_standards_distinguish_offset_and_gain_changes()
+-> Result<(), Error> {
+    for (second, gain, offset) in [
+        ([1., 3.], false, false),
+        ([2., 4.], false, true),
+        ([1., 4.], true, false),
+        ([1.01, 3.01], false, false),
+        ([2., 5.], true, true),
+    ] {
+        let first = [1., 3.];
+        let expected = Drift { gain, offset };
+        assert_eq!(compare_calibration(first, second, 0.02)?, expected);
+        assert_eq!(compare_calibration(second, first, 0.02)?, expected);
+    }
+    assert_eq!(
+        compare_calibration([0., f64::NAN], [1., 2.], 0.),
+        Err(Error::InvalidNumber)
+    );
+    Ok(())
+}

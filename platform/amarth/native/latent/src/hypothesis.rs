@@ -2,7 +2,7 @@
 use crate::Error;
 use amarth_graph::{CheckedGraph, Family, Revision, Role, Study, VariableId};
 
-/// A query-relative hypothesis with ordered variables [X,H,Y]. These motifs
+/// A query-relative hypothesis with ordered variables `[X,H,Y]`. These motifs
 /// need not be mutually exclusive and impose no adjustment rule.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Mechanism {
@@ -111,7 +111,7 @@ impl Explanation<'_> {
     pub fn graph(&self) -> &CheckedGraph {
         self.graph
     }
-    /// Ordered [X,H,Y] occurrence keys.
+    /// Ordered `[X,H,Y]` occurrence keys.
     pub fn variables(&self) -> [VariableId; 3] {
         self.variables
     }

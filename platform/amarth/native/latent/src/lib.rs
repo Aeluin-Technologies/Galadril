@@ -7,7 +7,7 @@
 #![deny(missing_docs)]
 
 mod measurement;
-pub use measurement::{FactorCheck, diagnose};
+pub use measurement::{Drift, FactorCheck, compare_calibration, diagnose};
 
 #[cfg(test)]
 mod tests;
@@ -74,3 +74,6 @@ pub use hypothesis::{
     Alternative, Discriminator, Evidence, Explanation, Mechanism, Search,
     explain,
 };
+
+mod filter;
+pub use filter::{BinaryStep, Reading, Update, filter};

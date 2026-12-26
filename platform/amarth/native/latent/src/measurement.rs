@@ -139,3 +139,35 @@ pub fn diagnose(
     };
     Ok(fit().unwrap_or_else(std::convert::identity))
 }
+
+/// Departures from a common linear calibration beyond supplied uncertainty.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Drift {
+    /// Responses differ at the zero standard.
+    pub offset: bool,
+    /// The unit response increment differs.
+    pub gain: bool,
+}
+
+/// Compare two contexts' instrument responses to the same external standards
+/// (zero, unit), with a simultaneous absolute uncertainty radius per response.
+/// A negative screen cannot establish invariance or exclude nonlinear drift.
+/// # Errors
+/// Rejects negative uncertainty, nonfinite responses and overflow.
+pub fn compare_calibration(
+    [a, b]: [f64; 2],
+    [c, d]: [f64; 2],
+    radius: f64,
+) -> Result<Drift, Error> {
+    let offset = (a - c).abs();
+    let gain = ((b - a) - (d - c)).abs();
+    if radius < 0.
+        || ![offset, gain, 4. * radius].into_iter().all(f64::is_finite)
+    {
+        return Err(Error::InvalidNumber);
+    }
+    Ok(Drift {
+        offset: offset > 2. * radius,
+        gain: gain > 4. * radius,
+    })
+}

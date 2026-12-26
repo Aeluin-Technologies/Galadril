@@ -194,3 +194,73 @@ fn effect_modification_needs_baseline_and_regime_needs_context() -> Test {
     }
     Ok(())
 }
+
+#[test]
+fn forward_update_respects_labels_late_observations_and_missingness() -> Test {
+    let s = study(1, 1)?;
+    let x = VariableId::new(s, 1)?.at(1);
+    let h = x.at(2);
+    let y = VariableId::new(s, 2)?.at(2);
+    let graph = dag(
+        s,
+        &[(x, Role::Hidden), (h, Role::Hidden), (y, Role::Proxy)],
+        &[(x, h), (h, y)],
+    )?;
+    let dynamics =
+        explain(&graph, [x, h, y], Mechanism::Dynamic, evidence(s)?)?;
+    let model = BinaryStep {
+        prior: 0.25,
+        transition: [0.25, 0.75],
+        emission: [0.25, 0.75],
+    };
+    let swapped = BinaryStep {
+        prior: 0.75,
+        transition: [0.25, 0.75],
+        emission: [0.75, 0.25],
+    };
+    for value in [true, false] {
+        let reading = Reading::Observed { value, recorded: 2 };
+        let update = filter(&dynamics, model, reading)?;
+        let other = filter(&dynamics, swapped, reading)?;
+        assert!((update.posterior + other.posterior - 1.).abs() < 1e-14);
+        assert_eq!(update.predictive, other.predictive);
+        assert!(
+            (update.posterior - if value { 9. / 14. } else { 1. / 6. }).abs()
+                < 1e-14
+        );
+        assert_eq!(
+            filter(&dynamics, model, Reading::Observed { value, recorded: 3 }),
+            Err(Error::InvalidDesign)
+        );
+    }
+    let missing = filter(&dynamics, model, Reading::IgnorableGap)?;
+    assert_eq!(missing.posterior, 0.375);
+    assert_eq!(missing.predictive, 0.4375);
+    let reading = Reading::Observed {
+        value: true,
+        recorded: 2,
+    };
+    assert_eq!(
+        filter(
+            &dynamics,
+            BinaryStep {
+                emission: [0.; 2],
+                ..model
+            },
+            reading
+        ),
+        Err(Error::NoSupport)
+    );
+    assert_eq!(
+        filter(
+            &dynamics,
+            BinaryStep {
+                prior: f64::NAN,
+                ..model
+            },
+            reading
+        ),
+        Err(Error::InvalidNumber)
+    );
+    Ok(())
+}
