@@ -1,0 +1,13 @@
+load("@rules_rust//rust:defs.bzl", "rust_test")
+
+rust_test(
+    name = "walk_benchmark_test",
+    size = "medium",
+    srcs = glob(["*.rs"]),
+    crate_root = "benchmark.rs",
+    edition = "2024",
+    deps = [
+        "//platform/eskg/associative",
+        "//platform/eskg/core",
+    ],
+)
