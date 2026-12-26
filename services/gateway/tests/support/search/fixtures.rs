@@ -14,10 +14,20 @@ use crate::application::test_support::{
 };
 use crate::domain::profiled_embedding::ProfiledEmbedding;
 
-struct EntityOnlyAuthorization;
+enum SearchGrants {
+    EntityOnlyAuthorization,
+    OncePerEvent(std::sync::atomic::AtomicBool),
+    RevokeOnRank {
+        final_event_check: std::sync::atomic::AtomicBool,
+        resource: &'static str,
+        ranked: Arc<std::sync::atomic::AtomicBool>,
+    },
+}
+
+use SearchGrants::EntityOnlyAuthorization;
 
 #[async_trait::async_trait]
-impl Authorization for EntityOnlyAuthorization {
+impl Authorization for SearchGrants {
     async fn upsert_relationship(
         &self,
         _resource_type: &str,
@@ -46,10 +56,33 @@ impl Authorization for EntityOnlyAuthorization {
         _tenant_id: &str,
         _permission: Permission,
         resource_type: &str,
-        _resource_id: &str,
+        resource_id: &str,
         _context: Option<&QueryContext>,
     ) -> Result<bool> {
-        Ok(resource_type != "event")
+        Ok(match self {
+            Self::EntityOnlyAuthorization => resource_type != "event",
+            Self::OncePerEvent(seen) => {
+                resource_type != "event" ||
+                    !seen.swap(true, std::sync::atomic::Ordering::Relaxed)
+            },
+            Self::RevokeOnRank {
+                resource,
+                ranked,
+                final_event_check,
+            } => {
+                if !ranked.load(std::sync::atomic::Ordering::Acquire) {
+                    return Ok(true);
+                }
+                if resource_type == "event" {
+                    final_event_check
+                        .store(true, std::sync::atomic::Ordering::Release);
+                }
+                *resource != resource_id ||
+                    (resource_type == "tenant" &&
+                        !final_event_check
+                            .load(std::sync::atomic::Ordering::Acquire))
+            },
+        })
     }
 
     async fn invalidate_tenant_cache(&self, _tenant_id: &str) {}
@@ -124,13 +157,13 @@ impl SearchStore for MemorySearch {
         &self,
         tenant: &str,
         _: &crate::domain::evidence::ValidatedEvidenceFilter,
-        _: Option<&str>,
+        query: Option<&str>,
         offset: u32,
         _: usize,
     ) -> Result<Vec<crate::domain::evidence::EvidenceRow>> {
         ensure!(tenant == "tenant_a");
         Ok(if offset == 0 {
-            vec![crate::domain::evidence::EvidenceRow {
+            let first = crate::domain::evidence::EvidenceRow {
                 source_id: "mail-1".into(),
                 event_id: "event-1".into(),
                 event_time_ms: 2,
@@ -140,7 +173,17 @@ impl SearchStore for MemorySearch {
                 metadata: serde_json::json!({}),
                 facts: vec![],
                 score: 0.,
-            }]
+            };
+            if query == Some("joint") {
+                let other = crate::domain::evidence::EvidenceRow {
+                    event_id: "event-2".into(),
+                    unit_id: "b".repeat(64),
+                    ..first.clone()
+                };
+                vec![first, other]
+            } else {
+                vec![first]
+            }
         } else {
             vec![]
         })

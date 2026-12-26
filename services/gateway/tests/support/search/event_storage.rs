@@ -27,6 +27,21 @@ async fn evidence_filters_use_canonical_events_and_keep_tenants_separate()
     for unit in ["a".repeat(64), "b".repeat(64)] {
         sqlx::query("INSERT INTO pipeline_evidence(tenant_id,source_id,unit_id,event_id,event_time,checksum,text,metadata,facts,profile_id,embedding,pipeline_id,revision_id) VALUES('tenant_a','mail-1',$1,'event-1',to_timestamp(1),$2,'Examens', $3,'[]',$2,ARRAY[0.1::real],'mail',$2)").bind(unit).bind("c".repeat(64)).bind(serde_json::json!({"title":"Examens","originator":"alice@example.org","participants":["Bob@Example.org"],"correlation_id":"thread"})).execute(&mut *tx).await?;
     }
+    sqlx::query(
+        "UPDATE pipeline_evidence SET metadata=metadata || $1 WHERE tenant_id='tenant_a'",
+    )
+    .bind(serde_json::json!({
+        "gol_receipt": "custodyneedle",
+        "gol_value": {"value":"custodyneedle"},
+        "gol_instance_id": "private",
+        "gol_provenance": {"symbol_key":"private"},
+        "unknown": "custodyneedle",
+        "filename": "x".repeat(1025),
+        "name": {"internal":"custodyneedle"}
+    }))
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query("UPDATE eskg_events SET properties=jsonb_set(properties,'{source_metadata,gol_value}',to_jsonb('custodyneedle'::text)) WHERE event_id='event-2'").execute(&mut *tx).await?;
     // A reprocessed passage retains its facts but clears obsolete vectors.
     let updated = sqlx::query(
         "UPDATE pipeline_evidence SET profile_id=NULL, embedding=NULL WHERE tenant_id='tenant_a' AND unit_id=$1",
@@ -89,6 +104,37 @@ async fn evidence_filters_use_canonical_events_and_keep_tenants_separate()
         .evidence_page("tenant_a", &validated, Some("Examens"), 0, 20)
         .await?;
     anyhow::ensure!(search.len() == 2);
+    let hidden = store
+        .evidence_page("tenant_a", &validated, Some("custodyneedle"), 0, 20)
+        .await?;
+    anyhow::ensure!(
+        hidden.is_empty(),
+        "Private custody metadata influenced matching"
+    );
+    let descriptor = store
+        .evidence_page("tenant_a", &validated, Some("alice"), 0, 20)
+        .await?;
+    anyhow::ensure!(descriptor.len() == 2);
+    let mut next = filter.clone();
+    next.from_ms = 2000;
+    next.until_ms = 3000;
+    let fallback = store
+        .evidence_page("tenant_a", &next.validated()?, None, 0, 20)
+        .await?;
+    anyhow::ensure!(matches!(fallback.as_slice(), [event]
+        if event.title == "Examens" && event.metadata.get("gol_value").is_none()));
+    for row in page.iter().chain(&search) {
+        assert_eq!(
+            row.metadata,
+            serde_json::json!({
+                "title": "Examens",
+                "originator": "alice@example.org",
+                "participants": ["Bob@Example.org"],
+                "correlation_id": "thread",
+                "filename": "x".repeat(1025),
+            })
+        );
+    }
     let mut other = filter;
     other.originator = Some("other@example.org".into());
     anyhow::ensure!(

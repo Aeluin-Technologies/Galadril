@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use super::authorization::{Permission, QueryContext};
+use super::authorization::{Authorization, Permission, QueryContext};
 use super::search::SearchService;
 use crate::application::ports::conversation_agent::{
     ConversationAgent, DocumentOperation,
@@ -85,6 +85,57 @@ impl Ranking {
     }
 }
 
+/// Every event offered to the ranker can affect another event's score.
+/// Retain the full candidate slice until this check succeeds.
+struct EvidenceAccess<'a> {
+    auth: &'a dyn Authorization,
+    tenant: &'a str,
+    user: &'a str,
+    context: &'a QueryContext,
+    filter: &'a EvidenceFilter,
+}
+
+impl EvidenceAccess<'_> {
+    async fn visible(&self, kind: &str, id: &str) -> Result<bool> {
+        self.auth
+            .is_authorized(
+                self.user,
+                self.tenant,
+                Permission::View,
+                kind,
+                id,
+                Some(self.context),
+            )
+            .await
+    }
+
+    async fn check_selectors(&self) -> Result<()> {
+        for (kind, selector) in [
+            ("pengolo_file", self.filter.document_id.as_deref()),
+            ("ontology", self.filter.ontology_id.as_deref()),
+        ] {
+            if let Some(id) = selector {
+                ensure!(
+                    self.visible(kind, id).await?,
+                    "Evidence selector unavailable"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    async fn recheck(&self, inputs: &[EvidenceRow]) -> Result<()> {
+        self.check_selectors().await?;
+        for input in inputs {
+            ensure!(
+                self.visible("event", &input.event_id).await?,
+                "Evidence authorization changed"
+            );
+        }
+        Ok(())
+    }
+}
+
 impl SearchService {
     /// A weak reference avoids the Scribe -> tools -> search ownership cycle.
     pub fn set_evidence_runtime(
@@ -145,26 +196,14 @@ impl SearchService {
                 cursor.offset
             },
         };
-        for (kind, selector) in [
-            ("pengolo_file", filter.fields().document_id.as_deref()),
-            ("ontology", filter.fields().ontology_id.as_deref()),
-        ] {
-            if let Some(id) = selector {
-                ensure!(
-                    self.auth
-                        .is_authorized(
-                            user,
-                            tenant,
-                            Permission::View,
-                            kind,
-                            id,
-                            Some(context)
-                        )
-                        .await?,
-                    "Evidence selector unavailable"
-                );
-            }
-        }
+        let access = EvidenceAccess {
+            auth: self.auth.as_ref(),
+            tenant,
+            user,
+            context,
+            filter: filter.fields(),
+        };
+        access.check_selectors().await?;
         let mut items = Vec::with_capacity(limit);
         let mut scanned = 0usize;
         let mut exhausted = false;
@@ -186,18 +225,7 @@ impl SearchService {
                     .context("Evidence cursor overflow")?;
                 scanned += 1;
                 consumed += 1;
-                if self
-                    .auth
-                    .is_authorized(
-                        user,
-                        tenant,
-                        Permission::View,
-                        "event",
-                        &row.event_id,
-                        Some(context),
-                    )
-                    .await?
-                {
+                if access.visible("event", &row.event_id).await? {
                     items.push(row);
                 }
                 if items.len() == limit || scanned == 256 {
@@ -255,6 +283,7 @@ impl SearchService {
                 "embedding_profile": profile,
                 "min_relevance": 0,
             });
+            access.recheck(&items).await?;
             let ranked: Ranking = serde_json::from_value(
                 agent
                     .tenant_document_operation(
@@ -264,28 +293,18 @@ impl SearchService {
                     )
                     .await?,
             )?;
+            access.recheck(&items).await?;
+            self.approved_for(
+                tenant,
+                user,
+                context,
+                profile,
+                crate::application::ports::embedding_profiles::EmbeddingUse::Document,
+            )
+            .await?;
             (engine, warnings) = ranked.apply(&mut items)?;
-
-            // A grant can change while the external ranker is running.
-            let mut current = Vec::with_capacity(items.len());
-            for row in items {
-                if self
-                    .auth
-                    .is_authorized(
-                        user,
-                        tenant,
-                        Permission::View,
-                        "event",
-                        &row.event_id,
-                        Some(context),
-                    )
-                    .await?
-                {
-                    current.push(row);
-                }
-            }
-            self.approved_for(tenant,user,context,profile,crate::application::ports::embedding_profiles::EmbeddingUse::Document).await?;
-            items = current;
+        } else {
+            access.recheck(&items).await?;
         }
         tracing::debug!(
             event.name = "evidence.query.completed",
