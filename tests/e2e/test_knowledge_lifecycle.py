@@ -52,7 +52,7 @@ from plugin_application import (
 )
 
 pytestmark = pytest.mark.anyio
-_OTHER = "knowledge_other_tenant"
+_OTHER = "isolated_e2e_tenant"
 _QUERY = KnowledgeQuery(
     program="Paths", predicate="Reach", arguments=("A", "C")
 )
