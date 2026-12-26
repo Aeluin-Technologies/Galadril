@@ -1,0 +1,16 @@
+[package]
+name = "amarth-cohort"
+version.workspace = true
+edition = "2024"
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+amarth-graph = { path = "../graph" }
+knowledge_contracts = { path = "../../../knowledge/contracts" }
+
+[dev-dependencies]
+knowledge_contract_fixtures = { path = "../../../knowledge/contracts/fixtures" }
