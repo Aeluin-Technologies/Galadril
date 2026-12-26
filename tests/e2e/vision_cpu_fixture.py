@@ -182,6 +182,7 @@ def _native_cpu_files(
     profiles: tuple[CpuStepProfile, ...],
     *,
     durable_workload: bool,
+    cpu_dispatch: Literal[1, 2],
 ) -> NativeCpuFiles:
     resources: dict[str, JsonValue] = {
         "cpu_millis": 1000,
@@ -290,12 +291,12 @@ def _native_cpu_files(
             }
             for binding in profiles
         },
-        # Allow two CPU profiles to stay warm while one serial command runs.
+        # Dispatch can overlap admissions without increasing resident capacity.
         command_worker=worker(
             "cpu",
             VISION_DURABLE_CPU_GROUPS[2],
             "e2e-vision-durable-cpu-ray",
-            1,
+            cpu_dispatch,
             2,
         )
         if "cpu" in lanes
@@ -320,12 +321,13 @@ def vision_cpu_configuration(
     *,
     execution_slots: Literal[1, 2] = 1,
     durable_workload: bool = False,
+    cpu_dispatch: Literal[1, 2] = 1,
     compiled_profiles: tuple[CpuStepProfile, ...] | None = None,
 ) -> VisionCpuConfiguration:
     """Provision matched CPU limits and one dedicated lane per command class."""
     if re.fullmatch(r"[A-Za-z0-9_-]{20,128}", revision) is None:
         raise ValueError("CPU qualification requires an immutable publication")
-    if durable_workload and execution_slots != 1:
+    if durable_workload and (execution_slots != 1 or cpu_dispatch != 1):
         raise ValueError("Durable parity requires one matched execution slot")
 
     profiles = compiled_profiles
@@ -348,6 +350,7 @@ def vision_cpu_configuration(
         execution_slots,
         profiles,
         durable_workload=durable_workload,
+        cpu_dispatch=cpu_dispatch,
     )
     ingress_service, worker_service = VISION_CPU_SERVICES
     roles: dict[str, Literal["ingress", "gpu", "cpu", "causal"]] = {

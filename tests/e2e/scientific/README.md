@@ -5,6 +5,25 @@ observations from evaluation data. This package implements the Gateway
 side of a live lane. It cannot certify a deployment from Gateway health,
 a mock process or offline predictions.
 
+## CPU command scheduling
+
+The scientific stack creates four partitions for `pipeline.commands.cpu.v1`
+before ingress starts. This gives the two existing execution slots a choice
+of independent partitions for the four tenant and step profiles. Publication
+keys still select partitions. There is no dedicated partition per tenant or
+step and two commands may hash to the same partition. The dispatcher admits
+at most two deliveries including its inbox, serializes each partition and
+checks the assignment epoch before acknowledging an offset. Local and Ray
+use the same configuration. The resident limit, container resources, journal,
+lease, GOL admission and handoff checks remain unchanged. Other command lanes
+and the durable parity fixture retain their original ordering.
+
+Use `SCIENCE_TIMING` on matched phases and row counts to compare time from
+Bronze publication to graph settlement. This interval includes authorization
+and I/O, so it cannot isolate CPU utilization. A one-hour operational run
+retains the independent `within_quarter_hour` measurement on the same event.
+It can include older evidence and cannot certify a fifteen-minute analysis.
+
 ## Disposable operational smoke
 
 The [fixture provisioner](provision.py) runs only against the isolated E2E

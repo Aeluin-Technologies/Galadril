@@ -717,6 +717,7 @@ def scientific_configuration(
             tenant,
             "observations",
             revisions[tenant],
+            cpu_dispatch=2,
             compiled_profiles=(
                 CpuStepProfile("infer", f"{tenant}-infer", "gpu"),
                 CpuStepProfile("resolve", f"{tenant}-resolve", "cpu"),
@@ -2047,7 +2048,9 @@ sys.stdout.buffer.write(response.read(100_000))
         await self._create_cpu_topics(
             tuple(f"{tenant}.raw.samples" for tenant in _SCIENCE_TENANTS), 1
         )
-        await self.start_streaming_vision_ingress(settings.native.ingress)
+        await self.start_streaming_vision_ingress(
+            settings.native.ingress, cpu_partitions=4
+        )
         await eventually(
             self.streaming_vision_ingress_ready,
             timeout_seconds=VISION_RUNTIME_READY_TIMEOUT_SECONDS,
@@ -2140,14 +2143,23 @@ sys.stdout.buffer.write(response.read(100_000))
         return generation
 
     async def start_streaming_vision_ingress(
-        self, ingress: dict[str, JsonValue]
+        self,
+        ingress: dict[str, JsonValue],
+        *,
+        cpu_partitions: Literal[1, 4] = 1,
     ) -> None:
         """Start source ingress before the tenant's publication becomes available."""
         await self.prepare_vision_database()
+        # Provision CPU partitions before ingress can trigger topic creation.
+        # All other lanes retain their original ordering and offset layout.
+        cpu: tuple[str, ...] = ("pipeline.commands.cpu.v1",)
+        if cpu_partitions != 1:
+            await self._create_cpu_topics(cpu, cpu_partitions)
+            cpu = ()
         await self._create_cpu_topics(
             (
                 "e2e.raw",
-                "pipeline.commands.cpu.v1",
+                *cpu,
                 "pipeline.commands.gpu.v1",
                 "pipeline.commands.causal.v1",
                 "pipeline.results.v1",
