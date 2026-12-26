@@ -802,7 +802,12 @@ def _build_observation_window(
 def _root_estimates(
     entity_id: str, links: Sequence[CausalLink]
 ) -> list[dict[str, JsonValue]]:
-    """Publishes root statistics without exposing source identities or paths."""
+    """Project statistics into the closed CausalRun column set.
+
+    For temporal discovery the legacy confidence column repeats descriptive
+    stability. CausalRun cannot transport local windows or a score-kind tag.
+    No window-level significance is projected for multi-window analyses.
+    """
     estimates: list[dict[str, JsonValue]] = [
         {
             "effect_size": link.effect_size,
@@ -969,7 +974,7 @@ class AmarthCausalRunner:
         )
         window_start = window_end - effective_spec.lookback
         cache_payload: dict[str, object] = {
-            "v": 8 if effective_spec.investigation is None else 7,
+            "v": 9 if effective_spec.investigation is None else 7,
             "embedding_space": self._embedding_profile.space_id
             if self._embedding_profile
             else None,
@@ -1502,7 +1507,11 @@ class AmarthCausalRunner:
         target: str,
         samples_processed: int,
     ) -> dict[str, JsonValue]:
-        """Serializes statistical evidence and replay metadata onto CAUSES."""
+        """Project the historical graph summary into the GOL CausalLink schema.
+
+        The qualified method identifies the descriptive aggregation. Detailed
+        window evidence stays in Amarth until a typed revision can carry it.
+        """
         properties: dict[str, JsonValue] = {
             "inference_id": inference_id,
             "confidence_score": link.confidence_score,
@@ -1512,7 +1521,11 @@ class AmarthCausalRunner:
             "p_value": link.p_value,
             "q_value": link.q_value,
             "stability": link.stability,
-            "method": link.method,
+            "method": (
+                f"{link.method}/{link.score_kind}"
+                if link.window_evidence
+                else link.method
+            ),
             "window_start": window_start.isoformat(),
             "window_end": window_end.isoformat(),
             "bucket_seconds": bucket.total_seconds(),

@@ -661,8 +661,70 @@ def test_aggregate_dags_summarizes_supported_edges() -> None:
     [link] = result["causal_links"]
     assert link.lag_steps == 2
     assert link.effect_size == pytest.approx(0.8)
-    assert link.p_value == pytest.approx(0.02)
-    assert link.q_value == pytest.approx(0.03)
+    assert link.p_value is None
+    assert link.q_value is None
+    assert link.confidence_score == link.stability == 1.0
+    assert [
+        (w.lag_steps, w.p_value, w.q_value) for w in link.window_evidence
+    ] == [(1, 0.01, 0.02), (3, 0.03, 0.04)]
+
+
+def test_single_support_does_not_promote_local_significance() -> None:
+    """The denominator includes every analyzed window, even empty graphs."""
+    positive: nx.DiGraph[Hashable] = nx.DiGraph()
+    positive.add_edge(
+        "a",
+        "b",
+        optimal_lag=2,
+        p_value=0.01,
+        q_value=0.04,
+        confidence_score=0.96,
+    )
+    empty: nx.DiGraph[Hashable] = nx.DiGraph()
+    with (
+        patch(
+            "amarth.router.discover_graph",
+            side_effect=[empty, positive, empty, empty],
+        ),
+        patch("amarth.router.DowhyEstimator", return_value=_estimator()),
+    ):
+        result = AmarthRouter().analyze(
+            _time_frame(121, "a", "b"),
+            "b",
+            time_col="timestamp",
+            window_size="30min",
+        )
+
+    [link] = result["causal_links"]
+    assert link.p_value is None
+    assert link.q_value is None
+    assert link.confidence_score == link.stability == 0.25
+    assert link.score_kind == "window_support_fraction"
+    assert [
+        (w.supported, w.lag_steps, w.p_value, w.q_value)
+        for w in link.window_evidence
+    ] == [
+        (False, None, None, None),
+        (True, 2, 0.01, 0.04),
+        (False, None, None, None),
+        (False, None, None, None),
+    ]
+    assert [w.samples for w in link.window_evidence] == [30] * 4
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    for index, window in enumerate(link.window_evidence):
+        assert window.first_sample == start + timedelta(minutes=30 * index)
+        assert window.last_sample == start + timedelta(minutes=30 * index + 29)
+    assert type(link).model_validate_json(link.model_dump_json()) == link
+    for changes in (
+        {"p_value": 0.01},
+        {"confidence_score": 0.96},
+        {"window_evidence": tuple(reversed(link.window_evidence))},
+    ):
+        with pytest.raises(ValueError):
+            type(link).model_validate({**link.model_dump(), **changes})
+    edge = result["consensus_dag"].edges["a", "b"]
+    assert edge["p_value"] is edge["q_value"] is None
+    assert edge["window_evidence"] == link.window_evidence
 
 
 def test_aggregate_dags_handles_empty_and_missing_statistics() -> None:

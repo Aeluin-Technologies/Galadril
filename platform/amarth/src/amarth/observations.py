@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 from math import isfinite
+from statistics import median
+from typing import Literal
 
 import numpy as np
 import pandas as pd
@@ -99,8 +101,58 @@ class PreparedObservationWindow(BaseModel):
     sampling_interval_seconds: float
 
 
+class WindowEvidence(BaseModel):
+    """One analyzed interval, bounded by its first and last observed rows.
+
+    Unsupported means the discovery graph omitted this edge. It conveys
+    neither a test result nor evidence of absence.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    first_sample: datetime
+    last_sample: datetime
+    samples: int = Field(gt=0)
+    supported: bool
+    lag_steps: int | None = Field(default=None, ge=0)
+    p_value: float | None = Field(default=None, ge=0.0, le=1.0)
+    q_value: float | None = Field(default=None, ge=0.0, le=1.0)
+
+    @model_validator(mode="after")
+    def validate_support(self) -> WindowEvidence:
+        """Reject impossible time bounds or statistics without support."""
+        if (
+            self.first_sample.utcoffset() is None
+            or self.last_sample.utcoffset() is None
+            or self.first_sample > self.last_sample
+        ):
+            raise ValueError("invalid discovery window bounds")
+        if not self.supported and any(
+            value is not None
+            for value in (self.lag_steps, self.p_value, self.q_value)
+        ):
+            raise ValueError("unsupported windows cannot have edge statistics")
+        if self.p_value is not None or self.q_value is not None:
+            if (
+                self.p_value is None
+                or self.q_value is None
+                or self.q_value < self.p_value
+            ):
+                raise ValueError(
+                    "expected paired raw and BH-adjusted probabilities"
+                )
+            if self.lag_steps is None or not 0 < self.lag_steps < self.samples:
+                raise ValueError("PCMCI tests require an observed positive lag")
+        return self
+
+
 class CausalLink(BaseModel):
-    """Represents a persistable, provenance-aware directional causal link."""
+    """Directional evidence with a legacy numerical score.
+
+    For temporal discovery, confidence_score is the fraction of analyzed
+    windows supporting the link. It has no causal probability interpretation.
+    A single window may expose its local tests on the link for compatibility.
+    """
 
     model_config = ConfigDict(frozen=True)
 
@@ -117,6 +169,39 @@ class CausalLink(BaseModel):
     source_node_ids: tuple[str, ...] = ()
     target_node_ids: tuple[str, ...] = ()
     supports_counterfactual: bool = False
+    window_evidence: tuple[WindowEvidence, ...] = ()
+    score_kind: Literal["window_support_fraction", "provided"] = "provided"
+
+    @model_validator(mode="after")
+    def validate_summary(self) -> CausalLink:
+        """Prevent local significance from becoming a multi-window claim."""
+        windows = self.window_evidence
+        if not windows:
+            if self.score_kind != "provided":
+                raise ValueError("support fraction requires analyzed windows")
+            return self
+        count = sum(w.supported for w in windows)
+        if (
+            not count
+            or self.score_kind != "window_support_fraction"
+            or self.confidence_score != self.stability
+            or self.stability != count / len(windows)
+        ):
+            raise ValueError("inconsistent window support")
+        if any(
+            a.last_sample >= b.first_sample
+            for a, b in zip(windows, windows[1:], strict=False)
+        ):
+            raise ValueError("discovery windows overlap or are out of order")
+        lags = [w.lag_steps for w in windows if w.lag_steps is not None]
+        if self.lag_steps != (int(median(lags)) if lags else 0):
+            raise ValueError("summary lag disagrees with supporting windows")
+        local = windows[0] if len(windows) == 1 else None
+        if (self.p_value, self.q_value) != (
+            (local.p_value, local.q_value) if local else (None, None)
+        ):
+            raise ValueError("significance must remain window-local")
+        return self
 
 
 def _bucket_index(
