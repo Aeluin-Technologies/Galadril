@@ -112,6 +112,13 @@ links, skips lag alignment and effect estimation, and counts the unshifted
 samples. Feedback at positive lags can be meaningful even when collapsing
 the time axis yields a cycle.
 
+Direct [DoWhy estimator](src/amarth/estimation/dowhy.py) calls require an
+acyclic graph in both modes. A cycle raises `ValueError` before path
+selection or identification. By default an edge marked `conflict_dir`
+also prevents estimation. With `strict_dag=False` an acyclic input keeps
+all supplied orientations, including disputed ones. The estimator never
+chooses or removes an edge to resolve a conflict.
+
 For forward interventions and factual counterfactuals, `WhatIfSimulator`
 fits a continuous, invertible additive-noise model to a caller-supplied DAG
 and numerical observations. Each graph label must identify a column. Labels

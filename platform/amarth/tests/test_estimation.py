@@ -257,6 +257,30 @@ def test_dowhy_strict_mode_refuses_unresolved_direction(
     assert graph.has_edge("mediator", "outcome")
 
 
+def test_permissive_dowhy_keeps_complete_acyclic_input(
+    scalar_frame: pd.DataFrame,
+) -> None:
+    """An explicit permissive call retains the caller's disputed orientation."""
+    graph: nx.DiGraph[Hashable] = nx.DiGraph()
+    graph.add_edge("treatment", "outcome")
+    graph.add_edge("mediator", "outcome", status="conflict_dir")
+    supplied: list[nx.DiGraph[Hashable]] = []
+
+    def record_model(*, graph: nx.DiGraph[Hashable], **_kwargs: object) -> Mock:
+        supplied.append(graph)
+        return _causal_model(SimpleNamespace(value=1.0))
+
+    with patch("amarth.estimation.dowhy.CausalModel", side_effect=record_model):
+        result = DowhyEstimator(
+            strict_dag=False, refutation_simulations=0
+        ).estimate_effect(scalar_frame, graph, "treatment", "outcome")
+
+    assert result is not None
+    [candidate] = supplied
+    assert candidate is not graph
+    assert dict(candidate.edges) == dict(graph.edges)
+
+
 @pytest.mark.parametrize(
     ("kwargs", "message"),
     [

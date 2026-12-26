@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Buffer, Hashable, Iterable, Mapping
+from collections.abc import Buffer, Hashable, Mapping
 from dataclasses import dataclass
 from math import isfinite
 from typing import Protocol, TypeIs, runtime_checkable
@@ -87,12 +87,6 @@ class _IndexedBounds(Protocol):
     def __getitem__(self, index: int, /) -> object: ...
 
 
-class _DirectedCycleFinder(Protocol):
-    def __call__[Node: Hashable](
-        self, graph: nx.DiGraph[Node], /
-    ) -> Iterable[tuple[Node, Node]]: ...
-
-
 logger = get_logger(__name__)
 
 
@@ -117,8 +111,8 @@ class CausalEstimateResult:
 class DowhyEstimator:
     """Estimates the causal effect of a treatment on an outcome using DoWhy.
 
-    Acts as a bridge: sanitizes the discovered NetworkX DAG, initializes DoWhy,
-    identifies the estimand, estimates the effect, and refutes the model.
+    Checks a copy of the supplied graph before asking DoWhy to identify,
+    estimate and refute the effect. Graph revisions require separate review.
     """
 
     __slots__ = (
@@ -139,8 +133,8 @@ class DowhyEstimator:
         """Initializes the DoWhy bridge.
 
         Args:
-            strict_dag: If True, aggressively prunes uncertain edges to ensure
-                        the graph is a DAG before passing it to DoWhy.
+            strict_dag: Also reject edges marked with a direction conflict.
+                Both modes reject cycles without removing any edge.
             refutation_simulations: Bounded random-confounder refits; zero disables.
             confidence_interval_simulations: Bounded bootstrap refits; zero
                 disables confidence intervals to prevent implicit expensive work.
@@ -183,8 +177,12 @@ class DowhyEstimator:
             A causal estimate when the graph and observations support one.
             Statistical significance requires a valid reported probability
             below 0.05 or an explicit boolean result.
+
+        Raises:
+            ValueError: The supplied graph contains a cycle, or strict mode
+                encounters an edge marked with a direction conflict.
         """
-        clean_dag = self._sanitize_graph(dag)
+        clean_dag = self._checked_copy(dag)
 
         if (
             treatment not in clean_dag
@@ -195,8 +193,8 @@ class DowhyEstimator:
             return None
 
         edge_status = (
-            _edge_status(dag.edges[treatment, outcome])
-            if dag.has_edge(treatment, outcome)
+            _edge_status(clean_dag.edges[treatment, outcome])
+            if clean_dag.has_edge(treatment, outcome)
             else "indirect"
         )
         model = _causal_model(df, treatment, outcome, clean_dag)
@@ -259,29 +257,21 @@ class DowhyEstimator:
             ci_upper=ci_upper,
         )
 
-    def _sanitize_graph[Node: Hashable](
+    def _checked_copy[Node: Hashable](
         self, dag: nx.DiGraph[Node]
     ) -> nx.DiGraph[Node]:
-        """Removes cycles and uncertain edges to satisfy DoWhy requirements."""
-        clean_dag = dag.copy()
-
-        if self.strict_dag:
-            edges_to_remove = [
-                (u, v)
-                for u, v, d in clean_dag.edges(data=True)
-                if d.get("status") == "conflict_dir"
-            ]
-            clean_dag.remove_edges_from(edges_to_remove)
-
-        while not nx.is_directed_acyclic_graph(clean_dag):
-            try:
-                source, target = _weakest_cycle_edge(clean_dag)
-                clean_dag.remove_edge(source, target)
-                logger.debug("cycle_broken", removed_edge=(source, target))
-            except nx.NetworkXNoCycle:
-                break
-
-        return clean_dag
+        """Validate the entire graph before identification or path selection."""
+        candidate = dag.copy()
+        if not nx.is_directed_acyclic_graph(candidate):
+            raise ValueError("DoWhy estimation requires a graph without cycles")
+        if self.strict_dag and any(
+            data.get("status") == "conflict_dir"
+            for _, _, data in candidate.edges(data=True)
+        ):
+            raise ValueError(
+                "DoWhy estimation requires resolved edge directions"
+            )
+        return candidate
 
 
 def _causal_model(
@@ -382,18 +372,3 @@ def _confidence_interval(
 def _edge_status(attributes: Mapping[str, object]) -> str:
     status = attributes.get("status")
     return status if isinstance(status, str) else "unknown"
-
-
-def _edge_weight(attributes: Mapping[str, object]) -> float:
-    weight = _number(attributes.get("weight", 1.0))
-    if weight is None:
-        raise ValueError("causal graph edge weight must be a finite scalar")
-    return abs(weight)
-
-
-def _weakest_cycle_edge[Node: Hashable](
-    graph: nx.DiGraph[Node], find_cycle: _DirectedCycleFinder = nx.find_cycle
-) -> tuple[Node, Node]:
-    return min(
-        find_cycle(graph), key=lambda edge: _edge_weight(graph.edges[edge])
-    )
