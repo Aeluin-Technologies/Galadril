@@ -363,9 +363,16 @@ class ConditionalEffect:
 
     contract = Method(
         name="amarth.conditional",
-        version="1",
+        version="3",
         capabilities=("total", "heterogeneity", "robustness"),
-        assumptions=("causal_sufficiency", "independent_errors"),
+        assumptions=(
+            "causal_sufficiency",
+            "independent_errors",
+            "independent_sampling_units",
+            "pre_treatment_modifier",
+            "linear_effect_modification",
+            "overlap",
+        ),
         requirements=(
             "pre_treatment_modifier",
             "overlap",
@@ -410,14 +417,26 @@ class ConditionalEffect:
                     "requires_pre_treatment_modifier",
                 ),
             )
-        frame = scope.frame.copy()
-        frame[z] = [
-            (float(v),) for v in np.asarray(frame[z], dtype=np.float64).flat
-        ]
+        # With replicated levels, a contrast outside a level's measured
+        # treatment range would extrapolate even if marginal overlap holds.
+        # Unique continuous values require a separate design justification.
+        strata = scope.frame.groupby(z, observed=True)[x]
+        if strata.size().min() >= 2 and (
+            strata.min().max() > min(plan.control, plan.intervention)
+            or strata.max().min() < max(plan.control, plan.intervention)
+        ):
+            return (
+                scope.record(
+                    self.contract,
+                    "identification",
+                    "abstained",
+                    "outside_modifier_support",
+                ),
+            )
         model = EmbeddingConfounderEstimator(refutation_simulations=0)
-        reduced = dag.copy()
-        reduced.remove_node(z)
-        result = model.estimate_effect(frame, x, y, z, reduced)
+        result = model.estimate_effect(
+            scope.frame, x, y, dag=dag, pre_treatment_modifier=z
+        )
         if (
             result is None
             or result.modifier_slope is None
@@ -437,7 +456,7 @@ class ConditionalEffect:
                 self.contract,
                 "identification",
                 "identified",
-                "pre_treatment_adjustment",
+                "conditional_backdoor",
             ),
             scope.record(
                 self.contract,
