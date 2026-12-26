@@ -968,6 +968,27 @@ def test_vision_runtime_gets_a_cold_start_budget() -> None:
     assert VISION_RUNTIME_READY_TIMEOUT_SECONDS == 300.0
 
 
+def test_ci_requires_remote_builds_tests_and_coverage() -> None:
+    """Keep wheel builds, tests and LCOV aggregation on BuildBuddy."""
+    configuration = runfile(".bazelrc").read_text(encoding="utf-8")
+    directives = {
+        line.strip()
+        for line in configuration.splitlines()
+        if line.startswith(("build:ci", "test:ci", "coverage:ci"))
+    }
+    required = {
+        "build:ci --config=remote",
+        "build:ci --spawn_strategy=remote",
+        "build:ci --strategy=TestRunner=remote",
+        "build:ci --noremote_local_fallback",
+        "coverage:ci --strategy=CoverageReport=remote",
+        "coverage:ci --experimental_split_coverage_postprocessing",
+        "coverage:ci --experimental_fetch_all_coverage_outputs",
+    }
+    assert required <= directives
+    assert not any(line.endswith("=local") for line in directives)
+
+
 def test_ci_fails_on_the_first_test_failure() -> None:
     """Prevents a retry from turning an infrastructure failure into green CI."""
     configuration = runfile(".bazelrc").read_text(encoding="utf-8")
