@@ -6036,6 +6036,10 @@ dev = [
     { name = "pytest-asyncio" },
     { name = "testcontainers" },
 ]
+knowledge = [
+    { name = "galadril-plugin-runtime" },
+    { name = "galadril-plugin-sdk" },
+]
 
 [package.metadata]
 requires-dist = [
@@ -6047,6 +6051,8 @@ requires-dist = [
     { name = "galadril-inference", editable = "machine-learning/galadril-inference" },
     { name = "galadril-ontology", editable = "platform/ontology" },
     { name = "galadril-pipeline", editable = "platform/pipeline" },
+    { name = "galadril-plugin-runtime", marker = "extra == 'knowledge'", editable = "platform/plugin_runtime" },
+    { name = "galadril-plugin-sdk", marker = "extra == 'knowledge'", editable = "platform/plugin_sdk" },
     { name = "galadril-registry-api", editable = "platform/registry" },
     { name = "geoalchemy2", specifier = ">=0.20.0" },
     { name = "greenlet", specifier = ">=3.5.0" },
@@ -6079,7 +6085,7 @@ requires-dist = [
     { name = "testcontainers", extras = ["kafka", "postgres"], marker = "extra == 'dev'", specifier = ">=4.0" },
     { name = "uvloop", specifier = ">=0.22.1" },
 ]
-provides-extras = ["dev"]
+provides-extras = ["knowledge", "dev"]
 
 [[package]]
 name = "werkzeug"
