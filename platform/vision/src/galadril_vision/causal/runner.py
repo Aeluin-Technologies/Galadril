@@ -811,7 +811,7 @@ def _root_estimates(
             "p_value": link.p_value,
             "q_value": link.q_value,
             "stability": link.stability,
-            "supports_counterfactual": link.supports_counterfactual,
+            "supports_counterfactual": False,
         }
         for link in links
         if entity_id in link.target_node_ids
@@ -968,7 +968,7 @@ class AmarthCausalRunner:
         )
         window_start = window_end - effective_spec.lookback
         cache_payload: dict[str, object] = {
-            "v": 7,
+            "v": 8 if effective_spec.investigation is None else 7,
             "embedding_space": self._embedding_profile.space_id
             if self._embedding_profile
             else None,
@@ -1178,7 +1178,11 @@ class AmarthCausalRunner:
         window: ObservationWindow,
         fence: ExecutionFence | None,
     ) -> tuple[dict[str, object], list[CausalLinkWrite]]:
-        """Only legacy analyses can prepare graph writes and root estimates."""
+        """Publish legacy discovery evidence without structural eligibility.
+
+        This path receives no validated counterfactual model. Even historical
+        link flags or successful refutations cannot establish eligibility.
+        """
         links = result["causal_links"]
         effects = result["causal_effects"]
         metadata = result["metadata"]
@@ -1221,7 +1225,7 @@ class AmarthCausalRunner:
             "persisted_edges": len(links),
             "causal_links": len(links),
             "validated_effects": len(effects),
-            "counterfactual_ready": metadata["counterfactual_ready"],
+            "counterfactual_ready": False,
         }, graph_writes
 
     async def _collect_window(
@@ -1515,8 +1519,8 @@ class AmarthCausalRunner:
             "samples_processed": str(samples_processed),
             "source_node_ids": list(link.source_node_ids),
             "target_node_ids": list(link.target_node_ids),
-            "supports_counterfactual": link.supports_counterfactual,
-            "counterfactual_model": "dowhy.gcm.StructuralCausalModel",
+            "supports_counterfactual": False,
+            "counterfactual_model": "unvalidated",
             "updated_at": window_end.isoformat(),
         }
         if effect is not None:
