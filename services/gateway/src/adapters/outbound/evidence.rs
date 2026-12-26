@@ -255,6 +255,112 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn independent_replicas_serialize_conflicts_and_quota_per_tenant()
+    -> Result<()> {
+        let volume = private_volume()?;
+        let root = volume.path().canonicalize()?;
+        let mut first = Volume::open(root.clone())?;
+        let mut second = Volume::open(root.clone())?;
+        first.limit = 1;
+        second.limit = 1;
+
+        for (tenant, other_id, other_data) in [
+            ("duplicate", [1; 32], b"left".as_slice()),
+            ("conflict", [1; 32], b"right".as_slice()),
+            ("quota", [2; 32], b"right".as_slice()),
+        ] {
+            let start = std::sync::Barrier::new(2);
+            let (left, right) = std::thread::scope(|scope| -> Result<_> {
+                let concurrent =
+                    std::thread::Builder::new().spawn_scoped(scope, || {
+                        start.wait();
+                        first.insert(tenant, &[([1; 32], b"left")])
+                    })?;
+                start.wait();
+                let right = second.insert(tenant, &[(other_id, other_data)]);
+                let left = concurrent
+                    .join()
+                    .map_err(|_| anyhow::anyhow!("replica failed"))?;
+                Ok((left, right))
+            })?;
+            let reopened = Volume::open(root.clone())?;
+            assert_eq!(reopened.directory(tenant)?.read_dir()?.count(), 1);
+            if tenant == "duplicate" {
+                left?;
+                right?;
+                assert_eq!(reopened.fetch(tenant, [1; 32])?, b"left");
+                continue;
+            }
+
+            assert_ne!(left.is_ok(), right.is_ok());
+            let (id, value, missing, refused) = if left.is_ok() {
+                ([1; 32], b"left".as_slice(), other_id, right)
+            } else {
+                (other_id, other_data, [1; 32], left)
+            };
+            let reason = refused.err().context("missing replica refusal")?;
+            assert_eq!(reopened.fetch(tenant, id)?, value);
+            if tenant == "quota" {
+                assert_eq!(reason.to_string(), "Tenant evidence capacity");
+                assert!(reopened.fetch(tenant, missing).is_err());
+            } else {
+                assert_eq!(reason.to_string(), "Conflicting evidence page");
+            }
+        }
+        assert_eq!(second.fetch("duplicate", [1; 32])?, b"left");
+        volume.close()?;
+        Ok(())
+    }
+
+    #[test]
+    fn restart_reclaims_hard_link_aliases_without_removing_published_pages()
+    -> Result<()> {
+        let volume = private_volume()?;
+        let root = volume.path().canonicalize()?;
+        let first = Volume::open(root.clone())?;
+        let id = [1; 32];
+        first.insert("a", &[(id, b"immutable")])?;
+        let directory = first.directory("a")?;
+        let stage = directory.join(Volume::stage_name(Uuid::new_v4()));
+        hard_link(Volume::path(&directory, id), &stage)?;
+        drop(first);
+
+        let mut reopened = Volume::open(root)?;
+        reopened.limit = 1;
+        reopened.insert("a", &[(id, b"immutable")])?;
+        assert!(!stage.try_exists()?);
+        assert_eq!(reopened.fetch("a", id)?, b"immutable");
+        volume.close()?;
+        Ok(())
+    }
+
+    #[test]
+    fn tenant_and_page_aliases_never_admit_foreign_evidence() -> Result<()> {
+        use std::os::unix::fs::symlink;
+
+        let volume = private_volume()?;
+        let store = Volume::open(volume.path().canonicalize()?)?;
+        let id = [1; 32];
+        store.insert("a", &[(id, b"immutable")])?;
+        let owner = store.directory("a")?;
+        symlink(&owner, store.directory("b")?)?;
+        store.insert("c", &[([2; 32], b"local")])?;
+        symlink(
+            Volume::path(&owner, id),
+            Volume::path(&store.directory("c")?, id),
+        )?;
+        for tenant in ["b", "c"] {
+            assert!(store.fetch(tenant, id).is_err());
+            assert!(store.insert(tenant, &[(id, b"immutable")]).is_err());
+            assert!(store.insert(tenant, &[(id, b"replacement")]).is_err());
+        }
+        assert_eq!(store.fetch("a", id)?, b"immutable");
+        assert_eq!(store.fetch("c", [2; 32])?, b"local");
+        volume.close()?;
+        Ok(())
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn restart_reassembles_every_signed_dependency_from_disk()
     -> Result<()> {
