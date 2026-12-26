@@ -107,10 +107,13 @@ caller's graph and existing stored flags unchanged.
 
 Strict mode rejects a cycle in the selected prior or temporal consensus.
 The router cannot record a revision with removed edges and a new validation
-decision. In permissive mode it keeps the cyclic graph and its descriptive
-links, skips lag alignment and effect estimation, and counts the unshifted
-samples. Feedback at positive lags can be meaningful even when collapsing
-the time axis yields a cycle.
+decision. With `strict_dag=False` it accepts a cyclic consensus only for
+temporal observations and requires integer lags in `1..tau_max` on every
+retained edge in every supporting window. Static cycles remain invalid.
+The router keeps both directions, skips lag alignment and effect estimation,
+and counts the unshifted samples. Delayed dependencies can form cycles when
+the time axis is collapsed. This observation alone establishes no causal
+feedback mechanism.
 
 Direct [DoWhy estimator](src/amarth/estimation/dowhy.py) calls require an
 acyclic graph in both modes. A cycle raises `ValueError` before path
