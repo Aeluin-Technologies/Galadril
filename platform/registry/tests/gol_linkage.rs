@@ -472,7 +472,36 @@ async fn composition_requires_complete_approvals_and_exact_active_effects()
         );
     }
     assert!(!serde_json::to_string(&runtime.definition)?.contains("Percent"));
+    let independent = restarted.put_pipeline(PutPipeline {
+        tenant_id: TENANT,
+        pipeline_id: "zz_independent",
+        name: "Separate",
+        owner_id: "alice",
+        author: "alice",
+        definition: json!({"name":"Separate", "sources":[{"id":"plain"}],
+            "pipeline":[{"step":"terminal", "type":"sink", "input_from":["plain"]}]}),
+        message: "Publish independent pipeline",
+        expected_revision_id: None,
+        create_only: true,
+    }).await?;
+    restarted
+        .publish_pipeline(
+            TENANT,
+            "zz_independent",
+            &independent.head_revision_id,
+        )
+        .await?;
+    let visible = restarted.list_published_pipelines(TENANT, 2).await?;
+    assert_eq!(visible.len(), 2);
+
     transition(&restarted, FIRST, Revoked).await?;
+    let remaining = restarted.list_published_pipelines(TENANT, 1).await?;
+    assert_eq!(remaining.len(), 1);
+    assert!(
+        remaining
+            .first()
+            .is_some_and(|view| view.record.pipeline_id == "zz_independent")
+    );
     assert!(
         restarted
             .runtime_pipeline(TENANT, "chain", &revision)
@@ -483,6 +512,14 @@ async fn composition_requires_complete_approvals_and_exact_active_effects()
         .with_gateway_key(&[7; 32])?;
     assert!(resolve(&grpc, SECOND).await?.release.is_none());
     transition(&restarted, FIRST, Active).await?;
+    let after_reactivation =
+        restarted.list_published_pipelines(TENANT, 2).await?;
+    assert_eq!(after_reactivation.len(), 1);
+    assert!(
+        after_reactivation
+            .first()
+            .is_some_and(|view| view.record.pipeline_id == "zz_independent")
+    );
     assert!(resolve(&grpc, SECOND).await?.release.is_none());
     let head = restarted.gol_workspace(TENANT, ONTOLOGY, None).await?;
     publish(
