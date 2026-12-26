@@ -1,6 +1,8 @@
 //! Dense bounded plug-in evaluation of a verified expression.
 use super::*;
 
+pub(super) mod intervals;
+
 /// Frequency table of complete independent target observations. Counts
 /// follow ascending variable IDs in row-major order, last axis fastest.
 #[derive(Clone, Copy)]
@@ -58,9 +60,6 @@ impl Layout {
         axes.reverse();
         if cells != sample.counts.len() {
             return Err(Error::Invalid);
-        }
-        if sample.counts.contains(&0) {
-            return Err(Error::NoSupport);
         }
         Ok(Self { axes, cells })
     }
@@ -277,6 +276,9 @@ impl Functional<'_, '_> {
         checkpoint()?;
         let q = self.query();
         let layout = Layout::new(q, sample)?;
+        if sample.counts.contains(&0) {
+            return Err(Error::NoSupport);
+        }
         let total = sample.counts.iter().map(|&c| f64::from(c)).sum::<f64>();
         let law: Vec<_> = sample
             .counts
