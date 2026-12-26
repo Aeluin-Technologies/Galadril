@@ -35,10 +35,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "light";
-            window.path_to_searchindex_js = "../searchindex-34694a51.js";
+            window.path_to_searchindex_js = "../searchindex-8af84e83.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-90fb851b.js"></script>
+        <script src="../toc-b6bcedfc.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -181,13 +181,30 @@
                 <div id="mdbook-content" class="content">
                     <main>
                         <h1 id="gol-in-galadril"><a class="header" href="#gol-in-galadril">GOL in Galadril</a></h1>
-<p><a href="https://github.com/Aeluin-Technologies/GOL/blob/924829f5bc0c554be6751de0d3348c666c0bbaeb/README.md">The GOL project</a> maintains the <a href="https://github.com/Aeluin-Technologies/GOL/blob/924829f5bc0c554be6751de0d3348c666c0bbaeb/docs/specification.md">language specification</a>,
+<p><a href="https://github.com/Aeluin-Technologies/GOL/blob/daf52f9ac70aa3b8435a0d8acdd14ecfed15e2ea/README.md">The GOL project</a> maintains the <a href="https://github.com/Aeluin-Technologies/GOL/blob/daf52f9ac70aa3b8435a0d8acdd14ecfed15e2ea/docs/specification.md">language specification</a>,
 compiler, authorization kernel, verified archive reader and projection SDK.
 The historical Rust name <code>galadril-ontology</code> remains stable.
-The host pins GOL 0.1.1 to include the Python type marker. The Rust engine,
-proofs, schema and Python implementation match 0.1.0. The
-<a href="https://github.com/Aeluin-Technologies/GOL/actions/runs/51456603023">packaging check</a>
-verifies the marker inside the built wheel.</p>
+The host pins <a href="https://github.com/Aeluin-Technologies/GOL/tree/v0.2.1">signed GOL 0.2.1</a>.
+<a href="https://github.com/Aeluin-Technologies/GOL/actions/runs/51865978328">Upstream CI</a>
+verified the same tree as the tag. See <a href="https://github.com/Aeluin-Technologies/GOL/blob/daf52f9ac70aa3b8435a0d8acdd14ecfed15e2ea/docs/proof-model.md">flow proofs</a>
+and <a href="gol-command-invariants.html">command recovery</a>. The extraction evidence
+below covers the earlier 0.1.1 release.</p>
+<p>The 0.2.1 compiler propagates local nominal and owned attribute floors.
+Follow the <a href="gol-runtime-effects.html#registry-upgrade">Registry upgrade procedure</a>
+before activating a reader. Gateway shares immutable definition decoders
+for the first 64 tenant and ontology pairs in a process. Each active pin
+can retain up to 256 KiB of authority input and 128 route payloads of at
+most 4 KiB each. The 48 MiB aggregate input bound excludes parsed objects,
+in-flight readers of retired pins and the existing range cache. The other
+stores use cold decoding. Every read still verifies the pin and bytes.
+Permissions, computed labels and authorization decisions stay outside this
+cache.</p>
+<p>The upstream v0.2.1 suite verified 34 IFC obligations. Its coverage artifact
+matches all 126 listed files. LCOV SHA-256 is
+<code>a4de0c29513da65c4546d5bd70c40033203cd422164c1a4f60a1928250231602</code>.
+There were 44 scores above 30 among 841 functions. The strict workspace
+CRAP goal remains open. The IFC mutation job caught 41 mutants and could
+not compile one. No mutant survived or timed out.</p>
 <p><a href="gol-registry.html">Registry</a> owns tenant source revisions, immutable publication
 pins and activation. <a href="gol-dashboard.html">Studio</a> submits sources and renders
 projections. Gateway verifies current authority, input provenance, receipts
