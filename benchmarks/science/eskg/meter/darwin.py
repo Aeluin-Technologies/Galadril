@@ -46,23 +46,35 @@ def sample(pid: int) -> tuple[int, int] | None:
     return rss, threads
 
 
-def scratch_bytes(root: Path) -> int:
-    """Charge logical or allocated bytes, whichever is greater, rejecting links."""
-    total = 0
-    pending = [root]
-    while pending:
-        path = pending.pop()
-        info = path.lstat()
-        if stat.S_ISDIR(info.st_mode):
-            with os.scandir(path) as entries:
-                for entry in entries:
-                    pending.append(Path(entry.path))
-                    if len(pending) > 4096:
-                        raise BudgetError("scratch_entries")
-        elif not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-            raise BudgetError("scratch_link")
-        if path != root:
+_DIRECTORY = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY
+
+
+def _walk(directory: int, total: int) -> int:
+    with os.scandir(directory) as entries:
+        for entry in entries:
+            info = entry.stat(follow_symlinks=False)
             total += max(info.st_size, info.st_blocks * 512)
             if total > SCRATCH:
                 return total
+            if stat.S_ISDIR(info.st_mode):
+                child = os.open(entry.name, _DIRECTORY, dir_fd=directory)
+                try:
+                    if not os.path.samestat(info, os.fstat(child)):
+                        raise BudgetError("scratch_changed")
+                    total = _walk(child, total)
+                finally:
+                    os.close(child)
+            elif not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise BudgetError("scratch_link")
     return total
+
+
+def scratch_bytes(root: Path) -> int:
+    """Charge logical or allocated bytes, whichever is greater, rejecting links."""
+    directory = os.open(root, _DIRECTORY)
+    try:
+        return _walk(directory, 0)
+    except RecursionError as exc:
+        raise BudgetError("scratch_depth") from exc
+    finally:
+        os.close(directory)

@@ -1,7 +1,9 @@
 """Synthetic resource checks, without weights or retrieval inputs."""
 
 import os
+import random
 import sys
+import threading
 import time
 import unittest
 from dataclasses import replace
@@ -10,26 +12,27 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from meter import Budget, BudgetError, Report
+from meter.policy import Role
 
 
 class ReceiptTest(unittest.TestCase):
     def test_exact_limits_and_invalid_replay(self) -> None:
         cost = Report(
-            1800,
-            30,
-            2,
-            5 << 30,
-            1 << 30,
-            4,
-            128 << 20,
-            1 << 21,
-            1 << 21,
-            131072,
-            1,
-            1,
-            1,
-            0.02,
-            True,
+            ingestion_s=1800,
+            query_s=30,
+            cpu_s=2,
+            peak_rss_bytes=5 << 30,
+            peak_metal_bytes=1 << 30,
+            peak_threads=4,
+            peak_scratch_bytes=128 << 20,
+            document=1 << 21,
+            auxiliary=1 << 21,
+            generated=131072,
+            controller_cpu_s=1,
+            worker_cpu_s=1,
+            samples=1,
+            max_gap_s=0.02,
+            complete=True,
         )
         cost.validate()
         for malformed in (
@@ -51,12 +54,74 @@ class ReceiptTest(unittest.TestCase):
                 Budget(os.getpid(), Path("."), shared=malformed)
 
 
-@unittest.skipUnless(sys.platform == "darwin", "Darwin accounting")
-class DarwinTest(unittest.TestCase):
+class BudgetTest(unittest.TestCase):
     def setUp(self) -> None:
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
+
+        if sys.platform != "darwin":
+            self.enterContext(
+                patch("meter.budget.sample", return_value=(1024, 2))
+            )
+
+    def test_generated_debit_sequences(self) -> None:
+        rng = random.Random(255)
+        roles: tuple[Role, ...] = ("document", "auxiliary", "generated")
+        expected: dict[Role, int] = {role: 0 for role in roles}
+        cost: Report | None = None
+        for _ in range(8):
+            with Budget(os.getpid(), self.root, shared=cost) as budget:
+                for _ in range(12):
+                    role = rng.choice(roles)
+                    delta = rng.randrange(512)
+                    expected[role] += delta
+                    budget.debit(role, delta)
+                budget.query()
+            cost = budget.report()
+            self.assertEqual(expected["document"], cost.document)
+            self.assertEqual(expected["auxiliary"], cost.auxiliary)
+            self.assertEqual(expected["generated"], cost.generated)
+
+    def test_invalid_store_rejected(self) -> None:
+        path = self.root / "file"
+        path.touch()
+        with self.assertRaises(BudgetError), Budget(os.getpid(), path):
+            self.fail("regular files cannot serve as scratch roots")
+
+    def test_link_rejected(self) -> None:
+        (self.root / "link").symlink_to(self.root)
+        with (
+            self.assertRaisesRegex(BudgetError, "scratch"),
+            Budget(os.getpid(), self.root),
+        ):
+            self.fail("linked store accepted")
+
+    def test_pending_child_rejected(self) -> None:
+        with patch("meter.budget.sample", return_value=(1024, 1)):
+            with (
+                self.assertRaisesRegex(BudgetError, "incomplete"),
+                Budget(os.getpid(), self.root) as budget,
+            ):
+                budget.watch(999999)
+                budget.query()
+
+    @unittest.skipUnless(sys.platform == "darwin", "Darwin accounting")
+    def test_five_threads_refused(self) -> None:
+        stop = threading.Event()
+        threads = [threading.Thread(target=stop.wait) for _ in range(3)]
+        try:
+            for thread in threads:
+                thread.start()
+            with (
+                self.assertRaisesRegex(BudgetError, "threads"),
+                Budget(os.getpid(), self.root),
+            ):
+                self.fail("unobserved watchdog or excess threads")
+        finally:
+            stop.set()
+            for thread in threads:
+                thread.join()
 
     def test_latched_failure_has_no_replay_authority(self) -> None:
         budget = Budget(os.getpid(), self.root)
@@ -81,6 +146,7 @@ class DarwinTest(unittest.TestCase):
                 ):
                     budget.check()
 
+    @unittest.skipUnless(sys.platform == "darwin", "Darwin accounting")
     def test_wait4_and_replay(self) -> None:
         with Budget(os.getpid(), self.root) as producer:
             pid = os.posix_spawn("/bin/sleep", ["sleep", "0.05"], {})
