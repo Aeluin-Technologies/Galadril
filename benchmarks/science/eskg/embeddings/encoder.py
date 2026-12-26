@@ -162,8 +162,8 @@ class Usage(BaseModel):
         )
 
 
-class Encoder:
-    """Single-owner, offline text encoder. Call close on every terminal path."""
+class Tokenizer:
+    """Independent admission and packing without loading trained model layers."""
 
     def __init__(
         self,
@@ -174,9 +174,7 @@ class Encoder:
     ) -> None:
         path = directory.resolve(strict=True) / WEIGHT
         _verify(path)
-        from galadril_inference.models.embedding.qwen3 import (
-            Qwen3EmbeddingModel,
-        )
+        self._path = path
         from llama_cpp import Llama, llama_supports_gpu_offload
 
         if metal and not llama_supports_gpu_offload():
@@ -193,35 +191,18 @@ class Encoder:
             n_threads=THREADS,
             n_threads_batch=THREADS,
         )
-        self._model = Qwen3EmbeddingModel()
         self.profile = profile(metal)
         try:
-            self._model.load(
-                str(path.parent),
-                compute_type="q8_0",
-                n_gpu_layers=-1 if metal else 0,
-                n_ctx=CONTEXT,
-                local_snapshot=True,
-                threads=THREADS,
-            )
-            if device is not None:
-                allocated = device()
-                if allocated <= self.meter.device_peak:
-                    raise ValueError("Accelerator allocation unavailable")
-                self.meter = self.meter.debit(device_peak=allocated)
             _verify(path)
         except BaseException:
-            self.close()
+            self._vocabulary.close()
             raise
 
     def close(self) -> None:
-        """Release both native handles."""
+        """Release the native vocabulary without touching a model."""
         if not self._closed:
             self._closed = True
-            try:
-                self._model.cleanup()
-            finally:
-                self._vocabulary.close()
+            self._vocabulary.close()
 
     def count(self, text: str, *, query: bool = False) -> int:
         """Count actual tokenizer input, including the query instruction."""
@@ -262,6 +243,55 @@ class Encoder:
             if retained <= limit:
                 return part
         return ""
+
+
+class Encoder(Tokenizer):
+    """Single-owner, offline text encoder. Call close on every terminal path."""
+
+    def __init__(
+        self,
+        directory: Path,
+        *,
+        metal: bool = False,
+        device: Callable[[], int] | None = None,
+    ) -> None:
+        super().__init__(directory, metal=metal, device=device)
+        path = self._path
+        try:
+            from galadril_inference.models.embedding.qwen3 import (
+                Qwen3EmbeddingModel,
+            )
+
+            self._model = Qwen3EmbeddingModel()
+        except BaseException:
+            super().close()
+            raise
+        try:
+            self._model.load(
+                str(path.parent),
+                compute_type="q8_0",
+                n_gpu_layers=-1 if metal else 0,
+                n_ctx=CONTEXT,
+                local_snapshot=True,
+                threads=THREADS,
+            )
+            if device is not None:
+                allocated = device()
+                if allocated <= self.meter.device_peak:
+                    raise ValueError("Accelerator allocation unavailable")
+                self.meter = self.meter.debit(device_peak=allocated)
+            _verify(path)
+        except BaseException:
+            self.close()
+            raise
+
+    def close(self) -> None:
+        """Release both native handles."""
+        if not self._closed:
+            try:
+                self._model.cleanup()
+            finally:
+                super().close()
 
     def encode(
         self,

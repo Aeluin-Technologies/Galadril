@@ -30,6 +30,16 @@ authorized controller. Never persist raw vectors, text or queries in reports.
   A terminal REFUSED line contains the last admitted cumulative usage for a
   known token limit. Unexpected failures and malformed inputs have no valid
   response. The controller must treat missing accounting as incomplete.
+* For matched lexical evaluation, pass --tokenizer after the model directory
+  with no auxiliary inputs. A vocabulary-only context counts document and
+  templated query tokens as probes and computes original prefix lengths.
+  It never constructs the trained embedding context. A failure in document
+  inference cannot change the lexical result.
+* For matched graph evaluation, keep the common document packet free of
+  graph-specific rows. Pass --extras to a separate process with only the
+  official arm's auxiliary texts. After SEALED, send the constant FINISH line
+  and EOF. It accepts no query and reports only auxiliary vectors and costs.
+  Complete that exchange in the ingestion budget of its sole consumer.
 * rank_worker.py receives dense or hybrid after the three controls. It gets
   only the document matrix before SEALED, then the query vector with lexical
   ordinals for hybrid and EOF. It returns an exhaustive ordinal permutation.

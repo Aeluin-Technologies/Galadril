@@ -7,13 +7,19 @@ from tempfile import TemporaryDirectory
 
 from embeddings.encoder import Quota, Usage, profile
 from embeddings.worker import (
+    decode_count,
+    decode_extras,
     decode_history,
+    decode_lengths,
     decode_query,
     decode_refusal,
+    encode_extras,
     encode_history,
     encode_query,
     require_denied,
     serve,
+    serve_extras,
+    serve_lengths,
 )
 
 X = (1.0,) + (0.0,) * 1023
@@ -48,6 +54,55 @@ class Fake:
 
 
 class WorkerTest(unittest.TestCase):
+    def test_tokenizer_has_no_inference(self) -> None:
+        class Vocabulary:
+            meter = Usage()
+            profile = profile(False)
+
+            def count(self, text: str, *, query: bool = False) -> int:
+                self.meter = self.meter.debit(probes=1)
+                return 1
+
+            def prefix(self, text: str, limit: int = 512) -> str:
+                self.meter = self.meter.debit(prefix=1)
+                return text[:limit]
+
+        out = BytesIO()
+        texts, anchors, auxiliary = HISTORY
+        serve_lengths(
+            Vocabulary(),
+            BytesIO(encode_history(texts, anchors, ()) + QUERY),
+            out,
+        )
+        lengths, seal, count = out.getvalue().splitlines(True)
+        self.assertEqual(seal, b"SEALED\n")
+        receipt = decode_lengths(lengths, anchors)
+        self.assertEqual(receipt.prefix_lengths, (5,))
+        self.assertEqual(
+            decode_count(count, receipt), Usage(prefix=1, probes=2)
+        )
+        with self.assertRaises(ValueError):
+            serve_lengths(Vocabulary(), BytesIO(REQUEST + QUERY), BytesIO())
+        with self.assertRaises(ValueError):
+            decode_lengths(
+                lengths.replace(b'"document":0', b'"document":1'), anchors
+            )
+
+    def test_official_auxiliary_has_no_query(self) -> None:
+        request = encode_extras(("a", "b"))
+        out = BytesIO()
+        serve_extras(Fake(), BytesIO(request + b"FINISH\n"), out)
+        seal, packet = out.getvalue().splitlines(True)
+        self.assertEqual(seal, b"SEALED\n")
+        result = decode_extras(packet, ("a", "b"))
+        self.assertEqual(result.extras, (X, X))
+        self.assertEqual(result.usage, Usage(auxiliary=2, probes=4))
+        for bad in (QUERY, b"", b"FINISH\n" + QUERY):
+            with self.assertRaises(ValueError):
+                serve_extras(Fake(), BytesIO(request + bad), BytesIO())
+        with self.assertRaises(ValueError):
+            decode_extras(packet, ("a",))
+
     def test_roundtrip(self) -> None:
         out = BytesIO()
         serve(Fake(), BytesIO(REQUEST + QUERY), out)
