@@ -90,8 +90,8 @@ def test_dowhy_returns_no_estimate_for_unobserved_confounding() -> None:
     )
 
 
-def test_dowhy_fits_the_strong_direction_without_mutating_its_graph() -> None:
-    """Prunes a weaker feedback edge and keeps the original evidence in place."""
+def test_dowhy_requires_a_separate_acyclic_input_for_feedback() -> None:
+    """Keep feedback intact and fit only the independently supplied DAG."""
     treatment = np.linspace(-1.0, 1.0, 30)
     frame = pd.DataFrame(
         {"treatment": treatment, "outcome": 1.5 * treatment + treatment**2 / 10}
@@ -100,8 +100,18 @@ def test_dowhy_fits_the_strong_direction_without_mutating_its_graph() -> None:
     graph.add_edge("treatment", "outcome", weight=0.9, status="confirmed")
     graph.add_edge("outcome", "treatment", weight=0.1, status="temporal")
 
-    result = DowhyEstimator(refutation_simulations=0).estimate_effect(
-        frame, graph, "treatment", "outcome"
+    estimator = DowhyEstimator(refutation_simulations=0)
+    with pytest.raises(ValueError, match="without cycles"):
+        estimator.estimate_effect(frame, graph, "treatment", "outcome")
+    assert set(graph.edges) == {
+        ("treatment", "outcome"),
+        ("outcome", "treatment"),
+    }
+
+    hypothesis: nx.DiGraph[Hashable] = nx.DiGraph()
+    hypothesis.add_edge("treatment", "outcome", weight=0.9, status="confirmed")
+    result = estimator.estimate_effect(
+        frame, hypothesis, "treatment", "outcome"
     )
 
     assert result is not None

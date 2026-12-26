@@ -217,37 +217,68 @@ def test_dowhy_returns_none_without_path_or_identification(
         )
 
 
-def test_dowhy_sanitizes_conflicts_and_weakest_cycle_edge() -> None:
-    """Produces a DAG by pruning conflicts and the weakest cyclic edge."""
-    dag: nx.DiGraph[Hashable] = nx.DiGraph()
-    dag.add_edge(
-        "conflict",
-        "other",
-        status="conflict_dir",
-        weight=5.0,
-    )
-    dag.add_edge("a", "b", weight=0.8)
-    dag.add_edge("b", "c", weight=0.1)
-    dag.add_edge("c", "a", weight=0.6)
+@pytest.mark.parametrize("strict", [False, True])
+@pytest.mark.parametrize("status", ["confirmed", "conflict_dir"])
+def test_dowhy_refuses_cycles_before_selecting_edges(
+    strict: bool, status: str, scalar_frame: pd.DataFrame
+) -> None:
+    """A low weight or disputed direction cannot authorize a graph revision."""
+    graph: nx.DiGraph[Hashable] = nx.DiGraph()
+    graph.add_edge("treatment", "outcome", weight=0.8)
+    graph.add_edge("outcome", "mediator", weight=0.6)
+    graph.add_edge("mediator", "treatment", weight=0.1, status=status)
+    original = graph.copy()
+    with (
+        patch("amarth.estimation.dowhy.CausalModel") as model,
+        pytest.raises(ValueError, match="cycle"),
+    ):
+        DowhyEstimator(strict_dag=strict).estimate_effect(
+            scalar_frame, graph, "treatment", "outcome"
+        )
+    model.assert_not_called()
+    assert dict(graph.edges) == dict(original.edges)
 
-    frame = pd.DataFrame({name: [1.0, 2.0] for name in dag})
-    model = _causal_model(SimpleNamespace(value=1.0))
-    captured_graphs: list[nx.DiGraph[Hashable]] = []
+
+def test_dowhy_strict_mode_refuses_unresolved_direction(
+    scalar_frame: pd.DataFrame,
+) -> None:
+    """An acyclic graph can still contain a disputed adjustment edge."""
+    graph: nx.DiGraph[Hashable] = nx.DiGraph()
+    graph.add_edge("treatment", "outcome")
+    graph.add_edge("mediator", "outcome", status="conflict_dir")
+    with (
+        patch("amarth.estimation.dowhy.CausalModel") as model,
+        pytest.raises(ValueError, match="direction"),
+    ):
+        DowhyEstimator().estimate_effect(
+            scalar_frame, graph, "treatment", "outcome"
+        )
+    model.assert_not_called()
+    assert graph.has_edge("mediator", "outcome")
+
+
+def test_permissive_dowhy_keeps_complete_acyclic_input(
+    scalar_frame: pd.DataFrame,
+) -> None:
+    """An explicit permissive call retains the caller's disputed orientation."""
+    graph: nx.DiGraph[Hashable] = nx.DiGraph()
+    graph.add_edge("treatment", "outcome")
+    graph.add_edge("mediator", "outcome", status="conflict_dir")
+    supplied: list[nx.DiGraph[Hashable]] = []
 
     def record_model(*, graph: nx.DiGraph[Hashable], **_kwargs: object) -> Mock:
-        captured_graphs.append(graph)
-        return model
+        supplied.append(graph)
+        return _causal_model(SimpleNamespace(value=1.0))
 
     with patch("amarth.estimation.dowhy.CausalModel", side_effect=record_model):
-        result = DowhyEstimator(refutation_simulations=0).estimate_effect(
-            frame, dag, "a", "b"
-        )
+        result = DowhyEstimator(
+            strict_dag=False, refutation_simulations=0
+        ).estimate_effect(scalar_frame, graph, "treatment", "outcome")
 
     assert result is not None
-    [clean] = captured_graphs
-    assert not clean.has_edge("conflict", "other")
-    assert not clean.has_edge("b", "c")
-    assert nx.is_directed_acyclic_graph(clean)
+    [candidate] = supplied
+    assert candidate is not graph
+    assert dict(candidate.edges) == dict(graph.edges)
 
 
 @pytest.mark.parametrize(

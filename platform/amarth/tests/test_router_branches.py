@@ -550,6 +550,45 @@ def test_static_discovery_uses_only_prior_graph_evidence() -> None:
     assert graph.edges["x", "y"]["method"] == "eskg.prior"
 
 
+@pytest.mark.parametrize("strict", [False, True])
+def test_prior_cannot_grant_counterfactual_eligibility(strict: bool) -> None:
+    """Discard prior model claims without mutating the caller's evidence."""
+    prior: nx.DiGraph[Hashable] = nx.DiGraph(counterfactual_ready=True)
+    prior.add_node("x", supports_counterfactual=True)
+    prior.add_edge(
+        "x",
+        "y",
+        supports_counterfactual=True,
+        counterfactual_ready=True,
+        counterfactual_flags=[True],
+        counterfactual_model="legacy",
+        confidence_score=0.9,
+        source_revision="prior-1",
+    )
+    original = prior.copy()
+    with patch("amarth.router.DowhyEstimator", return_value=_estimator()):
+        result = AmarthRouter(strict_dag=strict).analyze(
+            _time_frame(3, "x", "y"), "y", prior_graph=prior
+        )
+
+    graph = result["consensus_dag"]
+    edge = graph.edges["x", "y"]
+    assert not graph.graph.get("counterfactual_ready")
+    assert not graph.nodes["x"].get("supports_counterfactual")
+    assert not edge.get("supports_counterfactual")
+    assert not edge.get("counterfactual_ready")
+    assert "counterfactual_flags" not in edge
+    assert "counterfactual_model" not in edge
+    assert edge["source_revision"] == "prior-1"
+    assert edge["confidence_score"] == 0.9
+    assert result["metadata"]["counterfactual_ready"] is False
+    [link] = result["causal_links"]
+    assert link.supports_counterfactual is False
+    assert prior.graph == original.graph
+    assert prior.nodes["x"] == original.nodes["x"]
+    assert prior.edges["x", "y"] == original.edges["x", "y"]
+
+
 def test_static_discovery_requires_prior_graph() -> None:
     """Refuses causal orientation when neither time nor ontology is available."""
     frame = pd.DataFrame({"x": [1.0], "y": [2.0]})

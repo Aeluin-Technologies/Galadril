@@ -101,7 +101,9 @@ The router emits `counterfactual_ready = false` and
 `supports_counterfactual = false` even for acyclic priors, stable temporal
 links and effects that passed refutation. It has no evidence of fitted,
 validated structural mechanisms or recovery of an individual's noise.
-A missing link flag defaults to false. Existing stored flags are unchanged.
+A missing link flag defaults to false. The static graph projection strips
+prior eligibility flags and model names from copied edges. It leaves the
+caller's graph and existing stored flags unchanged.
 
 Strict mode rejects a cycle in the selected prior or temporal consensus.
 The router cannot record a revision with removed edges and a new validation
@@ -109,6 +111,13 @@ decision. In permissive mode it keeps the cyclic graph and its descriptive
 links, skips lag alignment and effect estimation, and counts the unshifted
 samples. Feedback at positive lags can be meaningful even when collapsing
 the time axis yields a cycle.
+
+Direct [DoWhy estimator](src/amarth/estimation/dowhy.py) calls require an
+acyclic graph in both modes. A cycle raises `ValueError` before path
+selection or identification. By default an edge marked `conflict_dir`
+also prevents estimation. With `strict_dag=False` an acyclic input keeps
+all supplied orientations, including disputed ones. The estimator never
+chooses or removes an edge to resolve a conflict.
 
 For forward interventions and factual counterfactuals, `WhatIfSimulator`
 fits a continuous, invertible additive-noise model to a caller-supplied DAG
