@@ -18,7 +18,9 @@ use crate::domain::schedule::{
 };
 use crate::execution_policy::ExecutionCommandId;
 use crate::gol::{GolError, source_object_id};
-use crate::publication::{PublicationCatalog, PublicationId, StepRoute};
+use crate::publication::{
+    Publication, PublicationCatalog, PublicationId, StepRoute,
+};
 
 mod dispatch;
 
@@ -185,7 +187,7 @@ impl<'a> ScheduledOccurrence<'a> {
         catalogue: &PublicationCatalog,
         authority: ScheduledAuthorization,
     ) -> Result<PipelineCommand, ScheduleError> {
-        let route = self.route(catalogue)?;
+        let (_, route) = self.route(catalogue)?;
         let tenant = self.identity.tenant_id();
         source_object_id(authority.storage_uri.as_str(), tenant)
             .map_err(|_| ScheduleError::InvalidAuthorization)?;
@@ -232,12 +234,15 @@ impl<'a> ScheduledOccurrence<'a> {
     pub(crate) fn route<'b>(
         &self,
         catalogue: &'b PublicationCatalog,
-    ) -> Result<&'b StepRoute, ScheduleError> {
-        catalogue
+    ) -> Result<(&'b Publication, &'b StepRoute), ScheduleError> {
+        let publication = catalogue
             .get(self.identity)
-            .and_then(|publication| publication.step(self.step()))
+            .ok_or(ScheduleError::InconsistentPublication)?;
+        let route = publication
+            .step(self.step())
             .filter(|step| step.accepts_timer())
-            .ok_or(ScheduleError::InconsistentPublication)
+            .ok_or(ScheduleError::InconsistentPublication)?;
+        Ok((publication, route))
     }
 }
 

@@ -117,6 +117,10 @@ impl Script {
                 assert_eq!(wire.get(name), Some(value));
             }
         }
+        assert_eq!(
+            wire.get("projectionPublicationSha256"),
+            fields.get("projectionPublicationSha256")
+        );
         if rpc == Rpc::Resume {
             assert_eq!(wire.get("metadataTarget"), None);
             assert_eq!(wire.get("admission"), None);
@@ -592,7 +596,11 @@ async fn typed_lookup_open_and_restore_use_the_exact_publication_bytes()
         ),
     ]);
     let command = CheckpointCommand::new(Uuid::from_u128(42), "signed-proof")?;
-    checkpoint::lookup(&gateway, &scope()?, command, None).await?;
+    assert!(
+        checkpoint::lookup(&gateway, &scope()?, command, None)
+            .await?
+            .is_none()
+    );
     authorize(&gateway, scope()?, AUTH).await?;
     checkpoint::restore(
         &gateway,

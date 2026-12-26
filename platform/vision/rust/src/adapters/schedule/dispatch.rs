@@ -55,19 +55,17 @@ async fn publish(
     publisher: &KafkaPublisher,
     now: DateTime<Utc>,
 ) -> Result<(), ScheduleError> {
-    let transfer = due
-        .route(catalogue)?
+    let (publication, route) = due.route(catalogue)?;
+    let transfer = route
         .parameters()
         .get("gol_transfer_symbol_key")
         .and_then(Value::as_str)
         .ok_or(ScheduleError::InvalidAuthorization)?;
     let command = due.command(catalogue, authority)?;
-    let identity = due.publication();
-    let scope = GolTransferScope::new(
-        identity.tenant_id(),
-        identity.pipeline_id(),
-        identity.revision_id(),
-        due.step(),
+    let identity = publication.identity();
+    let scope = GolTransferScope::for_step(
+        publication,
+        route,
         command
             .storage_path()
             .ok_or(ScheduleError::InvalidAuthorization)?,

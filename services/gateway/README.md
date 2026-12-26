@@ -34,3 +34,34 @@ before each invalidation, and rechecks quiet subscriptions every 30 seconds.
 The browser coalesces notifications, reloads its displayed cursor pages through
 the normal authorized API, and releases the subscription when the view is
 hidden or deactivated. There is no periodic library request in the browser.
+
+## Typed GOL worker admission
+
+Roll out Registry first, Gateway second and Vision last. Drain old Registry
+replicas before enabling typed publications. Keep those publications disabled
+during rollback to an older authority. An old Registry paired with an old
+Gateway cannot enforce the v2 protocol.
+
+- Registry checks the live root and the selected block. Only authenticated
+  `GetGolBinding` returns an explicit `projection_version`. Version 1 has no
+  projection publication digest. Version 2 requires exactly one
+  `x-galadril-projection-version: 2` metadata value. Older Gateway clients
+  cannot obtain a v2 binding by ignoring unknown protobuf fields.
+- Vision sends `projectionPublicationSha256` for typed blocks during open,
+  checkpoint lookup and restore. This lowercase hexadecimal SHA-256 covers
+  the exact `GetRuntimePipeline.definition_json` bytes of the entire root.
+  It is distinct from the artifact hash and the per-step type contract.
+  Legacy worker requests omit the field.
+- Gateway compares the expectation with Registry's
+  `projection_publication_sha256` before granting or reusing a lease and
+  before admitting a lookup or restore. It retains the expectation across
+  reader refreshes, checks it when sealing typed results and rechecks every
+  effect permit. Missing versions, malformed digests and mixed or downgraded
+  responses deny admission, including v1 requests against an old Registry.
+  Legacy blocks incur no additional RPC or publication hashing.
+
+A matching digest grants no permission. Tenant, source, lineage, generation,
+capability activation, relationship and information-flow checks still apply.
+The binding relies on authenticated Registry and Vision hosts and immutable
+published revision identities. Changing the serialization requires a coordinated
+publication refresh. Persisted checkpoints still require live authorization.

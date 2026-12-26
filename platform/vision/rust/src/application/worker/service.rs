@@ -966,7 +966,6 @@ fn transfer_scope(
     step: &StepRoute,
     command: &PipelineCommand,
 ) -> Result<GolTransferScope, GolError> {
-    let identity = publication.identity();
     let transfer = step
         .parameters()
         .get("gol_transfer_symbol_key")
@@ -974,14 +973,7 @@ fn transfer_scope(
         .ok_or(GolError::Denied)?;
     let source = command.storage_path().ok_or(GolError::Denied)?;
 
-    GolTransferScope::new(
-        identity.tenant_id(),
-        identity.pipeline_id(),
-        identity.revision_id(),
-        step.id(),
-        source,
-        transfer,
-    )
+    GolTransferScope::for_step(publication, step, source, transfer)
 }
 
 fn causal_outcome(

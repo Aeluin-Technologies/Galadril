@@ -10,6 +10,7 @@ use uuid::Uuid;
 
 use crate::authorization::AuthorizationPort;
 use crate::command_input::CommandInputDigest;
+use crate::domain::artifact::PublicationDigest;
 use crate::domain::transfer::{TransferSelector, valid_selector};
 use crate::ledger::NativeAuthorization;
 
@@ -79,11 +80,39 @@ pub enum GolPublishError<E> {
 
 /// Immutable Registry scope and exact Gateway-bound source for one transfer.
 pub struct GolTransferScope {
+    projection: Option<PublicationDigest>,
     resource: Resource,
     target: TransferSelector,
 }
 
 impl GolTransferScope {
+    /// Bind the SHA-256 of the entire immutable wire definition only when
+    /// the decoded route requires a sealed v2 type contract. Broker fields
+    /// and plugin output cannot choose this expectation.
+    pub(crate) fn for_step(
+        publication: &crate::publication::Publication,
+        step: &crate::publication::StepRoute,
+        storage_uri: &str,
+        transfer_target: &str,
+    ) -> Result<Self, GolError> {
+        let identity = publication.identity();
+        let mut scope = Self::new(
+            identity.tenant_id(),
+            identity.pipeline_id(),
+            identity.revision_id(),
+            step.id(),
+            storage_uri,
+            transfer_target,
+        )?;
+        if step
+            .capability_binding()
+            .is_some_and(|binding| binding.projection_version == 2)
+        {
+            scope.projection = Some(publication.definition_digest().clone());
+        }
+        Ok(scope)
+    }
+
     /// Binds the canonical Registry pipeline, revision, block and transfer
     /// selector.
     ///
@@ -110,6 +139,7 @@ impl GolTransferScope {
         }
 
         Ok(Self {
+            projection: None,
             resource: Resource {
                 tenant_id: tenant.into(),
                 pipeline_id: pipeline.into(),
@@ -468,6 +498,8 @@ impl Admission {
 #[serde(rename_all = "camelCase")]
 /// Data for the OpenBody authorization operation.
 pub struct OpenBody<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    projection_publication_sha256: Option<&'a PublicationDigest>,
     #[serde(flatten)]
     resource: &'a Resource,
     admission: &'a Admission,
@@ -669,6 +701,7 @@ async fn open(
     target: Option<&str>,
 ) -> Result<GrantedLease, GolError> {
     let request = OpenBody {
+        projection_publication_sha256: scope.projection.as_ref(),
         resource: &scope.resource,
         admission,
         metadata_target: target,
