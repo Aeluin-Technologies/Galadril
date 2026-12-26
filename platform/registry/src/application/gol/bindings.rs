@@ -417,3 +417,45 @@ impl<S: RevisionStore> Registry<S> {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn only_a_sealed_projection_binds_the_whole_runtime_definition()
+    -> Result<()> {
+        let step = json!({"capability_binding":{
+            "projection_version":2, "gol_projection_sha256":"a".repeat(64)
+        }});
+        let definition = json!({"pipeline":[step], "name":"current"});
+        let wire = serde_json::to_vec(&definition)?;
+        let approved = projection_digest(&step, &definition)?;
+        assert_eq!(approved, Some(format!("{:x}", Sha256::digest(wire))));
+        let other = json!({"pipeline":[step],"name":"new"});
+        assert_ne!(approved, projection_digest(&step, &other)?);
+        for legacy in [
+            json!({}),
+            json!({"capability_binding":{"projection_version":1}}),
+        ] {
+            assert_eq!(projection_digest(&legacy, &definition)?, None);
+        }
+        for invalid in [
+            json!({"projection_version":1,"gol_projection_sha256":"a".repeat(64)}),
+            json!({"projection_version":2}),
+            json!({"projection_version":2,"gol_projection_sha256":"x"}),
+            json!({"projection_version":3}),
+        ] {
+            assert!(
+                projection_digest(
+                    &json!({"capability_binding":invalid}),
+                    &definition
+                )
+                .is_err()
+            );
+        }
+        Ok(())
+    }
+}

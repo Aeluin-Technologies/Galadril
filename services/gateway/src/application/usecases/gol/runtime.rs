@@ -1215,3 +1215,61 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod projection_tests {
+    use galadril_registry::proto::GolBinding;
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn projection_admission_requires_explicit_matching_protocol_and_octets()
+    -> Result<()> {
+        let mut wire = json!({"tenantId":"tenant","pipelineId":"pipeline","pipelineRevisionId":"revision",
+            "blockId":"step","sourceObjectId":"raw:source","admission":"token"});
+        let old: RuntimeRequest = serde_json::from_value(wire.clone())?;
+        let mut active = GolBinding::default();
+        assert!(!ProjectionDigest::matches(
+            old.projection_publication_sha256.as_ref(),
+            &active
+        ));
+        active.projection_version = Some(1);
+        assert!(ProjectionDigest::matches(None, &active));
+        for invalid in [
+            Value::Null,
+            json!(""),
+            json!("A".repeat(64)),
+            json!("a".repeat(63)),
+        ] {
+            wire.as_object_mut()
+                .context("request")?
+                .insert("projectionPublicationSha256".into(), invalid);
+            assert!(
+                serde_json::from_value::<RuntimeRequest>(wire.clone())
+                    .is_err()
+            );
+        }
+        wire.as_object_mut().context("request")?.insert(
+            "projectionPublicationSha256".into(),
+            json!("a".repeat(64)),
+        );
+        let typed: RuntimeRequest = serde_json::from_value(wire)?;
+        let expected = typed.projection_publication_sha256.as_ref();
+        assert!(!ProjectionDigest::matches(expected, &active));
+        active.projection_version = Some(2);
+        assert!(!ProjectionDigest::matches(None, &active));
+        assert!(!ProjectionDigest::matches(expected, &active));
+        active.projection_publication_sha256 = Some("a".repeat(64));
+        assert!(ProjectionDigest::matches(expected, &active));
+        assert!(!ProjectionDigest::matches(None, &active));
+        active.projection_publication_sha256 = Some("b".repeat(64));
+        assert!(!ProjectionDigest::matches(expected, &active));
+        for version in [None, Some(1), Some(3)] {
+            active.projection_version = version;
+            assert!(!ProjectionDigest::matches(None, &active));
+            assert!(!ProjectionDigest::matches(expected, &active));
+        }
+        Ok(())
+    }
+}
