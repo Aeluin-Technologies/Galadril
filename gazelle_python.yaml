@@ -472,4 +472,4 @@ manifest:
     yarl: yarl
   pip_repository:
     name: pip
-integrity: 826de29fd144b577a7c10a28a2a074b163fd18eb63b9f23bee1e7c95c6e8c478
+integrity: a2231815713754a627b215d2fe3cbc3b2bf5129c632b7ff42a5eb641d6657f41

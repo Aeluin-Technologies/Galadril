@@ -1904,7 +1904,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "coverage", marker = "extra == 'dev'", specifier = ">=7.10" },
-    { name = "gol-projections", git = "https://github.com/Aeluin-Technologies/GOL.git?subdirectory=python&rev=d53d82c69cd9cca5135d4db4e8500e8c621ecb47" },
+    { name = "gol-projections", git = "https://github.com/Aeluin-Technologies/GOL.git?subdirectory=python&rev=e27d955f0ba812b97ff6047ca79a2f8abc5fe3ac" },
     { name = "httpx", specifier = ">=0.28" },
     { name = "opentelemetry-api", specifier = ">=1.45.2" },
     { name = "orjson", specifier = ">=3.10" },
@@ -2259,7 +2259,7 @@ wheels = [
 [[package]]
 name = "gol-projections"
 version = "0.3.0"
-source = { git = "https://github.com/Aeluin-Technologies/GOL.git?subdirectory=python&rev=d53d82c69cd9cca5135d4db4e8500e8c621ecb47#d53d82c69cd9cca5135d4db4e8500e8c621ecb47" }
+source = { git = "https://github.com/Aeluin-Technologies/GOL.git?subdirectory=python&rev=e27d955f0ba812b97ff6047ca79a2f8abc5fe3ac#e27d955f0ba812b97ff6047ca79a2f8abc5fe3ac" }
 dependencies = [
     { name = "pydantic" },
 ]
