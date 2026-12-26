@@ -237,3 +237,92 @@ fn cross_scope_is_rejected_before_visiting_invalid_dependencies()
     );
     Ok(())
 }
+
+fn dense_misses(
+    frontier: u64,
+    rows: usize,
+    reads: usize,
+) -> Result<Cut, Error> {
+    let rows = (0..rows)
+        .map(|id| {
+            Ref::new(
+                "tenant",
+                "installation",
+                Kind::Observation,
+                &id.to_string(),
+                &frontier.to_string(),
+            )
+            .map(|r| at(&r))
+        })
+        .collect::<Result<_, _>>()?;
+    let reads = (0..reads)
+        .map(|id| window(&id.to_string(), 2, 3))
+        .collect::<Result<_, _>>()?;
+    admitted(frontier, rows, vec![], reads)
+}
+
+#[test]
+fn zero_hit_scans_charge_every_comparison_across_both_images()
+-> Result<(), Error> {
+    let mut view = Projection::build(dense_misses(1, 512, 1024)?, &Never)?;
+    assert_eq!(
+        view.apply(Key::new("move")?, dense_misses(2, 513, 1024)?, &Never)
+            .err(),
+        Some(Error::Budget)
+    );
+    view.apply(Key::new("move")?, dense_misses(2, 512, 1024)?, &Never)?;
+    assert!(view.output(&Never)?.values().all(|count| *count == 0));
+    Ok(())
+}
+
+#[test]
+fn cold_and_new_window_scans_share_the_same_exhaustion_policy()
+-> Result<(), Error> {
+    assert!(matches!(
+        Projection::build(dense_misses(1, 1024, 1025)?, &Never),
+        Err(Error::Budget)
+    ));
+    let mut view = Projection::build(dense_misses(1, 1024, 0)?, &Never)?;
+    assert_eq!(
+        view.apply(Key::new("subscribe")?, dense_misses(2, 0, 1025)?, &Never)
+            .err(),
+        Some(Error::Budget)
+    );
+    Ok(())
+}
+
+#[test]
+fn cancellation_observed_inside_empty_partition_before_exhaustion()
+-> Result<(), Error> {
+    struct StopAfter(Cell<usize>);
+    impl eskg_core::Cancellation for StopAfter {
+        fn cancelled(&self) -> bool {
+            let left = self.0.get();
+            self.0.set(left.saturating_sub(1));
+            left == 0
+        }
+    }
+    let cut = dense_misses(1, 1, 1024)?;
+    let cancel = StopAfter(Cell::new(500));
+    let mut scan = domain::subscriptions::Scan::new(&cancel);
+    assert_eq!(cut.counts(&mut scan), Err(Error::Cancelled));
+    Ok(())
+}
+
+#[test]
+fn implicit_producer_checks_and_initial_counts_share_a_budget()
+-> Result<(), Error> {
+    let cut = dense_misses(1, 513, 1024)?;
+    let edges = cut
+        .snapshot
+        .records()
+        .iter()
+        .map(|r| premise(&r.reference, &r.reference));
+    let index =
+        Dependencies::new(edges, cut.index.subscriptions.reads.into_values())?;
+    assert!(matches!(
+        Projection::build(Cut::new(cut.snapshot, index), &Never),
+        Err(Error::Budget)
+    ));
+    Ok(())
+}

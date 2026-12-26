@@ -7,7 +7,7 @@ mod domain;
 mod tests;
 pub use domain::{
     influence::{Dependencies, INDEX_LIMIT},
-    subscriptions::Subscription,
+    subscriptions::{SCAN_LIMIT, Subscription},
 };
 mod application;
 pub use application::maintain::{Owner, Projection, Work};

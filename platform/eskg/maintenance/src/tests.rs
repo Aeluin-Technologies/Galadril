@@ -30,11 +30,15 @@ fn first_arrival_invalidates_an_empty_window() -> Result<(), Error> {
         reference: reference(Kind::Observation, "7")?,
         extent: Extent::Point(7),
     };
-    let index = Dependencies::new([], [window])?;
-    assert_eq!(
-        index.matching(&record).collect::<BTreeSet<_>>(),
-        BTreeSet::from([&selector])
+    let before = admitted(1, vec![], vec![], vec![window.clone()])?;
+    let after = admitted(2, vec![record], vec![], vec![window])?;
+    let mut view = Projection::build(before, &Never)?;
+    assert!(
+        view.apply(Key::new("first")?, after, &Never)?
+            .dirty()
+            .contains(&selector)
     );
+    assert_eq!(view.output(&Never)?.get(&selector), Some(&1));
     Ok(())
 }
 

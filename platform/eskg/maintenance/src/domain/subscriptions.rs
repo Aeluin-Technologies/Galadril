@@ -51,7 +51,7 @@ impl Subscription {
         })
     }
 
-    pub(crate) fn matches(&self, record: &Record) -> bool {
+    fn matches(&self, record: &Record) -> bool {
         self.selector.tenant() == record.reference.tenant()
             && self.kind == record.reference.kind()
             && self.issuer.as_str() == record.reference.issuer()
@@ -83,16 +83,42 @@ impl Subscriptions {
         Ok(())
     }
 
-    pub(crate) fn matching<'a>(
-        &'a self,
-        record: &'a Record,
-    ) -> impl Iterator<Item = &'a Ref> {
+    pub(crate) fn candidates(
+        &self,
+        record: &Record,
+    ) -> impl Iterator<Item = &Subscription> {
         self.partitions
             .get(&record.reference.kind())
             .and_then(|by_issuer| by_issuer.get(record.reference.issuer()))
             .into_iter()
             .flatten()
-            .filter(move |read| read.matches(record))
-            .map(|read| &read.selector)
+    }
+}
+
+/// Maximum row versus predicate comparisons per build or repair, including
+/// old and new images, implicit producer edges and zero-hit lookups.
+pub const SCAN_LIMIT: usize = 1_048_576;
+
+pub(crate) struct Scan<'a> {
+    pub(crate) cancel: &'a dyn eskg_core::Cancellation,
+    remaining: usize,
+}
+
+impl<'a> Scan<'a> {
+    pub(crate) fn new(cancel: &'a dyn eskg_core::Cancellation) -> Self {
+        Self {
+            cancel,
+            remaining: SCAN_LIMIT,
+        }
+    }
+
+    pub(crate) fn matches(
+        &mut self,
+        read: &Subscription,
+        row: &Record,
+    ) -> Result<bool, Error> {
+        super::influence::check(self.cancel)?;
+        self.remaining = self.remaining.checked_sub(1).ok_or(Error::Budget)?;
+        Ok(read.matches(row))
     }
 }
