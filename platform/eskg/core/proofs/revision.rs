@@ -70,3 +70,34 @@ fn split_step(first: i64, cursor: i64, start: i64, end: i64, t: i64) {
 }
 
 fn main() {}
+
+/// Verification starts at genesis or repeats exactly one previously
+/// verified row. Full windows strictly extend coverage without gaps.
+#[verus_verify]
+fn contiguous_checkpoint(prefix: usize, count: usize, i: usize) {
+    if let Some(start) = invariants::window_start(prefix, count) {
+        let size = count - start;
+        let publish = invariants::full_window(size);
+        proof! {
+            assert(1 <= size && size <= 16);
+            assert(prefix > 0 ==> start + 1 == prefix && prefix <= count);
+            assert(publish ==> count > prefix);
+            assert(publish ==> (if prefix == 0 { count == 16 } else { count == prefix + 15 }));
+            assert(count == prefix ==> !publish);
+            assert(prefix <= i < count ==> start <= i < count);
+        }
+    }
+}
+
+/// A structural anchor never changes the independently bounded prefix.
+#[verus_verify]
+fn custody_independent_of_checkpoint(prefix: usize, count: usize) {
+    let replay = invariants::window_start(prefix, count);
+    let custody = invariants::window_start(0, count);
+    proof! {
+        assert(custody.is_some() == (1 <= count <= 16));
+        assert(replay.is_some() && count >= 17 ==> custody.is_none());
+        assert(prefix > 0 && count >= prefix+16 ==> replay.is_none());
+        assert(count < prefix ==> replay.is_none());
+    }
+}

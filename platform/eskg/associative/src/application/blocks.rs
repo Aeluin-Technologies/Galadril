@@ -136,8 +136,8 @@ fn lexical_score(
     let length =
         f64::from(u32::try_from(row.length).map_err(|_| Error::Budget)?);
     let mut score = None;
-    for key in query.terms.keys() {
-        if let Some(tf) = row.terms.get(key) {
+    for (key, tf) in &row.terms {
+        if query.terms.contains_key(key) {
             let df = *corpus.df.get(key).ok_or(Error::Conflict)?;
             score = Some(bm25(
                 score.unwrap_or(0.),

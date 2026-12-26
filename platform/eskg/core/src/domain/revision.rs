@@ -2,6 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{Error, Extent, Key, Ref, Stable, TimeFilter};
 
+mod checkpoint;
+
 /// Whole replacement or tombstone. Payload, provenance and security
 /// obligations are bound immutably by the owner to the new reference.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -126,6 +128,7 @@ pub struct History {
     cut: u64,
     lines: BTreeMap<Stable, Vec<RevisionHead>>,
     issued: BTreeSet<Ref>,
+    anchors: BTreeMap<Stable, checkpoint::Anchor>,
 }
 impl History {
     /// Create a complete empty history at position zero.
@@ -138,6 +141,7 @@ impl History {
             cut: 0,
             lines: BTreeMap::new(),
             issued: BTreeSet::new(),
+            anchors: BTreeMap::new(),
         })
     }
 
@@ -222,6 +226,14 @@ impl History {
         line: &Stable,
         cut: u64,
     ) -> Result<Option<&RevisionHead>, Error> {
+        Ok(self.prefix(line, cut)?.last())
+    }
+
+    fn prefix(
+        &self,
+        line: &Stable,
+        cut: u64,
+    ) -> Result<&[RevisionHead], Error> {
         if line.tenant() != self.tenant() {
             return Err(Error::Scope);
         }
@@ -229,12 +241,12 @@ impl History {
             return Err(Error::Unavailable);
         }
         let Some(rows) = self.lines.get(line) else {
-            return Ok(None);
+            return Ok(&[]);
         };
         let end = rows.partition_point(|r| {
             super::invariants::recorded_by(r.commit, cut)
         });
-        Ok(end.checked_sub(1).and_then(|i| rows.get(i)))
+        rows.get(..end).ok_or(Error::Unavailable)
     }
 
     /// Resolve one head first, then drop tombstones and apply phenomenon time.

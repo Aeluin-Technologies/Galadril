@@ -283,4 +283,5 @@ fn clock_boundaries_and_forecast() -> Result<(), Error> {
     Ok(())
 }
 mod assertions;
+mod checkpoint;
 mod properties;

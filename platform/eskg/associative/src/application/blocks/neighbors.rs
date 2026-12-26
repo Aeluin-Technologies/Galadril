@@ -93,3 +93,6 @@ pub(super) fn neighbors<'a>(
     check(cancel)?;
     Ok(links)
 }
+
+#[cfg(test)]
+mod tests;
