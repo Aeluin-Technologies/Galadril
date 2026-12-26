@@ -1,8 +1,9 @@
 """Private grader integration using invented inputs and synthetic ranking ports."""
 
 import unittest
+from contextlib import nullcontext
 
-from grader import Arm, Outcome
+from grader import Arm, Outcome, pilot
 from measure import History, Turn
 from pilot import Campaign, Response, Variant, masked, replay, run_history
 from representation.views import View
@@ -34,6 +35,9 @@ class Synthetic:
 
     def __init__(self) -> None:
         self.trace: list[tuple[tuple[str, ...], str, Arm]] = []
+
+    def admission(self) -> nullcontext[None]:
+        return nullcontext()
 
     def execute(
         self, arm: Arm, view: View, query: str, *, control: bool
@@ -84,6 +88,14 @@ class PilotTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             replay(history(), 0, Variant.P1, lambda: next(pair))
 
+    def test_accounting_before_projection(self) -> None:
+        class Unavailable(Synthetic):
+            def admission(self) -> nullcontext[None]:
+                raise RuntimeError("Counter unavailable")
+
+        with self.assertRaises(RuntimeError):
+            run_history(history(), 0, Variant.P2, Unavailable())
+
     def test_completion(self) -> None:
         """No report on an incomplete or duplicated pilot."""
         case = run_history(history(), 0, Variant.P2, Synthetic())
@@ -95,7 +107,14 @@ class PilotTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             cohort.summary()
         cohort.add(1, case)
-        self.assertEqual(cohort.summary().answerable, 2)
+        with self.assertRaises(ValueError):
+            cohort.summary()
+        fixed = Campaign(pilot(), Variant.P2)
+        for i in pilot():
+            fixed.add(i, case)
+        self.assertEqual(fixed.summary().answerable, 8)
+        self.assertFalse(fixed.summary().categories)
+        self.assertFalse(fixed.summary().category_sizes)
 
 
 if __name__ == "__main__":

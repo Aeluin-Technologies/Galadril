@@ -6,11 +6,12 @@ import hashlib
 import math
 from collections import Counter
 from collections.abc import Callable
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Protocol
 
-from grader import Arm, Outcome, Score, grade, schedule, selected
+from grader import Arm, Outcome, Score, grade, pilot, schedule, selected
 from measure import History
 from representation.views import Session, Time, Turn, Unit, View, project
 
@@ -38,6 +39,10 @@ class Response:
 
 class Methods(Protocol):
     """One fresh scope per call, no outcome or source labels."""
+
+    def admission(self) -> AbstractContextManager[None]:
+        """Include representation construction in each consumer's budget."""
+        ...
 
     def execute(
         self, arm: Arm, view: View, query: str, *, control: bool
@@ -110,7 +115,7 @@ def _covered(
         end = 0
         for turn in turns[piece.first : piece.end]:
             end += len(" ".join(turn.content.split()))
-            if turn.has_answer and end <= limit:
+            if turn.has_answer and turn.content.strip() and end <= limit:
                 covered.add(i)
             end += 1
     return frozenset(covered)
@@ -122,23 +127,24 @@ def run_history(
     """Execute every scheduled arm before the grader examines answer annotations."""
     if len(source.haystack_session_ids) != len(source.haystack_sessions):
         raise ValueError("Misaligned source")
-    query = " ".join(source.question.split())
-    rejected = False
-    try:
-        view = representation(source, variant)
-        size = (
-            sum(len(t.encode()) + 1 for t in (*view.texts, query))
-            + len(str(len(view.pieces)))
-            + 1
-        )
-        rejected = (
-            not 0 < len(query) <= 2048
-            or any(len(t) > 16384 for t in view.texts)
-            or size > 16 * 2**20
-        )
-    except ValueError:
-        view = View((), ())
-        rejected = True
+    with methods.admission():
+        query = " ".join(source.question.split())
+        rejected = False
+        try:
+            view = representation(source, variant)
+            size = (
+                sum(len(t.encode()) + 1 for t in (*view.texts, query))
+                + len(str(len(view.pieces)))
+                + 1
+            )
+            rejected = (
+                not 0 < len(query) <= 2048
+                or any(len(t) > 16384 for t in view.texts)
+                or size > 16 * 2**20
+            )
+        except ValueError:
+            view = View((), ())
+            rejected = True
 
     def request(arm: Arm, *, control: bool = False) -> Response:
         if rejected or not view.pieces:
@@ -267,12 +273,19 @@ class Campaign:
 
     def summary(self) -> Summary:
         """Retain measured failures and separate abstention workload."""
+        if self.roster not in (pilot(), tuple(range(500))):
+            raise ValueError("Unregistered cohort")
         if len(self.rows) != len(self.roster):
             raise ValueError("Incomplete campaign")
         rows = [self.rows[i] for i in sorted(self.roster)]
         valid = [row for row in rows if row.scores]
         if len(rows) == 500 and len(valid) != 470:
             raise ValueError("Incorrect release denominator")
+        if len(valid) < 5:
+            raise ValueError("Insufficient independent histories")
+        cells = Counter(r.category for r in valid)
+        if len(rows) < 500 or min(cells.values()) < 8:
+            cells.clear()
         means = {
             arm.value: _average([r.scores[arm] for r in valid]) for arm in Arm
         }
@@ -303,9 +316,9 @@ class Campaign:
                     )
                     for arm in Arm
                 }
-                for category in sorted({r.category for r in valid})
+                for category in sorted(cells)
             },
-            dict(Counter(r.category for r in valid)),
+            dict(cells),
         )
 
 
