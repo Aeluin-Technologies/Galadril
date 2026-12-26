@@ -1,0 +1,24 @@
+load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
+load("//build/quality:rust.bzl", "engineering_rust_docs")
+
+package(default_visibility = ["//visibility:private"])
+
+rust_library(
+    name = "study_receipts",
+    srcs = glob(["src/**/*.rs"]),
+    compile_data = ["receipt.golt"],
+    crate_root = "src/lib.rs",
+    edition = "2024",
+    deps = [
+        "@crates//:galadril-ontology",
+        "@crates//:serde_json",
+        "@crates//:sha2",
+    ],
+)
+
+rust_test(
+    name = "study_receipts_test",
+    crate = ":study_receipts",
+)
+
+engineering_rust_docs(["study_receipts"])

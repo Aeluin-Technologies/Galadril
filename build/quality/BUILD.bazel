@@ -50,6 +50,7 @@ filegroup(
         "//platform/document-compiler:engineering_docs",
         "//platform/execution/native:engineering_docs",
         "//platform/execution/protocol:engineering_docs",
+        "//platform/knowledge/receipts:engineering_docs",
         "//services/execution:engineering_docs",
         "//platform/registry:engineering_docs",
         "//platform/telemetry:engineering_docs",
