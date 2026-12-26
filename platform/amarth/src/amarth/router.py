@@ -108,13 +108,12 @@ class AmarthRouter:
         prior_graph: nx.DiGraph[Hashable] | None = None,
         analysis_window_size: str | None = None,
     ) -> AnalysisResult:
-        """Natively analyzes heterogeneous observations from one ESKG window."""
+        """Analyze measured scalars without assuming a causal role for vectors."""
         prepared = prepare_observation_window(window)
         return self.analyze(
-            df=prepared.frame,
+            df=prepared.frame.drop(columns=list(prepared.vector_columns)),
             target_outcome=target_outcome,
             time_col="timestamp",
-            embedding_cols=prepared.vector_columns,
             prior_graph=prior_graph,
             window_size=analysis_window_size,
             sampling_interval_seconds=prepared.sampling_interval_seconds,
@@ -159,11 +158,26 @@ class AmarthRouter:
         )
         ordered = self._chronological_frame(df, time_col) if time_col else df
         df_clean = self._preprocess_data(ordered, is_temporal=bool(time_col))
-        params = self._infer_dynamic_parameters(
-            df_clean, time_col, user_window_size=window_size
+        observed_interval = self._infer_interval(df_clean, time_col)
+        if sampling_interval_seconds is not None and (
+            not isfinite(sampling_interval_seconds)
+            or sampling_interval_seconds <= 0
+            or (
+                observed_interval
+                and sampling_interval_seconds != observed_interval
+            )
+        ):
+            raise ValueError(
+                "sampling interval does not match the observed grid"
+            )
+        interval_seconds = sampling_interval_seconds or observed_interval
+        df_features = self._expand_embeddings(
+            df_clean, vectors, temporal=bool(time_col)
         )
-        df_features = self._expand_embeddings(df_clean, vectors)
         resolved_target = self._resolve_target(df_features, target_outcome)
+        params = self._infer_dynamic_parameters(
+            df_features, time_col, user_window_size=window_size
+        )
 
         if time_col:
             consensus_dag = self._windowed_temporal_discovery(
@@ -178,26 +192,28 @@ class AmarthRouter:
         else:
             consensus_dag = self._static_discovery(df_features, prior_graph)
 
-        df_aligned = df_features
         effects: list[CausalEstimateResult] = []
-        if nx.is_directed_acyclic_graph(consensus_dag):
-            if time_col:
-                df_aligned = self._align_temporal_data(
-                    df_features, consensus_dag, resolved_target
+        if not nx.is_directed_acyclic_graph(consensus_dag):
+            if self.strict_dag or not time_col:
+                raise ValueError(
+                    "Cannot revise a cycle without a tracked graph revision"
                 )
+        elif not time_col:
+            # Time-collapsed associations cannot identify a backdoor set.
+            # Temporal interventions require an explicit Investigation with
+            # elapsed lags for *every* covariate and a separate estimand.
             effects = self._estimate_effects(
-                df=df_aligned,
+                df=df_features,
                 dag=consensus_dag,
                 target_outcome=resolved_target,
             )
-        elif self.strict_dag or not time_col:
-            raise ValueError(
-                "Cannot revise a cycle without a tracked graph revision"
+
+        samples = len(df_features)
+        if time_col:
+            samples = len(
+                df_features.select_dtypes(include=[np.number]).dropna()
             )
 
-        interval_seconds = sampling_interval_seconds or self._infer_interval(
-            df_features, time_col
-        )
         causal_links = self._build_causal_links(
             consensus_dag,
             sampling_interval_seconds=interval_seconds,
@@ -215,7 +231,7 @@ class AmarthRouter:
             "causal_links": causal_links,
             "analysis_frame": df_features,
             "metadata": {
-                "samples_processed": len(df_aligned),
+                "samples_processed": samples,
                 "is_temporal": bool(time_col),
                 "used_embeddings": bool(vectors),
                 "embedding_columns": vectors,
@@ -228,7 +244,7 @@ class AmarthRouter:
 
     @staticmethod
     def _chronological_frame(df: pd.DataFrame, column: str) -> pd.DataFrame:
-        """Normalizes temporal order before imputation, discovery, and shifting."""
+        """Normalize temporal order before windowing and discovery."""
         values = df.get(column)
         if not isinstance(values, pd.Series) or values.empty:
             raise ValueError(
@@ -265,6 +281,8 @@ class AmarthRouter:
                 "min_window_samples": max(1, sample_count // 3),
             }
 
+        # Empty time buckets provide a grid, never additional measurements.
+        sample_count = len(df.select_dtypes(include=[np.number]).dropna())
         times = pd.to_datetime(df[time_col], utc=True)
         duration = times.max() - times.min()
         if duration <= pd.Timedelta(days=1):
@@ -297,20 +315,14 @@ class AmarthRouter:
     def _preprocess_data(
         self, df: pd.DataFrame, is_temporal: bool
     ) -> pd.DataFrame:
-        """Imputes sparse scalar and vector observations without changing order."""
+        """Preserve temporal missingness and isolate static imputation."""
+        if is_temporal:
+            return df.copy()
         clean = df.copy().dropna(axis=1, how="all")
         numeric_columns = clean.select_dtypes(include=[np.number]).columns
-        if is_temporal:
-            clean[numeric_columns] = (
-                clean[numeric_columns]
-                .interpolate(method="linear")
-                .bfill()
-                .ffill()
-            )
-        else:
-            clean[numeric_columns] = clean[numeric_columns].fillna(
-                clean[numeric_columns].median()
-            )
+        clean[numeric_columns] = clean[numeric_columns].fillna(
+            clean[numeric_columns].median()
+        )
 
         for column in clean.columns:
             if (
@@ -322,7 +334,11 @@ class AmarthRouter:
         return clean
 
     def _expand_embeddings(
-        self, df: pd.DataFrame, embedding_columns: Sequence[str]
+        self,
+        df: pd.DataFrame,
+        embedding_columns: Sequence[str],
+        *,
+        temporal: bool,
     ) -> pd.DataFrame:
         """Projects every dense modality into bounded scalar components for PCMCI."""
         expanded = df.copy()
@@ -343,7 +359,17 @@ class AmarthRouter:
                 continue
 
             dimension = matrix.shape[1]
-            component_count = min(dimension, max(1, len(expanded) // 10), 16)
+            # A temporal coordinate must have the same meaning across every
+            # window. Fitting PCA on this frame would use future observations.
+            if temporal and dimension > 16:
+                raise ValueError(
+                    "temporal vectors require a fixed upstream projection"
+                )
+            component_count = (
+                dimension
+                if temporal
+                else min(dimension, max(1, len(expanded) // 10), 16)
+            )
             component_names = [
                 f"{column}.pc{component}"
                 for component in range(component_count)
@@ -402,13 +428,25 @@ class AmarthRouter:
             # depend on occupied rows, so gaps never allocate empty windows.
             elapsed = timestamps - timestamps[0]
             groups = elapsed // duration
-            candidate_windows = [
-                grouped_rows[1]
-                for grouped_rows in scalar.groupby(groups)
-                if len(grouped_rows[1]) >= min_samples
-            ]
-        if not candidate_windows and len(scalar) >= min_samples:
-            candidate_windows = [scalar]
+            cadence = (
+                timestamps[1] - timestamps[0] if len(timestamps) > 1 else None
+            )
+            for _, group in scalar.groupby(groups):
+                if len(group) < min_samples:
+                    continue
+                # Discard empty margins only. An interior hole must never
+                # turn two nonadjacent observations into a one-step lag.
+                complete = group.dropna()
+                if (
+                    len(complete) < min_samples
+                    or not np.isfinite(
+                        complete.to_numpy(dtype=np.float64)
+                    ).all()
+                ):
+                    continue
+                steps = complete.index.to_series().diff().dropna()
+                if steps.eq(cadence).all():
+                    candidate_windows.append(complete)
         if len(candidate_windows) > self.max_analysis_windows:
             indices = np.linspace(
                 0,
@@ -591,23 +629,6 @@ class AmarthRouter:
             q_value=_window_probability(attributes.get("q_value")),
         )
 
-    def _align_temporal_data[Node: Hashable](
-        self, df: pd.DataFrame, dag: nx.DiGraph[Node], target: Node
-    ) -> pd.DataFrame:
-        """Aligns lagged causes with the target before DoWhy estimation."""
-        if target not in dag:
-            return df
-        aligned = df.copy()
-        max_shift = 0
-        for predecessor in dag.predecessors(target):
-            lag = _edge_lag(dag.edges[predecessor, target])
-            if lag > 0:
-                aligned[predecessor] = aligned[predecessor].shift(lag)
-                max_shift = max(max_shift, lag)
-        if max_shift > 0:
-            return aligned.iloc[max_shift:].reset_index(drop=True)
-        return aligned
-
     def _estimate_effects(
         self, df: pd.DataFrame, dag: nx.DiGraph[Hashable], target_outcome: str
     ) -> list[CausalEstimateResult]:
@@ -728,8 +749,7 @@ class AmarthRouter:
         if not time_col or len(df) < 2:
             return 0.0
         timestamps = pd.to_datetime(df[time_col], utc=True).sort_values()
-        intervals = timestamps.diff().dropna().dt.total_seconds()
-        return float(intervals.median()) if not intervals.empty else 0.0
+        return float(timestamps.diff().dt.total_seconds().iloc[1])
 
 
 def _require_lagged_support[Node: Hashable](

@@ -6,6 +6,7 @@ from collections.abc import AsyncGenerator, Iterator, Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
+from random import Random
 from threading import Event
 from types import SimpleNamespace
 from typing import Never
@@ -1019,8 +1020,11 @@ async def test_multi_window_projection_preserves_only_descriptive_support() -> (
 
 @pytest.mark.anyio
 @pytest.mark.usefixtures("admitted_sql_transport")
-async def test_vision_persists_delayed_feedback_as_descriptive_only() -> None:
-    """Exercise the real temporal router with a periodic one-step delay."""
+@pytest.mark.parametrize("feedback", [False, True])
+async def test_vision_persists_delayed_feedback_as_descriptive_only(
+    feedback: bool,
+) -> None:
+    """Distinguish a periodic delay from explicitly injected feedback."""
     client = _Client()
     upsert = AsyncMock()
     graph = Mock(spec=GraphStore, upsert_causal_link=upsert)
@@ -1029,18 +1033,30 @@ async def test_vision_persists_delayed_feedback_as_descriptive_only() -> None:
         {"target": "entity:one", "lookback": "30m", "bucket": "1s", "k_max": 2}
     )
     start = datetime(2026, 9, 30, tzinfo=UTC)
+    if feedback:
+        noise = Random(486)
+        signal = outcome = 0.0
+        samples: list[tuple[float, float]] = []
+        for _ in range(300):
+            signal, outcome = (
+                0.7 * outcome + noise.gauss(0, 1),
+                -0.75 * signal + noise.gauss(0, 1),
+            )
+            samples.append((signal, outcome))
+    else:
+        samples = [
+            (((i * 7) % 13 + 1) / 14, (((i - 1) * 7) % 13 + 1) / 14)
+            for i in range(30)
+        ]
     rows = tuple(
         (
             start + timedelta(seconds=index + 10),
             "State",
-            {
-                "signal": ((index * 7) % 13 + 1) / 14,
-                "confidence": (((index - 1) * 7) % 13 + 1) / 14,
-            },
+            {"signal": signal, "confidence": outcome},
             "one",
             f"event-{index}",
         )
-        for index in range(30)
+        for index, (signal, outcome) in enumerate(samples)
     )
     window = (("one",), tuple(row[4] for row in rows), rows, (), (), ())
     with (
@@ -1056,7 +1072,10 @@ async def test_vision_persists_delayed_feedback_as_descriptive_only() -> None:
 
     assert result["status"] == "success"
     estimator.assert_not_called()
-    assert upsert.await_count == 2
+    expected = {("State.signal", "State.confidence")}
+    if feedback:
+        expected.add(("State.confidence", "State.signal"))
+    assert upsert.await_count == len(expected)
     directions: set[tuple[str, str]] = set()
     for write in upsert.await_args_list:
         arguments = _JSON_OBJECT.validate_python(write.kwargs)
@@ -1066,7 +1085,7 @@ async def test_vision_persists_delayed_feedback_as_descriptive_only() -> None:
         assert properties["confidence_score"] == properties["stability"]
         assert "window_evidence" not in properties
         lag = properties["time_lag_seconds"]
-        assert isinstance(lag, float) and 1 <= lag <= 10
+        assert isinstance(lag, float) and lag == 1
         assert properties["supports_counterfactual"] is False
         assert properties["counterfactual_model"] == "unvalidated"
         source, target = (
@@ -1075,10 +1094,7 @@ async def test_vision_persists_delayed_feedback_as_descriptive_only() -> None:
         )
         assert isinstance(source, str) and isinstance(target, str)
         directions.add((source, target))
-    assert directions == {
-        ("State.signal", "State.confidence"),
-        ("State.confidence", "State.signal"),
-    }
+    assert directions == expected
     (summary,) = (
         params[-1]
         for query, params in client.connection.calls
@@ -1089,7 +1105,7 @@ async def test_vision_persists_delayed_feedback_as_descriptive_only() -> None:
     assert isinstance(value, dict)
     assert value["validated_effects"] == "0"
     assert value["counterfactual_ready"] is False
-    assert value["counterfactual_flags"] == [False, False]
+    assert value["counterfactual_flags"] == [False] * len(expected)
     assert value["confidence_scores"] == value["stabilities"]
 
 

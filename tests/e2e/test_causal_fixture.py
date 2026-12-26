@@ -252,7 +252,7 @@ def test_causal_fixture_produces_discoverable_lag(
     extra_seconds: int,
     window_phase_seconds: int,
 ) -> None:
-    """Retain the injected dependency and reverse lag as descriptive evidence."""
+    """Recover the one-step signal only when observations span equal steps."""
     model = E2EDeterministicModel()
     model.download(str(tmp_path))
     model.load(str(tmp_path))
@@ -299,10 +299,15 @@ def test_causal_fixture_produces_discoverable_lag(
     signal_feature = "E2E_OBSERVATION.signal"
     outcome_feature = "E2E_OBSERVATION.confidence"
     links = result["causal_links"]
-    assert {(link.source_feature, link.target_feature) for link in links} == {
-        (signal_feature, outcome_feature),
-        (outcome_feature, signal_feature),
-    }
+    assert result["metadata"]["samples_processed"] == 30
+    assert result["metadata"]["inferred_params"]["tau_max"] == 1
+    if extra_every:
+        # A step in observation order is not a step in elapsed time.
+        assert links == []
+    else:
+        assert [
+            (link.source_feature, link.target_feature) for link in links
+        ] == [(signal_feature, outcome_feature)]
     assert result["metadata"]["counterfactual_ready"] is False
     assert result["causal_effects"] == []
     for link in links:
