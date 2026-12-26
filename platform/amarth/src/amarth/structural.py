@@ -363,7 +363,7 @@ class ConditionalEffect:
 
     contract = Method(
         name="amarth.conditional",
-        version="1",
+        version="2",
         capabilities=("total", "heterogeneity", "robustness"),
         assumptions=("causal_sufficiency", "independent_errors"),
         requirements=(
@@ -410,14 +410,10 @@ class ConditionalEffect:
                     "requires_pre_treatment_modifier",
                 ),
             )
-        frame = scope.frame.copy()
-        frame[z] = [
-            (float(v),) for v in np.asarray(frame[z], dtype=np.float64).flat
-        ]
         model = EmbeddingConfounderEstimator(refutation_simulations=0)
-        reduced = dag.copy()
-        reduced.remove_node(z)
-        result = model.estimate_effect(frame, x, y, z, reduced)
+        result = model.estimate_effect(
+            scope.frame, x, y, dag=dag, pre_treatment_modifier=z
+        )
         if (
             result is None
             or result.modifier_slope is None
@@ -437,7 +433,7 @@ class ConditionalEffect:
                 self.contract,
                 "identification",
                 "identified",
-                "pre_treatment_adjustment",
+                "conditional_backdoor",
             ),
             scope.record(
                 self.contract,
