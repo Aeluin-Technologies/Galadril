@@ -1,0 +1,278 @@
+use std::cell::Cell;
+
+use knowledge_contract_fixtures::{LIMITS, context, owner, site};
+use knowledge_contracts::*;
+
+type Entry = Site<(u32, u32)>;
+fn setup() -> Result<(Context, [Entry; 2]), Refused> {
+    let request =
+        context(Purpose::Ranking, "1", "scope", "profile", "operation", 1)?;
+    let sites = [
+        site(0, Role::Control, 1, (0, 0))?,
+        site(1, Role::Link, 42, (1, 2))?,
+    ];
+    Ok((request, sites))
+}
+struct Gate<'a> {
+    context: &'a Context,
+    expected: &'a [Entry],
+    spent: &'a Cell<bool>,
+    denied: Option<Action>,
+    limit: Limits,
+    sink: Classification,
+}
+impl<'a> Gate<'a> {
+    fn new(
+        context: &'a Context,
+        expected: &'a [Entry],
+        spent: &'a Cell<bool>,
+    ) -> Self {
+        Self {
+            context,
+            expected,
+            spent,
+            denied: None,
+            limit: LIMITS,
+            sink: Classification::Public,
+        }
+    }
+}
+impl Owner<(u32, u32)> for Gate<'_> {
+    fn reserve(&mut self) -> Result<Manifest<'_, (u32, u32)>, Refused> {
+        if self.spent.replace(true) {
+            return Err(Refused);
+        }
+        Ok(Manifest {
+            context: self.context,
+            sites: self.expected,
+            clearance: Clearance::new(Classification::Restricted),
+            ambient: Flow::new(Classification::Public),
+            sink: Flow::new(self.sink),
+            host: LIMITS,
+            profile: LIMITS,
+        })
+    }
+
+    fn approve(
+        &self,
+        context: &Context,
+        site: &Entry,
+        _: &Principal,
+        action: Action,
+    ) -> Result<Limits, Refused> {
+        if self.denied == Some(action) ||
+            context != self.context ||
+            !self.expected.contains(site)
+        {
+            return Err(Refused);
+        }
+        Ok(self.limit)
+    }
+
+    fn fence(self, context: &Context, sites: &[Entry]) -> Result<(), Refused> {
+        if self.context != context || self.expected != sites {
+            return Err(Refused);
+        }
+        Ok(())
+    }
+}
+fn refused(
+    gate: impl Owner<(u32, u32)>,
+    context: &Context,
+    proposed: &[Entry],
+) {
+    let entered = Cell::new(false);
+    assert_eq!(
+        calculate(gate, context, proposed, |_| {
+            entered.set(true);
+            Ok(())
+        }),
+        Err(Refused)
+    );
+    assert!(!entered.get());
+}
+
+#[test]
+fn exact_integer_route_requires_every_decision() -> Result<(), Refused> {
+    let (request, roster) = setup()?;
+    assert_eq!(
+        calculate(
+            owner(&request, &roster, false),
+            &request,
+            &roster,
+            |inputs| Ok(inputs.sites().last().ok_or(Refused)?.value)
+        )?,
+        42
+    );
+    for action in [
+        Action::Read,
+        Action::Export,
+        Action::Import,
+        Action::Transform,
+        Action::Influence,
+        Action::Endorse,
+        Action::Handoff,
+    ] {
+        let spent = Cell::new(false);
+        let gate = Gate {
+            denied: Some(action),
+            ..Gate::new(&request, &roster, &spent)
+        };
+        refused(gate, &request, &roster);
+    }
+    Ok(())
+}
+
+#[test]
+fn complete_manifest_blocks_site_and_attribution_substitution()
+-> Result<(), Refused> {
+    let (request, [control, mut link]) = setup()?;
+    let mut coauthor = link.producer.principal.clone();
+    coauthor.actor = Pin::new("Coauthor")?;
+    link.writers.push(coauthor);
+    link.writers.sort();
+    let expected = [control.clone(), link.clone()];
+    let reject = |proposed: &[Entry]| {
+        refused(owner(&request, &expected, false), &request, proposed)
+    };
+    reject(std::slice::from_ref(&control));
+    reject(std::slice::from_ref(&link));
+    reject(&[control.clone(), link.clone(), link.clone()]);
+    for mutation in 0..14 {
+        let mut altered = link.clone();
+        match mutation {
+            0 => altered.writers.truncate(1),
+            1 => altered.payload.1 = 3,
+            2 => altered.value = 43,
+            3 => altered.position = 0,
+            4 => altered.role = Role::Seed,
+            5 => altered.roots.clear(),
+            6 => altered.target = control.target.clone(),
+            7 => altered.producer.principal.ledger = Pin::new("other")?,
+            8 => altered.producer.principal.installation = Pin::new("other")?,
+            9 => altered.producer.port = altered.consumer.port.clone(),
+            10 => altered.route = Pin::new("reversed")?,
+            11 => altered.producer.deployment = Pin::new("stale")?,
+            12 => altered.owners.clear(),
+            _ => altered.consumer.unit = altered.consumer.time.clone(),
+        }
+        reject(&[control.clone(), altered]);
+    }
+    let mut changed = request.clone();
+    changed.operation = Pin::new("replayed")?;
+    refused(owner(&request, &expected, false), &changed, &expected);
+    Ok(())
+}
+
+#[test]
+fn structural_failures_survive_an_exact_owner_roster() -> Result<(), Refused> {
+    let (request, [control, link]) = setup()?;
+    for mutation in 0..10 {
+        let mut altered = link.clone();
+        match mutation {
+            0 => altered.writers.extend(link.writers.clone()),
+            1 => altered.roots.extend(link.roots.clone()),
+            2 => altered.owners.clear(),
+            3 => altered.consumer.unit = altered.consumer.time.clone(),
+            4 => altered.producer.bounds = Bounds::new(0, 5).ok_or(Refused)?,
+            5 => altered.consumer.bounds = Bounds::new(0, 5).ok_or(Refused)?,
+            6 => altered.position = 0,
+            7 => altered.producer.principal.tenant = Pin::new("other")?,
+            8 => altered.role = Role::Cohort(CohortRole::Outcome),
+            _ => std::mem::swap(&mut altered.producer, &mut altered.consumer),
+        }
+        let roster = [control.clone(), altered];
+        refused(owner(&request, &roster, false), &request, &roster);
+    }
+    let mut lone = link;
+    lone.position = 0;
+    let roster = [lone];
+    refused(owner(&request, &roster, false), &request, &roster);
+    Ok(())
+}
+
+#[test]
+fn failed_write_burns_operation_and_revocation_discards_staged_output()
+-> Result<(), Refused> {
+    let (request, mut roster) = setup()?;
+    for row in &mut roster {
+        row.consumer.flow = Flow::new(Classification::Confidential);
+    }
+    let spent = Cell::new(false);
+    refused(Gate::new(&request, &roster, &spent), &request, &roster);
+    assert!(spent.get());
+    let permissive = Gate {
+        sink: Classification::Restricted,
+        ..Gate::new(&request, &roster, &spent)
+    };
+    refused(permissive, &request, &roster);
+    let fresh = Cell::new(false);
+    let allowed = Gate {
+        sink: Classification::Restricted,
+        ..Gate::new(&request, &roster, &fresh)
+    };
+    calculate(allowed, &request, &roster, |_| Ok(()))?;
+    let (request, roster) = setup()?;
+    let entered = Cell::new(false);
+    assert_eq!(
+        calculate(owner(&request, &roster, true), &request, &roster, |_| {
+            entered.set(true);
+            Ok(42)
+        }),
+        Err(Refused)
+    );
+    assert!(entered.get());
+    Ok(())
+}
+
+#[test]
+fn checked_cumulative_ceilings_include_controls() -> Result<(), Refused> {
+    let (request, roster) = setup()?;
+    let exact = Limits {
+        sites: 2,
+        roots: 2,
+        bytes: 2048,
+        per_writer: 2,
+        per_route: 2,
+        per_target: 1,
+        per_row: 1,
+        edge_mass: 42,
+        fan_out: 1,
+        ..LIMITS
+    };
+    for mutation in 0..=10 {
+        let mut limit = exact;
+        match mutation {
+            0 => limit.sites -= 1,
+            1 => limit.roots -= 1,
+            2 => limit.bytes -= 1,
+            3 => limit.per_writer -= 1,
+            4 => limit.per_route -= 1,
+            5 => limit.per_target -= 1,
+            6 => limit.per_row -= 1,
+            7 => limit.edge_mass -= 1,
+            8 => limit.fan_out -= 1,
+            9 => limit.transfers = 0,
+            _ => {},
+        }
+        let spent = Cell::new(false);
+        let gate = Gate {
+            limit,
+            ..Gate::new(&request, &roster, &spent)
+        };
+        if mutation == 10 {
+            calculate(gate, &request, &roster, |admitted| {
+                assert_eq!(admitted.limits(), exact);
+                Ok(())
+            })?;
+        } else {
+            refused(gate, &request, &roster);
+        }
+    }
+    let mut sites = roster.to_vec();
+    for position in 2..=3 {
+        sites.push(site(position, Role::Link, i64::MAX, (1, 2))?);
+    }
+    refused(owner(&request, &sites, false), &request, &sites);
+    Ok(())
+}
