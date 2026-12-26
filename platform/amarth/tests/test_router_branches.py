@@ -765,6 +765,10 @@ def test_aggregate_dags_summarizes_supported_edges() -> None:
     [link] = result["causal_links"]
     assert link.lag_steps == 2
     assert link.effect_size == pytest.approx(0.8)
+    with pytest.raises(ValueError, match="statistic"):
+        type(link).model_validate_json(
+            link.model_copy(update={"effect_size": -0.8}).model_dump_json()
+        )
     assert link.p_value is None
     assert link.q_value is None
     assert link.confidence_score == link.stability == 1.0
@@ -788,6 +792,23 @@ def test_window_statistics_survive_a_sign_change_and_round_trip() -> None:
     assert link.p_value is link.q_value is None
     replay = type(link).model_validate_json(link.model_dump_json())
     assert len(replay.window_evidence) == 2
+    single = AmarthRouter().analyze(
+        frame.iloc[:100], "y", time_col="time", window_size="100s"
+    )
+    [one] = single["causal_links"]
+    with pytest.raises(ValueError, match="statistic"):
+        type(one).model_validate_json(
+            one.model_copy(
+                update={"effect_size": -one.effect_size}
+            ).model_dump_json()
+        )
+    legacy = one.model_dump_json(
+        exclude={"window_evidence": {"__all__": {"statistic"}}}
+    )
+    assert (
+        type(one).model_validate_json(legacy).window_evidence[0].statistic
+        is None
+    )
     for i, evidence in enumerate(replay.window_evidence):
         source = values[100 * i : 100 * (i + 1)]
         provider = PCMCI(

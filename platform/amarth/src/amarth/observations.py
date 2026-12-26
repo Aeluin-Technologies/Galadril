@@ -207,6 +207,15 @@ class CausalLink(BaseModel):
         lags = [w.lag_steps for w in windows if w.lag_steps is not None]
         if self.lag_steps != (int(median(lags)) if lags else 0):
             raise ValueError("summary lag disagrees with supporting windows")
+        # Older reports carry no statistic. Once a report supplies this
+        # evidence, require a complete, consistent set of supporting values.
+        statistics = [w.statistic for w in windows if w.statistic is not None]
+        if statistics and (
+            len(statistics) != count or self.effect_size != median(statistics)
+        ):
+            raise ValueError(
+                "summary statistic disagrees with supporting windows"
+            )
         local = windows[0] if len(windows) == 1 else None
         if (self.p_value, self.q_value) != (
             (local.p_value, local.q_value) if local else (None, None)
