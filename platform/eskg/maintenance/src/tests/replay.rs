@@ -253,18 +253,20 @@ impl eskg_core::Cancellation for ManifestOwner {
 }
 impl Owner for ManifestOwner {
     type Output = BTreeMap<Ref, BTreeSet<Influence>>;
+
     fn readmit(&self, _old: Option<&Cut>, next: &Cut) -> Result<(), Error> {
         for read in next.dependencies().subscriptions() {
-            if read.issuer() != "installation"
-                || read.kind() != Kind::Observation
-                || read.window() != Some(Extent::period(1, 5)?)
-                || read.selector() != &reference(Kind::Selector, "read")?
+            if read.issuer() != "installation" ||
+                read.kind() != Kind::Observation ||
+                read.window() != Some(Extent::period(1, 5)?) ||
+                read.selector() != &reference(Kind::Selector, "read")?
             {
                 return Err(Error::Denied);
             }
         }
         Ok(())
     }
+
     fn evaluate(
         &self,
         work: Work<'_, Self::Output>,
@@ -281,6 +283,7 @@ impl Owner for ManifestOwner {
         }
         Ok(result)
     }
+
     fn verify(&self, next: &Cut, value: &Self::Output) -> Result<(), Error> {
         if value != &next.index.incoming {
             return Err(Error::Unavailable);

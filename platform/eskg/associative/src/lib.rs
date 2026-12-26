@@ -12,12 +12,10 @@ mod domain;
 mod kernel;
 
 pub use application::recall::*;
-pub use domain::{
-    channels::{Channel, Hit, Signal},
-    incidence::{Link, Relation},
-    index::{Index, Segment},
-    walk::{Contribution, Mass, Profile, Status},
-};
+pub use domain::channels::{Channel, Hit, Signal};
+pub use domain::incidence::{Link, Relation};
+pub use domain::index::{Index, Segment};
+pub use domain::walk::{Contribution, Mass, Profile, Status};
 
 #[cfg(test)]
 mod tests;

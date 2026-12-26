@@ -1,7 +1,9 @@
-use super::channels::{Positions, weight};
 use eskg_core::{Error, Ref};
 
-/// Direction-specific channels. An absent direction never creates a reverse link.
+use super::channels::{Positions, weight};
+
+/// Direction-specific channels. An absent direction never creates a reverse
+/// link.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub enum Relation {
     /// Participant to reified assertion.
@@ -72,11 +74,11 @@ fn normalize(
     }
     for arc in row.iter_mut().filter(|arc| arc.probability > 0.) {
         arc.probability = weight(
-            arc.probability
-                * (coefficients
+            arc.probability *
+                (coefficients
                     .get(arc.link.channel as usize)
-                    .ok_or(Error::InvalidTuple)?
-                    / active),
+                    .ok_or(Error::InvalidTuple)? /
+                    active),
         )?;
     }
     Ok(false)

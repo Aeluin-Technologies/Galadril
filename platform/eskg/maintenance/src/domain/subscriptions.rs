@@ -1,5 +1,6 @@
-use eskg_core::{Error, Extent, Key, Kind, Record, Ref};
 use std::collections::{BTreeMap, BTreeSet};
+
+use eskg_core::{Error, Extent, Key, Kind, Record, Ref};
 
 /// One versioned read of an admitted issuer and kind, even when empty.
 /// A temporal subscription intersects known times only. Use the full
@@ -16,7 +17,8 @@ impl Subscription {
     /// Subscribe to a point, half-open interval or open-ended window.
     ///
     /// # Errors
-    /// Rejects unknown windows, malformed issuer names and non-selector references.
+    /// Rejects unknown windows, malformed issuer names and non-selector
+    /// references.
     pub fn new(
         selector: Ref,
         issuer: &str,
@@ -72,10 +74,10 @@ impl Subscription {
     }
 
     fn matches(&self, record: &Record) -> bool {
-        self.selector.tenant() == record.reference.tenant()
-            && self.kind == record.reference.kind()
-            && self.issuer.as_str() == record.reference.issuer()
-            && self.window.is_none_or(|w| w.overlaps(record.extent))
+        self.selector.tenant() == record.reference.tenant() &&
+            self.kind == record.reference.kind() &&
+            self.issuer.as_str() == record.reference.issuer() &&
+            self.window.is_none_or(|w| w.overlaps(record.extent))
     }
 }
 

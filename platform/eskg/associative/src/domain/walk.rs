@@ -1,8 +1,7 @@
-use super::{
-    channels::weight,
-    incidence::{Arc, Link, Rows},
-};
 use eskg_core::{Cancellation, Error, Ref};
+
+use super::channels::weight;
+use super::incidence::{Arc, Link, Rows};
 
 /// Numeric and work limits pinned by the host.
 #[derive(Clone, Copy, Debug)]

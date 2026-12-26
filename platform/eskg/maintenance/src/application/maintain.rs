@@ -1,14 +1,18 @@
-use crate::domain::subscriptions::Scan;
-use crate::domain::{influence::check, invariants::contiguous};
-use crate::{Cut, INDEX_LIMIT, Plan};
-use eskg_core::{Cancellation, ChangeBatch, Error, Key, Ref};
 use std::collections::{BTreeMap, BTreeSet};
+
+use eskg_core::{Cancellation, ChangeBatch, Error, Key, Ref};
+
+use crate::domain::influence::check;
+use crate::domain::invariants::contiguous;
+use crate::domain::subscriptions::Scan;
+use crate::{Cut, INDEX_LIMIT, Plan};
 
 /// Trusted composition port. Evaluation must be pure and bounded. The host
 /// must authenticate complete inputs, historical reuse and every control read.
 /// Verification and installation here never authorize external effects.
 pub trait Owner: Cancellation {
-    /// Complete scientific output, including witnesses, status and obligations.
+    /// Complete scientific output, including witnesses, status and
+    /// obligations.
     type Output;
 
     /// Authenticate both cuts, including the independent staged run rosters,
@@ -66,7 +70,8 @@ impl<O: Owner> Projection<O> {
     /// Reconstruct and verify a cold generation from an admitted checkpoint.
     ///
     /// # Errors
-    /// Rejects missing dependencies, invalid cycles, refusal and incomplete work.
+    /// Rejects missing dependencies, invalid cycles, refusal and incomplete
+    /// work.
     pub fn build(mut cut: Cut, owner: &O) -> Result<Self, Error> {
         check(owner)?;
         owner.readmit(None, &cut)?;
@@ -85,7 +90,8 @@ impl<O: Owner> Projection<O> {
         })
     }
 
-    /// Access private output after live readmission. No external release permit.
+    /// Access private output after live readmission. No external release
+    /// permit.
     ///
     /// # Errors
     /// Returns denial or cancellation without returning a cached value.
@@ -100,8 +106,9 @@ impl<O: Owner> Projection<O> {
     /// returns its recorded plan. Superseded keys require host reconciliation.
     ///
     /// # Errors
-    /// Rejects conflicting retries, gaps, inaccessible history and verification
-    /// failures. Errors leave the private generation unchanged.
+    /// Rejects conflicting retries, gaps, inaccessible history and
+    /// verification failures. Errors leave the private generation
+    /// unchanged.
     pub fn apply(
         &mut self,
         key: Key,
@@ -111,9 +118,9 @@ impl<O: Owner> Projection<O> {
         check(owner)?;
         let prior = self.cut.snapshot();
         let target = next.snapshot();
-        if prior.tenant() != target.tenant()
-            || prior.scope() != target.scope()
-            || prior.profile() != target.profile()
+        if prior.tenant() != target.tenant() ||
+            prior.scope() != target.scope() ||
+            prior.profile() != target.profile()
         {
             return Err(Error::Scope);
         }

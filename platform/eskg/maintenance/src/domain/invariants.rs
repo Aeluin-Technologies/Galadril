@@ -11,7 +11,8 @@ pub fn contiguous(before: u64, after: u64) -> bool {
     after > before && after - before == 1
 }
 
-/// Consolidate one selector's removals and insertions without losing occurrences.
+/// Consolidate one selector's removals and insertions without losing
+/// occurrences.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
     result.is_some() == (removed <= current && current - removed + added <= u64::MAX),

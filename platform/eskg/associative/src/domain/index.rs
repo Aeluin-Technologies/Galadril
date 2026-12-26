@@ -1,9 +1,9 @@
-use super::{
-    channels::{Hit, Signal, weight},
-    walk::check,
-};
-use eskg_core::{Cancellation, ChangeBatch, Error, Key, Kind, Ref, Snapshot};
 use std::collections::{BTreeMap, BTreeSet};
+
+use eskg_core::{Cancellation, ChangeBatch, Error, Key, Kind, Ref, Snapshot};
+
+use super::channels::{Hit, Signal, weight};
+use super::walk::check;
 
 /// Immutable admitted passage data. The profile pins one tokenizer, embedding
 /// space, dimension, query role and Euclidean distance.
@@ -69,15 +69,15 @@ impl<'a> Index<'a> {
         segments: &[Segment<'a>],
         cancel: &dyn Cancellation,
     ) -> Result<Self, Error> {
-        if self.snapshot.records().len() > self.limit
-            || segments.len() > self.limit
+        if self.snapshot.records().len() > self.limit ||
+            segments.len() > self.limit
         {
             return Err(Error::Budget);
         }
         let mut missing = BTreeSet::new();
         for row in self.snapshot.records() {
-            if row.reference.kind() == Kind::Passage
-                && !self.documents.contains_key(&row.reference)
+            if row.reference.kind() == Kind::Passage &&
+                !self.documents.contains_key(&row.reference)
             {
                 missing.insert(&row.reference);
             }
@@ -106,8 +106,8 @@ impl<'a> Index<'a> {
             if self.tokens > available {
                 return Err(Error::Budget);
             }
-            if segment.vector.len() != self.dimensions
-                || segment.vector.iter().any(|v| !v.is_finite())
+            if segment.vector.len() != self.dimensions ||
+                segment.vector.iter().any(|v| !v.is_finite())
             {
                 return Err(Error::InvalidTuple);
             }
@@ -143,15 +143,15 @@ impl<'a> Index<'a> {
         if next.records().len() > self.limit {
             return Err(Error::Budget);
         }
-        if next.selectors().is_empty()
-            || &self.snapshot.changes_to(next, delta.key().clone())? != delta
+        if next.selectors().is_empty() ||
+            &self.snapshot.changes_to(next, delta.key().clone())? != delta
         {
             return Err(Error::Conflict);
         }
         for change in delta.changes() {
             check(cancel)?;
-            if let Some(old) = &change.before
-                && let Some(segment) = self.documents.remove(&old.reference)
+            if let Some(old) = &change.before &&
+                let Some(segment) = self.documents.remove(&old.reference)
             {
                 self.tokens = self
                     .tokens
@@ -235,8 +235,8 @@ impl<'a> Index<'a> {
         cancel: &dyn Cancellation,
     ) -> Result<Vec<Hit<'a>>, Error> {
         check(cancel)?;
-        if query.len() != self.dimensions
-            || query.iter().any(|v| !v.is_finite())
+        if query.len() != self.dimensions ||
+            query.iter().any(|v| !v.is_finite())
         {
             return Err(Error::InvalidTuple);
         }

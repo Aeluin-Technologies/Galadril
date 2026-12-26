@@ -1,13 +1,13 @@
-use crate::domain::{
-    channels::seeds,
-    incidence::transitions,
-    walk::{check, solve},
-};
-use crate::{Channel, Contribution, Link, Mass, Profile, Status};
+use std::collections::BTreeMap;
+
 use eskg_core::{
     Cancellation, Error, Influence, InfluenceKind, Kind, Ref, Snapshot,
 };
-use std::collections::BTreeMap;
+
+use crate::domain::channels::seeds;
+use crate::domain::incidence::transitions;
+use crate::domain::walk::{check, solve};
+use crate::{Channel, Contribution, Link, Mass, Profile, Status};
 
 /// Private result. The host retains the complete query and profile manifest
 /// and must reauthorize every dependency, including on abstention.
@@ -32,7 +32,9 @@ impl<'a> Recall<'a> {
     pub fn score(&self, id: &Ref) -> Option<Mass> {
         self.scores.get(id).copied()
     }
-    /// All eligible passage occurrences in descending order with canonical ties.
+
+    /// All eligible passage occurrences in descending order with canonical
+    /// ties.
     pub fn passages(&self) -> impl Iterator<Item = (&'a Ref, Mass)> + '_ {
         self.passages.iter().copied()
     }
@@ -77,9 +79,9 @@ pub fn recall<'a>(
     cancel: &dyn Cancellation,
 ) -> Result<Recall<'a>, Error> {
     check(cancel)?;
-    if consumer.kind() != Kind::Run
-        || consumer.tenant() != graph.tenant()
-        || graph.selectors().is_empty()
+    if consumer.kind() != Kind::Run ||
+        consumer.tenant() != graph.tenant() ||
+        graph.selectors().is_empty()
     {
         return Err(Error::Scope);
     }
@@ -138,7 +140,8 @@ pub fn fuse<'a>(
     limit: usize,
     cancel: &dyn Cancellation,
 ) -> Result<Vec<crate::Hit<'a>>, Error> {
-    use crate::{Hit, Signal, domain::channels::reciprocal_ranks};
+    use crate::domain::channels::reciprocal_ranks;
+    use crate::{Hit, Signal};
     check(cancel)?;
     if graph.selectors().is_empty() {
         return Err(Error::Scope);

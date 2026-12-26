@@ -1,5 +1,6 @@
-use eskg_core::{Error, Ref};
 use std::collections::{BTreeMap, BTreeSet};
+
+use eskg_core::{Error, Ref};
 
 /// Raw units before any seed transform. None is a posterior or proof.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -76,8 +77,8 @@ fn ranked(
     for hit in channel.hits {
         let index = *positions.get(hit.target).ok_or(Error::Denied)?;
         let (tag, key) = hit.signal.order()?;
-        if kind.replace(tag).is_some_and(|old| old != tag)
-            || !seen.insert(index)
+        if kind.replace(tag).is_some_and(|old| old != tag) ||
+            !seen.insert(index)
         {
             return Err(Error::InvalidTuple);
         }
@@ -104,9 +105,9 @@ fn available(
             return Err(Error::InvalidTuple);
         }
         let (tag, hits) = ranked(channel, positions)?;
-        if coefficient > 0.
-            && !hits.is_empty()
-            && active.insert(tag, (coefficient, hits)).is_some()
+        if coefficient > 0. &&
+            !hits.is_empty() &&
+            active.insert(tag, (coefficient, hits)).is_some()
         {
             return Err(Error::InvalidTuple);
         }

@@ -1,11 +1,13 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use eskg_core::{
+    ChangeBatch, Error, InfluenceKind, Kind, Record, Ref, Snapshot,
+};
+
 use super::influence::check;
 use super::invariants::consolidate;
 use super::subscriptions::Scan;
 use crate::{Dependencies, INDEX_LIMIT};
-use eskg_core::{
-    ChangeBatch, Error, InfluenceKind, Kind, Record, Ref, Snapshot,
-};
-use std::collections::{BTreeMap, BTreeSet};
 
 /// A proposed admitted generation, including the complete influence manifest.
 /// This input confers no read or release authority.
@@ -17,7 +19,8 @@ pub struct Cut {
 }
 
 impl Cut {
-    /// Pair an admitted snapshot with its proposed dependencies. Checked on use.
+    /// Pair an admitted snapshot with its proposed dependencies. Checked on
+    /// use.
     pub fn new(snapshot: Snapshot, index: Dependencies) -> Self {
         Self {
             snapshot,
@@ -51,8 +54,8 @@ impl Cut {
                 .snapshot
                 .records()
                 .binary_search_by(|row| row.reference.cmp(&run))
-                .is_ok()
-                || !cut.runs.insert(run)
+                .is_ok() ||
+                !cut.runs.insert(run)
             {
                 return Err(Error::Conflict);
             }
@@ -91,8 +94,8 @@ impl Cut {
         &mut self,
         scan: &mut Scan<'_>,
     ) -> Result<(), Error> {
-        if self.snapshot.records().len() > INDEX_LIMIT
-            || self.snapshot.selectors().len() > INDEX_LIMIT
+        if self.snapshot.records().len() > INDEX_LIMIT ||
+            self.snapshot.selectors().len() > INDEX_LIMIT
         {
             return Err(Error::Budget);
         }
@@ -115,8 +118,8 @@ impl Cut {
         let admitted: BTreeSet<_> = self.inputs().collect();
         for (consumer, inputs) in &self.index.incoming {
             check(scan.cancel)?;
-            if (!admitted.contains(consumer) && !self.runs.contains(consumer))
-                || inputs.iter().any(|e| !admitted.contains(&e.input))
+            if (!admitted.contains(consumer) && !self.runs.contains(consumer)) ||
+                inputs.iter().any(|e| !admitted.contains(&e.input))
             {
                 return Err(Error::Scope);
             }
@@ -180,8 +183,8 @@ impl Cut {
         let dirty = self.index.closure(&next.index, seeds, scan.cancel)?;
         let mut operations = self.index.operations(&dirty);
         operations.extend(next.index.operations(&dirty));
-        if operations.contains(&InfluenceKind::Probabilistic)
-            || operations.contains(&InfluenceKind::Causal)
+        if operations.contains(&InfluenceKind::Probabilistic) ||
+            operations.contains(&InfluenceKind::Causal)
         {
             return Ok(Plan::rebuild(Some(self), next));
         }
@@ -235,11 +238,12 @@ impl Cut {
                 continue;
             }
             seeds.insert(key.clone());
-            // Only exact surviving heads remain between the negative and positive phases.
+            // Only exact surviving heads remain between the negative and
+            // positive phases.
             let mut retained = 0;
             for row in self.snapshot.records() {
-                if scan.matches(read, row)?
-                    && next.snapshot.records().binary_search(row).is_ok()
+                if scan.matches(read, row)? &&
+                    next.snapshot.records().binary_search(row).is_ok()
                 {
                     retained =
                         consolidate(retained, 0, 1).ok_or(Error::Budget)?;
@@ -262,7 +266,8 @@ fn adjust(
     Ok(())
 }
 
-/// Private invalidation summary. A rebuild requires a cold run of the projection.
+/// Private invalidation summary. A rebuild requires a cold run of the
+/// projection.
 #[derive(Debug, Eq, PartialEq)]
 pub struct Plan {
     dirty: BTreeSet<Ref>,
@@ -276,7 +281,8 @@ impl Plan {
         &self.dirty
     }
 
-    /// Owners whose dependencies were reached. This is never an effect request.
+    /// Owners whose dependencies were reached. This is never an effect
+    /// request.
     pub fn operations(&self) -> &BTreeSet<InfluenceKind> {
         &self.operations
     }

@@ -1,6 +1,8 @@
-use super::*;
-use eskg_core::{Error, Extent, Influence, InfluenceKind, Kind, Record, Ref};
 use std::collections::BTreeSet;
+
+use eskg_core::{Error, Extent, Influence, InfluenceKind, Kind, Record, Ref};
+
+use super::*;
 
 fn reference(kind: Kind, key: &str) -> Result<Ref, Error> {
     Ref::new("tenant", "installation", kind, key, "v1")
@@ -65,8 +67,9 @@ impl eskg_core::Cancellation for Never {
     }
 }
 
-use eskg_core::{Key, Snapshot};
 use std::collections::BTreeMap;
+
+use eskg_core::{Key, Snapshot};
 
 fn window(key: &str, start: i64, end: i64) -> Result<Subscription, Error> {
     Subscription::new(
@@ -110,9 +113,11 @@ fn fixture(frontier: u64, image: Option<Extent>) -> Result<Cut, Error> {
 
 impl Owner for Never {
     type Output = BTreeMap<Ref, u64>;
+
     fn readmit(&self, _old: Option<&Cut>, _next: &Cut) -> Result<(), Error> {
         Ok(())
     }
+
     fn evaluate(
         &self,
         work: Work<'_, Self::Output>,
@@ -127,6 +132,7 @@ impl Owner for Never {
         }
         Ok(output)
     }
+
     fn verify(&self, next: &Cut, value: &Self::Output) -> Result<(), Error> {
         if value.len() != next.snapshot().selectors().len() {
             return Err(Error::Unavailable);

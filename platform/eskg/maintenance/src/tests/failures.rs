@@ -1,5 +1,6 @@
-use super::*;
 use std::cell::Cell;
+
+use super::*;
 
 #[derive(Default)]
 struct Guard {
@@ -19,6 +20,7 @@ impl eskg_core::Cancellation for Guard {
 
 impl Owner for Guard {
     type Output = u64;
+
     fn readmit(&self, _old: Option<&Cut>, _next: &Cut) -> Result<(), Error> {
         if self.denied.get() {
             Err(Error::Denied)
@@ -26,6 +28,7 @@ impl Owner for Guard {
             Ok(())
         }
     }
+
     fn evaluate(
         &self,
         work: Work<'_, Self::Output>,
@@ -38,6 +41,7 @@ impl Owner for Guard {
         }
         Ok(work.next.snapshot().frontier())
     }
+
     fn verify(&self, next: &Cut, value: &Self::Output) -> Result<(), Error> {
         if *value != next.snapshot().frontier() {
             Err(Error::Unavailable)

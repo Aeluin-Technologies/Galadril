@@ -17,11 +17,9 @@ mod application;
 mod domain;
 
 pub use application::maintain::{Owner, Projection, Work};
-pub use domain::{
-    frontier::{Cut, Plan},
-    influence::{Dependencies, INDEX_LIMIT},
-    subscriptions::{SCAN_LIMIT, Subscription},
-};
+pub use domain::frontier::{Cut, Plan};
+pub use domain::influence::{Dependencies, INDEX_LIMIT};
+pub use domain::subscriptions::{SCAN_LIMIT, Subscription};
 
 #[cfg(test)]
 mod tests;

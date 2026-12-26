@@ -1,6 +1,8 @@
-use super::subscriptions::{Scan, Subscription, Subscriptions};
-use eskg_core::{Cancellation, Error, Influence, InfluenceKind, Record, Ref};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+use eskg_core::{Cancellation, Error, Influence, InfluenceKind, Record, Ref};
+
+use super::subscriptions::{Scan, Subscription, Subscriptions};
 
 /// Complete, private dependencies of one admitted cut. Incoming edges
 /// retain exact groups and ordinals. Reverse traversal visits each key once.
@@ -168,7 +170,8 @@ fn strict(edge: &Influence) -> bool {
 
 impl Dependencies {
     /// Only derived records can emit a change without appearing in the base
-    /// edit. Make their membership edges explicit for closure and cycle checks.
+    /// edit. Make their membership edges explicit for closure and cycle
+    /// checks.
     pub(crate) fn link_producers(
         &mut self,
         records: &[Record],
