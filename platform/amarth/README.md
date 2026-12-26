@@ -5,6 +5,8 @@ to test explicit DAGs, investigate time series, run interventions and inspect
 signed evidence. The opt-in study API separates identified contrasts from
 candidate links produced by the legacy router.
 
+The [offline temporal profiles](TEMPORAL.md) retain full PCMCI+ and
+experimental LPCMCI frames. Only PCMCI runs in the online discovery router.
 
 [Automatic discovery](../vision/automatic-discovery.md) covers detector contracts, authorized evidence, investigation routing and temporal analysis with Amarth.
 

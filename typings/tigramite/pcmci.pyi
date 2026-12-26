@@ -1,4 +1,4 @@
-"""Amarth's lagged PCMCI subset of Tigramite 5.2.10.1."""
+"""Amarth's PCMCI and PCMCI+ subset of Tigramite 5.2.10.1."""
 
 from typing import Literal, TypedDict
 
@@ -17,6 +17,18 @@ class PCMCI:
     def __init__(
         self, *, dataframe: DataFrame, cond_ind_test: ParCorr, verbosity: int
     ) -> None: ...
+    def run_pcmciplus(
+        self,
+        *,
+        tau_min: int,
+        tau_max: int,
+        pc_alpha: float,
+        max_combinations: int,
+        contemp_collider_rule: Literal["conservative"],
+        conflict_resolution: bool,
+        reset_lagged_links: bool,
+        fdr_method: Literal["none"],
+    ) -> dict[str, object]: ...
     def run_pcmci(
         self,
         *,
