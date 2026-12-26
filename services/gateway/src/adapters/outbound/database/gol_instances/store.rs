@@ -108,6 +108,32 @@ impl InstanceStore for PgInstanceStore {
         Ok(row.map(|Json(value)| value))
     }
 
+    async fn revisions(
+        &self,
+        scope: &InstanceScope,
+        id: &str,
+        first: u64,
+        last: u64,
+    ) -> Result<Vec<Instance>> {
+        ensure!(
+            first > 0 && last.checked_sub(first).is_some_and(|span| span < 16),
+            "Invalid evidence interval"
+        );
+        let mut tx = scoped_transaction(&self.database, scope).await?;
+        let rows: Vec<Json<Instance>> = sqlx::query_scalar(
+            "SELECT payload FROM gol_instance_revisions
+             WHERE instance_id=$1 AND revision BETWEEN $2 AND $3
+             ORDER BY revision LIMIT 16",
+        )
+        .bind(id)
+        .bind(i64::try_from(first)?)
+        .bind(i64::try_from(last)?)
+        .fetch_all(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(rows.into_iter().map(|Json(row)| row).collect())
+    }
+
     async fn search(
         &self,
         scope: &InstanceScope,

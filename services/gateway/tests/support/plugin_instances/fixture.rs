@@ -14,7 +14,9 @@ use crate::application::ports::instances::{
     CommitGuard, InstanceCommit, InstanceQuery, InstanceScope, InstanceStore,
 };
 use crate::application::usecases::authorization::QueryContext;
-use crate::application::usecases::gol::instances::InstanceOperation;
+use crate::application::usecases::gol::instances::{
+    InstanceOperation, Question,
+};
 use crate::application::usecases::pengolo::{
     Principal, UnavailableAttachment,
 };
@@ -55,6 +57,23 @@ impl InstanceStore for Inventory {
             row.revision += 1;
         }
         Ok(item)
+    }
+
+    async fn revisions(
+        &self,
+        _: &InstanceScope,
+        id: &str,
+        first: u64,
+        last: u64,
+    ) -> Result<Vec<Instance>> {
+        Ok(self
+            .rows
+            .iter()
+            .filter(|row| {
+                row.instance_id == id && (first..=last).contains(&row.revision)
+            })
+            .cloned()
+            .collect())
     }
 
     async fn search(
@@ -131,6 +150,22 @@ struct Access {
 
 #[async_trait::async_trait]
 impl Authority for Access {
+    async fn knowledge(
+        &self,
+        _: &Principal<'_>,
+        _: &Installation,
+        _: &InstanceScope,
+        _: &dyn InstanceStore,
+        row: &Instance,
+        _: &Question,
+    ) -> Result<Value> {
+        ensure!(
+            self.inventory.revoked_read.get() != Some(&row.instance_id),
+            "Denied"
+        );
+        Ok(Value::String("authorized".into()))
+    }
+
     async fn reserve(
         &self,
         _: &Principal<'_>,

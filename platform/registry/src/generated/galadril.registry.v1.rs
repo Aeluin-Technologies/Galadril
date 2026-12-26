@@ -474,6 +474,13 @@ pub struct GolBinding {
     /// Only authenticated GetGolBinding sets this field for a deployed role.
     #[prost(message, optional, tag = "9")]
     pub resource_resolver: ::core::option::Option<PublishedResourceResolver>,
+    /// GetGolBinding alone attests v1 (legacy) or v2 (typed publication).
+    #[prost(uint32, optional, tag = "10")]
+    pub projection_version: ::core::option::Option<u32>,
+    /// SHA-256 of exact GetRuntimePipeline definition_json bytes, v2 only.
+    #[prost(string, optional, tag = "11")]
+    pub projection_publication_sha256:
+        ::core::option::Option<::prost::alloc::string::String>,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct PublishedResourceResolver {

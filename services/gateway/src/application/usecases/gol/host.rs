@@ -49,9 +49,9 @@ use super::receipts::{
 };
 use super::runtime::{
     BeginEffects, CompleteEffects, EffectAuthority, EffectRequest,
-    EffectResponse, EffectSubject, RequestedEffect, ResumeRequest,
-    ResumeResponse, RuntimeError, RuntimeLease, RuntimeRequest, RuntimeSymbol,
-    worker_metadata_targets,
+    EffectResponse, EffectSubject, ProjectionDigest, RequestedEffect,
+    ResumeRequest, ResumeResponse, RuntimeError, RuntimeLease, RuntimeRequest,
+    RuntimeSymbol, worker_metadata_targets,
 };
 use super::spicedb::DecisionProvider;
 use super::{GolService, owner, resolve, snapshot, symbol};
@@ -61,6 +61,22 @@ use crate::application::ports::gol_native_settlements::{
 use crate::application::ports::upload_journal::UploadJournal;
 use crate::application::usecases::authorization::{Permission, QueryContext};
 
+/// Only callers with a typed worker expectation negotiate v2. A legacy
+/// Registry may ignore the header, so check the response independently.
+fn binding_request(
+    body: GetGolBindingRequest,
+    expected: Option<&ProjectionDigest>,
+) -> tonic::Request<GetGolBindingRequest> {
+    let mut request = tonic::Request::new(body);
+    if expected.is_some() {
+        request.metadata_mut().insert(
+            galadril_registry::grpc::PROJECTION_PROTOCOL,
+            tonic::metadata::MetadataValue::from_static("2"),
+        );
+    }
+    request
+}
+
 /// Shares an immutable generation pin and its reader with in-flight requests.
 struct Lease {
     pipeline: String,
@@ -69,6 +85,7 @@ struct Lease {
     binding_pipeline: String,
     binding_block: String,
     resource_resolver: Option<ResourceResolverPin>,
+    projection: Option<ProjectionDigest>,
     ontology: String,
     source_revision: String,
     archive: RemoteArchive,
@@ -87,6 +104,7 @@ impl Lease {
             binding.generation == self.archive.generation().to_string() &&
             binding.source_revision == self.source_revision &&
             binding.symbols.iter().eq(self.targets.iter()) &&
+            ProjectionDigest::matches(self.projection.as_ref(), &binding) &&
             ResourceResolverPin::matches(
                 self.resource_resolver.as_ref(),
                 &binding,
@@ -228,8 +246,10 @@ impl Worker {
                 .as_ref()
                 .map_or_else(
                     || self.accepts_effect(false),
-                    |sealed| Ok(request.metadata_target.as_deref() ==
-                        Some(&sealed.transfer_target)),
+                    |sealed| Ok(sealed.projection ==
+                        request.projection_publication_sha256 &&
+                        request.metadata_target.as_deref() ==
+                            Some(&sealed.transfer_target)),
                 )?,
             "GOL sealed stage only opens its transfer projection"
         );
@@ -409,6 +429,7 @@ impl Worker {
 }
 
 struct SealedStage {
+    projection: Option<ProjectionDigest>,
     result_hash: [u8; 32],
     transfer_target: String,
     checkpoint: String,
@@ -1047,7 +1068,9 @@ impl GolService {
         &self,
         request: ResumeRequest,
     ) -> Result<ResumeResponse, RuntimeError> {
-        if request.input_digest.is_some() {
+        if request.input_digest.is_some() ||
+            request.projection_publication_sha256.is_some()
+        {
             return Err(RuntimeError::Invalid);
         }
 
@@ -1264,17 +1287,24 @@ impl GolService {
         let binding = self
             .registry
             .clone()
-            .get_gol_binding(GetGolBindingRequest {
-                tenant_id: request.tenant_id.clone(),
-                pipeline_id: request.pipeline_id.clone(),
-                pipeline_revision_id: request.pipeline_revision_id.clone(),
-                block_id: request.block_id.clone(),
-            })
+            .get_gol_binding(binding_request(
+                GetGolBindingRequest {
+                    tenant_id: request.tenant_id.clone(),
+                    pipeline_id: request.pipeline_id.clone(),
+                    pipeline_revision_id: request.pipeline_revision_id.clone(),
+                    block_id: request.block_id.clone(),
+                },
+                request.projection_publication_sha256.as_ref(),
+            ))
             .await
             .context("GOL binding unavailable")?
             .into_inner();
         ensure!(
-            binding.head_revision_id == request.pipeline_revision_id,
+            binding.head_revision_id == request.pipeline_revision_id &&
+                ProjectionDigest::matches(
+                    request.projection_publication_sha256.as_ref(),
+                    &binding
+                ),
             "GOL binding scope changed"
         );
         if binding.pipeline_id != request.pipeline_id {
@@ -1352,6 +1382,7 @@ impl GolService {
             binding_pipeline: binding.pipeline_id,
             binding_block: binding.block_id,
             resource_resolver,
+            projection: request.projection_publication_sha256,
             ontology: binding.ontology_id,
             source_revision: binding.source_revision,
             targets,
@@ -1575,6 +1606,7 @@ impl GolService {
             binding_pipeline: lease.binding_pipeline.clone(),
             binding_block: lease.binding_block.clone(),
             resource_resolver: lease.resource_resolver.clone(),
+            projection: lease.projection.clone(),
             ontology: lease.ontology.clone(),
             source_revision: lease.source_revision.clone(),
             archive,
@@ -2266,12 +2298,15 @@ impl GolService {
         let binding = self
             .registry
             .clone()
-            .get_gol_binding(GetGolBindingRequest {
-                tenant_id: tenant.to_owned(),
-                pipeline_id: lease.pipeline.clone(),
-                pipeline_revision_id: lease.revision.clone(),
-                block_id: lease.block.clone(),
-            })
+            .get_gol_binding(binding_request(
+                GetGolBindingRequest {
+                    tenant_id: tenant.to_owned(),
+                    pipeline_id: lease.pipeline.clone(),
+                    pipeline_revision_id: lease.revision.clone(),
+                    block_id: lease.block.clone(),
+                },
+                lease.projection.as_ref(),
+            ))
             .await
             .map_err(|error| match error.code() {
                 tonic::Code::FailedPrecondition |
@@ -3148,6 +3183,7 @@ mod tests {
             source_object_id: SOURCE.into(),
             admission: token.into(),
             metadata_target: None,
+            projection_publication_sha256: None,
         }
     }
 
@@ -3450,6 +3486,7 @@ mod tests {
             pins: BTreeMap::new(),
             source_marker: worker.source_marker,
             sealed: Some(SealedStage {
+                projection: None,
                 result_hash: [9; 32],
                 transfer_target: "fixture::Source".into(),
                 checkpoint: proof.into(),
@@ -3691,6 +3728,7 @@ mod tests {
         };
         let seal = NativeOwnerSeal {
             binding: StageCheckpointBinding {
+                projection_publication_sha256: None,
                 tenant: TENANT,
                 source: SOURCE,
                 pipeline: PIPELINE,
@@ -4094,6 +4132,51 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn restored_projection_cannot_switch_publications_before_open()
+    -> Result<()> {
+        let (service, token, worker) =
+            runtime_fixture(Arc::new(IdentityProbe::default()))?;
+        let mut wire = serde_json::json!({
+            "tenantId":TENANT, "pipelineId":PIPELINE,"pipelineRevisionId":REVISION,
+            "blockId":BLOCK, "sourceObjectId":SOURCE, "admission":token,
+            "metadataTarget":"fixture::Source", "projectionPublicationSha256":"a".repeat(64)
+        });
+        let expected: RuntimeRequest = serde_json::from_value(wire.clone())?;
+        *worker
+            .sealed
+            .lock()
+            .map_err(|_| anyhow::anyhow!("fixture checkpoint poisoned"))? =
+            Some(SealedStage {
+                projection: expected.projection_publication_sha256.clone(),
+                result_hash: [9; 32],
+                transfer_target: "fixture::Source".into(),
+                checkpoint: "checkpoint".into(),
+            });
+        worker.check_open_projection(&expected)?;
+        wire.as_object_mut().context("request")?.insert(
+            "projectionPublicationSha256".into(),
+            serde_json::json!("b".repeat(64)),
+        );
+        let mut phase = "entry";
+        assert!(
+            service
+                .open_worker(serde_json::from_value(wire.clone())?, &mut phase)
+                .await
+                .is_err()
+        );
+        assert_eq!(phase, "boundary");
+        wire.as_object_mut()
+            .context("request")?
+            .remove("projectionPublicationSha256");
+        assert!(
+            worker
+                .check_open_projection(&serde_json::from_value(wire)?)
+                .is_err()
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn sealed_worker_rejects_foreign_projection_and_effect_under_the_gate()
     -> Result<()> {
         let directory = Arc::new(IdentityProbe::default());
@@ -4104,6 +4187,7 @@ mod tests {
             .lock()
             .map_err(|_| anyhow::anyhow!("Fixture checkpoint poisoned"))? =
             Some(SealedStage {
+                projection: None,
                 result_hash: [9; 32],
                 transfer_target: "fixture::Source".into(),
                 checkpoint: "checkpoint".into(),

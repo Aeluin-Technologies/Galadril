@@ -122,6 +122,8 @@ pub(crate) struct PublicationConfig {
     pub(crate) resources: Option<Requirements>,
     pub(crate) resolution_mode: Option<ResolutionMode>,
     pub(crate) plugin_artifact: Option<PluginArtifactConfig>,
+    pub(crate) gol_projection:
+        Option<galadril_registry::gol::projection::ProjectionApproval>,
 }
 
 #[derive(Clone, Deserialize)]

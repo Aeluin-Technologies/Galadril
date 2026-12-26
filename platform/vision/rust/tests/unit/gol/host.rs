@@ -117,6 +117,10 @@ impl Script {
                 assert_eq!(wire.get(name), Some(value));
             }
         }
+        assert_eq!(
+            wire.get("projectionPublicationSha256"),
+            fields.get("projectionPublicationSha256")
+        );
         if rpc == Rpc::Resume {
             assert_eq!(wire.get("metadataTarget"), None);
             assert_eq!(wire.get("admission"), None);
@@ -543,5 +547,69 @@ async fn only_an_explicit_retirement_settles_a_revoked_delivery()
         authorize(&gateway, source()?, AUTH).await,
         Err(GolError::DeliveryRetired)
     ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn typed_lookup_open_and_restore_use_the_exact_publication_bytes()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::publication::{Publication, PublicationId};
+
+    let wire = serde_json::to_vec(&json!({
+        "name":"fixture",
+        "sources":[{"id":"source","topic":"raw","schema_path":"raw.avsc"}],
+        "pipeline":[{"step":"count","type":"algorithm","input_from":["source"],
+        "capability_id":"signalprobe.algorithm.count","capability_version":"7.2.1",
+        "capability_binding":{"artifact_sha256":"a".repeat(64),"projection_version":2,
+        "gol_projection_sha256":"b".repeat(64),"input_path":"data","output_key":"count"}}]
+    }))?;
+    let publication = Publication::from_runtime_definition(
+        PublicationId::new(
+            "tenant",
+            "fixture",
+            "0123456789abcdef0123456789abcdef",
+        )?,
+        &wire,
+    )?;
+    let step = publication.step("count").ok_or("missing route")?;
+    let scope = || {
+        GolTransferScope::for_step(
+            &publication,
+            step,
+            "s3://raw/tenant/file",
+            "archive::Document",
+        )
+    };
+    let expected =
+        json!({"projectionPublicationSha256":publication.definition_sha256()});
+    let gateway = Script::new([
+        (
+            Rpc::CheckpointLookup,
+            expected.clone(),
+            Ok(json!({"allowed":true})),
+        ),
+        (Rpc::Open, expected.clone(), Ok(lease("tenant"))),
+        (
+            Rpc::CheckpointRestore,
+            expected,
+            Ok(json!({"admission":ADMISSION})),
+        ),
+    ]);
+    let command = CheckpointCommand::new(Uuid::from_u128(42), "signed-proof")?;
+    assert!(
+        checkpoint::lookup(&gateway, &scope()?, command, None)
+            .await?
+            .is_none()
+    );
+    authorize(&gateway, scope()?, AUTH).await?;
+    checkpoint::restore(
+        &gateway,
+        scope()?,
+        command,
+        [7; 32],
+        "saved-checkpoint",
+    )
+    .await?;
+    assert_eq!(gateway.remaining()?, 0);
     Ok(())
 }

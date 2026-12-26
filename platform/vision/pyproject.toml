@@ -43,6 +43,10 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+knowledge = [
+    "galadril-plugin-runtime",
+    "galadril-plugin-sdk",
+]
 dev = [
     "coverage>=7.10",
     "testcontainers[kafka,postgres]>=4.0",
@@ -55,6 +59,8 @@ dev = [
 galadril-inference = { workspace = true }
 galadril-ontology = { workspace = true }
 galadril-pipeline = { workspace = true }
+galadril-plugin-runtime = { workspace = true }
+galadril-plugin-sdk = { workspace = true }
 galadril-registry-api = { workspace = true }
 licorne = { git = "https://github.com/Aeluin-Technologies/LI-ESKG.git", subdirectory = "python" }
 

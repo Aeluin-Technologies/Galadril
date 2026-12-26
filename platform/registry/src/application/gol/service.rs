@@ -800,7 +800,7 @@ impl<S: RevisionStore> Registry<S> {
         Ok(())
     }
 
-    async fn gol_mutation(
+    pub(crate) async fn gol_mutation(
         &self,
         tenant: &str,
     ) -> Result<tokio::sync::MutexGuard<'_, ()>> {
@@ -1111,7 +1111,10 @@ impl<S: RevisionStore> Registry<S> {
                 .map(|issue| diagnostic("gol::security", &issue.to_string()))
                 .collect::<Vec<_>>()
         })?;
-        if contract
+        if !crate::domain::gol::linkage::covered(
+            &project,
+            &config.authority.authoring_floor,
+        ) || contract
             .flows()
             .any(|(_, flow)| !config.authority.authoring_floor.dominates(flow)) ||
             contract.routes().any(|(_, descriptor)| {

@@ -1264,7 +1264,24 @@ impl PengoloStore for PgPengoloStore {
                 {
                     message.insert("status".into(), json!(event.kind));
                 }
-                messages.push(json!({"id":uuid::Uuid::new_v4().simple().to_string(),"role":"assistant","text":data.get("response"),"generationId":id,"status":event.kind,"evidence":data.get("evidence"),"fileIds":data.get("artifactIds").cloned().unwrap_or_else(|| json!([])),"emailDrafts":data.get("emailDrafts").cloned().unwrap_or_else(|| json!([])),"activityKinds":data.get("activityKinds").cloned().unwrap_or_else(|| json!([])),"toolCheckpoints":data.get("toolCheckpoints").cloned().unwrap_or_else(|| json!([]))}));
+                let mut message = json!({
+                    "id": uuid::Uuid::new_v4().simple().to_string(),
+                    "role": "assistant",
+                    "text": data.get("response"),
+                    "generationId": id,
+                    "status": event.kind,
+                    "evidence": data.get("evidence"),
+                    "fileIds": data.get("artifactIds").cloned().unwrap_or_else(|| json!([])),
+                    "activityKinds": data.get("activityKinds").cloned().unwrap_or_else(|| json!([])),
+                    "toolCheckpoints": data.get("toolCheckpoints").cloned().unwrap_or_else(|| json!([]))
+                });
+                crate::adapters::legacy_drafts::carry_forward(
+                    data,
+                    message
+                        .as_object_mut()
+                        .context("Invalid assistant message")?,
+                );
+                messages.push(message);
                 Self::write(
                     &mut tx,
                     tenant,

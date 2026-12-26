@@ -26,6 +26,7 @@ async def run_browser_suite(spec: str, fixture: Mapping[str, object]) -> None:
         "scenario-live.spec.ts",
         "live.spec.ts",
         "upload-live.spec.ts",
+        "knowledge-live.spec.ts",
         "gol-live.spec.ts",
         "business.spec.ts",
     }:
@@ -43,6 +44,7 @@ async def run_browser_suite(spec: str, fixture: Mapping[str, object]) -> None:
             "scenario-live.spec.ts",
             "live.spec.ts",
             "upload-live.spec.ts",
+            "knowledge-live.spec.ts",
             "business.spec.ts",
         }
         else ()

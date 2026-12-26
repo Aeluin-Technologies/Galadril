@@ -63,8 +63,8 @@ instance patching needs authoritative current state and is not implemented here.
 ## Registry upgrade
 
 Registry binds the deployment revision, including the ordered scalar copy
-contracts, to the nominal floor propagation profile. The contract fingerprint
-is SHA-256 over ASCII `galadril.gol.nominal-floors.v1`, one zero byte and
+contracts, to the GOLC v2 knowledge and nominal floor profile. The contract fingerprint
+is SHA-256 over ASCII `galadril.gol.knowledge.golc2.v1`, one zero byte and
 the typed configuration serialized by the shared serializer. Registry
 and Gateway compute the same profile at startup. Compilation approvals
 bind this fingerprint. Catalog entries with an old publication remain
@@ -128,7 +128,7 @@ journal. Keep old keys and pages for recovery, and halt issuance before
 a rollback to an older reader.
 
 With a volume, large receipts, stage checkpoints and native baselines use
-[GOLP v1](https://github.com/Aeluin-Technologies/GOL/blob/daf52f9ac70aa3b8435a0d8acdd14ecfed15e2ea/docs/provenance-pages.md).
+[GOLP v1](https://github.com/Aeluin-Technologies/GOL/blob/aebe92f9320ba064c392c303b94651576a4e4e52/docs/provenance-pages.md).
 Non-lineage value receipts still require at most 4,096 obligations. The
 extended graph variant permits at most 16,384 concrete checks, 8 MiB of
 expanded strings and 8 MiB of serialized evidence. The graph retains

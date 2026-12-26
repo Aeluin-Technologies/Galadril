@@ -80,6 +80,17 @@ pub trait InstanceStore: Send + Sync {
         id: &str,
     ) -> Result<Option<Instance>>;
 
+    /// Internal evidence for a bounded, inclusive range in ascending order.
+    /// Missing and unauthorized rows never justify negative conclusions.
+    /// Callers must verify continuity and reauthorize the entire sequence.
+    async fn revisions(
+        &self,
+        scope: &InstanceScope,
+        id: &str,
+        first: u64,
+        last: u64,
+    ) -> Result<Vec<Instance>>;
+
     async fn search(
         &self,
         scope: &InstanceScope,

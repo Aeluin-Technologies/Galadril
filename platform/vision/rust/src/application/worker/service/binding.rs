@@ -192,6 +192,34 @@ impl ScientificBinding {
         requirements: Requirements,
         approved_artifact_sha256: &str,
     ) -> Result<Self, WorkerServiceError> {
+        Self::plugin_algorithm_with_projection(
+            publication,
+            step,
+            profile,
+            requirements,
+            approved_artifact_sha256,
+            None,
+        )
+    }
+
+    /// Bind one operator-selected algorithm and its private GOL profile.
+    /// The publication supplies only a commitment. The isolated runtime
+    /// must still verify the artifact and the permit for that publication.
+    ///
+    /// # Errors
+    ///
+    /// Rejects inconsistent bindings, missing profiles, mismatched pins and
+    /// attempts to attach a typed approval to an untyped publication.
+    pub fn plugin_algorithm_with_projection(
+        publication: &Publication,
+        step: RuntimeName,
+        profile: RuntimeName,
+        requirements: Requirements,
+        approved_artifact_sha256: &str,
+        approval: Option<
+            galadril_registry::gol::projection::ProjectionApproval,
+        >,
+    ) -> Result<Self, WorkerServiceError> {
         let route = publication
             .step(step.as_str())
             .filter(|route| route.kind() == StepKind::Algorithm)
@@ -204,6 +232,7 @@ impl ScientificBinding {
             publication,
             route,
             &approved_artifact_sha256,
+            approval,
         )?;
         Ok(Self {
             publication: publication.identity().clone(),

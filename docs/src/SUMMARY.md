@@ -56,6 +56,7 @@
   - [Native Pipeline Branch Routing](architecture/pipeline_routing.md)
   - [GOL Registry Lifecycle](architecture/gol-registry.md)
   - [GOL Canonical Model](architecture/gol.md)
+  - [Certified Plugin Knowledge](architecture/gol-knowledge.md)
   - [GOL Source Grammar](architecture/gol_grammar.md)
   - [GOL Semantic Analysis](architecture/gol_semantics.md)
   - [GOL Security Contracts](architecture/gol_security.md)

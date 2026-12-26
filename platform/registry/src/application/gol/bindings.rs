@@ -27,7 +27,37 @@ pub(crate) struct RuntimeResourceResolver<'a> {
 
 pub(crate) struct RuntimeGolBinding<'a> {
     pub(crate) binding: GolBindingRecord,
+    pub(crate) projection_publication_sha256: Option<String>,
     pub(crate) resource_resolver: Option<RuntimeResourceResolver<'a>>,
+}
+
+/// Match Vision's immutable definition bytes. A flattened nested step
+/// commits to the whole root before resolving its individual origin.
+fn projection_digest(
+    step: &Value,
+    definition: &Value,
+) -> Result<Option<String>> {
+    let Some(binding) = step
+        .get("capability_binding")
+        .filter(|value| !value.is_null())
+    else {
+        return Ok(None);
+    };
+    match (
+        binding.get("projection_version").and_then(Value::as_u64),
+        binding.get("gol_projection_sha256"),
+    ) {
+        (Some(1), None) => Ok(None),
+        (Some(2), Some(Value::String(pin)))
+            if crate::domain::source_schema::valid_sha256(pin) =>
+        {
+            Ok(Some(format!(
+                "{:x}",
+                Sha256::digest(serde_json::to_vec(definition)?)
+            )))
+        },
+        _ => anyhow::bail!("Invalid published projection"),
+    }
 }
 
 impl<S: RevisionStore> Registry<S> {
@@ -353,6 +383,8 @@ impl<S: RevisionStore> Registry<S> {
                 })
             })
             .context("GOL runtime block unavailable")?;
+        let projection_publication_sha256 =
+            projection_digest(step, definition)?;
         let (pipeline, mut snapshot, block) = match step.get("origin") {
             None | Some(Value::Null) => (pipeline, pinned, block),
             Some(origin) => {
@@ -408,8 +440,51 @@ impl<S: RevisionStore> Registry<S> {
             None
         };
         Ok(RuntimeGolBinding {
+            projection_publication_sha256,
             binding,
             resource_resolver,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn only_a_sealed_projection_binds_the_whole_runtime_definition()
+    -> Result<()> {
+        let step = json!({"capability_binding":{
+            "projection_version":2, "gol_projection_sha256":"a".repeat(64)
+        }});
+        let definition = json!({"pipeline":[step], "name":"current"});
+        let wire = serde_json::to_vec(&definition)?;
+        let approved = projection_digest(&step, &definition)?;
+        assert_eq!(approved, Some(format!("{:x}", Sha256::digest(wire))));
+        let other = json!({"pipeline":[step],"name":"new"});
+        assert_ne!(approved, projection_digest(&step, &other)?);
+        for legacy in [
+            json!({}),
+            json!({"capability_binding":{"projection_version":1}}),
+        ] {
+            assert_eq!(projection_digest(&legacy, &definition)?, None);
+        }
+        for invalid in [
+            json!({"projection_version":1,"gol_projection_sha256":"a".repeat(64)}),
+            json!({"projection_version":2}),
+            json!({"projection_version":2,"gol_projection_sha256":"x"}),
+            json!({"projection_version":3}),
+        ] {
+            assert!(
+                projection_digest(
+                    &json!({"capability_binding":invalid}),
+                    &definition
+                )
+                .is_err()
+            );
+        }
+        Ok(())
     }
 }

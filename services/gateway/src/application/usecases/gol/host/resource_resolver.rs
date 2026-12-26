@@ -88,6 +88,7 @@ mod tests {
             source_object_id: "raw:fixture/source".into(),
             admission: "b".repeat(32),
             metadata_target: None,
+            projection_publication_sha256: None,
         };
         let target = "fixture.ontology::Entry";
         let binding = GolBinding {

@@ -147,6 +147,10 @@ impl GolArtifact for RemoteArchive {
         self.generation()
     }
 
+    fn archive_sha256(&self) -> [u8; 32] {
+        self.archive_sha256()
+    }
+
     fn versions(&self) -> &galadril_ontology::authorization::Versions {
         self.versions()
     }

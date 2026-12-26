@@ -27,10 +27,51 @@ impl fmt::Display for RuntimeError {
 }
 impl std::error::Error for RuntimeError {}
 
-/// Authentication, classifications and pins cannot be supplied in this body.
+/// A worker's expectation is only a constraint on Registry's live answer.
+/// Explicit null, unknown versions and unversioned legacy responses fail
+/// closed.
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct ProjectionDigest(Box<str>);
+
+impl ProjectionDigest {
+    pub(super) fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    fn parse<'de, D: serde::Deserializer<'de>>(
+        input: D,
+    ) -> Result<Option<Self>, D::Error> {
+        let digest = Box::<str>::deserialize(input)?;
+        if !crate::application::ports::capability_activation::valid_release_sha256(&digest) {
+            return Err(serde::de::Error::custom("Invalid publication digest"));
+        }
+        Ok(Some(Self(digest)))
+    }
+
+    pub(super) fn matches(
+        expected: Option<&Self>,
+        binding: &galadril_registry::proto::GolBinding,
+    ) -> bool {
+        match (
+            expected,
+            binding.projection_version,
+            binding.projection_publication_sha256.as_deref(),
+        ) {
+            (None, Some(1), None) => true,
+            (Some(expected), Some(2), Some(active)) => {
+                expected.as_str() == active
+            },
+            _ => false,
+        }
+    }
+}
+
+/// Authentication, classifications and authority remain host-owned.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct RuntimeRequest {
+    #[serde(default, deserialize_with = "ProjectionDigest::parse")]
+    pub(super) projection_publication_sha256: Option<ProjectionDigest>,
     pub tenant_id: String,
     pub pipeline_id: String,
     pub pipeline_revision_id: String,
@@ -62,6 +103,8 @@ pub(super) fn worker_metadata_targets<'a>(
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct ResumeRequest {
+    #[serde(default, deserialize_with = "ProjectionDigest::parse")]
+    pub(super) projection_publication_sha256: Option<ProjectionDigest>,
     pub tenant_id: String,
     pub pipeline_id: String,
     pub pipeline_revision_id: String,
@@ -129,6 +172,8 @@ pub(crate) struct IssueCheckpointRequest {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct RestoreCheckpointRequest {
+    #[serde(default, deserialize_with = "ProjectionDigest::parse")]
+    pub(super) projection_publication_sha256: Option<ProjectionDigest>,
     pub tenant_id: String,
     pub pipeline_id: String,
     pub pipeline_revision_id: String,
@@ -1212,6 +1257,64 @@ mod tests {
         effect.operation = EffectOperation::Read;
         effect.receipt = None;
         assert!(effect.read_fields().is_err());
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod projection_tests {
+    use galadril_registry::proto::GolBinding;
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn projection_admission_requires_explicit_matching_protocol_and_octets()
+    -> Result<()> {
+        let mut wire = json!({"tenantId":"tenant","pipelineId":"pipeline","pipelineRevisionId":"revision",
+            "blockId":"step","sourceObjectId":"raw:source","admission":"token"});
+        let old: RuntimeRequest = serde_json::from_value(wire.clone())?;
+        let mut active = GolBinding::default();
+        assert!(!ProjectionDigest::matches(
+            old.projection_publication_sha256.as_ref(),
+            &active
+        ));
+        active.projection_version = Some(1);
+        assert!(ProjectionDigest::matches(None, &active));
+        for invalid in [
+            Value::Null,
+            json!(""),
+            json!("A".repeat(64)),
+            json!("a".repeat(63)),
+        ] {
+            wire.as_object_mut()
+                .context("request")?
+                .insert("projectionPublicationSha256".into(), invalid);
+            assert!(
+                serde_json::from_value::<RuntimeRequest>(wire.clone())
+                    .is_err()
+            );
+        }
+        wire.as_object_mut().context("request")?.insert(
+            "projectionPublicationSha256".into(),
+            json!("a".repeat(64)),
+        );
+        let typed: RuntimeRequest = serde_json::from_value(wire)?;
+        let expected = typed.projection_publication_sha256.as_ref();
+        assert!(!ProjectionDigest::matches(expected, &active));
+        active.projection_version = Some(2);
+        assert!(!ProjectionDigest::matches(None, &active));
+        assert!(!ProjectionDigest::matches(expected, &active));
+        active.projection_publication_sha256 = Some("a".repeat(64));
+        assert!(ProjectionDigest::matches(expected, &active));
+        assert!(!ProjectionDigest::matches(None, &active));
+        active.projection_publication_sha256 = Some("b".repeat(64));
+        assert!(!ProjectionDigest::matches(expected, &active));
+        for version in [None, Some(1), Some(3)] {
+            active.projection_version = version;
+            assert!(!ProjectionDigest::matches(None, &active));
+            assert!(!ProjectionDigest::matches(expected, &active));
+        }
         Ok(())
     }
 }

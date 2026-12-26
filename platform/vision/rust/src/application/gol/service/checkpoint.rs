@@ -127,6 +127,8 @@ struct CommandBody<'a> {
 #[serde(rename_all = "camelCase")]
 /// Data for the LookupBody authorization operation.
 pub struct LookupBody<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    projection_publication_sha256: Option<&'a super::PublicationDigest>,
     checkpoint_action: &'static str,
     #[serde(flatten)]
     command: CommandBody<'a>,
@@ -152,6 +154,8 @@ pub struct IssueBody<'a> {
 #[serde(rename_all = "camelCase")]
 /// Data for the RestoreBody authorization operation.
 pub struct RestoreBody<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    projection_publication_sha256: Option<&'a super::PublicationDigest>,
     checkpoint_action: &'static str,
     #[serde(flatten)]
     command: CommandBody<'a>,
@@ -232,6 +236,7 @@ pub(super) async fn lookup(
     let result: LookupResponse = gateway
         .authorize_lookup(&LookupBody {
             checkpoint_action: "authorize_lookup",
+            projection_publication_sha256: scope.projection.as_ref(),
             command: CommandBody {
                 resource: &scope.resource,
                 command_id: command.command_id,
@@ -306,6 +311,7 @@ pub(super) async fn restore(
     let result: super::ResumedAdmission = gateway
         .restore_checkpoint(&RestoreBody {
             checkpoint_action: "restore",
+            projection_publication_sha256: scope.projection.as_ref(),
             command: CommandBody {
                 resource: &scope.resource,
                 command_id: command.command_id,

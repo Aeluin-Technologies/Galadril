@@ -163,8 +163,6 @@ fn permission_label(permission: &str) -> &'static str {
         "execute" => "execute",
         "transfer" => "transfer",
         "describe" => "describe",
-        "mailbox_owner" => "mailbox_owner",
-        "mailbox_owner_transfer" => "mailbox_owner_transfer",
         _ => "other",
     }
 }
@@ -387,6 +385,18 @@ mod tests {
                     snapshot_match: comparison,
                 })
             );
+        }
+    }
+
+    #[test]
+    fn extension_permissions_share_a_bounded_telemetry_label() {
+        for permission in ["mailbox_owner", "mailbox_owner_transfer", "custom"]
+        {
+            assert_eq!(super::permission_label(permission), "other");
+        }
+        for permission in ["read", "write", "execute", "describe", "transfer"]
+        {
+            assert_eq!(super::permission_label(permission), permission);
         }
     }
 

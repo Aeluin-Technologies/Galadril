@@ -39,6 +39,11 @@ from galadril_plugin_sdk.instances import (
     VaultPseudonym,
     VaultReference,
 )
+from galadril_plugin_sdk.knowledge import (
+    KnowledgeQuery,
+    KnowledgeRequest,
+    KnowledgeResult,
+)
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -414,6 +419,53 @@ class GatewayInstances:
         if row.instance_id != instance_id:
             raise InstanceRejected()
         return row
+
+    @_protected
+    async def knowledge(
+        self,
+        anchor: Instance,
+        query: KnowledgeQuery,
+        *,
+        proof: str | None = None,
+        previous_proof: str | None = None,
+    ) -> KnowledgeResult:
+        """Ask Gateway for a fresh authorized deduction on this exact revision.
+
+        Supply proof for exact recovery or previous_proof for an authorized
+        correction of the preceding revision. Rejection, malformed replies
+        and stale revisions raise InstanceRejected. Never interpret a denial
+        as a knowledge status or retry it without the requested evidence.
+        """
+        anchor = Instance.model_validate(anchor)
+        self._scope(anchor)
+        if anchor.state != "active" or anchor.definition.kind != "entity":
+            raise InstanceRejected()
+        selection = KnowledgeRequest.for_revision(
+            anchor.instance_id,
+            anchor.revision,
+            query,
+            proof=proof,
+            previous_proof=previous_proof,
+        )
+        request = _OBJECT.validate_json(
+            selection.model_dump_json(exclude_none=True)
+        )
+        result = KnowledgeResult.model_validate_json(
+            await self._invoke({"operation": "knowledge", **request})
+        )
+        if (
+            result.revision != str(anchor.revision)
+            or (
+                proof is not None
+                and not hmac.compare_digest(result.proof, proof)
+            )
+            or (
+                previous_proof is not None
+                and hmac.compare_digest(result.proof, previous_proof)
+            )
+        ):
+            raise InstanceRejected()
+        return result
 
     @_protected
     async def search(self, query: InstanceSearch) -> tuple[Instance, ...]:

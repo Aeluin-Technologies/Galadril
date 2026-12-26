@@ -888,12 +888,24 @@ impl<
         let output = if let ScientificStep::PluginAlgorithm(capability) =
             &binding.kind
         {
+            let input = match capability.envelope(&delivery.admitted) {
+                Ok(input) => input,
+                Err(WorkerServiceError::InvalidResult)
+                    if capability.typed() =>
+                {
+                    return Ok(ScientificOutcome::diagnostic(
+                        ErrorCode::InvalidResult,
+                        VisionPhase::Result,
+                    ));
+                },
+                Err(error) => return Err(error),
+            };
             let execution = self.runtime.execute_plugin(
                 WorkerInvocation {
                     affinity,
                     requirements: binding.requirements,
                     entrypoint: binding.step.clone().into(),
-                    input: capability.envelope(&delivery.admitted)?,
+                    input,
                 },
                 capability.artifact_sha256(),
             );
@@ -954,7 +966,6 @@ fn transfer_scope(
     step: &StepRoute,
     command: &PipelineCommand,
 ) -> Result<GolTransferScope, GolError> {
-    let identity = publication.identity();
     let transfer = step
         .parameters()
         .get("gol_transfer_symbol_key")
@@ -962,14 +973,7 @@ fn transfer_scope(
         .ok_or(GolError::Denied)?;
     let source = command.storage_path().ok_or(GolError::Denied)?;
 
-    GolTransferScope::new(
-        identity.tenant_id(),
-        identity.pipeline_id(),
-        identity.revision_id(),
-        step.id(),
-        source,
-        transfer,
-    )
+    GolTransferScope::for_step(publication, step, source, transfer)
 }
 
 fn causal_outcome(

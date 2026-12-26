@@ -331,6 +331,10 @@ message GolBinding {
   string head_revision_id = 8;
   // Only authenticated GetGolBinding sets this field for a deployed role.
   PublishedResourceResolver resource_resolver = 9;
+  // GetGolBinding alone attests v1 (legacy) or v2 (typed publication).
+  optional uint32 projection_version = 10;
+  // SHA-256 of exact GetRuntimePipeline definition_json bytes, v2 only.
+  optional string projection_publication_sha256 = 11;
 }
 
 message PublishedResourceResolver {

@@ -11,6 +11,7 @@ on:
         options:
           - integration
           - benchmark
+          - knowledge
         default: integration
 
 concurrency:
@@ -22,7 +23,7 @@ permissions:
 
 jobs:
   validation:
-    name: ${{ inputs.workload == 'benchmark' && 'Lifecycle benchmark' || 'Full integration suite' }}
+    name: ${{ inputs.workload == 'benchmark' && 'Lifecycle benchmark' || inputs.workload == 'knowledge' && 'Certified knowledge' || 'Full integration suite' }}
     runs-on: ubuntu-latest
     timeout-minutes: 350
     env:
@@ -39,11 +40,25 @@ jobs:
           repository-cache: true
 
       - name: Run integration tests without result reuse
-        if: inputs.workload != 'benchmark'
+        if: inputs.workload != 'benchmark' && inputs.workload != 'knowledge'
         run: |
           bazel test //... --config=ci --config=release --config=ci-test --config=ci-validation --keep_going \
             --remote_header="x-buildbuddy-api-key=$BUILDBUDDY_API_KEY" \
             --execution_log_compact_file="$RUNNER_TEMP/integration.exec.zst"
+
+      - name: Qualify native knowledge and typed plugin execution
+        if: inputs.workload == 'knowledge'
+        run: |
+          set -euo pipefail
+          bash build/quality/verify-gol.sh
+          bazel test --config=ci --config=release --config=ci-test \
+            --nostamp --nocache_test_results --keep_going --test_output=summary \
+            --strategy=TestRunner=remote --noremote_local_fallback \
+            --remote_header="x-buildbuddy-api-key=$BUILDBUDDY_API_KEY" \
+            //platform/registry:gol_linkage_test \
+            //platform/vision/tests:coverage_gate \
+            //platform/vision/rust:gol_composition_test \
+            //tests/e2e:knowledge_lifecycle_test
 
       - name: Run the complete lifecycle benchmark
         if: inputs.workload == 'benchmark'

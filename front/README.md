@@ -144,3 +144,35 @@ The `//front/dashboard:extension_ui_test` tests cover the declaration,
 projection boundaries and editing. The `approved instance page` scenario in
 `//front/dashboard:ui_browser_test` uses intercepted GraphQL responses to
 exercise the Studio workflow independently of Gateway policy integration.
+
+### Certified conclusions in a plugin workspace
+
+A published rule program can use one authorized entity as its observation
+partition. For example, an entity with a String field named `observations`
+and a program `Paths` deriving `Reach` from `Edge` can carry the following
+field value.
+
+```json
+[{"predicate":"Edge","arguments":["A","B"],"refuted":false}]
+```
+
+Select **Related records** on the entity and **Check a conclusion**.
+Enter `Paths`, `Reach` and `A, B` in the three fields. **Evaluate** sends only
+the query selector and record identity via `pluginContext`. Gateway reads
+the authorized observations. A successful response distinguishes support,
+refutation, both and neither at the displayed revision. A denied, malformed
+or stale response clears the projection. No proof grants access.
+
+**Recheck saved proof** asks Gateway to verify the current proof again.
+To correct a premise, edit the same record, save the next revision, then
+reopen **Related records** and **Check a conclusion**. **Update from
+revision** requests incremental evaluation of the same tuple. **Evaluate**
+always requests a fresh computation. The old conclusion is never reused as
+the answer for the new revision. Context and filter changes can discard
+the pending update. The handle is scoped to the current workspace in memory
+and disappears on navigation away, access invalidation or a page reload.
+The browser checks envelope shape, revision and exact replay equality.
+Gateway and GOL verify the certificate and independently readmit access.
+
+The `certified knowledge` browser scenario exercises this interaction with
+intercepted GraphQL responses. It provides UI evidence only.

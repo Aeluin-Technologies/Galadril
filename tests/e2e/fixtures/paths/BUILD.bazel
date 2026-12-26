@@ -1,0 +1,25 @@
+# gazelle:ignore
+
+load("@rules_python//python:defs.bzl", "py_library")
+
+py_library(
+    name = "host",
+    testonly = True,
+    srcs = [
+        "galadril_plugins/paths/__init__.py",
+        "galadril_plugins/paths/edges.py",
+        "paths_host.py",
+    ],
+    data = [
+        "galadril_plugins/paths/graph.gol",
+        "galadril_plugins/paths/plugin.json",
+    ],
+    imports = [".", ".."],
+    visibility = ["//tests/e2e:__pkg__"],
+    deps = [
+        "//platform/plugin_runtime",
+        "//platform/plugin_sdk",
+        "//plugins:proposal_worker_lib",
+        "@pip//pydantic",
+    ],
+)

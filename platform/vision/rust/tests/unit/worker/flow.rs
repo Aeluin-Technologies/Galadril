@@ -103,6 +103,7 @@ impl State {
 
 #[derive(Default)]
 struct Fixture {
+    typed_io: Option<(i64, i64)>,
     causal_receipt: CausalReceiptTiming,
     state: Mutex<State>,
     reject_result: AtomicBool,
@@ -686,11 +687,22 @@ impl ExecutionLedger for &Fixture {
 
     async fn fail(
         &self,
-        _: ExecutionLease,
-        _: ExecutionDiagnostic,
-        _: FailureDisposition,
+        lease: ExecutionLease,
+        diagnostic: ExecutionDiagnostic,
+        disposition: FailureDisposition,
     ) -> Result<(), LedgerError> {
-        Err(LedgerError::InvalidState)
+        if self.typed_io.is_none() {
+            return Err(LedgerError::InvalidState);
+        }
+        let mut state = self.state()?;
+        assert_eq!(state.token, Some(lease.dispatch_token()));
+        assert_eq!(disposition, FailureDisposition::Terminal);
+        assert_eq!(
+            diagnostic.wire_value().get("code"),
+            Some(&json!(ErrorCode::InvalidResult.as_str()))
+        );
+        state.calls.push("rejected_projection");
+        Ok(())
     }
 
     async fn fail_committed_causal(
@@ -748,7 +760,20 @@ impl ScientificRuntime for &Fixture {
         assert_eq!(entrypoint.as_str(), "count");
         assert_eq!(approved_artifact_sha256.as_str(), "a".repeat(64));
         assert_eq!(input.len(), 3);
-        assert_eq!(input.get("data"), Some(&json!("one two")));
+        let proposal = if let Some((expected, reply)) = self.typed_io {
+            assert_eq!(input.get("data"), Some(&json!(expected)));
+            assert_eq!(
+                input
+                    .get("plugin_binding")
+                    .and_then(Value::as_object)
+                    .map(Map::len),
+                Some(4)
+            );
+            json!(reply)
+        } else {
+            assert_eq!(input.get("data"), Some(&json!("one two")));
+            json!({"words":2})
+        };
         assert_eq!(input.get("parameters"), Some(&json!({})));
         assert_eq!(
             input
@@ -769,7 +794,7 @@ impl ScientificRuntime for &Fixture {
 
         Ok(Map::from_iter([
             ("type".to_owned(), json!("completed")),
-            ("output".to_owned(), json!({"proposal":{"words":2}})),
+            ("output".to_owned(), json!({"proposal":proposal})),
         ])
         .into())
     }
@@ -901,6 +926,10 @@ impl CommandPublisher for &Fixture {
             return Err(BrokerFailure::Unconfirmed);
         }
         match event.destination {
+            WorkerDestination::DeadLetter if self.typed_io.is_some() => {
+                assert_eq!(event.payload.get("output"), Some(&json!({})));
+                assert!(!event.payload.to_string().contains("Percent"));
+            },
             WorkerDestination::Results => {
                 assert!(state.completed.is_some());
                 if self
@@ -2618,4 +2647,98 @@ async fn indirect_inference_rechecks_live_source_before_model_dispatch()
         Ok(())
     })
     .await
+}
+
+#[tokio::test]
+async fn typed_plugin_rejects_bad_inputs_before_dispatch_and_bad_proposals_before_sealing()
+-> Result<(), TestError> {
+    use galadril_registry::gol::projection::ProjectionApproval;
+    let identity = PublicationId::new(
+        "tenant",
+        "mail",
+        "0123456789abcdef0123456789abcdef",
+    )?;
+    let artifact = "a".repeat(64);
+    let approval = || {
+        serde_json::from_value::<ProjectionApproval>(json!({
+            "schema":r#"module fixture.linkage version "1.0.0"; refine Percent = i64[0..100] @label(Public) @requires(transfer);"#,
+            "input_port":"Percent","read":"Percent","write":"Percent","output_port":"Percent"
+        }))
+    };
+    let profile = approval()?.compile().ok_or("missing profile")?;
+    let publication = Publication::from_runtime_definition(
+        identity.clone(),
+        &serde_json::to_vec(&json!({
+            "sources":[{"id":"mail","topic":"raw","schema_path":"mail.avsc"}],
+            "pipeline":[{"step":"count","type":"algorithm","input_from":["mail"],
+                "capability_id":"signalprobe.algorithm.count","capability_version":"7.2.1",
+                "capability_binding":{"artifact_sha256":artifact,"projection_version":2,
+                    "input_path":"record.raw_payload.content","output_key":"count","gol_projection_sha256":profile.pin()},
+                "ontology_required":true,"params":{"gol_transfer_symbol_key":"mail::Document"}}]
+        }))?,
+    )?;
+    let binding = ScientificBinding::plugin_algorithm_with_projection(
+        &publication,
+        RuntimeName::try_from("count")?,
+        RuntimeName::try_from("isolated-test-profile")?,
+        Requirements::try_from(
+            vision_orchestration::wire::ResourceVector::new(1000, 4096, 0, 0),
+        )?,
+        &artifact,
+        Some(approval()?),
+    )?;
+    let catalogue = PublicationCatalog::new([publication])?;
+    for (input, reply, dispatched, accepted) in [
+        (-1, 5, false, false),
+        (1, 101, true, false),
+        (0, 100, true, true),
+    ] {
+        let fixture = Fixture {
+            typed_io: Some((input, reply)),
+            ..Fixture::default()
+        };
+        let wire = json!({
+            "schema_version":1,"event_id":"51bfe5cd-5d50-4490-bb92-4ecfe01d0d83",
+            "correlation_id":"7ff83e87-5017-40f3-b3d7-048ad68c89cd","occurred_at":"2026-12-05T10:00:00Z",
+            "tenant_id":"tenant","pipeline":identity.execution_identity(),"step":"count",
+            "step_type":"algorithm","resource_class":"cpu","lineage":"server-proof",
+            "payload":{"record":{"storage_path":"s3://lake/tenant/raw/file","tenant_id":"tenant",
+                "raw_payload":{"content":input,"credentials":"never dispatched"}}}
+        });
+        let command = PipelineCommand::decode(&serde_json::to_vec(&wire)?)?;
+        attest_fixture_input(&fixture, &command)?;
+        with_test_gateway(&fixture, |gate| async {
+            let service = WorkerService::with_clock(
+                &fixture,
+                &fixture,
+                &fixture,
+                gate,
+                LeaseDuration::new(Duration::from_secs(30))?,
+                Duration::from_secs(5),
+                crate::clock::SystemClock,
+            )?;
+            let result = service
+                .handle(&catalogue, ResourceClass::Cpu, command, &binding)
+                .await?;
+            assert_eq!(
+                result,
+                if accepted {
+                    DeliveryOutcome::Completed
+                } else {
+                    DeliveryOutcome::FailurePublished
+                }
+            );
+            let state = fixture.state()?;
+            assert_eq!(state.calls.contains(&"plugin_compute"), dispatched);
+            assert_eq!(
+                state.calls.contains(&"rejected_projection"),
+                !accepted
+            );
+            assert_eq!(state.completed.is_some(), accepted);
+            assert_eq!(state.issued.is_some(), accepted);
+            Ok(())
+        })
+        .await?;
+    }
+    Ok(())
 }

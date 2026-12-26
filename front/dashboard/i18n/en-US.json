@@ -890,6 +890,23 @@
     "account": "Account email address",
     "continue": "Continue with {name}"
   },
+  "knowledge": {
+    "open": "Check a conclusion",
+    "help": "Use a rule program published for this record. Each check requires access to the observations at revision {revision}.",
+    "program": "Rule program",
+    "predicate": "Predicate",
+    "arguments": "Arguments",
+    "terms": "Enter one to eight names in order, separated by commas. Use letters, digits and underscores. Start each name with a letter or underscore.",
+    "evaluate": "Evaluate",
+    "update": "Update from revision {revision}",
+    "recheck": "Recheck saved proof",
+    "verified": "Saved proof verified for revision {revision}.",
+    "saved": "Proof saved for revision {revision}.",
+    "supported": "Supported by the evidence.",
+    "refuted": "Refuted by the evidence.",
+    "conflicting": "Evidence both supports and refutes this conclusion.",
+    "unknown": "Neither support nor refutation was derived for this revision."
+  },
   "instances": {
     "pageOrder": "Order this page by",
     "pair": "Store a username and password",

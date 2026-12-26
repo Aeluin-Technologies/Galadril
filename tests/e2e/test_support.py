@@ -2407,6 +2407,7 @@ def test_science_switch_fences_workers_before_ray(
     ingress, *lanes = services
     old = tuple(str(i) * 64 for i in range(1, 4))
     ids = {ingress: "a" * 64, **dict(zip(lanes, old, strict=True))}
+    command_topics: dict[str, int] = {}
     events: list[str] = []
     schema = tmp_path / "schema.sql"
     schema.write_bytes(b"fixture")
@@ -2424,6 +2425,13 @@ def test_science_switch_fences_workers_before_ray(
         events.append("journal")
 
     async def command(args: tuple[str, ...], **_kwargs: object) -> str:
+        if "topic" in args and "create" in args:
+            for topic in args:
+                if topic.startswith("pipeline.commands."):
+                    assert topic not in command_topics
+                    command_topics[topic] = int(
+                        args[args.index("--partitions") + 1]
+                    )
         if "ps" in args:
             return ids[args[-1]]
         if args[:2] == ("docker", "inspect"):
@@ -2476,6 +2484,11 @@ def test_science_switch_fences_workers_before_ray(
             await environment.start_scientific_vision(revisions)
 
     asyncio.run(exercise())
+    assert command_topics == {
+        "pipeline.commands.cpu.v1": 4,
+        "pipeline.commands.gpu.v1": 1,
+        "pipeline.commands.causal.v1": 1,
+    }
     assert events == (
         ["stop"] if fail_stop else ["stop", "remove", "journal", "ray"]
     )
@@ -2543,6 +2556,18 @@ def test_science_publications_pin_both_tenants(mode: VisionCpuMode) -> None:
     assert (config.ray_journal is not None) == (mode is VisionCpuMode.RAY)
     native = config.native
     assert native.ingress["tenants"] == list(revisions)
+    assert native.command_worker is not None
+    assert native.causal_worker is not None
+    assert native.worker["command_concurrency"] == 1
+    assert native.causal_worker["command_concurrency"] == 1
+    assert native.command_worker["command_concurrency"] == 2
+    runtime = require_mapping(native.command_worker["runtime"], "CPU runtime")
+    assert runtime["worker_limit"] == runtime["queue_capacity"] == 2
+    assert runtime["capacity"] == runtime["tenant_capacity"]
+    capacity = require_mapping(runtime["capacity"], "CPU budget")
+    assert capacity["cpu_millis"] == 2000
+    assert capacity["memory_bytes"] == 2 << 30
+    assert config.limits("vision-cpu-command-worker") == (3, 4 << 30)
     expected = {
         f"{tenant}-{step}"
         for tenant in revisions

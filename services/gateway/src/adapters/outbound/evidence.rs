@@ -102,6 +102,7 @@ impl Volume {
         &self,
         directory: &Path,
         pages: &[([u8; 32], &[u8])],
+        reserve: usize,
     ) -> Result<()> {
         ensure!(
             (1..=256).contains(&pages.len()),
@@ -140,6 +141,9 @@ impl Volume {
                 .checked_sub(1)
                 .context("Tenant evidence capacity")?;
         }
+        // Count all existing pages under the same cross-replica lock.
+        // At saturation, a fully deduplicated batch still needs zero slots.
+        let remaining = remaining.saturating_sub(reserve);
         let mut missing = std::collections::BTreeMap::new();
         for &(id, data) in pages {
             ensure!(
@@ -199,7 +203,18 @@ impl Volume {
 
 impl EvidencePages for Volume {
     fn insert(&self, tenant: &str, pages: &[([u8; 32], &[u8])]) -> Result<()> {
-        self.blocking(|| self.publish(&self.directory(tenant)?, pages))
+        self.blocking(|| self.publish(&self.directory(tenant)?, pages, 0))
+    }
+
+    fn insert_knowledge(
+        &self,
+        tenant: &str,
+        pages: &[([u8; 32], &[u8])],
+    ) -> Result<()> {
+        let reserve = self.limit - self.limit / 4;
+        self.blocking(|| {
+            self.publish(&self.directory(tenant)?, pages, reserve)
+        })
     }
 
     fn fetch(&self, tenant: &str, id: [u8; 32]) -> Result<Vec<u8>> {
@@ -381,6 +396,47 @@ mod tests {
         })?;
         let directory = Volume::open(root)?.directory("tenant_a")?;
         assert!(directory.read_dir()?.count() > 1);
+        volume.close()?;
+        Ok(())
+    }
+
+    #[test]
+    fn operational_pages_keep_their_reserve_after_knowledge_saturation()
+    -> Result<()> {
+        let volume = private_volume()?;
+        let root = volume.path().canonicalize()?;
+        let mut store = Volume::open(root.clone())?;
+        store.limit = 8;
+        let tenant = "first";
+        let knowledge = ([1; 32], b"proof".as_slice());
+        store.insert(tenant, &[([0; 32], b"value")])?;
+        ensure!(
+            store
+                .insert_knowledge(tenant, &[knowledge, ([2; 32], b"other")])
+                .is_err()
+        );
+        ensure!(store.fetch(tenant, knowledge.0).is_err());
+        store.insert_knowledge(tenant, &[knowledge])?;
+        ensure!(
+            store
+                .insert_knowledge(tenant, &[([2; 32], b"other")])
+                .is_err()
+        );
+        for id in 2..8 {
+            store.insert(tenant, &[([id; 32], b"ordinary")])?;
+        }
+        let mut reopened = Volume::open(root)?;
+        reopened.limit = 8;
+        ensure!(reopened.insert(tenant, &[([8; 32], b"excess")]).is_err());
+        ensure!(
+            reopened
+                .insert_knowledge(tenant, &[([9; 32], b"excess")])
+                .is_err()
+        );
+        reopened.insert_knowledge(tenant, &[knowledge])?;
+        ensure!(reopened.fetch(tenant, knowledge.0)? == knowledge.1);
+        ensure!(reopened.fetch(tenant, [7; 32])? == b"ordinary");
+        reopened.insert_knowledge("second", &[knowledge])?;
         volume.close()?;
         Ok(())
     }

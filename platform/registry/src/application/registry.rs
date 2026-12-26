@@ -836,6 +836,20 @@ where
                     &linked_activations,
                     &current.state.capability_activations,
                 )?;
+            let catalog = self.executable_capabilities.for_tenant(tenant_id);
+            if compiled
+                .get("pipeline")
+                .and_then(Value::as_array)
+                .is_some_and(|steps| {
+                    steps
+                        .iter()
+                        .any(|step| catalog.composed_node(step).is_some())
+                })
+            {
+                self.installed_composition(tenant_id, &current.state)
+                    .await?
+                    .seal_graph(&mut compiled, catalog)?;
+            }
             let mut projected_bytes = 0usize;
             for source in compiled
                 .get_mut("sources")
@@ -1041,6 +1055,15 @@ where
                     !binding.symbols.is_empty(),
                 "unpublished GOL ontology dependency"
             );
+        }
+        if validation != PipelineValidation::Draft {
+            self.check_composed_bindings(
+                tenant,
+                state,
+                pipeline_id,
+                definition,
+            )
+            .await?;
         }
         if validation == PipelineValidation::Release {
             self.check_active_gol_bindings(tenant, pins).await?;

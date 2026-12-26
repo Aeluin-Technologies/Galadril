@@ -1,6 +1,9 @@
 //! Published worker outputs whose authority is limited to one domain
 //! projection.
 
+use galadril_registry::gol::projection::{
+    ProjectionApproval, ProjectionContract, valid_algorithm_projection,
+};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
@@ -20,6 +23,10 @@ pub(super) struct PluginCapability {
 }
 
 impl PluginCapability {
+    pub(super) fn typed(&self) -> bool {
+        self.projection.contract.is_some()
+    }
+
     pub(super) fn artifact_sha256(&self) -> &crate::ArtifactDigest {
         &self.artifact_sha256
     }
@@ -28,6 +35,7 @@ impl PluginCapability {
         publication: &Publication,
         route: &StepRoute,
         approved_artifact_sha256: &crate::ArtifactDigest,
+        approval: Option<ProjectionApproval>,
     ) -> Result<Self, WorkerServiceError> {
         if route.kind() != StepKind::Algorithm ||
             route.model().is_some() ||
@@ -50,11 +58,31 @@ impl PluginCapability {
             .capability_version()
             .filter(|version| valid_capability_version(version))
             .ok_or(WorkerServiceError::UnsupportedStep)?;
-        let projection = PluginProjection::new(
-            &policy.input_path,
-            &policy.output_key,
-            policy.projection_version,
-        )?;
+        let contract = match (&policy.gol_projection_sha256, approval) {
+            (None, None) => None,
+            (Some(expected), Some(approval)) => {
+                if transfer_anchor(route).is_none() {
+                    return Err(WorkerServiceError::UnsupportedStep);
+                }
+                let profile = approval
+                    .compile()
+                    .filter(|contract| contract.pin() == expected.as_str())
+                    .ok_or(WorkerServiceError::UnsupportedStep)?;
+                Some(Box::new(profile))
+            },
+            _ => return Err(WorkerServiceError::UnsupportedStep),
+        };
+        let projection = match contract {
+            Some(profile) if profile.parent_output().is_some() => {
+                PluginProjection::from_parent(publication, route, profile)?
+            },
+            other => PluginProjection::new(
+                &policy.input_path,
+                &policy.output_key,
+                policy.projection_version,
+                other,
+            )?,
+        };
 
         Ok(Self {
             id: id.into(),
@@ -80,7 +108,17 @@ impl PluginCapability {
         &self,
         admitted: &AdmittedCommand<'_>,
     ) -> Result<Map<String, Value>, WorkerServiceError> {
-        let data = self.projection.input(admitted.command().payload())?;
+        let payload = admitted.command().payload();
+        if self.typed() &&
+            admitted
+                .step()
+                .single_parent(admitted.publication())
+                .is_none() &&
+            payload.contains_key(RESULT_NAMESPACE)
+        {
+            return Err(WorkerServiceError::InvalidResult);
+        }
+        let data = self.projection.input(payload)?;
         let parameters = admitted
             .step()
             .parameters()
@@ -134,37 +172,89 @@ fn valid_capability_version(version: &str) -> bool {
         })
 }
 
+fn transfer_anchor(route: &StepRoute) -> Option<&str> {
+    let parameters = route.parameters();
+    if parameters.len() != 1 ||
+        route.trigger() != crate::publication::Trigger::Manual ||
+        route.requires_resolver_input_attestation() ||
+        route.max_retries() != 0
+    {
+        return None;
+    }
+    parameters
+        .get("gol_transfer_symbol_key")?
+        .as_str()
+        .filter(|key| !key.is_empty())
+}
+
+enum ProjectionInput {
+    External(Box<[Box<str>]>),
+    Parent(Box<str>),
+}
+
 struct PluginProjection {
-    input: Box<[Box<str>]>,
+    input: ProjectionInput,
     output_key: Box<str>,
+    contract: Option<Box<ProjectionContract>>,
 }
 
 impl PluginProjection {
+    // Only the signed deployment and its immediate published producer may
+    // select a result. The generic external path parser stays closed.
+    fn from_parent(
+        publication: &Publication,
+        route: &StepRoute,
+        contract: Box<ProjectionContract>,
+    ) -> Result<Self, WorkerServiceError> {
+        let invalid = || WorkerServiceError::UnsupportedStep;
+        let key = contract.parent_output().ok_or_else(invalid)?;
+        let policy = route.capability_binding().ok_or_else(invalid)?;
+        let parent = route.single_parent(publication).ok_or_else(invalid)?;
+        let producer = parent.capability_binding().ok_or_else(invalid)?;
+        if policy.projection_version != 2 ||
+            producer.projection_version != 2 ||
+            producer.gol_projection_sha256.is_none() ||
+            parent.kind() != StepKind::Algorithm ||
+            parent.id() == route.id() ||
+            publication.source(parent.id()).is_some() ||
+            transfer_anchor(parent) != transfer_anchor(route) ||
+            producer.output_key != key ||
+            policy.input_path.strip_prefix("algorithm_results.") !=
+                Some(key) ||
+            !valid_algorithm_projection(
+                2,
+                &policy.input_path,
+                &policy.output_key,
+            )
+        {
+            return Err(invalid());
+        }
+        Ok(Self {
+            input: ProjectionInput::Parent(key.into()),
+            output_key: policy.output_key.as_str().into(),
+            contract: Some(contract),
+        })
+    }
+
     fn new(
         input: &str,
         output: &str,
         version: u8,
+        contract: Option<Box<ProjectionContract>>,
     ) -> Result<Self, WorkerServiceError> {
-        let input =
-            input.split('.').map(Box::<str>::from).collect::<Box<[_]>>();
-        let allowed_prefix = match input.as_ref() {
-            [first, ..] if first.as_ref() == "data" => true,
-            [first, second, _, ..] => {
-                first.as_ref() == "record" && second.as_ref() == "raw_payload"
-            },
-            _ => false,
-        };
-        if version != 1 ||
-            !allowed_prefix ||
-            input.len() > 8 ||
-            !input.iter().all(|segment| valid_field(segment)) ||
-            !valid_field(output)
+        // A typed external source has the same grammar as a legacy input.
+        // Result reads must pass through from_parent.
+        if !matches!((version, &contract), (1, None) | (2, Some(_))) ||
+            !valid_algorithm_projection(1, input, output)
         {
             return Err(WorkerServiceError::UnsupportedStep);
         }
+        let input =
+            input.split('.').map(Box::<str>::from).collect::<Box<[_]>>();
         Ok(Self {
-            input,
+            input: ProjectionInput::External(input),
             output_key: output.into(),
+            contract,
         })
     }
 
@@ -172,7 +262,21 @@ impl PluginProjection {
         &self,
         original: &Map<String, Value>,
     ) -> Result<Value, WorkerServiceError> {
-        value_at(original, &self.input)
+        // WorkerService verifies the entire parent output against its
+        // tenant-scoped checkpoint before either lookup or execution.
+        let projected = match &self.input {
+            ProjectionInput::External(path) => value_at(original, path),
+            ProjectionInput::Parent(key) => original
+                .get(RESULT_NAMESPACE)
+                .and_then(Value::as_object)
+                .and_then(|results| results.get(key.as_ref())),
+        };
+        projected
+            .filter(|value| {
+                self.contract
+                    .as_ref()
+                    .is_none_or(|profile| profile.accepts_input(value))
+            })
             .cloned()
             .ok_or(WorkerServiceError::InvalidResult)
     }
@@ -187,6 +291,11 @@ impl PluginProjection {
         }
         let value = proposal
             .remove("proposal")
+            .filter(|value| {
+                self.contract
+                    .as_ref()
+                    .is_none_or(|profile| profile.accepts_output(value))
+            })
             .ok_or(WorkerServiceError::InvalidResult)?;
         let mut output = original.clone();
         let results = output
@@ -201,15 +310,6 @@ impl PluginProjection {
 
         Ok(output)
     }
-}
-
-fn valid_field(name: &str) -> bool {
-    name.len() <= 64 &&
-        name.bytes()
-            .next()
-            .is_some_and(|byte| byte.is_ascii_alphabetic()) &&
-        name.bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
 }
 
 pub(super) enum CausalStatus {

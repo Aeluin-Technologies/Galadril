@@ -761,9 +761,11 @@ async fn publish_entry(
     occurred_at: DateTime<Utc>,
 ) -> Result<(), IngressError> {
     let identity = command.identity();
-    let route = catalogue
+    let publication = catalogue
         .get(identity)
-        .and_then(|publication| publication.step(command.step_id()))
+        .ok_or(AdmissionError::CommandRouteMismatch)?;
+    let route = publication
+        .step(command.step_id())
         .ok_or(AdmissionError::CommandRouteMismatch)?;
     let target = route
         .parameters()
@@ -771,11 +773,9 @@ async fn publish_entry(
         .and_then(Value::as_str)
         .ok_or(GolError::Invalid)?;
     let scope = || {
-        GolTransferScope::new(
-            identity.tenant_id(),
-            identity.pipeline_id(),
-            identity.revision_id(),
-            command.step_id(),
+        GolTransferScope::for_step(
+            publication,
+            route,
             command.storage_path().ok_or(GolError::Invalid)?,
             target,
         )

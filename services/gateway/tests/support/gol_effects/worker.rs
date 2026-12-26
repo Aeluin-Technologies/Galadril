@@ -136,6 +136,7 @@ async fn schema_anchor(
 
 fn projection(admission: &str, delivery: &Session) -> RuntimeRequest {
     RuntimeRequest {
+        projection_publication_sha256: None,
         tenant_id: TENANT.into(),
         pipeline_id: PIPELINE.into(),
         pipeline_revision_id: delivery.route.revision_id.clone(),

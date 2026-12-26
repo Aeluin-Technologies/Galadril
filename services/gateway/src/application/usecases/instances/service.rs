@@ -31,6 +31,7 @@ pub(crate) struct Installation {
 #[derive(Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Query {
+    Knowledge(crate::application::usecases::gol::instances::Question),
     Describe {
         symbol: String,
     },
@@ -251,13 +252,7 @@ impl Session<'_> {
         row: &Instance,
         operation: InstanceOperation,
     ) -> Result<Validated> {
-        ensure!(
-            row.tenant_id == self.scope.tenant_id &&
-                row.actor_id == self.scope.owner_id &&
-                row.installation_id == self.scope.installation_id &&
-                row.workspace_id == self.scope.workspace_id,
-            "Invalid scope"
-        );
+        self.require_scope(row)?;
         if operation == InstanceOperation::MigrateFrom {
             self.require_definition(&row.definition)?;
         } else {
@@ -267,6 +262,17 @@ impl Session<'_> {
             .authority
             .admit(self.actor, row, operation)
             .await
+    }
+
+    pub(super) fn require_scope(&self, row: &Instance) -> Result<()> {
+        ensure!(
+            row.tenant_id == self.scope.tenant_id &&
+                row.actor_id == self.scope.owner_id &&
+                row.installation_id == self.scope.installation_id &&
+                row.workspace_id == self.scope.workspace_id,
+            "Invalid scope"
+        );
+        Ok(())
     }
 
     pub(super) async fn admit(
