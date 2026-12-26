@@ -36,6 +36,7 @@ py_test(
         "fixtures/anchor-2.json",
     ],
     legacy_create_init = False,
+    deps = ["//platform/amarth/src/amarth/trials"],
 )
 
 py_test(
