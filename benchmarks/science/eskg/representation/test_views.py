@@ -4,7 +4,6 @@ import itertools
 import unittest
 
 from pydantic import ValidationError
-
 from views import Session, Time, Turn, Unit, project, timestamp
 
 JAN = "2024/01/01 (Mon) 00:00"
@@ -103,6 +102,11 @@ class Representation(unittest.TestCase):
             project((session("future", stamp=FEB),), JAN)
         with self.assertRaises(ValueError):
             project((session("later", stamp=FEB), early), MAR)
+
+    def test_negated_and_partial(self) -> None:
+        row = session("I am not home. I like cake", "x.I visited Milan.")
+        view = project((row,), JAN, enrich=True)
+        self.assertEqual(view.triples, ((("I", "am not", "home"),),))
 
     def test_literal_only(self) -> None:
         content = "I love tea. I do not like  coffee! I like cake?"
