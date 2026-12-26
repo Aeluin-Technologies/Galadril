@@ -164,6 +164,7 @@ async fn related_resource_requires_the_current_raw_owner_and_releases_only_exact
         binding_pipeline: PIPELINE.into(),
         binding_block: BLOCK.into(),
         resource_resolver: None,
+        projection: None,
         ontology: MAIL_PACKAGE.into(),
         source_revision: publication.source_revision,
         archive: backend

@@ -158,6 +158,7 @@ async fn registry_published_transfer_uses_live_spicedb_and_issues_a_single_use_h
         binding_pipeline: PIPELINE.into(),
         binding_block: BLOCK.into(),
         resource_resolver: None,
+        projection: None,
         ontology: PACKAGE.into(),
         source_revision: publication.source_revision,
         archive,
