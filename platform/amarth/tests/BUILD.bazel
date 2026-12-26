@@ -15,6 +15,18 @@ py_test(
 )
 
 py_test(
+    name = "test_environments",
+    srcs = ["test_environments.py"],
+    legacy_create_init = False,
+    deps = [
+        "//platform/amarth/src/amarth/discovery:environment_provider",
+        "@pip//causal_learn",
+        "@pip//numpy",
+        "@pip//pydantic",
+    ],
+)
+
+py_test(
     name = "test_observations",
     srcs = ["test_observations.py"],
     legacy_create_init = False,
