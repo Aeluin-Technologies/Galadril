@@ -116,6 +116,21 @@ impl Layout {
             .map(|a| a.levels)
             .product();
         let mut result = vec![0.0; width];
+        // Pooled kernels are constant along every axis outside H and X.
+        // Each remaining assignment occurs once per redundant grid cell.
+        let mut copies = 1.0;
+        if let Some(h) = ancestors {
+            for axis in &self.axes {
+                if !h.contains(&axis.id) &&
+                    !q.interventions.contains_key(&axis.id)
+                {
+                    copies *= f64::from(
+                        u32::try_from(axis.levels)
+                            .map_err(|_| Error::Incomplete)?,
+                    );
+                }
+            }
+        }
         'rows: for (i, &weight) in weights.iter().enumerate() {
             let mut slot = 0;
             for a in &self.axes {
@@ -126,16 +141,10 @@ impl Layout {
                     }
                 } else if q.outcomes.contains(&a.id) {
                     slot = slot * a.levels + value;
-                } else if value != 0 &&
-                    ancestors.is_some_and(|h| !h.contains(&a.id))
-                {
-                    // A replayed intrinsic district kernel depends only on
-                    // its district and parents. Ancestral closure outside X
-                    // excludes every other fixed argument from that scope.
-                    continue 'rows;
                 }
             }
-            *result.get_mut(slot).ok_or(Error::InvalidProof)? += weight;
+            *result.get_mut(slot).ok_or(Error::InvalidProof)? +=
+                weight / copies;
         }
         if (result.iter().sum::<f64>() - 1.0).abs() > 1e-9 ||
             result
@@ -150,6 +159,7 @@ impl Layout {
     fn kernel(
         &self,
         law: &[f64],
+        graph: &CheckedGraph,
         block: &Block,
         checkpoint: &mut impl FnMut() -> Result<(), Error>,
     ) -> Result<Vec<f64>, Error> {
@@ -164,7 +174,68 @@ impl Layout {
             }
             fixed.insert(fix.node);
         }
+        let parents: Set = graph
+            .edges()
+            .iter()
+            .filter_map(|edge| edge.direction())
+            .filter_map(|(u, v)| {
+                (fixed.contains(&u) && block.district.contains(&v))
+                    .then_some(u)
+            })
+            .collect();
+        if parents != fixed {
+            checkpoint()?;
+            self.pool(&mut kernel, law, &block.district, &parents)?;
+        }
         Ok(kernel)
+    }
+
+    // At the population law an intrinsic district D depends only on external
+    // parents P. Pool empirical deviations over E = V minus (D union P)
+    // using observed p(E | P). Summing D out before weighting preserves a
+    // common mixing distribution for every response in the joint kernel.
+    fn pool(
+        &self,
+        kernel: &mut [f64],
+        law: &[f64],
+        district: &Set,
+        parents: &Set,
+    ) -> Result<(), Error> {
+        let fixed: Vec<_> = self
+            .axes
+            .iter()
+            .filter(|a| !district.contains(&a.id))
+            .collect();
+        let scope: Vec<_> = self
+            .axes
+            .iter()
+            .filter(|a| district.contains(&a.id) || parents.contains(&a.id))
+            .collect();
+        let project = |i: usize, axes: &[&Axis]| -> usize {
+            axes.iter().map(|a| a.value(i) * a.stride).sum()
+        };
+        let mut support = vec![0.0; self.cells];
+        for (i, &mass) in law.iter().enumerate() {
+            *support
+                .get_mut(project(i, &fixed))
+                .ok_or(Error::InvalidProof)? += mass;
+        }
+        let mut sums = vec![(0.0, 0.0); self.cells];
+        for (i, &risk) in kernel.iter().enumerate() {
+            let weight =
+                *support.get(project(i, &fixed)).ok_or(Error::InvalidProof)?;
+            let (total, mass) = sums
+                .get_mut(project(i, &scope))
+                .ok_or(Error::InvalidProof)?;
+            *total += weight * risk;
+            *mass += weight;
+        }
+        for (i, risk) in kernel.iter_mut().enumerate() {
+            let &(total, mass) =
+                sums.get(project(i, &scope)).ok_or(Error::InvalidProof)?;
+            *risk = positive(total / positive(mass)?)?;
+        }
+        Ok(())
     }
 }
 
@@ -180,7 +251,9 @@ impl Functional<'_, '_> {
     /// Evaluate the plug-in intervention distribution in canonical row-major
     /// outcome order. This returns point risks only, without intervals. Use
     /// the attached query for provenance. Exact structural validity remains
-    /// conditional on the admitted population premises.
+    /// conditional on the admitted population premises. Each mixed district
+    /// pools redundant fixed levels by their empirical frequency conditional
+    /// on the district's external parents.
     /// # Errors
     /// Rejects wrong pins, misordered axes, missing support, dense tables over
     /// 65536 cells, more than 8 million kernel cells and numerical failure.
@@ -232,7 +305,12 @@ impl Functional<'_, '_> {
                     return Err(Error::Incomplete);
                 }
                 for block in blocks {
-                    multiply(layout.kernel(&law, block, &mut checkpoint)?)?;
+                    multiply(layout.kernel(
+                        &law,
+                        q.graph,
+                        block,
+                        &mut checkpoint,
+                    )?)?;
                 }
                 Some(ancestors)
             },

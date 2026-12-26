@@ -160,13 +160,18 @@ class Structure:
     unmatched_prediction: int
 
 
+_MAX_LAGS = 512
+
+
 def lag_error(left: tuple[int, ...], right: tuple[int, ...]) -> int:
     """Minimum total absolute error over maximum-cardinality lag matches.
 
     Uncrossing preserves cardinality and cannot increase absolute distance.
     Each prefix minimum either skips the next longer-side lag or matches it.
     """
-    if max(len(left), len(right)) > 512 or any(x < 0 for x in (*left, *right)):
+    if max(len(left), len(right)) > _MAX_LAGS or any(
+        x < 0 for x in (*left, *right)
+    ):
         raise ValueError("Unsupported lag panel")
     short, long = sorted((sorted(left), sorted(right)), key=len)
     costs = [0] * (len(long) + 1)
@@ -189,7 +194,10 @@ def _group(
     for edge in edges:
         if edge.source not in universe or edge.target not in universe:
             raise ValueError("Unknown channel")
-        result.setdefault((edge.source, edge.target), []).append(edge.lag)
+        lags = result.setdefault((edge.source, edge.target), [])
+        if len(lags) >= _MAX_LAGS:
+            raise ValueError("Unsupported lag panel")
+        lags.append(edge.lag)
     return result
 
 

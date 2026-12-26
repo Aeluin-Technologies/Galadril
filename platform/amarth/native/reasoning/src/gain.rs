@@ -1,11 +1,15 @@
 //! One-variable predictive comparisons under a common frozen training design.
 
-use crate::{Error, SignTest, diagnostics::gain_signs};
-use amarth_graph::{Revision, VariableId};
 use std::collections::{BTreeMap, BTreeSet};
 
+use amarth_graph::{Revision, VariableId};
+
+use crate::diagnostics::gain_signs;
+use crate::{Error, SignTest};
+
 /// Evidence for reviewing an observed predictor under a new study revision.
-/// An association can reflect selection or measurement error. No arrow follows.
+/// An association can reflect selection or measurement error. No arrow
+/// follows.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Gain {
     /// Fit without the added predictor.
@@ -21,8 +25,8 @@ pub struct Gain {
 impl Gain {
     /// A positive imbalance after correcting the whole prespecified family.
     pub fn supports_review(self) -> bool {
-        self.improvement.positive > self.improvement.negative
-            && self.improvement.adjusted_p <= 0.05
+        self.improvement.positive > self.improvement.negative &&
+            self.improvement.adjusted_p <= 0.05
     }
 }
 

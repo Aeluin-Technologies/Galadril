@@ -27,6 +27,15 @@ vertices from a more privileged model cannot establish causal sufficiency.
    can refuse an identified target. It reports point probabilities without
    sampling intervals. It assumes population model compatibility and refuses
    numerical failure, including normalization error above 1e-9.
+   For an intrinsic district D, let P be its external parents and E the
+   remaining fixed coordinates. The population kernel is invariant in E.
+   Empirical fixing can leave residual variation, so the estimator averages
+   the fitted joint kernel over E with empirical weights p(E | P), summing
+   out D before computing weights. Every response uses the same weights.
+   For W → X → Y, intervening on X therefore pools across W by its observed
+   proportions within X. Swapping the labels of W preserves the estimate
+   up to floating-point rounding. This choice defines the finite-sample
+   extension and makes no efficiency claim.
 4. Keep separate the binary consistency bounds and fixed-stratum randomized
    intention-to-treat arithmetic. The latter requires a prespecified design,
    independent units, arm support and fixed population weights. It returns a

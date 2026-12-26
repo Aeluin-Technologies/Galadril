@@ -1,9 +1,10 @@
 //! Scientific refusals, replay and counterexamples.
-use super::*;
 use amarth_graph::{
     CandidateGraph, Domain, Family, GraphError, Limits, Revision, Role, Scope,
     Study, Variable, VariableId,
 };
+
+use super::*;
 type Test = Result<(), Box<dyn std::error::Error>>;
 
 fn study(tenant: u64, cut: u64) -> Result<Study, GraphError> {
@@ -278,5 +279,39 @@ fn reject_duplicate_measurement_and_different_training_populations() -> Test {
         challenge(&graph, &design, &blocks, &models, || true),
         Err(Error::Design)
     );
+    Ok(())
+}
+
+#[test]
+fn untied_fit_tests_cannot_hide_a_tied_gain_test() -> Test {
+    let (graph, design, mut blocks, mut models) = fixture()?;
+    blocks.truncate(12);
+    for (i, b) in blocks.iter_mut().enumerate() {
+        (b.reference, b.challenge) = match i % 4 {
+            0 => (1.0, 2.0),
+            1 => (-1.0, -2.0),
+            2 => (2.0, 1.0),
+            _ => (-2.0, -1.0),
+        };
+    }
+    let Some(full) = models.first_mut() else {
+        return Err(Error::Design.into());
+    };
+    full.predictions.truncate(12);
+    let mut restricted = full.clone();
+    restricted.fit = Revision::new(graph.study().scope(), 20, 1)?;
+    restricted.predictors.clear();
+    models.push(restricted);
+    let report = challenge(&graph, &design, &blocks, &models, || true)?;
+    assert!(
+        report
+            .evidence
+            .values()
+            .all(|test| test.status == Status::Unresolved)
+    );
+    assert!(
+        matches!(report.gains.as_slice(), [gain] if gain.improvement.positive+gain.improvement.negative==0)
+    );
+    assert_eq!(report.review, Review::Abstain(Status::Underpowered));
     Ok(())
 }

@@ -78,24 +78,65 @@ fn validate(
     Ok(())
 }
 
-// Divide before weighting so that a common subnormal scale cancels from
-// the conditional probability. Restore it only for the marginal probability.
-fn scaled_weights([zero, one]: [f64; 2], [a, b]: [f64; 2]) -> (f64, f64, f64) {
-    let scale = a.max(b);
-    if scale == 0. {
-        return (0., 0., 0.);
+// A rounded subnormal contribution can dominate after conditioning even
+// when other terms appear negligible. Multiplication by zero or one is exact.
+fn contribution(p: f64, q: f64) -> Result<f64, Error> {
+    let value = p * q;
+    if p > 0. && q > 0. && p < 1. && q < 1. && value < f64::MIN_POSITIVE {
+        return Err(Error::PrecisionLoss);
     }
-    (scale, zero * (a / scale), one * (b / scale))
+    Ok(value)
 }
 
-fn marginal(states: [f64; 2], probabilities: [f64; 2]) -> f64 {
-    let [a, b] = probabilities;
-    let [zero, one] = states;
-    if a.max(b).is_normal() {
-        return (zero * a + one * b).min(1.);
+fn marginal([zero, one]: [f64; 2], [a, b]: [f64; 2]) -> Result<f64, Error> {
+    if a == b {
+        return Ok(a);
     }
-    let (scale, x, y) = scaled_weights(states, probabilities);
-    scale * (x + y).min(1.)
+    Ok((contribution(zero, a)? + contribution(one, b)?).min(1.))
+}
+
+// An endpoint carried to the next tick would permanently discard support
+// for the other state. Only a genuine zero mass licenses such an endpoint.
+fn preserve_support(
+    probability: f64,
+    zero_possible: bool,
+    one_possible: bool,
+) -> Result<f64, Error> {
+    if (probability == 1. && zero_possible) ||
+        (probability == 0. && one_possible)
+    {
+        return Err(Error::PrecisionLoss);
+    }
+    Ok(probability)
+}
+
+fn predict(states: [f64; 2], [c, d]: [f64; 2]) -> Result<f64, Error> {
+    let [zero, one] = states;
+    let scale = c.max(d);
+    let probability = if scale.is_subnormal() {
+        scale * marginal(states, [c / scale, d / scale])?
+    } else {
+        marginal(states, [c, d])?
+    };
+    preserve_support(
+        probability,
+        (zero > 0. && c < 1.) || (one > 0. && d < 1.),
+        (zero > 0. && c > 0.) || (one > 0. && d > 0.),
+    )
+}
+
+fn condition([zero, one]: [f64; 2], [a, b]: [f64; 2]) -> Result<f64, Error> {
+    let scale = a.max(b);
+    if scale == 0. {
+        return Err(Error::NoSupport);
+    }
+    let negative = contribution(zero, a / scale)?;
+    let positive = contribution(one, b / scale)?;
+    let mass = positive + negative;
+    if mass == 0. {
+        return Err(Error::NoSupport);
+    }
+    preserve_support(positive / mass, negative > 0., positive > 0.)
 }
 
 /// Propagate a single adjacent-tick transition and condition only on a
@@ -105,7 +146,9 @@ fn marginal(states: [f64; 2], probabilities: [f64; 2]) -> f64 {
 ///
 /// # Errors
 /// Rejects wrong motifs, nonbinary states, late readings, invalid
-/// probabilities and observations with zero representable likelihood.
+/// probabilities and observations with zero likelihood. Returns
+/// [Error::PrecisionLoss] if a nontrivial product underflows or an output
+/// would erase positive support for either outcome.
 pub fn filter(
     explanation: &Explanation<'_>,
     model: BinaryStep,
@@ -116,20 +159,15 @@ pub fn filter(
     let [c, d] = model.emission;
     let p = model.prior;
     let prior = [1. - p, p];
-    let one = marginal(prior, [a, b]);
-    let zero = marginal(prior, [1. - a, 1. - b]);
-    let predictive = marginal([zero, one], [c, d]);
+    let one = marginal(prior, [a, b])?;
+    let zero = marginal(prior, [1. - a, 1. - b])?;
+    let states = [zero, one];
+    let predictive = predict(states, [c, d])?;
     let posterior = match reading {
-        Reading::IgnorableGap => one,
+        Reading::IgnorableGap => preserve_support(one, zero > 0., one > 0.)?,
         Reading::Observed { value, .. } => {
             let likelihood = if value { [c, d] } else { [1. - c, 1. - d] };
-            let (_, negative, positive) =
-                scaled_weights([zero, one], likelihood);
-            let mass = positive + negative;
-            if mass == 0. {
-                return Err(Error::NoSupport);
-            }
-            positive / mass
+            condition(states, likelihood)?
         },
     };
     Ok(Update {

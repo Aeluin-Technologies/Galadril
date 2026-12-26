@@ -55,6 +55,18 @@ class EvaluationTest(TestCase):
                         self.assertEqual(lag_error(left, right), expected)
                         self.assertEqual(lag_error(right, left), expected)
 
+    def test_unmatched_pairs_obey_the_same_lag_cap_on_each_side(self) -> None:
+        panel = tuple(Edge("a", "b", lag) for lag in range(513))
+        channels = ("a", "b")
+        for truth, predicted in (((), panel), (panel, ())):
+            with self.subTest(count=len(truth)), self.assertRaises(ValueError):
+                structure(channels, truth, predicted)
+        allowed = panel[:-1]
+        self.assertEqual(
+            structure(channels, (), allowed).unmatched_prediction, 512
+        )
+        self.assertEqual(structure(channels, allowed, ()).unmatched_truth, 512)
+
     def test_reversal_and_secondary_lag(self) -> None:
         truth = (Edge("a", "b", 1), Edge("a", "a", 1), Edge("a", "a", 10))
         predicted = (Edge("b", "a", 1), Edge("a", "a", 9))

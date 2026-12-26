@@ -25,6 +25,8 @@ pub enum Error {
     InvalidDesign,
     /// The likelihood of the observation vanishes under the specified model.
     NoSupport,
+    /// Floating-point precision cannot safely preserve the required support.
+    PrecisionLoss,
 }
 
 impl std::fmt::Display for Error {
