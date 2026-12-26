@@ -8,6 +8,7 @@ from clients import (
     POSTGRES_DSN,
     TENANT_ID,
     UPLOADER_ID,
+    GraphQLOperationError,
     RelationshipSpec,
     authenticated_token,
     vision_database_ready,
@@ -130,6 +131,63 @@ async def _controls(scenario: GatewayScenario) -> None:
         await _insert(TENANT_ID, event, second, event)
 
 
+async def _check_state_prefix(scenario: GatewayScenario) -> None:
+    """Revoke just the state at a transition to still-readable events."""
+    state_id = "history-probe"
+    key = f"{TENANT_ID}/{state_id}"
+    grant = RelationshipSpec("entity_state", key, "reader", "user", OUTSIDER_ID)
+    await scenario.spicedb.touch(
+        RelationshipSpec("entity_state", key, "parent", "tenant", TENANT_ID),
+        grant,
+    )
+    async with await psycopg.AsyncConnection.connect(POSTGRES_DSN) as db:
+        await db.execute(
+            """INSERT INTO entity_states
+               (tenant_id,entity_id,event_id,state_type,state_value,event_time)
+               VALUES (%s,%s,'first','profile',jsonb_build_object('event_id','first'),
+                       to_timestamp(1700000002))""",
+            (TENANT_ID, state_id),
+        )
+
+    async def page(after: str | None = None) -> dict[str, object]:
+        data = await scenario.gateway.execute(
+            scenario.outsider_token,
+            """query Resume($id:String!, $kind:String!, $after:String) {
+                structuredSearchPage(
+                    input:{entityId:$id, eventType:$kind, limit:1}, after:$after
+                ) { items { kind entityId eventId } after }
+            }""",
+            {"id": state_id, "kind": _KIND, "after": after},
+        )
+        return require_mapping(data["structuredSearchPage"], "state page")
+
+    first = await page()
+    assert first["items"] == [
+        {"kind": "entity_state", "entityId": state_id, "eventId": None}
+    ]
+    cursor = require_nonempty_string_field(first, "after")
+    next_page = await page(cursor)
+    assert next_page["items"] == [
+        {"kind": "event", "entityId": None, "eventId": _TARGET}
+    ]
+    await scenario.spicedb.delete(grant)
+    assert not await scenario.spicedb.allowed(
+        resource_type="entity_state",
+        resource_id=key,
+        permission="view",
+        user_id=OUTSIDER_ID,
+    )
+    with pytest.raises(GraphQLOperationError) as changed:
+        await page(cursor)
+    assert changed.value.status_code == 200
+    (error,) = changed.value.errors
+    assert error["path"] == ["structuredSearchPage"]
+    assert error["message"] == "Search results changed, restart search"
+    assert (await page())["items"] == next_page["items"]
+    await scenario.spicedb.touch(grant)
+    assert await page(cursor) == next_page
+
+
 async def test_live_event_visibility() -> None:
     """Hold visible data constant across hidden insert, correction and revocation."""
     async with gateway_scenario(tenant_aliases=(_OTHER,)) as scenario:
@@ -229,6 +287,7 @@ async def test_live_event_visibility() -> None:
             if actual[field] != expected[field]
         ]
         assert not differences, differences
+        await _check_state_prefix(scenario)
 
 
 if __name__ == "__main__":

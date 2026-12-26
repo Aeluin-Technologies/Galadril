@@ -74,6 +74,47 @@ async fn hidden_batches_never_consume_visible_event_positions() -> Result<()> {
 }
 
 #[tokio::test]
+async fn withdrawn_state_invalidates_event_continuations() -> Result<()> {
+    let context = QueryContext::default();
+    let query = StructuredSearchQuery {
+        entity_id: Some("state-1"),
+        event_type: Some("projection"),
+        ..StructuredSearchQuery::default()
+    };
+    let original = service(AuthorizationDecision::Allow);
+    // Both events remain readable. Only their preceding state loses access.
+    let restricted = visible_events(0);
+    for limit in [1, 2] {
+        let page = original
+            .structured_search_page(
+                "tenant_a", "user_a", &context, query, limit, None,
+            )
+            .await?;
+        ensure!(matches!(
+            page.items.first(),
+            Some(GlobalSearchHit::EntityState { .. })
+        ));
+        let cursor = page.after.as_deref().context("missing continuation")?;
+        let resumed = restricted
+            .structured_search_page(
+                "tenant_a",
+                "user_a",
+                &context,
+                query,
+                1,
+                Some(cursor),
+            )
+            .await;
+        ensure!(resumed.is_err(), "continued past a withdrawn state");
+    }
+    let fresh = restricted
+        .structured_search_page("tenant_a", "user_a", &context, query, 2, None)
+        .await?;
+    ensure!(fresh.items.len() == 2 && fresh.after.is_none());
+    Ok(())
+}
+
+#[tokio::test]
 async fn explicit_limit_counts_only_authorized_events() -> Result<()> {
     let rows = visible_events(SEARCH_BATCH + 1)
         .search_events_explicit(
