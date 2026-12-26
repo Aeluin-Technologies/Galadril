@@ -426,3 +426,35 @@ async fn independent_consumer_can_replay_the_exact_logical_proof() -> Result<()>
     );
     Ok(())
 }
+
+/// Simulate a revocation while the replica is synchronizing durable pages.
+struct RevokingPages(Arc<Policy>);
+
+impl EvidencePages for RevokingPages {
+    fn insert(&self, _: &str, _: &[([u8; 32], &[u8])]) -> Result<()> {
+        self.0.0.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+
+    fn fetch(&self, _: &str, _: [u8; 32]) -> Result<Vec<u8>> {
+        anyhow::bail!("unexpected read")
+    }
+}
+
+#[tokio::test]
+async fn revocation_during_page_publication_suppresses_the_reply() -> Result<()>
+{
+    let gate = Arc::new(Policy(AtomicBool::new(false)));
+    let input = admission()?;
+    let request = question();
+    let head = row(1, CHAIN);
+    let history = History::new(vec![head.clone()], &head, selector(), None)?;
+    let signer = ReceiptSigner::new(&[5; 32])?
+        .with_pages(Arc::new(RevokingPages(Arc::clone(&gate))));
+    let outcome = request
+        .answer(&signer, &history, gate.as_ref(), &input)
+        .await;
+    ensure!(gate.0.load(Ordering::SeqCst));
+    ensure!(outcome.is_err());
+    Ok(())
+}
