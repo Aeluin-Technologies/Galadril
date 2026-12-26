@@ -213,6 +213,8 @@ pub struct Recorded {
 /// The mandatory frame control and all role-specific admitted uses.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CohortSite {
+    /// Separate private estimation request with a complete bound study.
+    Analysis(Box<crate::BinaryStudy>),
     /// Independently pinned plan. No row may be parsed before checking it.
     Frame(StudyPlan),
     /// Role-specific scalar.

@@ -236,18 +236,25 @@ fn resolve(
 pub(super) fn stage(
     batch: &Admitted<'_, CohortSite>,
     plan: &StudyPlan,
+    analysis: Option<&crate::BinaryStudy>,
 ) -> Result<StagedCohort, InvalidFrame> {
-    reserve_comparisons(batch, plan)?;
+    reserve_comparisons(batch, plan, analysis.is_some())?;
     if batch.purpose() != Purpose::Cohort || batch.context() != plan.context()
     {
         return Err(InvalidFrame);
     }
     let (control, sites) = batch.sites().split_first().ok_or(InvalidFrame)?;
-    if control.role != Role::Control ||
-        control.value != 1 ||
-        !matches!(&control.payload,CohortSite::Frame(pinned) if pinned==plan)
-    {
+    if control.role != Role::Control || control.value != 1 {
         return Err(InvalidFrame);
+    }
+    match (analysis, &control.payload) {
+        (None, CohortSite::Frame(pinned))
+            if pinned == plan &&
+                plan.context().profile.as_str() !=
+                    crate::BINARY_PROFILE => {},
+        (Some(query), CohortSite::Analysis(pinned))
+            if pinned.as_ref() == query => {},
+        _ => return Err(InvalidFrame),
     }
     let mut reader = Reader {
         sites: sites.iter(),
@@ -273,6 +280,7 @@ pub(super) fn stage(
 fn reserve_comparisons(
     batch: &Admitted<'_, CohortSite>,
     plan: &StudyPlan,
+    estimating: bool,
 ) -> Result<(), InvalidFrame> {
     const FRAME: u64 = 128;
     const MEMBER: u64 = 32;
@@ -284,9 +292,21 @@ fn reserve_comparisons(
     let sites =
         u64::try_from(batch.sites().len()).map_err(|_| InvalidFrame)?;
     let scalars = sites.checked_sub(1).ok_or(InvalidFrame)?;
+    let extra = if estimating {
+        if limits.calls == 0 || limits.iterations < 64 {
+            return Err(InvalidFrame);
+        }
+        members
+            .checked_mul(32)
+            .and_then(|n| n.checked_add(65536))
+            .ok_or(InvalidFrame)?
+    } else {
+        0
+    };
     let required = members
         .checked_mul(MEMBER)
         .and_then(|cost| cost.checked_add(FRAME))
+        .and_then(|cost| cost.checked_add(extra))
         .and_then(|cost| cost.checked_add(scalars.checked_mul(SCALAR)?))
         .ok_or(InvalidFrame)?;
     if required > limits.comparisons ||

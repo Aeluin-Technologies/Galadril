@@ -5,9 +5,14 @@
 #[cfg(test)]
 mod tests;
 
+mod binary;
 mod manifest;
 mod stage;
 
+pub use binary::{
+    Assessment, BINARY_PROFILE, BinaryStudy, CompleteDesign, Disposition,
+    estimate,
+};
 use knowledge_contracts::{Owner, Refused, Site, calculate};
 pub use manifest::{CohortSite, Column, Frame, ROLES, Recorded, StudyPlan};
 use stage::stage;
@@ -39,6 +44,6 @@ pub fn assemble(
     proposed: &[Site<CohortSite>],
 ) -> Result<StagedCohort, Refused> {
     calculate(owner, plan.context(), proposed, |batch| {
-        stage(batch, plan).map_err(|_| Refused)
+        stage(batch, plan, None).map_err(|_| Refused)
     })
 }
