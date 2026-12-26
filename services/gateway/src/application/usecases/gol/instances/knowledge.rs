@@ -64,6 +64,34 @@ impl Question {
         Ok(self.program.parse()?)
     }
 
+    async fn answer(
+        &self,
+        signer: &ReceiptSigner,
+        history: &History,
+        gate: &dyn solve::Gate,
+        admitted: &solve::Admission,
+    ) -> Result<Value> {
+        let row = history.rows.last().context("No active anchor")?;
+        let (status, receipt) =
+            solve::solve(admitted, gate, history, self).await?;
+        let proof = match &self.proof {
+            Some(token) => token.clone(),
+            None => {
+                let token = receipt.seal(signer, &row.tenant_id)?;
+                // Publication may have waited on a replica lock and durable
+                // writes. The pre-publication decision cannot release bytes.
+                gate.recheck(admitted).await?;
+                token
+            },
+        };
+        Ok(json!({
+            "status":status,
+            "revision":row.revision.to_string(),
+            "proof":proof,
+            "certificate":receipt.certificate,
+        }))
+    }
+
     async fn history(
         &self,
         signer: &ReceiptSigner,
@@ -129,17 +157,6 @@ impl GolService {
             name,
         };
         let admitted = gate.admit().await?;
-        let (status, receipt) =
-            solve::solve(&admitted, &gate, &history, question).await?;
-        let proof = match &question.proof {
-            Some(token) => token.clone(),
-            None => receipt.seal(signer, &scope.tenant_id)?,
-        };
-        Ok(json!({
-            "status":status,
-            "revision":row.revision.to_string(),
-            "proof":proof,
-            "certificate":receipt.certificate,
-        }))
+        question.answer(signer, &history, &gate, &admitted).await
     }
 }

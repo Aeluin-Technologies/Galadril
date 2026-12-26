@@ -69,13 +69,9 @@ impl Live<'_> {
             decision.state.include_input(&record.flow)?;
         }
         let program = self.authorize(&decision, &description, row).await?;
+        let current = self.store.get(self.scope, &row.instance_id).await?;
         ensure!(
-            decision.archive.is_live() &&
-                self.store
-                    .get(self.scope, &row.instance_id)
-                    .await?
-                    .as_ref() ==
-                    Some(row),
+            current.as_ref() == Some(row) && decision.archive.is_live(),
             "Stale anchor"
         );
         let flow = decision.state.current_label()?;

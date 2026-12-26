@@ -96,7 +96,11 @@ rejections and witnesses unrelated to the selected atom.
 Each admission checks all revisions and properties through one SpiceDB
 snapshot and one calculation context. The release decision repeats the
 checks with a fresh snapshot and reopens the current artifact. A correction
-also rechecks recovery of its predecessor. Gateway checks the active head
+also rechecks recovery of its predecessor. After a durable publication,
+Gateway repeats admission on the entire history and program to catch
+revocations or replacements during the volume lock and synchronization.
+A denial can leave private pages without a returned locator.
+Gateway checks the active head
 and installation again before responding. Storage and browser delivery
 must each admit the joined label and actual purpose. These checks do not
 provide one distributed transaction across IAM, Registry, PostgreSQL and
