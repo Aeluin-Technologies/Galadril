@@ -103,6 +103,9 @@ def test_analyze_static_data_returns_complete_metadata() -> None:
         )
 
     assert result["causal_effects"] == [effect]
+    assert result["metadata"]["counterfactual_ready"] is False
+    [link] = result["causal_links"]
+    assert link.supports_counterfactual is False
     assert result["metadata"]["is_temporal"] is False
     assert result["metadata"]["used_embeddings"] is True
     assert result["metadata"]["sampling_interval_seconds"] == 2.0
@@ -554,8 +557,8 @@ def test_static_discovery_requires_prior_graph() -> None:
         AmarthRouter().analyze(frame, "y")
 
 
-def test_aggregate_dags_calibrates_statistics_and_breaks_cycles() -> None:
-    """Uses median evidence, stability filtering, and confidence cycle pruning."""
+def test_aggregate_dags_summarizes_supported_edges() -> None:
+    """Describe the supporting windows and filter rare links."""
     first: nx.DiGraph[Hashable] = nx.DiGraph()
     first.add_edge(
         "a",
@@ -567,7 +570,6 @@ def test_aggregate_dags_calibrates_statistics_and_breaks_cycles() -> None:
         confidence_score=0.8,
         method="pcmci",
     )
-    first.add_edge("b", "a", effect_size=0.1, confidence_score=0.2)
     first.add_edge("rare", "edge", confidence_score=0.9)
     second: nx.DiGraph[Hashable] = nx.DiGraph()
     second.add_edge(
@@ -579,7 +581,6 @@ def test_aggregate_dags_calibrates_statistics_and_breaks_cycles() -> None:
         q_value=0.04,
         confidence_score=0.6,
     )
-    second.add_edge("b", "a", effect_size=0.1, confidence_score=0.2)
 
     with (
         patch("amarth.router.discover_graph", side_effect=[first, second]),
@@ -594,7 +595,7 @@ def test_aggregate_dags_calibrates_statistics_and_breaks_cycles() -> None:
 
     consensus = result["consensus_dag"]
     assert consensus.has_edge("a", "b")
-    assert not consensus.has_edge("b", "a")
+    assert not result["metadata"]["counterfactual_ready"]
     assert not consensus.has_edge("rare", "edge")
     [link] = result["causal_links"]
     assert link.lag_steps == 2
@@ -608,16 +609,19 @@ def test_aggregate_dags_handles_empty_and_missing_statistics() -> None:
     router = AmarthRouter(strict_dag=False)
     empty = router.analyze(_time_frame(2, "a", "b"), "b", time_col="timestamp")
     assert len(empty["consensus_dag"]) == 0
+    assert empty["metadata"]["counterfactual_ready"] is False
 
     dag: nx.DiGraph[Hashable] = nx.DiGraph([("a", "b"), ("b", "a")])
     with (
         patch("amarth.router.discover_graph", return_value=dag),
-        patch("amarth.router.DowhyEstimator", return_value=_estimator()),
+        patch("amarth.router.DowhyEstimator") as estimator,
     ):
         result = router.analyze(
             _time_frame(30, "a", "b"), "b", time_col="timestamp"
         )
 
+    estimator.assert_not_called()
+    assert result["causal_effects"] == []
     assert set(result["consensus_dag"].edges) == {("a", "b"), ("b", "a")}
     assert not result["metadata"]["counterfactual_ready"]
     for link in result["causal_links"]:
@@ -744,8 +748,8 @@ def test_causal_link_defensively_normalizes_optional_attributes() -> None:
     assert link.source_node_ids == ("node",)
 
 
-def test_target_resolution_interval_and_cycle_helpers() -> None:
-    """Covers public target labels, cadence metadata, and cycle pruning."""
+def test_target_resolution_and_interval() -> None:
+    """Covers public target labels and cadence metadata."""
     router = AmarthRouter()
     frame = pd.DataFrame(
         {
@@ -782,14 +786,26 @@ def test_target_resolution_interval_and_cycle_helpers() -> None:
     assert single_row["metadata"]["sampling_interval_seconds"] == 0.0
     assert static["metadata"]["sampling_interval_seconds"] == 0.0
 
+
+@pytest.mark.parametrize("temporal", [False, True])
+def test_strict_router_refuses_untracked_cycle_repairs(temporal: bool) -> None:
+    """Neither a prior nor temporal feedback permits dropping a weak edge."""
     cycle: nx.DiGraph[Hashable] = nx.DiGraph()
-    cycle.add_edge("a", "b", confidence_score=0.9)
-    cycle.add_edge("b", "a", confidence_score=0.1)
-    with patch("amarth.router.DowhyEstimator", return_value=_estimator()):
-        clean = router.analyze(
-            _time_frame(2, "a", "b"), "b", prior_graph=cycle
-        )["consensus_dag"]
-    assert list(clean.edges) == [("a", "b")]
+    cycle.add_edge("a", "b", confidence_score=0.9, optimal_lag=1)
+    cycle.add_edge("b", "a", confidence_score=0.1, optimal_lag=2)
+    with (
+        patch("amarth.router.discover_graph", return_value=cycle),
+        patch("amarth.router.DowhyEstimator") as estimator,
+        pytest.raises(ValueError, match="cycle"),
+    ):
+        AmarthRouter().analyze(
+            _time_frame(30, "a", "b"),
+            "b",
+            time_col="timestamp" if temporal else None,
+            prior_graph=None if temporal else cycle,
+        )
+    estimator.assert_not_called()
+    assert set(cycle.edges) == {("a", "b"), ("b", "a")}
 
 
 if __name__ == "__main__":

@@ -796,7 +796,10 @@ async def test_causal_runner_records_native_outcome(
         return_value={
             "causal_links": links,
             "causal_effects": (effect,),
-            "metadata": {"samples_processed": 1, "counterfactual_ready": False},
+            "metadata": {
+                "samples_processed": 1,
+                "counterfactual_ready": fenced,
+            },
         },
         side_effect=ValueError("private native detail") if fails else None,
     )
@@ -903,6 +906,8 @@ async def test_causal_runner_records_native_outcome(
             assert edge.proposal["source_feature"] == "private-source::signal"
             assert edge.proposal["target_feature"] == "target"
             assert edge.proposal["average_treatment_effect"] == 2.5
+            assert edge.proposal["supports_counterfactual"] is False
+            assert edge.proposal["counterfactual_model"] == "unvalidated"
         else:
             upsert_link.assert_awaited_once()
             assert upsert_link.await_args is not None
@@ -912,6 +917,11 @@ async def test_causal_runner_records_native_outcome(
                 == "private-source::signal"
             )
             assert upsert_link.await_args.kwargs["target_feature"] == "target"
+            properties = _JSON_OBJECT.validate_python(
+                upsert_link.await_args.kwargs["properties"]
+            )
+            assert properties["supports_counterfactual"] is False
+            assert properties["counterfactual_model"] == "unvalidated"
             assert (
                 upsert_link.await_args.kwargs["properties"][
                     "average_treatment_effect"
@@ -922,11 +932,28 @@ async def test_causal_runner_records_native_outcome(
         assert value["effect_sizes"] == ([2.0] if target_node == "one" else [])
         assert value["p_values"] == ([None] if target_node == "one" else [])
         assert value["q_values"] == ([0.05] if target_node == "one" else [])
+        assert value["counterfactual_ready"] is False
         assert value["counterfactual_flags"] == (
-            [True] if target_node == "one" else []
+            [False] if target_node == "one" else []
         )
         assert value["causal_links"] == "1"
         assert value["persisted_edges"] == "1"
+
+
+@pytest.mark.anyio
+@pytest.mark.usefixtures("admitted_sql_transport")
+async def test_legacy_router_uses_distinct_cache_revision() -> None:
+    """A previously cached DAG flag cannot satisfy the revised contract."""
+    client = _Client()
+
+    def versioned_key(payload: dict[str, object]) -> str:
+        return f"revision-{payload['v']}"
+
+    with patch(
+        "galadril_vision.causal.runner._make_cache_key", new=versioned_key
+    ):
+        await _causal_runner(client).run()
+    assert client.connection.calls[0][1][1] == "revision-8"
 
 
 @pytest.mark.anyio
