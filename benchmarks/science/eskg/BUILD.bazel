@@ -1,0 +1,16 @@
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
+
+# gazelle:ignore
+py_library(
+    name = "measure",
+    srcs = ["measure.py"],
+    imports = ["."],
+    deps = ["@pip//pydantic"],
+)
+
+py_test(
+    name = "test_measure",
+    size = "small",
+    srcs = ["test_measure.py"],
+    deps = [":measure"],
+)

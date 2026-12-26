@@ -1,0 +1,12 @@
+pilot input+output commitment 6cb00f9f9f17888d6ec459c93e155397b27e3e7076a6ceddc41a248347be99d7
+histories 8 answerable 7 abstention 1 failures 0
+median worker ms, total worker s 65.904 0.527
+arm recall5 all5 mrr5 ndcg5
+latest 0.285714 0.285714 0.171429 0.176743
+bm25 0.809524 0.714286 0.857143 0.823623
+hash_tfidf 0.571429 0.428571 0.619048 0.522232
+seed_only 0.809524 0.714286 0.761905 0.747547
+walk 0.47619 0.428571 0.314286 0.347416
+walk vs bm25 improve/tie/decline 0 4 3
+walk vs hash_tfidf improve/tie/decline 1 4 2
+walk vs seed_only improve/tie/decline 0 4 3

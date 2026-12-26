@@ -1,0 +1,17 @@
+completed 100 failures 0
+completed 200 failures 0
+completed 300 failures 0
+completed 400 failures 0
+completed 500 failures 0
+pilot input+output commitment 6cb00f9f9f17888d6ec459c93e155397b27e3e7076a6ceddc41a248347be99d7
+histories 500 answerable 470 abstention 30 failures 0
+median worker ms, total worker s 47.262 24.779
+arm recall5 all5 mrr5 ndcg5
+latest 0.137376 0.057447 0.104184 0.092913
+bm25 0.913191 0.829787 0.906418 0.881074
+hash_tfidf 0.748688 0.648936 0.742589 0.69849
+seed_only 0.868262 0.787234 0.868652 0.831094
+walk 0.610851 0.514894 0.487411 0.494345
+walk vs bm25 improve/tie/decline 41 232 197
+walk vs hash_tfidf improve/tie/decline 98 222 150
+walk vs seed_only improve/tie/decline 59 227 184

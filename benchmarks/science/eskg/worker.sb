@@ -1,0 +1,8 @@
+(version 1)
+(allow default)
+(deny network*)
+(deny file-write*)
+(deny file-read* (subpath (param "GRADER")))
+(deny process-fork)
+(deny process-exec)
+(allow process-exec (literal (param "WORKER")))

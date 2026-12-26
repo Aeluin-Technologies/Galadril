@@ -1,0 +1,4 @@
+N, min/max sessions 500 38 62
+unsorted, future, duplicate ID, duplicate evidence ID, empty sessions 211 76 13 0 0
+late evidence, duplicated evidence, different content for same ID, unsorted days, later days 44 0 0 0 0
+zero time-eligible histories 1
