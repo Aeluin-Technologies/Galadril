@@ -10,6 +10,7 @@ mod classes;
 mod dynamic;
 mod equilibrium;
 mod graph;
+mod relational;
 mod separation;
 #[cfg(test)]
 mod tests;
@@ -18,6 +19,9 @@ mod vocabulary;
 pub use dynamic::{DynamicScm, Transition};
 pub use equilibrium::{Equation, LinearBlock, Residual};
 pub use graph::{CandidateGraph, CheckedGraph, Limits, Receipt};
+pub use relational::{
+    Cardinality, Grounding, Member, RelationalRule, Relationship, Skeleton,
+};
 pub use vocabulary::{
     Domain, Edge, Family, Mark, Revision, Role, Scope, Study, Variable,
     VariableId,

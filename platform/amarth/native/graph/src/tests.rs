@@ -347,3 +347,59 @@ fn exact_contraction_is_stable_under_clamping() -> Result<(), GraphError> {
     );
     Ok(())
 }
+
+#[test]
+fn shared_relational_sources_remain_one_ground_coordinate()
+-> Result<(), GraphError> {
+    let s = study()?;
+    let pin = |key| Revision::new(s.scope(), key, 1);
+    let variable = |key| {
+        Variable::new(VariableId::new(s, key)?, Domain::Real, Role::Observed)
+    };
+    let terminal = variable(10)?;
+    let base = variable(20)?;
+    let other = variable(30)?;
+    let rule = RelationalRule {
+        schema: pin(3)?,
+        dependency: pin(4)?,
+        terminal: Domain::Real,
+        base: Domain::Real,
+        terminal_cardinality: Cardinality::Many,
+        base_cardinality: Cardinality::One,
+    };
+    let members = vec![
+        Member::Terminal(pin(5)?, terminal),
+        Member::Base(pin(6)?, base),
+        Member::Base(pin(7)?, other),
+    ];
+    let links = vec![
+        Relationship {
+            occurrence: pin(8)?,
+            terminal: pin(5)?,
+            base: pin(6)?,
+        },
+        Relationship {
+            occurrence: pin(9)?,
+            terminal: pin(5)?,
+            base: pin(7)?,
+        },
+    ];
+    let skeleton = Skeleton {
+        revision: pin(10)?,
+        members,
+        links,
+    };
+    let checked = rule.ground(s, pin(11)?, &skeleton, Limits::default())?;
+    assert_eq!(checked.graph().variables().len(), 3);
+    assert_eq!(checked.graph().edges().len(), 2);
+    assert_eq!(checked.support(terminal.id(), base.id()), Some(pin(8)?));
+    let restricted = RelationalRule {
+        terminal_cardinality: Cardinality::One,
+        ..rule
+    };
+    assert_eq!(
+        restricted.ground(s, pin(11)?, &skeleton, Limits::default()),
+        Err(GraphError::Conflict)
+    );
+    Ok(())
+}
