@@ -6,6 +6,7 @@ use std::sync::atomic::Ordering;
 use anyhow::{Context, Result, ensure};
 use aws_sdk_s3::Client;
 use galadril_ontology::SymbolRef;
+use galadril_ontology::archive::remote::RemoteError;
 use galadril_registry::domain::{PutPipeline, Registry};
 use galadril_registry::gol::{GolFile, registered_external_types};
 use galadril_registry::gol_service::{
@@ -235,7 +236,10 @@ async fn require_republication_and_rebinding(
         .await
         .err()
         .context("new archive silently replaced a stale pin")?;
-    assert_eq!(rejected.to_string(), "GOL archive profile changed");
+    assert!(matches!(
+        rejected.downcast_ref::<RemoteError>(),
+        Some(RemoteError::Conflict)
+    ));
 
     let (current, revision) = reader
         .put_binding(TENANT, &pinned, transfer_binding(pipeline))
