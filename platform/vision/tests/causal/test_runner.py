@@ -942,6 +942,78 @@ async def test_causal_runner_records_native_outcome(
 
 @pytest.mark.anyio
 @pytest.mark.usefixtures("admitted_sql_transport")
+async def test_vision_persists_delayed_feedback_as_descriptive_only() -> None:
+    """Exercise the real temporal router with a periodic one-step delay."""
+    client = _Client()
+    upsert = AsyncMock()
+    graph = Mock(spec=GraphStore, upsert_causal_link=upsert)
+    runner = _causal_runner(client, graph=graph, k_max=2)
+    spec = build_slice_spec_from_step_params(
+        {"target": "entity:one", "lookback": "30m", "bucket": "1s", "k_max": 2}
+    )
+    start = datetime(2026, 9, 30, tzinfo=UTC)
+    rows = tuple(
+        (
+            start + timedelta(seconds=index + 10),
+            "State",
+            {
+                "signal": ((index * 7) % 13 + 1) / 14,
+                "confidence": (((index - 1) * 7) % 13 + 1) / 14,
+            },
+            "one",
+            f"event-{index}",
+        )
+        for index in range(30)
+    )
+    window = (("one",), tuple(row[4] for row in rows), rows, (), (), ())
+    with (
+        patch.object(runner, "_graph_window", return_value=window),
+        patch("amarth.router.DowhyEstimator") as estimator,
+    ):
+        result = await runner.run(
+            spec=spec,
+            at=start + timedelta(minutes=30),
+            window_size="30m",
+            target_outcome="State.confidence",
+        )
+
+    assert result["status"] == "success"
+    estimator.assert_not_called()
+    assert upsert.await_count == 2
+    directions: set[tuple[str, str]] = set()
+    for write in upsert.await_args_list:
+        arguments = _JSON_OBJECT.validate_python(write.kwargs)
+        properties = arguments["properties"]
+        assert isinstance(properties, dict)
+        lag = properties["time_lag_seconds"]
+        assert isinstance(lag, float) and 1 <= lag <= 10
+        assert properties["supports_counterfactual"] is False
+        assert properties["counterfactual_model"] == "unvalidated"
+        source, target = (
+            arguments["source_feature"],
+            arguments["target_feature"],
+        )
+        assert isinstance(source, str) and isinstance(target, str)
+        directions.add((source, target))
+    assert directions == {
+        ("State.signal", "State.confidence"),
+        ("State.confidence", "State.signal"),
+    }
+    (summary,) = (
+        params[-1]
+        for query, params in client.connection.calls
+        if "INSERT INTO causal_runs" in query
+    )
+    assert isinstance(summary, str)
+    value = _JSON_OBJECT.validate_json(summary)["gol_value"]
+    assert isinstance(value, dict)
+    assert value["validated_effects"] == "0"
+    assert value["counterfactual_ready"] is False
+    assert value["counterfactual_flags"] == [False, False]
+
+
+@pytest.mark.anyio
+@pytest.mark.usefixtures("admitted_sql_transport")
 async def test_legacy_router_uses_distinct_cache_revision() -> None:
     """A previously cached DAG flag cannot satisfy the revised contract."""
     client = _Client()
