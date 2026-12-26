@@ -1,4 +1,4 @@
-# Synthetic cut qualification proposal
+# Synthetic cut qualification
 
 Isolated Rust tests only, under [Contracts](../../../docs/science/Contracts.md).
 The two repositories exchange one reviewed ASCII fixture. No services,
@@ -13,9 +13,9 @@ categorical draws per revision. States are empty by design. Each A and
 each B appears once per partition. A0 and A1 are distinct target units.
 The restricted producer has no downstream measurements or scorer.
 Commit its exact output, source revision, command and SHA-256 digest.
-Regenerate offline and compare bytes. The consumer additionally checks
-the entire reviewed tape against immutable fixture bytes before parsing.
-That equality is a local audit check, never proof of provenance.
+Regenerate offline and compare bytes. The consumer independently checks
+every draw against the declared integer CDF during parsing.
+These checks are local audit evidence. They cannot establish provenance.
 
 The file is bounded to 96 KiB with strict ASCII, one space between tokens,
 LF including the last line. Header and first run begin as follows.
@@ -82,3 +82,41 @@ discarded exclusion, late revocation, altered intervention or population,
 and a bow obstructing just one positive-weight branch. No complete point
 result on refusal or obstruction. Retain the unresolved mass for scientific
 conflicts without renormalizing. No private diagnostic on authority loss.
+
+## Regeneration and observed reference results
+
+Use the LI checkout at `14c3bd120d58483790eb362e0e9271466e1b7e2c`.
+Set `GALADRIL` to the root of this checkout. From the LI root run
+
+```sh
+export CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0
+cargo run --quiet --locked -p li-inference --no-default-features \
+  --example cut_fixture > /tmp/li-cut-regenerated.txt
+cmp /tmp/li-cut-regenerated.txt "$GALADRIL/benchmarks/science/coupling/li-cut.txt"
+shasum -a 256 /tmp/li-cut-regenerated.txt
+```
+
+The reviewed 55,402-byte output has SHA-256
+`76ce9700220dd3ab693e6f57c8ada49764a35cf49d511475176b5f5d3addd8d6`.
+The consumer checks the top 52 bits of each SplitMix64 word starting
+from seed 42. A draw at the CDF boundary selects the second matching.
+The corresponding Galadril BuildBuddy target is
+`//benchmarks/science/coupling:cut_test`.
+
+| Revision | Straight draws | Exact support mean | Draw mean | Signed difference |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 771 | 19/36 | 0.528103299 | +0.000325521 |
+| 2 | 279 | 17/36 | 0.474717882 | +0.002495660 |
+
+These figures come from the offline test with the real producer artifact.
+Both revisions have within variance 20/81, between variance 1/432 and
+total 323/1296. The IID reference standard error is 0.001503516.
+The two revisions share a tape. Their errors are paired.
+
+The bow scenario replaces the DAG premise with the unrestricted
+semi-Markovian ADMG premise for the crossed branch. The support loss
+scenario removes one empirical cell. Both retain unresolved mass 1/4
+at revision 1 and 3/4 at revision 2, as do target incompatibilities.
+The final fence is a synthetic comparison of both scope bindings.
+It exercises withdrawal after one branch finishes and root substitution.
+It supplies no concurrency, service isolation or deployment evidence.
