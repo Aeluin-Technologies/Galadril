@@ -36,6 +36,18 @@ def _causal_model(
     )
 
 
+def _fresh_refutation_state(
+    options: Mapping[str, object],
+) -> np.random.RandomState:
+    """Check that the refuter receives its own unconsumed NumPy stream."""
+    value = options["random_state"]
+    assert isinstance(value, np.random.RandomState)
+    np.testing.assert_equal(
+        value.get_state(), np.random.RandomState(0).get_state()
+    )
+    return value
+
+
 class _DowhyBudget(TypedDict, total=False):
     refutation_simulations: int
     confidence_interval_simulations: int
@@ -102,12 +114,13 @@ def test_dowhy_estimates_direct_effect_with_statistics(
     assert result.p_value == pytest.approx(0.01)
     assert result.stderr == pytest.approx(0.2)
     assert (result.ci_lower, result.ci_upper) == pytest.approx((2.1, 2.9))
+    state = _fresh_refutation_state(refute.call_args.kwargs)
     refute.assert_called_once_with(
         "estimand",
         estimate,
         method_name="random_common_cause",
         num_simulations=5,
-        random_state=0,
+        random_state=state,
         n_jobs=1,
     )
     get_confidence_intervals.assert_called_once_with(
@@ -516,7 +529,7 @@ def test_heterogeneous_estimator_unpacks_embeddings_and_estimates_cates(
     with patch(
         "amarth.estimation.heterogeneous.CausalModel", side_effect=record_model
     ):
-        result = EmbeddingConfounderEstimator().estimate_effect(
+        result = EmbeddingConfounderEstimator(n_jobs=4).estimate_effect(
             embedding_frame,
             "treatment",
             "outcome",
@@ -541,12 +554,14 @@ def test_heterogeneous_estimator_unpacks_embeddings_and_estimates_cates(
         expected_causes.add("prior")
     assert received_causes == expected_causes
     assert received_method_params["fit_params"] == {"inference": "auto"}
+    state = _fresh_refutation_state(refute.call_args.kwargs)
     refute.assert_called_once_with(
         "estimand",
         estimate,
         method_name="data_subset_refuter",
         subset_fraction=0.8,
         num_simulations=5,
+        random_state=state,
         n_jobs=1,
     )
 
@@ -795,9 +810,30 @@ def test_heterogeneous_estimator_fits_the_pinned_econml_backend(
         }
     )
 
-    result = EmbeddingConfounderEstimator(
-        refutation_simulations=simulations
-    ).estimate_effect(frame, "treatment", "outcome", "embedding")
+    sample = pd.DataFrame.sample
+    subsets: list[pd.Index[int]] = []
+
+    def capture(
+        data: pd.DataFrame, *, frac: float, random_state: np.random.RandomState
+    ) -> pd.DataFrame:
+        before = np.random.get_state()
+        subset = sample(data, frac=frac, random_state=random_state)
+        np.testing.assert_equal(np.random.get_state(), before)
+        subsets.append(subset.index)
+        return subset
+
+    with patch.object(pd.DataFrame, "sample", new=capture):
+        result = EmbeddingConfounderEstimator(
+            refutation_simulations=simulations
+        ).estimate_effect(frame, "treatment", "outcome", "embedding")
+
+    expected = np.random.RandomState(0)
+    assert len(subsets) == simulations
+    for indices in subsets:
+        replay = frame.sample(frac=0.8, random_state=expected)
+        assert indices.equals(replay.index)
+    if simulations:
+        assert not subsets[0].sort_values().equals(subsets[1].sort_values())
 
     assert result is not None
     assert result.ate == pytest.approx(1.5, abs=0.3)

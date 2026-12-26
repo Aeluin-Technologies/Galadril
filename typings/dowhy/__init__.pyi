@@ -3,6 +3,7 @@
 from collections.abc import Hashable, Sequence
 
 import networkx as nx
+import numpy as np
 import pandas as pd
 
 class CausalModel:
@@ -35,6 +36,7 @@ class CausalModel:
         method_name: str,
         num_simulations: int,
         n_jobs: int,
-        random_state: int = ...,
+        # DoWhy 0.14 forwards this argument directly to each subset sample.
+        random_state: int | np.random.RandomState = ...,
         subset_fraction: float = ...,
     ) -> object: ...

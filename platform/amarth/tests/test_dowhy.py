@@ -103,9 +103,12 @@ def test_dowhy_refutes_and_bootstraps_a_bounded_scalar_fit() -> None:
         *,
         method_name: str,
         num_simulations: int,
-        random_state: int,
+        random_state: np.random.RandomState,
         n_jobs: int,
     ) -> object:
+        assert n_jobs == 1
+        assert isinstance(random_state, np.random.RandomState)
+        before = np.random.get_state()
         result = original(
             model,
             estimand,
@@ -115,13 +118,20 @@ def test_dowhy_refutes_and_bootstraps_a_bounded_scalar_fit() -> None:
             random_state=random_state,
             n_jobs=n_jobs,
         )
+        np.testing.assert_equal(np.random.get_state(), before)
+        expected = np.random.RandomState(0)
+        for _ in range(num_simulations):
+            expected.normal(size=len(frame))
+        np.testing.assert_equal(random_state.get_state(), expected.get_state())
         assert isinstance(result, _NativeRefutation)
         native.append(result.refutation_result)
         return result
 
     with patch.object(CausalModel, "refute_estimate", new=capture):
         result = DowhyEstimator(
-            refutation_simulations=2, confidence_interval_simulations=8
+            refutation_simulations=2,
+            confidence_interval_simulations=8,
+            n_jobs=4,
         ).estimate_effect(frame, graph, "treatment", "outcome")
 
     assert result is not None
