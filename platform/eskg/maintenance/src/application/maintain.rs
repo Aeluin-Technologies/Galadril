@@ -10,7 +10,8 @@ pub trait Owner: Cancellation {
     /// Complete scientific output, including witnesses, status and obligations.
     type Output;
 
-    /// Revalidate both cuts under live authority before any reuse.
+    /// Authenticate both cuts, including the independent staged run rosters,
+    /// complete input manifests and historical obligations, before any reuse.
     ///
     /// # Errors
     /// Refuse stale pins, denied history and unavailable authority.
@@ -106,11 +107,21 @@ impl<O: Owner> Projection<O> {
         owner: &O,
     ) -> Result<&Plan, Error> {
         check(owner)?;
+        let prior = self.cut.snapshot();
+        let target = next.snapshot();
+        if prior.tenant() != target.tenant()
+            || prior.scope() != target.scope()
+            || prior.profile() != target.profile()
+        {
+            return Err(Error::Scope);
+        }
         owner.readmit(Some(&self.cut), &next)?;
         check(owner)?;
         next.validate(owner)?;
         if self.issued.contains(&key) {
             if self.last.as_ref() == Some(&key) && self.cut == next {
+                owner.readmit(Some(&self.cut), &next)?;
+                check(owner)?;
                 return Ok(&self.plan);
             }
             return Err(Error::Conflict);

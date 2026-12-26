@@ -2,7 +2,8 @@ use super::influence::check;
 use super::invariants::consolidate;
 use crate::{Dependencies, INDEX_LIMIT};
 use eskg_core::{
-    Cancellation, ChangeBatch, Error, InfluenceKind, Record, Ref, Snapshot,
+    Cancellation, ChangeBatch, Error, InfluenceKind, Kind, Record, Ref,
+    Snapshot,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -12,12 +13,56 @@ use std::collections::{BTreeMap, BTreeSet};
 pub struct Cut {
     pub(crate) snapshot: Snapshot,
     pub(crate) index: Dependencies,
+    runs: BTreeSet<Ref>,
 }
 
 impl Cut {
     /// Pair an admitted snapshot with its proposed dependencies. Checked on use.
     pub fn new(snapshot: Snapshot, index: Dependencies) -> Self {
-        Self { snapshot, index }
+        Self {
+            snapshot,
+            index,
+            runs: BTreeSet::new(),
+        }
+    }
+
+    /// Declare staged run sinks separately from the input universe. The
+    /// owner must authenticate these exact output slots on each readmission.
+    /// A staged run cannot contribute to any computation in the same cut.
+    ///
+    /// # Errors
+    /// Rejects foreign or non-run references, duplicate slots, collisions
+    /// with input revisions and oversized rosters.
+    pub fn with_runs(
+        snapshot: Snapshot,
+        index: Dependencies,
+        runs: impl IntoIterator<Item = Ref>,
+    ) -> Result<Self, Error> {
+        let mut cut = Self::new(snapshot, index);
+        for run in runs {
+            if cut.runs.len() >= INDEX_LIMIT {
+                return Err(Error::Budget);
+            }
+            if run.kind() != Kind::Run || run.tenant() != cut.snapshot.tenant()
+            {
+                return Err(Error::Scope);
+            }
+            if cut
+                .snapshot
+                .records()
+                .binary_search_by(|row| row.reference.cmp(&run))
+                .is_ok()
+                || !cut.runs.insert(run)
+            {
+                return Err(Error::Conflict);
+            }
+        }
+        Ok(cut)
+    }
+
+    /// Exact staged output slots requiring independent live authorization.
+    pub fn runs(&self) -> &BTreeSet<Ref> {
+        &self.runs
     }
 
     /// Scoped, immutable source projection.
@@ -30,12 +75,16 @@ impl Cut {
         &self.index
     }
 
-    pub(crate) fn keys(&self) -> impl Iterator<Item = &Ref> {
+    fn inputs(&self) -> impl Iterator<Item = &Ref> {
         self.snapshot
             .records()
             .iter()
             .map(|r| &r.reference)
             .chain(self.snapshot.selectors())
+    }
+
+    fn keys(&self) -> impl Iterator<Item = &Ref> {
+        self.inputs().chain(&self.runs)
     }
 
     pub(crate) fn validate(
@@ -56,10 +105,17 @@ impl Cut {
         {
             return Err(Error::Unavailable);
         }
-        let admitted: BTreeSet<_> = self.keys().collect();
+        if self
+            .runs
+            .iter()
+            .any(|run| !self.index.incoming.contains_key(run))
+        {
+            return Err(Error::Unavailable);
+        }
+        let admitted: BTreeSet<_> = self.inputs().collect();
         for (consumer, inputs) in &self.index.incoming {
             check(cancel)?;
-            if !admitted.contains(consumer)
+            if (!admitted.contains(consumer) && !self.runs.contains(consumer))
                 || inputs.iter().any(|e| !admitted.contains(&e.input))
             {
                 return Err(Error::Scope);

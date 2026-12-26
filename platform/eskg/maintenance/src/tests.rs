@@ -224,3 +224,6 @@ fn a_subscription_cannot_launder_an_execution_cycle() -> Result<(), Error> {
     ));
     Ok(())
 }
+
+mod failures;
+mod replay;
