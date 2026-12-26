@@ -126,3 +126,86 @@ The aggregate file SHA-256 was
 `4f2c97e67628fd71555cc9f04f45eb7b290262c605dafecd17cd1856cb1d2b4a`.
 The last record separately commits the ordered predictions using compact
 JSON and SHA-256.
+
+## CausalRivers retrospective lag screen
+
+The [aggregate results](river.jsonl) cover the five original
+[smoke selections](../river_eval/README.md). Their [input, control and
+prediction hashes](river.sha256) include exact matches for all 13 files
+in the existing [manifest](../river_eval/smoke.sha256). The source is
+[First_release](../rivers/lock.json), with the original German providers
+and [attribution terms](../rivers/README.md). No station data or answer
+graphs are included here.
+
+The test-only [native worker](../../../platform/amarth/native/reasoning/lag_screen/main.rs)
+uses the discovery request and session interfaces. PC-Stable must reject
+these serial units. There is no independent-row CI fallback or assumed
+causal sufficiency. A separate descriptive discovery method takes the
+unchanged upstream six-hour series, differences each channel once and
+screens the 27 source-target-lag combinations. At lags 1, 2 and 3, keep
+absolute Pearson correlation at least 0.20. The cutoff was fixed before
+grading. It is neither a significance level nor an estimated probability.
+Any constant compared vector or malformed panel fails the fit. D1 checks
+the 12-vertex temporal DAG with all reported lags and self-history intact.
+For topology grading only, the coordinator unions over lags, removes self
+links and orders rows by effect and columns by cause. The package supplies
+no truth for physical lags. The upstream normalization and interpolation
+can use future samples. This is retrospective screening only.
+
+| Window | Selection | Six-hour rows | TP / FP / FN | Fixed F1 | Native AUROC | VAR(3) AUROC |
+| --- | --- | ---: | --- | ---: | ---: | ---: |
+| 0 | east:confounder_3:0 | unavailable | two absent channels | — | — | — |
+| 1 | east:random_3:0 | 361 | 1 / 1 / 1 | 0.50 | 0.625 | 0.250 |
+| 2 | flood:confounder_3:0 | 126 | 2 / 1 / 0 | 0.80 | 0.875 | 0.750 |
+| 3 | flood:random_3:0 | 126 | 1 / 1 / 1 | 0.50 | 0.625 | 0.375 |
+| 4 | east:random_3:68 | 126 | 1 / 1 / 1 | 0.50 | 0.625 | 0.750 |
+
+Four of five windows were scorable for all methods. Across 24 ordered
+non-self pairs there were five true positives, four false positives and
+three misses. Fixed precision was 5/9, recall 5/8 and F1 10/17. Native
+pooled and mean per-graph AUROC were both 0.6875. VAR pooled AUROC was
+0.484375 and its mean per-graph AUROC was 0.53125. Null AUROC was 0.5.
+Upstream Max F1 and Max Acc in the JSON are truth-optimized ceilings.
+Binary screen scores have ties and continuous VAR scores need a different
+operating interpretation. The small, graph-selected sample and overlapping
+stations preclude a comparative performance claim.
+
+The host verified identical provider keys and graph for matched windows
+4 (2023) and 3 (2024 flood). On that one pair AUROC changed by zero for
+the screen and −0.375 for VAR. Aggregate equality does not imply identical
+lagged graphs, and one pair cannot establish robustness under shift.
+
+### Reproduce the controlled run
+
+Provide a private physical reference directory containing the pinned
+archive and six upstream files specified by the [existing
+adapter](../river_eval/reference.py). Keep the source immutable under a
+single trusted owner for the run. The coordinator streams the archive hash
+before preparation and grading. It avoids duplicating the archive.
+Use a trusted macOS worker built from the lag_screen target and a locked
+uv environment. The local script requires the source checkout because it
+reuses the cohort projection and macOS policy directly.
+
+```sh
+python=$(uv run --offline --no-sync python -c 'import sys; print(sys.executable)')
+bash benchmarks/science/amarth_eval/river.sh "$REFERENCE" "$FRESH_OUTPUT" "$WORKER" "$python" > "$REPORT"
+diff -u benchmarks/science/amarth_eval/river.jsonl "$REPORT"
+diff -u benchmarks/science/amarth_eval/river.sha256 "$FRESH_OUTPUT/frozen/SHA256SUMS"
+```
+
+Per-call sandboxes deny read and update probes on the archive, private
+scorer, raw window and host runner. The private coordinator needs the
+original graph to select station groups. Only the anonymous series enters
+the native worker. Native replay is byte-compared before sealing the files,
+and the coordinator opens scoring labels after sealing. Local permissions
+cannot prevent the host from replacing a ledger. No production isolation
+claim follows.
+
+Two complete macOS 26.6.2 arm64 runs reproduced the same manifest and
+report. The second used worker 489208ac and coordinator 09051f43, with
+Rust 1.99.0, Python 3.13.15, NumPy 2.5.4, pandas 3.1.0, statsmodels 0.15.0
+and scikit-learn 1.9.1. It took 19.12 seconds elapsed, 15.30 user and
+1.41 system with 206,143,488 bytes maximum RSS reported by /usr/bin/time.
+These whole-run measurements include source projection, control fits,
+process startup, replay and scoring. They cannot establish latency
+percentiles or scaling.
