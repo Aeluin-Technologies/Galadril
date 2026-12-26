@@ -39,9 +39,9 @@ pub(super) fn reach(
                 },
                 Path::Spouses => None,
             };
-            if let Some(v) = next
-                && active.contains(&v)
-                && reached.insert(v)
+            if let Some(v) = next &&
+                active.contains(&v) &&
+                reached.insert(v)
             {
                 stack.push(v);
             }

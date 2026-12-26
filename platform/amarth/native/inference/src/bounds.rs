@@ -3,7 +3,8 @@
 /// Compute plug-in limits on the average effect E[Y(1)−Y(0)] for complete
 /// target counts indexed by `[treatment][response]`. Each missing response can
 /// be zero or one independently. These are identification endpoints under
-/// consistency alone, without sampling uncertainty. None means no observations.
+/// consistency alone, without sampling uncertainty. None means no
+/// observations.
 pub fn bounds([[c0, c1], [t0, t1]]: [[u32; 2]; 2]) -> Option<(f64, f64)> {
     let n = [c0, c1, t0, t1].into_iter().map(f64::from).sum::<f64>();
     (n > 0.0).then(|| {
@@ -40,8 +41,8 @@ mod tests {
             let mut hi = -1.0_f64;
             for y1 in 0..=c0 + c1 {
                 for y0 in 0..=t0 + t1 {
-                    let effect = (f64::from(t1 + y1) - f64::from(c1 + y0))
-                        / f64::from(size);
+                    let effect = (f64::from(t1 + y1) - f64::from(c1 + y0)) /
+                        f64::from(size);
                     lo = lo.min(effect);
                     hi = hi.max(effect);
                 }

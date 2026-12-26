@@ -12,9 +12,9 @@ fn district(graph: &CheckedGraph, active: &Set, node: VariableId) -> Set {
         let before = members.len();
         for edge in graph.edges().iter().filter(|e| e.is_bidirected()) {
             let (a, b) = (edge.left(), edge.right());
-            if active.contains(&a)
-                && active.contains(&b)
-                && (members.contains(&a) || members.contains(&b))
+            if active.contains(&a) &&
+                active.contains(&b) &&
+                (members.contains(&a) || members.contains(&b))
             {
                 members.extend([a, b]);
             }
@@ -74,8 +74,8 @@ fn replay(
 ) -> Result<Set, Error> {
     let &seed = block.district.first().ok_or(Error::InvalidProof)?;
     require(
-        ancestors.contains(&seed)
-            && district(graph, ancestors, seed) == block.district,
+        ancestors.contains(&seed) &&
+            district(graph, ancestors, seed) == block.district,
     )?;
     let mut random = vertices.clone();
     for fix in &block.steps {
@@ -117,8 +117,9 @@ fn check_dag(
 /// Replay the exact target, graph, premises, elimination binders, denominator
 /// scopes and complete district coverage or stuck residual independently.
 /// # Errors
-/// Returns a request error for an inadmissible profile or [Error::InvalidProof]
-/// on any divergence, including replay against a distinct projection.
+/// Returns a request error for an inadmissible profile or
+/// [Error::InvalidProof] on any divergence, including replay against a
+/// distinct projection.
 pub fn verify<'p, 'g>(
     q: &Query<'g>,
     proof: &'p Proof<'g>,
@@ -133,8 +134,8 @@ pub fn verify<'p, 'g>(
             for block in blocks {
                 require(covered.is_disjoint(&block.district))?;
                 require(
-                    replay(q.graph, &vertices, ancestors, block)?
-                        == block.district,
+                    replay(q.graph, &vertices, ancestors, block)? ==
+                        block.district,
                 )?;
                 covered.extend(&block.district);
             }
@@ -159,10 +160,54 @@ pub fn verify<'p, 'g>(
                 )?;
             }
             return Ok(Verified::Obstruction(Obstruction {
+                query: &proof.query,
                 district: &block.district,
                 residual,
             }));
         },
     }
     Ok(Verified::Functional(Functional(proof)))
+}
+
+/// Replayed certificate for the exact unrestricted ADMG query.
+///
+/// Only replay can produce an obstruction.
+/// ```compile_fail
+/// use amarth_inference::{Obstruction, Verified};
+/// let empty = std::collections::BTreeSet::new();
+/// let forged = Verified::Obstruction(Obstruction {
+///     district: &empty, residual: &empty,
+/// });
+/// ```
+///
+/// The checked sets cannot be replaced after replay.
+/// ```compile_fail
+/// use amarth_inference::Verified;
+/// fn replace(claim: Verified<'_, '_>) {
+///     if let Verified::Obstruction(mut obstruction) = claim {
+///         obstruction.residual = obstruction.district;
+///     }
+/// }
+/// ```
+pub struct Obstruction<'p, 'g> {
+    query: &'p Query<'g>,
+    district: &'p BTreeSet<VariableId>,
+    residual: &'p BTreeSet<VariableId>,
+}
+
+impl Obstruction<'_, '_> {
+    /// Exact verified target and immutable inputs.
+    pub fn query(&self) -> &Query<'_> {
+        self.query
+    }
+
+    /// Required district whose intrinsic reachability failed.
+    pub fn district(&self) -> &BTreeSet<VariableId> {
+        self.district
+    }
+
+    /// Remaining random vertices, each outside the district blocked.
+    pub fn residual(&self) -> &BTreeSet<VariableId> {
+        self.residual
+    }
 }

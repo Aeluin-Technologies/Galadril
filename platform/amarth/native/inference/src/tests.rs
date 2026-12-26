@@ -63,7 +63,12 @@ fn bow_obstruction_is_local_to_this_question() -> Check {
     )?;
     let q = question(&g, a, y);
     let proof = identify(&q)?;
-    assert!(matches!(verify(&q, &proof)?, Verified::Obstruction(_)));
+    let Verified::Obstruction(obstruction) = verify(&q, &proof)? else {
+        return Err("missing obstruction".into());
+    };
+    assert_eq!(obstruction.query(), &q);
+    assert_eq!(obstruction.district(), &BTreeSet::from([y]));
+    assert_eq!(obstruction.residual(), &BTreeSet::from([a, y]));
     let reverse = question(&g, y, a);
     assert!(matches!(verify(&reverse, &proof), Err(Error::InvalidProof)));
     assert!(matches!(
@@ -153,8 +158,8 @@ fn responses(
         }
     };
     let draw = |axis: usize, parents: u32| {
-        if let Some((target, value)) = assigned
-            && target == axis
+        if let Some((target, value)) = assigned &&
+            target == axis
         {
             return value;
         }
@@ -164,10 +169,10 @@ fn responses(
     let m = draw(1, shared(0) + shared(2) + (model & 1) * a);
     let y = draw(
         2,
-        shared(1)
-            + shared(2)
-            + ((model >> 1) & 1) * a
-            + ((model >> 2) & 1) * m,
+        shared(1) +
+            shared(2) +
+            ((model >> 1) & 1) * a +
+            ((model >> 2) & 1) * m,
     );
     [a, m, y]
 }
@@ -216,15 +221,15 @@ fn tiny_structural_models_match_surgical_interventions() -> Check {
                         let successes = (0..512)
                             .filter(|&noise| {
                                 responses(model, noise, Some((axis, 1)))
-                                    .get(target)
-                                    == Some(&1)
+                                    .get(target) ==
+                                    Some(&1)
                             })
                             .count();
                         let expected =
                             f64::from(u32::try_from(successes)?) / 512.0;
                         assert!(
-                            (result.get(1).ok_or("risk")? - expected).abs()
-                                < 1e-12,
+                            (result.get(1).ok_or("risk")? - expected).abs() <
+                                1e-12,
                             "model {model} action {axis} outcome {target}"
                         );
                         verified += 1;

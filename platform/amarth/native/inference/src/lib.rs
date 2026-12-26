@@ -14,12 +14,11 @@ mod tests;
 use std::collections::{BTreeMap, BTreeSet};
 
 use amarth_graph::{CheckedGraph, Domain, Family, Revision, Role, VariableId};
-
 pub use bounds::bounds;
 pub use estimate::Sample;
 pub use identify::identify;
 pub use randomized::{Assignment, Contrast, Stratum, randomized};
-pub use replay::verify;
+pub use replay::{Obstruction, verify};
 
 type Set = BTreeSet<VariableId>;
 
@@ -85,12 +84,12 @@ impl Query<'_> {
             return Err(Error::Incomplete);
         }
         let scope = graph.study().scope();
-        if self.law.scope() != scope
-            || self.premises.scope() != scope
-            || self.interventions.is_empty()
-            || self.outcomes.is_empty()
-            || self.interventions.len() + self.outcomes.len()
-                > graph.variables().len()
+        if self.law.scope() != scope ||
+            self.premises.scope() != scope ||
+            self.interventions.is_empty() ||
+            self.outcomes.is_empty() ||
+            self.interventions.len() + self.outcomes.len() >
+                graph.variables().len()
         {
             return Err(Error::Invalid);
         }
@@ -105,9 +104,8 @@ impl Query<'_> {
             }
             vertices.insert(v.id());
         }
-        if !self.outcomes.is_subset(&vertices)
-            || self
-                .interventions
+        if !self.outcomes.is_subset(&vertices) ||
+            self.interventions
                 .keys()
                 .any(|a| !vertices.contains(a) || self.outcomes.contains(a))
         {
@@ -158,7 +156,7 @@ pub enum Verified<'p, 'g> {
     /// Admits evaluation on a supported joint sample.
     Functional(Functional<'p, 'g>),
     /// Intrinsic reachability failed for a required district.
-    Obstruction(Obstruction<'p>),
+    Obstruction(Obstruction<'p, 'g>),
 }
 
 /// Validated expression and its exact query.
@@ -169,12 +167,4 @@ impl Functional<'_, '_> {
     pub fn query(&self) -> &Query<'_> {
         &self.0.query
     }
-}
-
-/// Replayed certificate for the exact unrestricted ADMG query.
-pub struct Obstruction<'p> {
-    /// Required district.
-    pub district: &'p BTreeSet<VariableId>,
-    /// Remaining random vertices, each outside the district blocked.
-    pub residual: &'p BTreeSet<VariableId>,
 }

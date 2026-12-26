@@ -31,9 +31,8 @@ struct Layout {
 
 impl Layout {
     fn new(q: &Query<'_>, sample: Sample<'_>) -> Result<Self, Error> {
-        if q.law != sample.revision
-            || !q
-                .graph
+        if q.law != sample.revision ||
+            !q.graph
                 .variables()
                 .iter()
                 .map(|v| v.id())
@@ -95,8 +94,8 @@ impl Layout {
             .map(|i| {
                 let (j, m) = indices(i);
                 positive(
-                    *joint.get(j).ok_or(Error::InvalidProof)?
-                        / positive(
+                    *joint.get(j).ok_or(Error::InvalidProof)? /
+                        positive(
                             *marginal.get(m).ok_or(Error::InvalidProof)?,
                         )?,
                 )
@@ -127,8 +126,8 @@ impl Layout {
                     }
                 } else if q.outcomes.contains(&a.id) {
                     slot = slot * a.levels + value;
-                } else if value != 0
-                    && ancestors.is_some_and(|h| !h.contains(&a.id))
+                } else if value != 0 &&
+                    ancestors.is_some_and(|h| !h.contains(&a.id))
                 {
                     // A replayed intrinsic district kernel depends only on
                     // its district and parents. Ancestral closure outside X
@@ -138,8 +137,8 @@ impl Layout {
             }
             *result.get_mut(slot).ok_or(Error::InvalidProof)? += weight;
         }
-        if (result.iter().sum::<f64>() - 1.0).abs() > 1e-9
-            || result
+        if (result.iter().sum::<f64>() - 1.0).abs() > 1e-9 ||
+            result
                 .iter()
                 .any(|&v| !v.is_finite() || v <= 0.0 || v > 1.0)
         {

@@ -1,4 +1,5 @@
-//! Binary intention-to-treat contrasts for fixed independent randomized strata.
+//! Binary intention-to-treat contrasts for fixed independent randomized
+//! strata.
 
 /// Predeclared single-stage allocation for a baseline subgroup.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -11,7 +12,8 @@ pub enum Assignment {
 
 /// Independent, completely randomized stratum with complete follow-up.
 pub struct Stratum {
-    /// Relative size in the predeclared target, independent of realized counts.
+    /// Relative size in the predeclared target, independent of realized
+    /// counts.
     pub target_mass: u32,
     /// Independent units indexed by `[assigned arm][binary outcome]`.
     pub arms: [[u32; 2]; 2],
@@ -64,8 +66,8 @@ pub fn randomized(strata: &[Stratum]) -> Option<Contrast> {
         let (p1, v1) = arm(treatment)?;
         difference += weight * (p1 - p0);
         variance += weight * weight * (v0 + v1);
-        policy_mean += weight
-            * match s.policy {
+        policy_mean += weight *
+            match s.policy {
                 Assignment::Treat => p1,
                 Assignment::Control => p0,
             };
