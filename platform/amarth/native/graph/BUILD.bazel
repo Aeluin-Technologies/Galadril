@@ -1,0 +1,19 @@
+load("//build/quality:rust.bzl", "engineering_rust_docs")
+load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
+
+rust_library(
+    name = "graph",
+    srcs = glob(["src/**/*.rs"]),
+    crate_name = "amarth_graph",
+    edition = "2024",
+    rustc_flags = ["--check-cfg=cfg(verus_keep_ghost)", "--check-cfg=cfg(test)"],
+    visibility = ["//platform/amarth:__subpackages__"],
+)
+
+rust_test(
+    name = "graph_test",
+    rustc_flags = ["--check-cfg=cfg(verus_keep_ghost)", "--check-cfg=cfg(test)"],
+    crate = ":graph",
+)
+
+engineering_rust_docs(["graph"])
