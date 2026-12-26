@@ -42,6 +42,10 @@ semantic compiler is linked. The Cargo and Bazel libraries have no dependencies.
   and publication intent in one transaction. Historical selection cannot
   override current authorization. No compaction or recovery is implemented.
 
+The [structural checkpoint profile](Checkpoint.md) limits each replay to
+16 rows including the shared anchor. The independent current prefix still
+rejects row 17. Structural verification cannot replace a Gateway receipt.
+
 ## Checks and limitations
 
 Run `//platform/eskg/core:core_test` through the repository's BuildBuddy
@@ -54,9 +58,10 @@ key. They exercise a fixture admission port without testing production
 isolation, timing or release fences.
 
 From this directory the pinned Verus 0.2026.10.04.426d8b0 command is
-`verus proofs/revision.rs --no-cheating`. The four production predicates
-and three step lemmas cover predecessor checks with fresh identity, a
-two-row head replacement and one contiguous extension of a split.
+`verus proofs/revision.rs --no-cheating`. The six production predicates
+and five step lemmas cover predecessor checks with fresh identity, a
+two-row head replacement, split extension, checkpoint progress and the
+independent custody bound.
 The proof assumes exact equality, sorted commits, valid initialized
 prefixes and atomic storage. It does not verify Rust collections, the
 partition search algorithm, the host or a distributed execution.
