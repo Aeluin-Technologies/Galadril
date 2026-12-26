@@ -146,6 +146,31 @@ impl InstanceService {
                 ensure!(definition.symbol == symbol, "Unrelated definition");
                 json!({ "definition": definition, "schema": schema })
             },
+            Query::Knowledge(question) => {
+                let row = session.load(&question.instance_id).await?;
+                session.require_scope(&row)?;
+                session.require_pin(&row.definition)?;
+                ensure!(
+                    row.state == "active" && row.definition.kind == "entity",
+                    "Inactive anchor"
+                );
+                let response = self
+                    .authority
+                    .knowledge(
+                        actor,
+                        installation,
+                        &session.scope,
+                        self.store.as_ref(),
+                        &row,
+                        &question,
+                    )
+                    .await?;
+                ensure!(
+                    session.load(&question.instance_id).await? == row,
+                    "Stale anchor"
+                );
+                response
+            },
             Query::Get { instance_id } => {
                 let row = session.load(&instance_id).await?;
                 session.read_checked(&row, InstanceOperation::Read).await?;

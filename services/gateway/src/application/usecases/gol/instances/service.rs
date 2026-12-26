@@ -21,7 +21,7 @@ pub(super) struct Admission<'a> {
     pub(super) backend: &'a Backend,
     pub(super) actor: Actor,
     facts: &'a QueryContext,
-    state: Arc<ExecutionContext>,
+    pub(super) state: Arc<ExecutionContext>,
     pub(super) relationships: DecisionProvider<'a>,
     pub(super) archive: RemoteArchive,
 }
@@ -60,7 +60,7 @@ impl GolService {
         super::super::symbol(admission.project(access, false).await?)
     }
 
-    async fn instance_admission<'a>(
+    pub(super) async fn instance_admission<'a>(
         &'a self,
         tenant: &str,
         user: &str,
@@ -134,7 +134,7 @@ impl GolService {
         Ok(())
     }
 
-    async fn check_instance_namespace(
+    pub(super) async fn check_instance_namespace(
         &self,
         tenant: &str,
         user: &str,

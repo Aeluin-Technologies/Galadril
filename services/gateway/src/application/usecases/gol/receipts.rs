@@ -961,6 +961,53 @@ impl ReceiptSigner {
         self.pages.is_some()
     }
 
+    /// Knowledge certificates always use durable GOLP custody. A separate
+    /// signing key prevents replay as an effect, checkpoint or grant.
+    pub(super) fn seal_knowledge(
+        &self,
+        tenant: &str,
+        bytes: Vec<u8>,
+    ) -> Result<String> {
+        ensure!(
+            bytes.len() <= MAX_RECEIPT_BYTES,
+            "Knowledge evidence capacity"
+        );
+        let token = self.publish(
+            &self.knowledge_key(),
+            tenant,
+            b"knowledge",
+            &Envelope {
+                bytes,
+                detached: true,
+            },
+        )?;
+        let encoded = URL_SAFE_NO_PAD.encode(token);
+        ensure!(encoded.len() <= 1024, "Knowledge evidence capacity");
+        Ok(encoded)
+    }
+
+    /// Authenticate the detached root before using any recovery metadata.
+    pub(super) fn open_knowledge(
+        &self,
+        tenant: &str,
+        token: &str,
+    ) -> Result<Vec<u8>> {
+        ensure!((1..=1024).contains(&token.len()), "Invalid knowledge proof");
+        let encoded = URL_SAFE_NO_PAD.decode(token)?;
+        self.open(
+            &self.knowledge_key(),
+            tenant,
+            b"knowledge",
+            std::str::from_utf8(&encoded)?,
+            &mut ReadBudget::default(),
+        )
+    }
+
+    fn knowledge_key(&self) -> hmac::Key {
+        let domain = hmac::sign(&self.key, b"galadril.gol.knowledge.v1");
+        hmac::Key::new(hmac::HMAC_SHA256, domain.as_ref())
+    }
+
     fn seal(
         &self,
         key: &hmac::Key,

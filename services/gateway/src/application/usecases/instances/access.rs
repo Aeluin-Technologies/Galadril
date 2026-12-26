@@ -13,16 +13,28 @@ use super::service::Installation;
 use crate::application::ports::capability_activation::{
     CapabilityActivationRequest, CapabilityActivationState,
 };
-use crate::application::ports::instances::InstanceScope;
+use crate::application::ports::instances::{InstanceScope, InstanceStore};
 use crate::application::usecases::executable_capabilities::ExecutableCapability;
 use crate::application::usecases::gol::GolService;
-use crate::application::usecases::gol::instances::InstanceOperation;
+use crate::application::usecases::gol::instances::{
+    InstanceOperation, Question,
+};
 use crate::application::usecases::pengolo::{PengoloService, Principal};
 use crate::application::usecases::pipelines::PipelineService;
 use crate::domain::instance_workspace::Workspace;
 
 #[async_trait::async_trait]
 pub(super) trait Authority: Send + Sync {
+    async fn knowledge(
+        &self,
+        actor: &Principal<'_>,
+        installation: &Installation,
+        scope: &InstanceScope,
+        store: &dyn InstanceStore,
+        row: &Instance,
+        question: &Question,
+    ) -> Result<Value>;
+
     async fn project_access(
         &self,
         actor: &Principal<'_>,
@@ -67,6 +79,27 @@ pub(super) struct LiveAuthority {
 
 #[async_trait::async_trait]
 impl Authority for LiveAuthority {
+    async fn knowledge(
+        &self,
+        actor: &Principal<'_>,
+        installation: &Installation,
+        scope: &InstanceScope,
+        store: &dyn InstanceStore,
+        row: &Instance,
+        question: &Question,
+    ) -> Result<Value> {
+        self.gol
+            .instance_knowledge(
+                actor,
+                installation,
+                scope,
+                store,
+                row,
+                question,
+            )
+            .await
+    }
+
     async fn reserve(
         &self,
         actor: &Principal<'_>,

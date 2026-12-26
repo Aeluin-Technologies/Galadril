@@ -13,9 +13,9 @@ use serde_json::json;
 
 use super::super::super::EvidencePages;
 use super::super::super::receipts::ReceiptSigner;
+use super::Question;
 use super::custody::{History, Receipt, Selector};
 use super::solve::{Admission, Gate, solve};
-use super::*;
 
 const RULES: &str = "
     domain Node = A | B | C;
@@ -223,5 +223,133 @@ async fn restart_requires_same_actor_exact_history_and_intact_pages()
         .map_err(|_| anyhow::anyhow!("store"))?
         .clear();
     ensure!(restored().is_err());
+    Ok(())
+}
+
+#[test]
+fn only_one_specific_evidence_mode_is_admitted() -> Result<()> {
+    let mut request = question();
+    request.proof = Some("current".into());
+    request.previous_proof = Some("previous".into());
+    ensure!(request.validate().is_err());
+    request.previous_proof = None;
+    request.validate()?;
+    for token in [json!(null), json!(""), json!("a".repeat(1025))] {
+        let wire = json!({"instance_id":request.instance_id,"program":"Paths",
+        "predicate":"Reach","arguments":["A","C"],"proof":token});
+        ensure!(serde_json::from_value::<Question>(wire).is_err());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn disagreement_and_refutation_remain_distinct_and_bounded() -> Result<()>
+{
+    let input = admission()?;
+    let policy = Policy(AtomicBool::new(false));
+    let negative =
+        json!({"predicate":"Edge","arguments":["A","C"],"refuted":true});
+    let positive =
+        json!({"predicate":"Edge","arguments":["A","C"],"refuted":false});
+    for (facts, status) in [
+        (json!([negative]), "refuted"),
+        (json!([positive, negative]), "conflicting"),
+    ] {
+        let current = row(1, &facts.to_string());
+        let history =
+            History::new(vec![current.clone()], &current, selector(), None)?;
+        let (actual, proof) =
+            solve(&input, &policy, &history, &question()).await?;
+        ensure!(actual == status);
+        ensure!(proof.first(selector(), 1, false)? == 1);
+        ensure!(proof.first(selector(), 2, true)? == 1);
+        for (head, revise) in [
+            (0, false),
+            (1, true),
+            (2, false),
+            (3, true),
+            (u64::MAX, true),
+        ] {
+            ensure!(proof.first(selector(), head, revise).is_err());
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn every_authority_dimension_changes_the_recovery_key() -> Result<()> {
+    use crate::application::usecases::instances::Installation;
+    let request = question();
+    let original = row(1, CHAIN);
+    let release = Installation {
+        capability_id: "data.paths".into(),
+        version: "1".into(),
+        revision: "active".into(),
+        workspace_id: original.workspace_id.clone(),
+    };
+    let binding = Selector::bind("alice", &release, &original, &request)?;
+    ensure!(binding != Selector::bind("bob", &release, &original, &request)?);
+    for field in 0..8 {
+        let mut record = original.clone();
+        let mut modified = release.clone();
+        let mut target = question();
+        match field {
+            0 => record.tenant_id.push('x'),
+            1 => record.actor_id.push('x'),
+            2 => record.installation_id.push('x'),
+            3 => record.definition.generation.push('x'),
+            4 => modified.revision.push('x'),
+            5 => target.program.push('X'),
+            6 => target.arguments.reverse(),
+            _ => record.instance_id.push('x'),
+        }
+        ensure!(
+            binding != Selector::bind("alice", &modified, &record, &target)?
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn retained_classification_and_scope_cannot_be_substituted() -> Result<()>
+{
+    let policy = Policy(AtomicBool::new(false));
+    let input = admission()?;
+    let request = question();
+    let first = row(1, CHAIN);
+    let initial = History::new(vec![first.clone()], &first, selector(), None)?;
+    let (_, issued) = solve(&input, &policy, &initial, &request).await?;
+    let current =
+        History::new(vec![first.clone()], &first, selector(), Some(issued))?;
+    let mut denied = admission()?;
+    denied.clearance = Clearance::new(Classification::Internal);
+    denied.flow = Flow::new(Classification::Internal);
+    ensure!(solve(&denied, &policy, &current, &request).await.is_err());
+    let mut other = admission()?;
+    other.archive = [33; 32];
+    ensure!(solve(&other, &policy, &current, &request).await.is_err());
+    let mut no_release = admission()?;
+    no_release.flow.destinations = Some(["registry".parse()?].into());
+    ensure!(
+        solve(&no_release, &policy, &current, &request)
+            .await
+            .is_err()
+    );
+    let missing = row(3, "[]");
+    ensure!(
+        History::new(
+            vec![first.clone(), missing.clone()],
+            &missing,
+            selector(),
+            current.previous
+        )
+        .is_err()
+    );
+    let mut wrong = row(2, "[]");
+    wrong.tenant_id = "other".into();
+    ensure!(
+        History::new(vec![first, wrong.clone()], &wrong, selector(), None)
+            .is_err()
+    );
     Ok(())
 }
