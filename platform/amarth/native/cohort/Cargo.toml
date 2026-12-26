@@ -10,6 +10,7 @@ workspace = true
 
 [dependencies]
 amarth-graph = { path = "../graph" }
+amarth-inference = { path = "../inference" }
 knowledge_contracts = { path = "../../../knowledge/contracts" }
 
 [dev-dependencies]

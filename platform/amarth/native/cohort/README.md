@@ -2,7 +2,7 @@
 
 The direct integer profile binds one immutable study, approved projection,
 operation, population, preprocessing split and joint assignment draw. The
-only public computation is `assemble`. It consumes a knowledge-contract
+ordinary cohort operation is `assemble`. It consumes a knowledge-contract
 owner through `calculate`. The host must authenticate the complete site
 roster and the study plan independently, including original contributors,
 selection and exclusion rules, membership, empty selectors, unit mappings,
@@ -37,7 +37,7 @@ and require new study review and identification after a membership change.
 A synthetic owner exercises the isolated boundary. It cannot establish
 deployed authorization or journal completeness. No retrieval score,
 cohort sampling from a ranking, unsupported conversion, automated effect,
-identification or publication is available here.
+or publication is available through assembly.
 
 ## Comparison tariff
 
@@ -60,3 +60,43 @@ Revisit the tariff when changing maps, limits or the toolchain. A typed
 key comparison is one unit regardless of its representation. The charge
 is a logical work reservation, separate from the owner's authorization,
 byte, elapsed-time and cross-attempt accounting.
+
+## Separately admitted binary estimation
+
+The `amarth.binary-intervention/1` profile calls `estimate` with a fresh
+operation and an independently reviewed `BinaryStudy`. The control at
+position zero is an analysis binding instead of a frame alone. It binds
+the entire plan, checked DAG or ADMG, binary intervention arm, law,
+scientific premises, independent-unit evidence, population, complete
+unselected sampling, identity preprocessing and review revisions. The
+owner must authenticate these assumptions and the exact operation, sample
+and role mappings. The library cannot establish those scientific facts
+from binary observations.
+
+The graph contains exactly the four distinct observed binary coordinates
+declared for treatment, adjustment, feature and outcome. The estimator
+uses the graph's verified functional. The adjustment designation alone
+does not authorize conditioning. Every eligible unit must be sampled
+with weight one, preprocessing flag one, neither mask set and a measured
+outcome. Only explicitly ineligible, excluded and unsampled units are
+outside the target. All their controls remain mandatory through the
+final handoff fence. A missing unit or measurement refuses the operation.
+
+For each attempt the adapter rebuilds the complete 16-cell table in
+ascending graph coordinate order, then calls the native inference crate
+to identify, verify and, when permitted, evaluate the intervention.
+The result distinguishes verified obstruction, identified but unsupported
+joint cells, and a point distribution. There are no intervals or
+extrapolation. Earlier proofs, staged rows and recall outputs are never
+accepted as inputs. Corrections require a fresh authorized operation,
+sample manifest and study review, including when the same study is
+reassessed. A membership or mapping change requires a successor study.
+
+The profile additionally reserves one model call, 64 iteration units
+and `65536 + 32 × M` comparison units before staging. The fixed allowance
+covers the four-axis structural search and replay plus evaluation over
+sixteen assignments. The per-member allowance covers checking membership,
+weight, masks, and computing the four-bit cell. These conservative
+logical charges apply even on obstruction or missing empirical support.
+The host owns runtime cancellation, external approval, cumulative accounting
+and release fencing.

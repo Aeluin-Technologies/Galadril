@@ -384,7 +384,7 @@ fn one_scalar_cannot_reappear_under_a_conflicting_revision() -> Test<()> {
 /// Only one exclusion site constrains the cumulative operation.
 struct LimitedRoute<O> {
     inner: O,
-    comparisons: u64,
+    comparisons: Option<u64>,
 }
 
 impl<O: Owner<CohortSite>> Owner<CohortSite> for LimitedRoute<O> {
@@ -414,7 +414,7 @@ impl<O: Owner<CohortSite>> Owner<CohortSite> for LimitedRoute<O> {
             site.value == 1 &&
             action == knowledge_contracts::Action::Import
         {
-            limits.comparisons = self.comparisons;
+            limits.comparisons = self.comparisons.ok_or(Refused)?;
         }
         Ok(limits)
     }
@@ -435,7 +435,7 @@ fn exclusion_route_limits_all_study_comparisons() -> Test<()> {
         assemble(
             LimitedRoute {
                 inner: owner(&ctx, &sites, false),
-                comparisons,
+                comparisons: Some(comparisons),
             },
             &plan,
             &sites,
@@ -448,3 +448,5 @@ fn exclusion_route_limits_all_study_comparisons() -> Test<()> {
     assert_eq!(attempt(exact)?.rows().len(), 3);
     Ok(())
 }
+
+mod binary;

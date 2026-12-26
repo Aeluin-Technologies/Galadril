@@ -9,6 +9,7 @@ rust_library(
     visibility = ["//platform/amarth:__subpackages__"],
     deps = [
         "//platform/amarth/native/graph",
+        "//platform/amarth/native/inference",
         "//platform/knowledge/contracts",
     ],
 )
