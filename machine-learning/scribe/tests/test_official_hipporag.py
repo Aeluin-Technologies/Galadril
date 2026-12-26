@@ -157,6 +157,53 @@ def vectors(texts: tuple[str, ...]) -> dict[str, tuple[float, ...]]:
     }
 
 
+def test_missing_authority_never_reuses_a_previous_index() -> None:
+    """Unscoped callers cannot borrow a previous request's vectors."""
+    passages = corpus()
+    embeddings = vectors(OfficialHippoRAG.embedding_texts(passages))
+    cache = OfficialViewCache()
+    try:
+        for _ in range(2):
+            cache.rank(
+                passages,
+                embeddings,
+                profile="a" * 64,
+                links=(),
+                query="Alice",
+                query_vector=(1.0, 0.0, 0.0, 0.0),
+                recognized=(),
+            )
+        assert cache.builds == 2
+    finally:
+        cache.close()
+
+
+def test_changed_vectors_cannot_be_masked_by_a_warm_index() -> None:
+    """A missing vector must be rejected even when passage text is unchanged."""
+    passages = corpus()
+    embeddings = vectors(OfficialHippoRAG.embedding_texts(passages))
+    cache = OfficialViewCache()
+
+    def rank() -> None:
+        cache.rank(
+            passages,
+            embeddings,
+            profile="a" * 64,
+            links=(),
+            query="Alice",
+            query_vector=(1.0, 0.0, 0.0, 0.0),
+            recognized=(),
+        )
+
+    try:
+        rank()
+        del embeddings[passages[0].text]
+        with pytest.raises(ValueError, match="embeddings"):
+            rank()
+    finally:
+        cache.close()
+
+
 def test_warm_view_reuses_index_and_changed_authorized_scope_rebuilds_it() -> (
     None
 ):
