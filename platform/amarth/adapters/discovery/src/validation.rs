@@ -19,20 +19,20 @@ fn design(p: &Profile) -> Result<(), Error> {
         a.selection_free,
     ]
     .into_iter()
-    .any(|v| v != Some(true))
-        || p.variables.len() < 2
-        || p.max_lag == 0
+    .any(|v| v != Some(true)) ||
+        p.variables.len() < 2 ||
+        p.max_lag == 0
     {
         return Err(Error::Design);
     }
     let mut ids = BTreeSet::new();
     for variable in &p.variables {
         let id = variable.id();
-        if id.study() != p.study
-            || id.tick().is_some()
-            || !ids.insert(id)
-            || variable.role() != Role::Observed
-            || variable.domain() != amarth_graph::Domain::Real
+        if id.study() != p.study ||
+            id.tick().is_some() ||
+            !ids.insert(id) ||
+            variable.role() != Role::Observed ||
+            variable.domain() != amarth_graph::Domain::Real
         {
             return Err(Error::Design);
         }
@@ -56,11 +56,11 @@ fn binding(p: &Profile, f: &Frame<'_>) -> Result<(), Error> {
         Correction::None => "none",
         Correction::LaggedBh => "fdr_bh",
     };
-    if f.method != "run_pcmciplus"
-        || f.version != "5.2.10.1"
-        || f.fdr_method != correction
-        || &f.profile != p
-        || p.protocol.scope() != p.study.scope()
+    if f.method != "run_pcmciplus" ||
+        f.version != "5.2.10.1" ||
+        f.fdr_method != correction ||
+        &f.profile != p ||
+        p.protocol.scope() != p.study.scope()
     {
         return Err(Error::Binding);
     }
@@ -84,6 +84,7 @@ impl Code {
         };
         Ok(mark)
     }
+
     fn mirror(self) -> Self {
         match self {
             Self::Forward => Self::Reverse,
@@ -100,16 +101,16 @@ fn significance(
     p: &Profile,
     lag: u16,
 ) -> Result<Significance, Error> {
-    if !(0.0..=1.0).contains(&cell.p_matrix)
-        || !(-1.0..=1.0).contains(&cell.val_matrix)
+    if !(0.0..=1.0).contains(&cell.p_matrix) ||
+        !(-1.0..=1.0).contains(&cell.val_matrix)
     {
         return Err(Error::Numeric);
     }
     if cell.source == cell.target {
-        if !cell.mark.is_empty()
-            || cell.p_matrix != 1.0
-            || cell.val_matrix != 0.0
-            || !cell.separator.is_empty()
+        if !cell.mark.is_empty() ||
+            cell.p_matrix != 1.0 ||
+            cell.val_matrix != 0.0 ||
+            !cell.separator.is_empty()
         {
             return Err(Error::Mirror);
         }
@@ -128,13 +129,12 @@ fn check_separator(
 ) -> Result<(), Error> {
     let mut seen = BTreeSet::new();
     for &id in &cell.separator {
-        if !observed.contains(&id.at(0))
-            || !id
-                .tick()
-                .is_some_and(|t| (-i64::from(max_lag)..=0).contains(&t))
-            || id == cell.source
-            || id == cell.target
-            || !seen.insert(id)
+        if !observed.contains(&id.at(0)) ||
+            !id.tick()
+                .is_some_and(|t| (-i64::from(max_lag)..=0).contains(&t)) ||
+            id == cell.source ||
+            id == cell.target ||
+            !seen.insert(id)
         {
             return Err(Error::Witness);
         }
@@ -151,8 +151,8 @@ fn decode(p: &Profile, frame: &Frame<'_>) -> Result<Vec<Cell>, Error> {
         for y in &p.variables {
             for lag in 0..=p.max_lag {
                 let c = rows.next().ok_or(Error::Layout)?;
-                if c.source != x.id().at(-i64::from(lag))
-                    || c.target != y.id().at(0)
+                if c.source != x.id().at(-i64::from(lag)) ||
+                    c.target != y.id().at(0)
                 {
                     return Err(Error::Layout);
                 }
@@ -183,9 +183,9 @@ fn contemporaneous(p: &Profile, index: &Index<'_>) -> Result<(), Error> {
             continue;
         }
         let reverse = index.get(&(b, a)).ok_or(Error::Mirror)?;
-        if c.mark.mirror() != reverse.mark
-            || c.significance != reverse.significance
-            || c.statistic != reverse.statistic
+        if c.mark.mirror() != reverse.mark ||
+            c.significance != reverse.significance ||
+            c.statistic != reverse.statistic
         {
             return Err(Error::Mirror);
         }
@@ -217,11 +217,11 @@ fn contemporaneous(p: &Profile, index: &Index<'_>) -> Result<(), Error> {
 fn ambiguous(frame: &Frame<'_>, index: &Index<'_>) -> Result<(), Error> {
     let adjacent = |a, b| index.get(&(a, b)).map(|c| c.mark != Code::Absent);
     for &(x, m, y) in &frame.ambiguous_triples {
-        if frame.profile.stage != Stage::Final
-            || x == y
-            || adjacent(x, m) != Some(true)
-            || adjacent(m, y) != Some(true)
-            || adjacent(x, y) != Some(false)
+        if frame.profile.stage != Stage::Final ||
+            x == y ||
+            adjacent(x, m) != Some(true) ||
+            adjacent(m, y) != Some(true) ||
+            adjacent(x, y) != Some(false)
         {
             return Err(Error::Witness);
         }

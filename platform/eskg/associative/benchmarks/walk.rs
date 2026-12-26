@@ -144,8 +144,8 @@ pub(super) fn temporal(instant: i64) -> Result<Stats, Error> {
         ]);
     }
     let expected_hub = 1. / 1.85;
-    let expected_leaf = (1. - expected_hub)
-        / f64::from(u32::try_from(degree).map_err(|_| Error::Budget)?);
+    let expected_leaf = (1. - expected_hub) /
+        f64::from(u32::try_from(degree).map_err(|_| Error::Budget)?);
     let mut maximum = 0_f64;
     let mut baseline = None;
     for repetition in 0..3 {
@@ -175,9 +175,9 @@ pub(super) fn temporal(instant: i64) -> Result<Stats, Error> {
             baseline = Some(fingerprint);
         }
         maximum = maximum.max(l1);
-        let payload = size_of_val(links.as_slice())
-            + size_of_val(result.trace.as_slice())
-            + size_of_val(result.influences.as_slice());
+        let payload = size_of_val(links.as_slice()) +
+            size_of_val(result.trace.as_slice()) +
+            size_of_val(result.influences.as_slice());
         println!(
             "native_ppr instant={instant} leaves={degree} arcs={} repetition={repetition} elapsed_ns={elapsed} residual_evals={} l1={l1:.4e} inline_payload_bytes={payload}",
             links.len(),

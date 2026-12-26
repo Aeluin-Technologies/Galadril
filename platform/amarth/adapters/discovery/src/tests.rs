@@ -1,6 +1,7 @@
 //! Locked Tigramite differential vectors. See README for the generator.
-use super::*;
 use amarth_graph::{Domain, GraphError, Scope};
+
+use super::*;
 
 type Test = Result<(), Box<dyn std::error::Error>>;
 

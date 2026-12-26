@@ -57,7 +57,8 @@ pub enum Stage {
 pub struct Profile {
     /// Study and admitted input cut.
     pub study: Study,
-    /// Immutable worker artifact, run settings, sample, mask, limits and receipts.
+    /// Immutable worker artifact, run settings, sample, mask, limits and
+    /// receipts.
     pub protocol: Revision,
     /// Ordered observed coordinates before temporal expansion.
     pub variables: Vec<Variable>,
@@ -71,7 +72,8 @@ pub struct Profile {
     pub assumptions: Assumptions,
 }
 
-/// One tagged tensor entry. Coordinates are attached at extraction before transport.
+/// One tagged tensor entry. Coordinates are attached at extraction before
+/// transport.
 #[derive(Debug, Clone)]
 pub struct RawCell<'a> {
     /// Resolved source at negative lag or zero.
@@ -107,7 +109,8 @@ pub struct Frame<'a> {
     pub axes: [&'a str; 3],
     /// Source-major full cube with lag varying fastest.
     pub cells: Vec<RawCell<'a>>,
-    /// Ordered ambiguous triples, preserving both temporal and static occurrences.
+    /// Ordered ambiguous triples, preserving both temporal and static
+    /// occurrences.
     pub ambiguous_triples: Vec<Triple>,
 }
 
@@ -189,10 +192,12 @@ impl Tensor {
     pub fn profile(&self) -> &Profile {
         &self.profile
     }
+
     /// Full ordered tensor, including diagonal and mirror entries.
     pub fn cells(&self) -> &[Cell] {
         &self.cells
     }
+
     /// Preserved ambiguous triples.
     pub fn ambiguous_triples(&self) -> &[Triple] {
         &self.triples
