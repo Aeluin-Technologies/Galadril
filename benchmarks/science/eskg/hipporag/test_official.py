@@ -19,6 +19,13 @@ _FACTS = (
 class Retrieval(unittest.TestCase):
     """Distinguish graph runs from upstream dense fallback and failed attempts."""
 
+    def test_sink(self) -> None:
+        """Silence upstream progress without permission to open a device."""
+        from official import _private
+
+        with patch("builtins.open", side_effect=PermissionError), _private():
+            print("synthetic-progress")
+
     def test_graph(self) -> None:
         """Run real upstream indexing with local grounded triples and recognition."""
         scope = prepare(_TEXTS, _FACTS)

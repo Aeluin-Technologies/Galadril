@@ -11,8 +11,8 @@ from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from dataclasses import dataclass
 from hashlib import sha256
 from importlib import import_module
+from io import StringIO
 from math import isfinite
-from os import devnull
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import TracebackType
@@ -97,11 +97,16 @@ def _check_pin() -> None:
         raise Refused
 
 
+class _Discard(StringIO):
+    def write(self, text: str, /) -> int:
+        return len(text)
+
+
 @contextmanager
 def _private() -> Iterator[None]:
     # The worker is single-threaded. Upstream progress and failures can include text.
     with (
-        open(devnull, "w", encoding="utf-8") as sink,
+        _Discard() as sink,
         redirect_stdout(sink),
         redirect_stderr(sink),
     ):
