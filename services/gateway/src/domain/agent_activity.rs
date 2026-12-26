@@ -634,6 +634,14 @@ mod tests {
     }
 
     #[test]
+    fn retired_proposals_are_not_domain_activities() {
+        let retired = r#"{"type":"email_draft","id":"draft_1","to":["to@example.org"],"cc":[],"bcc":[],"subject":"Hello","body":"A draft"}"#;
+        assert!(serde_json::from_str::<AgentActivity>(retired).is_err());
+        assert!(AgentActivity::parse(retired).is_err());
+        assert!(AgentActivity::parse_live(retired).is_err());
+    }
+
+    #[test]
     fn email_drafts_have_no_sender_or_execution_authority() -> Result<()> {
         let value = serde_json::json!({"type":"email_draft","id":"draft_1","to":["to@example.org"],"cc":[],"bcc":[],"subject":"Hello","body":"A draft"});
         let historical = value.to_string();

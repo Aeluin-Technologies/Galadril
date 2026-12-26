@@ -347,6 +347,18 @@ mod tests {
     }
 
     #[test]
+    fn extension_permissions_share_a_bounded_telemetry_label() {
+        for permission in ["mailbox_owner", "mailbox_owner_transfer", "custom"]
+        {
+            assert_eq!(super::permission_label(permission), "other");
+        }
+        for permission in ["read", "write", "execute", "describe", "transfer"]
+        {
+            assert_eq!(super::permission_label(permission), permission);
+        }
+    }
+
+    #[test]
     fn ignore_expected_snapshot_probe_denials_only() {
         let mut request = CheckPermissionRequest {
             permission: "write".into(),

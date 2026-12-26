@@ -859,6 +859,24 @@ mod tests {
     }
 
     #[test]
+    fn replay_keeps_valid_siblings_without_forwarding_sender_authority()
+    -> anyhow::Result<()> {
+        let mut proposal = serde_json::json!({"type":"email_draft","id":"draft_1","to":["to@example.org"],"cc":[],"bcc":[],"subject":"Hello","body":"A draft"});
+        let valid = proposal.to_string();
+        proposal
+            .as_object_mut()
+            .ok_or_else(|| anyhow::anyhow!("Expected draft"))?
+            .insert("account".into(), serde_json::json!("another-account"));
+        let message: super::Message =
+            serde_json::from_value(serde_json::json!({
+                "id":"m","role":"assistant","text":"Prepared a draft",
+                "emailDrafts":[proposal.to_string(), valid, "{", "proposal"]
+            }))?;
+        assert_eq!(message.email_drafts, vec![valid, "proposal".to_owned()]);
+        Ok(())
+    }
+
+    #[test]
     fn completed_messages_keep_email_proposals_for_reload()
     -> anyhow::Result<()> {
         let message: super::Message = serde_json::from_value(
