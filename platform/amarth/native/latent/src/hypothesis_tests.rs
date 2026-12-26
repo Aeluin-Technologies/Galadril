@@ -9,12 +9,15 @@ use super::*;
 
 type Test = Result<(), Box<dyn std::error::Error>>;
 
-fn study(tenant: u64, cut: u64) -> Result<Study, amarth_graph::GraphError> {
+pub(super) fn study(
+    tenant: u64,
+    cut: u64,
+) -> Result<Study, amarth_graph::GraphError> {
     let scope = Scope::new(tenant, 1, 1, 1)?;
     Study::new(Revision::new(scope, 1, 1)?, Revision::new(scope, 2, cut)?)
 }
 
-fn dag(
+pub(super) fn dag(
     s: Study,
     vertices: &[(VariableId, Role)],
     edges: &[(VariableId, VariableId)],
@@ -38,7 +41,9 @@ fn dag(
     .validate()
 }
 
-fn evidence(s: Study) -> Result<Evidence, amarth_graph::GraphError> {
+pub(super) fn evidence(
+    s: Study,
+) -> Result<Evidence, amarth_graph::GraphError> {
     Ok(Evidence {
         study: s,
         graph: Revision::new(s.scope(), 3, 1)?,

@@ -83,3 +83,9 @@ pub use hypothesis::{
 
 mod filter;
 pub use filter::{BinaryStep, Reading, Update, filter};
+
+#[cfg(test)]
+mod regime_tests;
+
+mod regime;
+pub use regime::{Comparison, RegimePlan, Sample, Score, compare_regimes};
