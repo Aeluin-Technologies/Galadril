@@ -357,7 +357,7 @@ impl LinkedPair {
             fixture.client.clone(),
             catalog(&source, "second", wiring)?,
         )?;
-        assert!(transition(&service, FIRST, Active).await.is_err());
+        ensure!(transition(&service, FIRST, Active).await.is_err());
         let generation = publish(&service, &source, None, None).await?;
         ensure!(
             !rustfs::object_keys(&fixture.client)
@@ -370,12 +370,12 @@ impl LinkedPair {
             rustfs::client(&fixture.endpoint),
             catalog(&source, "other", wiring)?,
         )?;
-        assert!(transition(&mismatched, FIRST, Active).await.is_err());
-        assert!(transition(&service, SECOND, Active).await.is_err());
+        ensure!(transition(&mismatched, FIRST, Active).await.is_err());
+        ensure!(transition(&service, SECOND, Active).await.is_err());
         transition(&service, FIRST, Active).await?;
         transition(&service, SECOND, Active).await?;
         let invalid = bind(&service, "invalid", "input").await?;
-        assert!(
+        ensure!(
             service
                 .publish_pipeline(TENANT, "invalid", &invalid)
                 .await
