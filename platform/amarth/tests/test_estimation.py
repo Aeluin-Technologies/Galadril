@@ -318,6 +318,74 @@ def embedding_frame() -> pd.DataFrame:
     )
 
 
+@pytest.mark.parametrize("subset", [True, False])
+@pytest.mark.parametrize(
+    ("probability", "significant"),
+    [
+        (0.05, True),
+        (0.01, np.bool_(True)),
+        (0.05, False),
+        (0.6, True),
+        (None, False),
+        (float("nan"), False),
+        (float("inf"), False),
+        (1.2, False),
+        (True, False),
+        (0.8, None),
+        (0.8, 0),
+    ],
+)
+def test_refit_effect_alone_cannot_validate_either_estimator(
+    embedding_frame: pd.DataFrame,
+    subset: bool,
+    probability: object,
+    significant: object,
+) -> None:
+    """A rejected or malformed refutation must not override estimation evidence."""
+    label = (
+        "Refute: Use a subset of data"
+        if subset
+        else "Refute: Add a random common cause"
+    )
+    refutation = SimpleNamespace(
+        estimated_effect=2.0,
+        new_effect=1.9,
+        refutation_type=label,
+        refutation_result={
+            "p_value": probability,
+            "is_statistically_significant": significant,
+        },
+    )
+    wrapper = SimpleNamespace(
+        effect=Mock(return_value=np.array([1.0, 2.0, 3.0])),
+        estimator=SimpleNamespace(
+            ate_inference=Mock(
+                return_value=SimpleNamespace(
+                    pvalue=Mock(return_value=np.array([0.03]))
+                )
+            )
+        ),
+    )
+    estimate = SimpleNamespace(value=2.0, p_value=0.03, estimator=wrapper)
+    model = _causal_model(estimate, refute=Mock(return_value=refutation))
+    if subset:
+        with patch(
+            "amarth.estimation.heterogeneous.CausalModel", return_value=model
+        ):
+            result = EmbeddingConfounderEstimator().estimate_effect(
+                embedding_frame, "treatment", "outcome", "embedding"
+            )
+    else:
+        dag: nx.DiGraph[Hashable] = nx.DiGraph([("treatment", "outcome")])
+        with patch("amarth.estimation.dowhy.CausalModel", return_value=model):
+            result = DowhyEstimator().estimate_effect(
+                embedding_frame, dag, "treatment", "outcome"
+            )
+    assert result is not None
+    assert result.p_value == pytest.approx(0.03)
+    assert not result.refutation_passed
+
+
 @pytest.mark.parametrize(
     ("raw_p_value", "expected_p_value"),
     [

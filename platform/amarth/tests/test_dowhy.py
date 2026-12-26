@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Hashable
+from importlib.metadata import version
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -54,6 +55,23 @@ def test_dowhy_returns_no_estimate_when_target_is_absent() -> None:
     )
 
     assert result is None
+
+
+def test_single_random_confounder_refit_cannot_validate_an_effect() -> None:
+    """DoWhy's normal reference distribution has zero spread with one draw."""
+    assert version("dowhy") == "0.14"
+    treatment = np.linspace(-1.0, 1.0, 257)
+    frame = pd.DataFrame(
+        {"treatment": treatment, "outcome": 1.5 * treatment + treatment**2}
+    )
+    graph: nx.DiGraph[Hashable] = nx.DiGraph([("treatment", "outcome")])
+    result = DowhyEstimator(refutation_simulations=1).estimate_effect(
+        frame, graph, "treatment", "outcome"
+    )
+    assert result is not None
+    assert result.ate == pytest.approx(1.5)
+    assert result.is_significant
+    assert not result.refutation_passed
 
 
 def test_dowhy_refutes_and_bootstraps_a_bounded_scalar_fit() -> None:
