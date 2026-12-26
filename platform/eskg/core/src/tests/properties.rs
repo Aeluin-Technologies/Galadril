@@ -186,3 +186,92 @@ fn scoped_keys_are_injective_and_bounded() -> Result<(), Error> {
     assert_eq!(Key::new(&"é".repeat(129)), Err(Error::InvalidKey));
     Ok(())
 }
+
+#[test]
+fn scoped_history_rejects_reuse_and_foreign_updates() -> Result<(), Error> {
+    let mut history = History::new("tenant")?;
+    let first = reference(Kind::Event, "occurrence", "a")?;
+    let next = reference(Kind::Event, "occurrence", "b")?;
+    let foreign =
+        Ref::new("another", "installation", Kind::Event, "occurrence", "a")?;
+    history.apply(vec![Edit::write(None, first.clone(), Extent::Point(1))])?;
+    history.apply(vec![Edit::write(
+        Some(first.clone()),
+        next.clone(),
+        Extent::Point(2),
+    )])?;
+    assert_eq!(
+        history.apply(vec![Edit::write(
+            Some(next.clone()),
+            first,
+            Extent::Point(3)
+        )]),
+        Err(Error::Conflict)
+    );
+    assert_eq!(history.head(foreign.stable(), 2), Err(Error::Scope));
+    assert_eq!(
+        history.apply(vec![
+            Edit::retire(
+                next.clone(),
+                reference(Kind::Event, "occurrence", "c")?
+            ),
+            Edit::write(None, foreign, Extent::Unknown)
+        ]),
+        Err(Error::Scope)
+    );
+    assert_eq!(history.cut(), 2);
+    assert_eq!(
+        history
+            .head(next.stable(), 2)?
+            .map(|r| r.edit().reference()),
+        Some(&next)
+    );
+    Ok(())
+}
+
+#[test]
+fn split_accepts_only_exact_partitions() -> Result<(), Error> {
+    let mut history = History::new("tenant")?;
+    let original = reference(Kind::State, "state", "1")?;
+    history.apply(vec![Edit::write(
+        None,
+        original.clone(),
+        Extent::period(0, 5)?,
+    )])?;
+    for first in -1..=1 {
+        for left in 1..=4 {
+            for right in 1..=4 {
+                for end in 4..=6 {
+                    if first >= left || right >= end {
+                        continue;
+                    }
+                    let edits = vec![
+                        Edit::retire(
+                            original.clone(),
+                            reference(Kind::State, "state", "2")?,
+                        ),
+                        Edit::derive(
+                            reference(Kind::State, "left", "1")?,
+                            Extent::period(first, left)?,
+                            vec![original.clone()],
+                        )?,
+                        Edit::derive(
+                            reference(Kind::State, "right", "1")?,
+                            Extent::period(right, end)?,
+                            vec![original.clone()],
+                        )?,
+                    ];
+                    let cover = (-1..=6).all(|t| {
+                        let count = [first..left, right..end]
+                            .iter()
+                            .filter(|range| range.contains(&t))
+                            .count();
+                        count == usize::from((0..5).contains(&t))
+                    });
+                    assert_eq!(history.plan_edit(edits).is_ok(), cover);
+                }
+            }
+        }
+    }
+    Ok(())
+}
