@@ -21,4 +21,30 @@ py_test(
         "private_source.py",
         "test_private.py",
     ],
+    imports = ["."],
+)
+
+py_test(
+    name = "test_transport",
+    size = "small",
+    srcs = [
+        "test_transport.py",
+        "transport.py",
+    ],
+    imports = ["."],
+)
+
+py_test(
+    name = "test_pilot",
+    size = "small",
+    srcs = [
+        "grader.py",
+        "pilot.py",
+        "test_pilot.py",
+    ],
+    imports = ["."],
+    deps = [
+        "//benchmarks/science/eskg:measure",
+        "//benchmarks/science/eskg/representation:views",
+    ],
 )

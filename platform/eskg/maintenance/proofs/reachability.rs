@@ -61,3 +61,36 @@ proof fn exact_repair<T>(prior:Set<T>, next:Set<T>)
         !next.difference(prior).contains(edge) by {}
 }
 }
+
+verus! {
+/// The filter selects a single consumer, logical kind and group. Exact
+/// restoration assumes complete old membership and a visit whenever any
+/// member changes. A missed dirty consumer invalidates this premise.
+proof fn grouped_repair<T>(old:Set<T>, next:Set<T>, group:Set<T>, visited:bool)
+    requires !visited ==> old.intersect(group) =~= next.intersect(group),
+    ensures ({
+        let retained = old.intersect(group).difference(old.difference(next));
+        let additions = next.difference(old).intersect(group);
+        let repaired = if visited { retained.union(additions) } else { old.intersect(group) };
+        &&& repaired =~= next.intersect(group)
+        &&& (repaired =~= Set::<T>::empty()) == next.disjoint(group)
+        &&& old.intersect(next).intersect(group).subset_of(repaired)
+    }),
+{
+    let retained = old.intersect(group).difference(old.difference(next));
+    let additions = next.difference(old).intersect(group);
+    let repaired = if visited { retained.union(additions) } else { old.intersect(group) };
+    assert(repaired =~= next.intersect(group));
+    assert(old.intersect(next).intersect(group).subset_of(repaired));
+    if repaired =~= Set::<T>::empty() {
+        assert forall |x:T| next.contains(x) implies !group.contains(x) by {
+            assert(!repaired.contains(x));
+            assert(!next.intersect(group).contains(x));
+        }
+        assert(next.disjoint(group));
+    }
+    if next.disjoint(group) {
+        assert(repaired =~= Set::<T>::empty());
+    }
+}
+}

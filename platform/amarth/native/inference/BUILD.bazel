@@ -1,5 +1,5 @@
 load("//build/quality:rust.bzl", "engineering_rust_docs")
-load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
 
 rust_library(
     name = "inference",
@@ -16,3 +16,15 @@ rust_test(
 )
 
 engineering_rust_docs(["inference"])
+
+rust_binary(
+    name = "comparison",
+    testonly = True,
+    srcs = ["comparison.rs"],
+    edition = "2024",
+    visibility = ["//benchmarks/science/amarth_inference:__pkg__"],
+    deps = [
+        ":inference",
+        "//platform/amarth/native/graph:graph",
+    ],
+)

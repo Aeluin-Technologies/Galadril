@@ -245,3 +245,103 @@ fn replacing_a_wide_fanout_emits_at_most_the_two_manifests()
     assert_eq!((owner.removed.get(), owner.added.get()), (0, 0));
     Ok(())
 }
+
+struct GroupOwner;
+impl eskg_core::Cancellation for GroupOwner {
+    fn cancelled(&self) -> bool {
+        false
+    }
+}
+impl Owner for GroupOwner {
+    type Output = SupportGroups;
+
+    fn readmit(&self, _old: Option<&Cut>, _next: &Cut) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn evaluate(
+        &self,
+        work: Work<'_, Self::Output>,
+    ) -> Result<Self::Output, Error> {
+        work.repair_groups(self)
+    }
+
+    fn verify(&self, next: &Cut, value: &Self::Output) -> Result<(), Error> {
+        let mut oracle: BTreeMap<_, Vec<_>> = BTreeMap::new();
+        for edge in next
+            .index
+            .incoming
+            .values()
+            .flatten()
+            .filter(|edge| edge.kind == InfluenceKind::Logical)
+        {
+            oracle
+                .entry((&edge.consumer, edge.group))
+                .or_default()
+                .push(edge);
+        }
+        for members in oracle.values_mut() {
+            members.sort_by_key(|e| (e.site, e.occurrence, &e.input));
+        }
+        let actual: BTreeMap<_, Vec<_>> = value
+            .consumers()
+            .flat_map(|id| {
+                value
+                    .groups(id)
+                    .map(move |(g, items)| ((id, g), items.collect()))
+            })
+            .collect();
+        if actual != oracle {
+            return Err(Error::Unavailable);
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn materialized_groups_match_exhaustive_partition_at_every_prefix()
+-> Result<(), Error> {
+    for start in 0..32_u8 {
+        let mut view = Projection::build(support(1, start)?, &GroupOwner)?;
+        for step in 0..32_u8 {
+            let mask = (start + step) % 32;
+            let frontier = u64::from(step) + 2;
+            view.apply(
+                Key::new(&frontier.to_string())?,
+                support(frontier, mask)?,
+                &GroupOwner,
+            )?;
+            let fresh =
+                Projection::build(support(frontier, mask)?, &GroupOwner)?;
+            assert_eq!(view.output(&GroupOwner)?, fresh.output(&GroupOwner)?);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn logical_order_is_site_then_occurrence_even_when_input_order_is_reversed()
+-> Result<(), Error> {
+    let a = reference(Kind::Observation, "a")?;
+    let z = reference(Kind::Observation, "z")?;
+    let sink = reference(Kind::Assertion, "statement")?;
+    let first = premise(&z, &sink);
+    let last = Influence {
+        site: 1,
+        ..premise(&a, &sink)
+    };
+    let cut = admitted(
+        1,
+        vec![at(&a), at(&z), at(&sink)],
+        vec![last.clone(), first.clone()],
+        vec![],
+    )?;
+    let view = Projection::build(cut, &GroupOwner)?;
+    let (_, items) = view
+        .output(&GroupOwner)?
+        .groups(&sink)
+        .next()
+        .ok_or(Error::Unavailable)?;
+    assert_eq!(items.collect::<Vec<_>>(), [&first, &last]);
+    Ok(())
+}

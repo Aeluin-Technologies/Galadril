@@ -79,6 +79,17 @@ impl<V> Work<'_, V> {
         &self,
         consumer: &Ref,
     ) -> impl Iterator<Item = InputChange<'_>> {
+        let (prior, current) = self.input_sets(consumer);
+        prior
+            .difference(current)
+            .map(InputChange::Removed)
+            .chain(current.difference(prior).map(InputChange::Added))
+    }
+
+    pub(super) fn input_sets(
+        &self,
+        consumer: &Ref,
+    ) -> (&BTreeSet<Influence>, &BTreeSet<Influence>) {
         static EMPTY: BTreeSet<Influence> = BTreeSet::new();
         let prior = self
             .previous_inputs
@@ -90,10 +101,7 @@ impl<V> Work<'_, V> {
             .incoming
             .get(consumer)
             .unwrap_or(&EMPTY);
-        prior
-            .difference(current)
-            .map(InputChange::Removed)
-            .chain(current.difference(prior).map(InputChange::Added))
+        (prior, current)
     }
 }
 

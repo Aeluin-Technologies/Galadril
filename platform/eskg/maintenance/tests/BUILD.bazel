@@ -11,3 +11,14 @@ rust_test(
         "//platform/eskg/maintenance:maintenance",
     ],
 )
+
+rust_test(
+    name = "history_test",
+    srcs = ["history/corpus.rs"],
+    crate_root = "history/corpus.rs",
+    edition = "2024",
+    deps = [
+        "//platform/eskg/core:core",
+        "//platform/eskg/maintenance:maintenance",
+    ],
+)
