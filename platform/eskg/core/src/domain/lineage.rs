@@ -91,7 +91,11 @@ impl History {
             pieces.sort_unstable();
             let mut cursor = original.start();
             for piece in pieces {
-                if piece.start() != cursor {
+                if !super::invariants::adjacent(
+                    cursor,
+                    piece.start(),
+                    piece.end(),
+                ) {
                     return Err(Error::InvalidLineage);
                 }
                 cursor = piece.end();

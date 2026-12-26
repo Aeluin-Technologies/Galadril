@@ -51,7 +51,7 @@ impl Extent {
         match self {
             Self::Point(v) => v == t,
             Self::From(v) => v <= t,
-            Self::Period(p) => p.start <= t && t < p.end,
+            Self::Period(p) => super::invariants::contains(p.start, p.end, t),
             Self::Unknown => false,
         }
     }

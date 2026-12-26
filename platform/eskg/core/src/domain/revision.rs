@@ -161,15 +161,16 @@ impl History {
             if line.tenant() != self.tenant() {
                 return Err(Error::Scope);
             }
-            if previous == Some(line) || self.issued.contains(edit.reference())
-            {
+            if previous == Some(line) {
                 return Err(Error::Conflict);
             }
             previous = Some(line);
             let prior = self.lines.get(line).and_then(|rows| rows.last());
-            if prior.is_some_and(|p| p.edit.extent.is_none())
-                || prior.map(|p| p.edit.reference()) != edit.expected()
-            {
+            if !super::invariants::accepts(
+                prior.map(|p| p.edit.reference()) == edit.expected(),
+                prior.is_some_and(|p| p.edit.extent.is_none()),
+                self.issued.contains(edit.reference()),
+            ) {
                 return Err(Error::Conflict);
             }
         }
@@ -213,7 +214,9 @@ impl History {
         let Some(rows) = self.lines.get(line) else {
             return Ok(None);
         };
-        let end = rows.partition_point(|r| r.commit <= cut);
+        let end = rows.partition_point(|r| {
+            super::invariants::recorded_by(r.commit, cut)
+        });
         Ok(end.checked_sub(1).and_then(|i| rows.get(i)))
     }
 
