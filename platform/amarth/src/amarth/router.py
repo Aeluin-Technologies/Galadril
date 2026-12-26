@@ -55,6 +55,7 @@ class AnalysisMetadata(TypedDict):
     """Stable metadata shared by analysis callers and persistence."""
 
     samples_processed: int
+    windows_analyzed: int | None
     is_temporal: bool
     used_embeddings: bool
     embedding_columns: tuple[str, ...]
@@ -175,21 +176,33 @@ class AmarthRouter:
             df_clean, vectors, temporal=bool(time_col)
         )
         resolved_target = self._resolve_target(df_features, target_outcome)
-        params = self._infer_dynamic_parameters(
-            df_features, time_col, user_window_size=window_size
-        )
-
+        windows_analyzed = None
         if time_col:
-            consensus_dag = self._windowed_temporal_discovery(
-                df=df_features,
-                time_col=time_col,
+            # Only selected features may influence the sample and lag budgets.
+            scalar = self._select_pcmci_features(
+                df_features.set_index(time_col).select_dtypes(
+                    include=[np.number]
+                ),
+                resolved_target,
+                prior_graph,
+            )
+            timestamps = scalar.index
+            if not isinstance(timestamps, pd.DatetimeIndex):
+                raise ValueError("temporal analysis requires a timestamp index")
+            samples = len(scalar.dropna())
+            params = self._infer_dynamic_parameters(
+                samples, timestamps, user_window_size=window_size
+            )
+            consensus_dag, windows_analyzed = self._windowed_temporal_discovery(
+                scalar=scalar,
                 window_size=params["window_size"] or "1h",
                 tau_max=params["tau_max"],
                 stability_threshold=params["stability"],
                 prior_graph=prior_graph,
-                target_outcome=resolved_target,
             )
         else:
+            samples = len(df_features)
+            params = self._infer_dynamic_parameters(samples, None)
             consensus_dag = self._static_discovery(df_features, prior_graph)
 
         effects: list[CausalEstimateResult] = []
@@ -206,12 +219,6 @@ class AmarthRouter:
                 df=df_features,
                 dag=consensus_dag,
                 target_outcome=resolved_target,
-            )
-
-        samples = len(df_features)
-        if time_col:
-            samples = len(
-                df_features.select_dtypes(include=[np.number]).dropna()
             )
 
         causal_links = self._build_causal_links(
@@ -232,6 +239,7 @@ class AmarthRouter:
             "analysis_frame": df_features,
             "metadata": {
                 "samples_processed": samples,
+                "windows_analyzed": windows_analyzed,
                 "is_temporal": bool(time_col),
                 "used_embeddings": bool(vectors),
                 "embedding_columns": vectors,
@@ -267,13 +275,12 @@ class AmarthRouter:
 
     def _infer_dynamic_parameters(
         self,
-        df: pd.DataFrame,
-        time_col: str | None,
+        sample_count: int,
+        times: pd.DatetimeIndex | None,
         user_window_size: str | None = None,
     ) -> _InferredParameters:
         """Sizes PCMCI lag and stability parameters from the observed cadence."""
-        sample_count = len(df)
-        if not time_col:
+        if times is None:
             return {
                 "window_size": None,
                 "tau_max": 0,
@@ -281,9 +288,6 @@ class AmarthRouter:
                 "min_window_samples": max(1, sample_count // 3),
             }
 
-        # Empty time buckets provide a grid, never additional measurements.
-        sample_count = len(df.select_dtypes(include=[np.number]).dropna())
-        times = pd.to_datetime(df[time_col], utc=True)
         duration = times.max() - times.min()
         if duration <= pd.Timedelta(days=1):
             default_window = "1h"
@@ -400,22 +404,15 @@ class AmarthRouter:
 
     def _windowed_temporal_discovery(
         self,
-        df: pd.DataFrame,
-        time_col: str,
+        scalar: pd.DataFrame,
         window_size: str,
         tau_max: int,
         stability_threshold: float,
         prior_graph: nx.DiGraph[Hashable] | None,
-        target_outcome: str,
-    ) -> nx.DiGraph[Hashable]:
+    ) -> tuple[nx.DiGraph[Hashable], int]:
         """Aggregates Tigramite results across sufficiently sampled time windows."""
-        time_series = df.set_index(time_col).sort_index()
-        scalar = time_series.select_dtypes(include=[np.number])
-        scalar = self._select_pcmci_features(
-            scalar, target_outcome, prior_graph
-        )
         min_samples = max(30, (tau_max * 3) + 1)
-        timestamps = time_series.index
+        timestamps = scalar.index
         if not isinstance(timestamps, pd.DatetimeIndex):
             raise ValueError("temporal analysis requires a timestamp index")
         duration = pd.Timedelta(window_size)
@@ -423,15 +420,14 @@ class AmarthRouter:
             raise ValueError("analysis window size must be a positive duration")
 
         candidate_windows: list[pd.DataFrame] = []
-        if not timestamps.empty:
+        if len(timestamps) >= min_samples:
             # Anchor fixed-width groups to the first observation. Group labels
             # depend on occupied rows, so gaps never allocate empty windows.
             elapsed = timestamps - timestamps[0]
             groups = elapsed // duration
-            cadence = (
-                timestamps[1] - timestamps[0] if len(timestamps) > 1 else None
-            )
-            for _, group in scalar.groupby(groups):
+            cadence = timestamps[1] - timestamps[0]
+            for entry in scalar.groupby(groups):
+                group = entry[1]
                 if len(group) < min_samples:
                     continue
                 # Discard empty margins only. An interior hole must never
@@ -478,7 +474,7 @@ class AmarthRouter:
                 consensus.edges[source, target]["prior_supported"] = (
                     prior_graph.has_edge(source, target)
                 )
-        return consensus
+        return consensus, len(dags)
 
     def _select_pcmci_features(
         self,

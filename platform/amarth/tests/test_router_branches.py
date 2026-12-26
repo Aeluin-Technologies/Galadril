@@ -131,7 +131,9 @@ def test_analyze_temporal_data_aligns_and_infers_interval() -> None:
     )
     router = AmarthRouter()
     with (
-        patch.object(router, "_windowed_temporal_discovery", return_value=dag),
+        patch.object(
+            router, "_windowed_temporal_discovery", return_value=(dag, 1)
+        ),
         patch.object(router, "_estimate_effects", return_value=[]),
     ):
         result = router.analyze(frame, "outcome", time_col="timestamp")
@@ -161,7 +163,9 @@ def test_temporal_alignment_uses_chronological_order_without_mutating_input() ->
     dag.add_edge("cause", "outcome", optimal_lag=1)
     router = AmarthRouter()
     with (
-        patch.object(router, "_windowed_temporal_discovery", return_value=dag),
+        patch.object(
+            router, "_windowed_temporal_discovery", return_value=(dag, 1)
+        ),
         patch.object(router, "_estimate_effects") as estimator,
     ):
         result = router.analyze(frame, "outcome", time_col="timestamp")
@@ -321,7 +325,7 @@ def test_temporal_missing_values_are_independent_of_future_inputs() -> None:
 
     changed = frame.assign(
         value=[np.nan, 1.0, np.nan, 500.0],
-        vector=[None, [1.0], None, [500.0]],
+        vector=pd.Series([None, [1.0], None, [500.0]], dtype=object),
     )
     revised = router.analyze(changed, "value", time_col="timestamp")[
         "analysis_frame"
@@ -355,12 +359,37 @@ def test_discovery_cannot_bridge_gaps_or_pool_insufficient_windows(
     discover.assert_not_called()
     assert result["causal_links"] == []
     assert result["causal_effects"] == []
+    assert result["metadata"]["windows_analyzed"] == 0
+
+
+def test_excluded_columns_cannot_shorten_the_discovery_horizon() -> None:
+    """Missingness outside the selected variables has no statistical role."""
+    frame = _time_frame(60, "target", "source")
+    router = AmarthRouter(max_pcmci_variables=2)
+    with patch(
+        "amarth.router.discover_graph", return_value=nx.DiGraph()
+    ) as discover:
+        clean = router.analyze(frame, "target", time_col="timestamp")
+        extra = router.analyze(
+            frame.assign(excluded=np.nan), "target", time_col="timestamp"
+        )
+    assert clean["metadata"] == extra["metadata"]
+    assert extra["metadata"]["windows_analyzed"] == 1
+    assert extra["metadata"]["samples_processed"] == 60
+    assert extra["metadata"]["inferred_params"]["tau_max"] == 3
+    assert [call.kwargs["tau_max"] for call in discover.call_args_list] == [
+        3,
+        3,
+    ]
 
 
 def test_temporal_projection_cannot_fit_pca_on_future_vectors() -> None:
     """Only explicit, fixed coordinates may enter a temporal analysis."""
     frame = _time_frame(4, "target").assign(
-        sensor=[[float(index), float(index**2)] for index in range(4)]
+        sensor=pd.Series(
+            [[float(index), float(index**2)] for index in range(4)],
+            dtype=object,
+        )
     )
     with patch(
         "amarth.router.PCA", side_effect=AssertionError("temporal fit")

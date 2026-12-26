@@ -39,11 +39,28 @@ A proposed search order still requires explicit review.
 
 ## Time-windowed ESKG inference
 
-Amarth accepts an immutable `ObservationWindow` containing scalar state values,
-multiple dense embedding modalities, and existing ESKG relationships. All
-evidence is aligned to the window's fixed bucket cadence. Dense vectors remain
-packed during ingestion and are projected to a bounded number of PCA components
-only when the numerical discovery matrix is assembled.
+An immutable `ObservationWindow` can carry scalar states, dense vectors and
+ESKG relationships. The temporal router excludes packed vectors by default.
+Callers of `analyze` may explicitly supply up to 16 fixed coordinates per
+vector. Fitting PCA across the timeline would leak future observations.
+A supplied coordinate needs its own causal justification for adjustment.
+
+Empty buckets preserve elapsed time. The router never interpolates, fills
+from either direction, or pools short windows. It trims incomplete margins
+and requires a contiguous run of complete rows at the original cadence.
+An internal hole disqualifies the window. The minimum is the larger of 30
+and `3 * tau_max + 1`. Only the selected numeric features determine the
+complete sample count and lag budget. `samples_processed` counts complete
+rows before window admission. `windows_analyzed` counts windows actually
+submitted to Tigramite after budgeting. Zero means abstention, even if the
+report contains measured rows. Static reports use null for this count.
+
+In the deterministic [fixture](../../tests/e2e/test_causal_fixture.py), 30
+measurements on a 1,801-bucket grid give a maximum lag of one. The three
+regular cases retain the injected delay. All twelve irregular cases abstain.
+The former filled grid yielded both directions in all fifteen cases. Filling
+and lag selection changed together. These fixtures measure a change in
+coverage and do not estimate retrieval quality or error rates in the field.
 
 ### Interpreting PCMCI results
 
@@ -79,7 +96,7 @@ edge and its `CausalLink`. Each record identifies the first and last sampled
 timestamps, row count, edge support, lag and local MCI and BH values. A
 non-supporting window records no edge statistics. Its omission of the edge
 does not establish independence. Only analyzed windows enter the denominator,
-after minimum-sample filtering, fallback and any window budget.
+after cadence checks, minimum-sample filtering and any window budget.
 
 The router keeps median effect and integer-truncated median lag over
 supporting windows for compatibility. These descriptive summaries may refer
@@ -100,7 +117,7 @@ field. [Gateway](../../services/gateway/src/application/usecases/causal.rs)
 checks column alignment and exposes nullable p and q separately for
 [GOL analytics](../../services/gateway/src/application/usecases/gol/host/sources/analytics.rs).
 Keep the authorized Amarth report for window-level audit. The legacy Vision
-cache revision advances to 9 to prevent reuse of earlier pooled summaries.
+cache revision advances to 10 to exclude earlier pooled or imputed summaries.
 The independent [window qualification](../vision/execution_adapter/qualification/pcmci_windows.py)
 uses only the adjusted value.
 
@@ -125,10 +142,10 @@ The router cannot record a revision with removed edges and a new validation
 decision. With `strict_dag=False` it accepts a cyclic consensus only for
 temporal observations and requires integer lags in `1..tau_max` on every
 retained edge in every supporting window. Static cycles remain invalid.
-The router keeps both directions, skips lag alignment and effect estimation,
-and counts the unshifted samples. Delayed dependencies can form cycles when
-the time axis is collapsed. This observation alone establishes no causal
-feedback mechanism.
+The router keeps both directions. All temporal discoveries, including
+acyclic ones, remain descriptive. Collapsing time cannot supply a valid
+adjustment set. A separate investigation must specify the intervention,
+estimand, covariate timing and identification assumptions.
 
 Direct [DoWhy estimator](src/amarth/estimation/dowhy.py) calls require an
 acyclic graph in both modes. A cycle raises `ValueError` before path

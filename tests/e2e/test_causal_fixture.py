@@ -303,8 +303,10 @@ def test_causal_fixture_produces_discoverable_lag(
     assert result["metadata"]["inferred_params"]["tau_max"] == 1
     if extra_every:
         # A step in observation order is not a step in elapsed time.
+        assert result["metadata"]["windows_analyzed"] == 0
         assert links == []
     else:
+        assert result["metadata"]["windows_analyzed"] == 1
         assert [
             (link.source_feature, link.target_feature) for link in links
         ] == [(signal_feature, outcome_feature)]

@@ -974,7 +974,7 @@ class AmarthCausalRunner:
         )
         window_start = window_end - effective_spec.lookback
         cache_payload: dict[str, object] = {
-            "v": 9 if effective_spec.investigation is None else 7,
+            "v": 10 if effective_spec.investigation is None else 7,
             "embedding_space": self._embedding_profile.space_id
             if self._embedding_profile
             else None,

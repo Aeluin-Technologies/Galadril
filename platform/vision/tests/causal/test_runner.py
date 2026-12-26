@@ -1112,17 +1112,30 @@ async def test_vision_persists_delayed_feedback_as_descriptive_only(
 @pytest.mark.anyio
 @pytest.mark.usefixtures("admitted_sql_transport")
 async def test_legacy_router_uses_distinct_cache_revision() -> None:
-    """A previously cached DAG flag cannot satisfy the revised contract."""
+    """A successful run with interpolated evidence must not bypass discovery."""
     client = _Client()
 
     def versioned_key(payload: dict[str, object]) -> str:
         return f"revision-{payload['v']}"
 
-    with patch(
-        "galadril_vision.causal.runner._make_cache_key", new=versioned_key
+    async def prior_success(
+        _pg: PostgresClient, _tenant: str, key: str, _target: str
+    ) -> GolEffect | None:
+        if key == "revision-9":
+            return Mock(spec=GolEffect)
+        return None
+
+    with (
+        patch(
+            "galadril_vision.causal.runner._make_cache_key", new=versioned_key
+        ),
+        patch(
+            "galadril_vision.causal.runner._successful_run", new=prior_success
+        ),
     ):
-        await _causal_runner(client).run()
-    assert client.connection.calls[0][1][1] == "revision-9"
+        result = await _causal_runner(client).run()
+    assert result["reason"] == "empty_slice"
+    assert result["cache_key"] == "revision-10"
 
 
 @pytest.mark.anyio
