@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 from amarth.observations import CausalLink, ObservationWindow, WindowEvidence
+from amarth.router import AmarthRouter, AnalysisResult
 from galadril_ontology import (
     GatewayGolClient,
     GolDenied,
@@ -34,7 +35,6 @@ from galadril_vision.connectors.postgres.fence import (
     ExecutionFenceLost,
 )
 from galadril_vision.connectors.postgres.graph import (
-    CausalLinkWrite,
     GraphStore,
 )
 from pydantic import JsonValue, TypeAdapter
@@ -780,19 +780,7 @@ async def test_causal_runner_records_native_outcome(
 ) -> None:
 
     upsert_link = AsyncMock()
-    writes: list[
-        tuple[_Connection, str, tuple[tuple[CausalLinkWrite, str | None], ...]]
-    ] = []
-
-    async def write_links(
-        conn: _Connection,
-        tenant_id: str,
-        links: tuple[tuple[CausalLinkWrite, str | None], ...],
-    ) -> None:
-        writes.append((conn, tenant_id, links))
-        if rollback:
-            raise RuntimeError("AGE unavailable")
-
+    write_links = AsyncMock()
     graph: GraphStore = Mock(
         spec=GraphStore,
         upsert_causal_link=upsert_link,
@@ -802,6 +790,18 @@ async def test_causal_runner_records_native_outcome(
     fence: ExecutionFence | None = None
     marker = AsyncMock()
     commits: list[str] = []
+    if rollback:
+
+        class FailingCache(_Connection):
+            async def execute(
+                self, query: str, parameters: tuple[object, ...]
+            ) -> _Cursor:
+                cursor = await super().execute(query, parameters)
+                if "INSERT INTO causal_runs" in query:
+                    raise RuntimeError("Cache unavailable")
+                return cursor
+
+        client.connection = FailingCache()
     fenced_transactions: list[str] = []
     committed_cache_writes: list[tuple[object, ...]] = []
     if fenced:
@@ -933,7 +933,7 @@ async def test_causal_runner_records_native_outcome(
             with pytest.raises(GolDenied, match="Gateway batch limit"):
                 await runner.run(at=occurred_at, execution_fence=fence)
         elif rollback:
-            with pytest.raises(RuntimeError, match="AGE unavailable"):
+            with pytest.raises(RuntimeError, match="Cache unavailable"):
                 await runner.run(at=occurred_at, execution_fence=fence)
         elif fails:
             with pytest.raises(
@@ -947,10 +947,10 @@ async def test_causal_runner_records_native_outcome(
     analyze.assert_called_once()
     if rollback or over_budget:
         if over_budget:
-            assert fenced_transactions == commits == writes == []
+            assert fenced_transactions == commits == []
         else:
             assert commits == ["rolled back"]
-            assert len(writes) == 1
+        write_links.assert_not_awaited()
         upsert_link.assert_not_awaited()
         marker.assert_not_awaited()
         attempts = [
@@ -985,46 +985,19 @@ async def test_causal_runner_records_native_outcome(
         )
         upsert_link.assert_not_awaited()
     else:
-        assert writes == []
+        write_links.assert_not_awaited()
 
     if fails:
         upsert_link.assert_not_awaited()
-        assert writes == []
+        write_links.assert_not_awaited()
         assert status == "failed"
         assert value["error"] == "causal_analysis_failed"
         assert "private native detail" not in str(value)
     else:
-        if fenced:
-            ((connection, scope, links),) = writes
-            assert connection is client.connection
-            assert scope == "tenant-a"
-            ((edge, receipt),) = links
-            assert receipt == "unit-receipt"
-            assert edge.proposal["source_feature"] == "private-source::signal"
-            assert edge.proposal["target_feature"] == "target"
-            assert edge.proposal["average_treatment_effect"] == 2.5
-            assert edge.proposal["supports_counterfactual"] is False
-            assert edge.proposal["counterfactual_model"] == "unvalidated"
-        else:
-            upsert_link.assert_awaited_once()
-            assert upsert_link.await_args is not None
-            assert upsert_link.await_args.kwargs["tenant_id"] == "tenant-a"
-            assert (
-                upsert_link.await_args.kwargs["source_feature"]
-                == "private-source::signal"
-            )
-            assert upsert_link.await_args.kwargs["target_feature"] == "target"
-            properties = _JSON_OBJECT.validate_python(
-                upsert_link.await_args.kwargs["properties"]
-            )
-            assert properties["supports_counterfactual"] is False
-            assert properties["counterfactual_model"] == "unvalidated"
-            assert (
-                upsert_link.await_args.kwargs["properties"][
-                    "average_treatment_effect"
-                ]
-                == 2.5
-            )
+        write_links.assert_not_awaited()
+        upsert_link.assert_not_awaited()
+        assert value["validated_effects"] == "0"
+        assert "average_treatment_effect" not in value
         assert status == "success"
         assert value["effect_sizes"] == ([2.0] if target_node == "one" else [])
         assert value["p_values"] == ([None] if target_node == "one" else [])
@@ -1034,7 +1007,7 @@ async def test_causal_runner_records_native_outcome(
             [False] if target_node == "one" else []
         )
         assert value["causal_links"] == "1"
-        assert value["persisted_edges"] == "1"
+        assert value["persisted_edges"] == "0"
 
 
 @pytest.mark.anyio
@@ -1093,11 +1066,7 @@ async def test_multi_window_projection_preserves_only_descriptive_support() -> (
     ):
         result = await runner.run(spec=spec, at=start + timedelta(minutes=1))
     assert result["status"] == "success"
-    upsert.assert_awaited_once()
-    assert upsert.await_args is not None
-    properties = _JSON_OBJECT.validate_python(
-        upsert.await_args.kwargs["properties"]
-    )
+    upsert.assert_not_awaited()
     (summary,) = (
         params[-1]
         for query, params in client.connection.calls
@@ -1108,10 +1077,8 @@ async def test_multi_window_projection_preserves_only_descriptive_support() -> (
     assert isinstance(value, dict)
     assert value["confidence_scores"] == value["stabilities"] == [0.5]
     assert value["p_values"] == value["q_values"] == [None]
-    assert properties["method"] == "tigramite.pcmci/window_support_fraction"
-    assert properties["confidence_score"] == properties["stability"] == 0.5
-    assert properties["p_value"] is properties["q_value"] is None
-    assert "window_evidence" not in properties
+    assert value["persisted_edges"] == "0"
+    assert "window_evidence" not in value
 
 
 @pytest.mark.anyio
@@ -1155,8 +1122,28 @@ async def test_vision_persists_delayed_feedback_as_descriptive_only(
         for index, (signal, outcome) in enumerate(samples)
     )
     window = (("one",), tuple(row[4] for row in rows), rows, (), (), ())
+    found: list[CausalLink] = []
+    analyze = AmarthRouter.analyze_observation_window
+
+    def observe(
+        router: AmarthRouter,
+        observations: ObservationWindow,
+        outcome: str,
+        *,
+        analysis_window_size: str | None,
+    ) -> AnalysisResult:
+        report = analyze(
+            router,
+            observations,
+            outcome,
+            analysis_window_size=analysis_window_size,
+        )
+        found.extend(report["causal_links"])
+        return report
+
     with (
         patch.object(runner, "_graph_window", return_value=window),
+        patch.object(AmarthRouter, "analyze_observation_window", new=observe),
         patch("amarth.router.DowhyEstimator") as estimator,
     ):
         result = await runner.run(
@@ -1171,26 +1158,16 @@ async def test_vision_persists_delayed_feedback_as_descriptive_only(
     expected = {("State.signal", "State.confidence")}
     if feedback:
         expected.add(("State.confidence", "State.signal"))
-    assert upsert.await_count == len(expected)
-    directions: set[tuple[str, str]] = set()
-    for write in upsert.await_args_list:
-        arguments = _JSON_OBJECT.validate_python(write.kwargs)
-        properties = arguments["properties"]
-        assert isinstance(properties, dict)
-        assert properties["method"] == "tigramite.pcmci/window_support_fraction"
-        assert properties["confidence_score"] == properties["stability"]
-        assert "window_evidence" not in properties
-        lag = properties["time_lag_seconds"]
-        assert isinstance(lag, float) and lag == 1
-        assert properties["supports_counterfactual"] is False
-        assert properties["counterfactual_model"] == "unvalidated"
-        source, target = (
-            arguments["source_feature"],
-            arguments["target_feature"],
-        )
-        assert isinstance(source, str) and isinstance(target, str)
-        directions.add((source, target))
-    assert directions == expected
+    upsert.assert_not_awaited()
+    assert {
+        (link.source_feature, link.target_feature) for link in found
+    } == expected
+    for link in found:
+        assert link.method == "tigramite.pcmci"
+        assert link.score_kind == "window_support_fraction"
+        assert link.window_evidence
+        assert link.time_lag_seconds == 1
+        assert link.supports_counterfactual is False
     (summary,) = (
         params[-1]
         for query, params in client.connection.calls
@@ -1202,7 +1179,45 @@ async def test_vision_persists_delayed_feedback_as_descriptive_only(
     assert value["validated_effects"] == "0"
     assert value["counterfactual_ready"] is False
     assert value["counterfactual_flags"] == [False] * len(expected)
+    assert value["persisted_edges"] == "0"
+    assert value["causal_links"] == str(len(expected))
     assert value["confidence_scores"] == value["stabilities"]
+
+
+@pytest.mark.anyio
+@pytest.mark.usefixtures("admitted_sql_transport")
+async def test_temporal_abstention_does_not_cache_a_negative_result() -> None:
+    """A missing grid cannot be recorded as a successful independence test."""
+    client = _Client()
+    runner = _causal_runner(client, k_max=2)
+    start = datetime(2026, 9, 30, tzinfo=UTC)
+    rows = tuple(
+        (
+            start + timedelta(seconds=i * 2),
+            "State",
+            {"signal": i, "confidence": i * 0.1},
+            "one",
+            f"event-{i}",
+        )
+        for i in range(30)
+    )
+    window = (("one",), tuple(row[4] for row in rows), rows, (), (), ())
+    spec = build_slice_spec_from_step_params(
+        {"target": "entity:one", "lookback": "30m", "bucket": "1s", "k_max": 2}
+    )
+    with patch.object(runner, "_graph_window", return_value=window):
+        response = await runner.run(
+            spec=spec,
+            at=start + timedelta(minutes=30),
+            target_outcome="State.confidence",
+        )
+    assert response["status"] == "skipped"
+    assert response["reason"] == "insufficient_temporal_support"
+    assert [
+        args[-2]
+        for query, args in client.connection.calls
+        if "INSERT INTO causal_runs" in query
+    ] == ["skipped"]
 
 
 @pytest.mark.anyio
@@ -1217,7 +1232,7 @@ async def test_legacy_router_uses_distinct_cache_revision() -> None:
     async def prior_success(
         _pg: PostgresClient, _tenant: str, key: str, _target: str
     ) -> GolEffect | None:
-        if key in {"revision-9", "revision-10"}:
+        if key in {"revision-9", "revision-10", "revision-11"}:
             return Mock(spec=GolEffect)
         return None
 
@@ -1231,7 +1246,7 @@ async def test_legacy_router_uses_distinct_cache_revision() -> None:
     ):
         result = await _causal_runner(client).run()
     assert result["reason"] == "empty_slice"
-    assert result["cache_key"] == "revision-11"
+    assert result["cache_key"] == "revision-13"
 
 
 @pytest.mark.anyio
@@ -1899,7 +1914,9 @@ async def test_lost_causal_cache_race_rolls_back_before_reusing_signed_success(
     assert not key_held
     graph_write.assert_not_awaited()
     if outside_writer:
-        assert len(write_permits) == 2
+        assert [effect.target for effect in write_permits] == [
+            "test::CausalRun"
+        ]
         assert completions == [False]
         assert poisoned
         assert read_permits == []
