@@ -1,8 +1,8 @@
 //! Paired, independent confirmation blocks for one frozen target.
 
 use crate::{
-    Alternative, Comparison, Error, Measurement, Review, diagnostics::compare,
-    review::review,
+    Alternative, Comparison, Error, Gain, Measurement, Review,
+    diagnostics::compare, gain::contrasts, review::review,
 };
 use amarth_graph::{CheckedGraph, Domain, Revision, Role, Scope, VariableId};
 use std::collections::{BTreeMap, BTreeSet};
@@ -77,6 +77,8 @@ pub struct Report {
     pub evidence: BTreeMap<Revision, Comparison>,
     /// Predictor sets indexed by the same fit pins.
     pub predictors: BTreeMap<Revision, BTreeSet<VariableId>>,
+    /// Nested predictive comparisons including failed improvements.
+    pub gains: Vec<Gain>,
     /// Compatible stories for a rejection. These are unranked possibilities.
     pub alternatives: &'static [Alternative],
     /// Abstention or an observational follow-up request.
@@ -141,6 +143,7 @@ fn check_model(
     design: &Design,
     model: &Model,
     held: &BTreeSet<u64>,
+    common: &mut Option<BTreeMap<u64, u64>>,
 ) -> Result<BTreeSet<VariableId>, Error> {
     if model.target != design.target
         || model.graph != design.graph
@@ -153,7 +156,7 @@ fn check_model(
     {
         return Err(Error::Budget);
     }
-    let mut training = BTreeSet::new();
+    let mut training = BTreeMap::new();
     for unit in &model.training {
         if unit.scope() != graph.study().scope() {
             return Err(Error::Binding);
@@ -161,9 +164,16 @@ fn check_model(
         if held.contains(&unit.key()) {
             return Err(Error::Design);
         }
-        if !training.insert(unit.key()) {
+        if training.insert(unit.key(), unit.generation()).is_some() {
             return Err(Error::Duplicate);
         }
+    }
+    if let Some(previous) = common {
+        if *previous != training {
+            return Err(Error::Design);
+        }
+    } else {
+        *common = Some(training);
     }
     let mut predictors = BTreeSet::new();
     for &id in &model.predictors {
@@ -211,11 +221,13 @@ pub fn challenge(
     let count = u32::try_from(models.len()).map_err(|_| Error::Budget)?;
     let mut evidence = BTreeMap::new();
     let mut predictors = BTreeMap::new();
+    let mut losses = BTreeMap::new();
+    let mut common = None;
     for model in models {
         if !live() {
             return Err(Error::Cancelled);
         }
-        let inputs = check_model(graph, design, model, &held)?;
+        let inputs = check_model(graph, design, model, &held, &mut common)?;
         if predictors.insert(model.fit, inputs).is_some() {
             return Err(Error::Duplicate);
         }
@@ -226,12 +238,17 @@ pub fn challenge(
         let residuals = data.values().zip(predicted.values()).map(|(y, p)| {
             (y.reference - p.reference, y.challenge - p.challenge)
         });
+        let values =
+            residuals.clone().map(|(a, b)| a.abs() + b.abs()).collect();
         evidence.insert(model.fit, compare(residuals, count)?);
+        losses.insert(model.fit, values);
     }
+    let gains = contrasts(&predictors, &losses, count, &mut live)?;
     let (review, alternatives) = review(
         design.graph,
         evidence.values().copied(),
         &design.measurements,
+        gains.iter().any(|g| g.supports_review()),
     );
     if !live() {
         return Err(Error::Cancelled);
@@ -241,6 +258,7 @@ pub fn challenge(
         target: design.target,
         evidence,
         predictors,
+        gains,
         alternatives,
         review,
     })

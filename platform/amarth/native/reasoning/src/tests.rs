@@ -221,3 +221,62 @@ fn ties_invalid_units_and_duplicate_membership_fail_closed() -> Test {
     );
     Ok(())
 }
+
+#[test]
+fn predictive_gain_nominates_a_measured_variable_for_review_only() -> Test {
+    let (graph, mut design, blocks, mut models) = fixture()?;
+    let Some(fit) = models.first() else {
+        return Err(Error::Design.into());
+    };
+    let mut baseline = fit.clone();
+    baseline.fit = Revision::new(graph.study().scope(), 42, 1)?;
+    baseline.predictors.clear();
+    for p in &mut baseline.predictions {
+        p.challenge = -10.0;
+    }
+    let other = fit.fit;
+    design.measurements.push((Measurement::BaselineStrata, 10));
+    models.push(baseline);
+    let r = challenge(&graph, &design, &blocks, &models, || true)?;
+    let Some(gain) = r.gains.iter().find(|g| g.expanded == other) else {
+        return Err(Error::Design.into());
+    };
+    assert_eq!(gain.addition, VariableId::new(graph.study(), 2)?);
+    assert_eq!(gain.improvement.positive, 20);
+    assert!(gain.supports_review());
+    assert_eq!(
+        r.review,
+        Review::Reconsider {
+            predecessor: graph.revision(),
+            measurement: Some(Measurement::BaselineStrata)
+        }
+    );
+    assert!(graph.edges().is_empty());
+    models.reverse();
+    assert_eq!(r, challenge(&graph, &design, &blocks, &models, || true)?);
+    Ok(())
+}
+
+#[test]
+fn reject_duplicate_measurement_and_different_training_populations() -> Test {
+    let (graph, mut design, blocks, mut models) = fixture()?;
+    design.measurements.push((Measurement::SamplingFrame, 1));
+    assert_eq!(
+        challenge(&graph, &design, &blocks, &models, || true),
+        Err(Error::Duplicate)
+    );
+    design.measurements.pop();
+    let Some(mut rival) = models.first().cloned() else {
+        return Err(Error::Design.into());
+    };
+    rival.fit = Revision::new(graph.study().scope(), 20, 1)?;
+    rival
+        .training
+        .push(Revision::new(graph.study().scope(), 21, 1)?);
+    models.push(rival);
+    assert_eq!(
+        challenge(&graph, &design, &blocks, &models, || true),
+        Err(Error::Design)
+    );
+    Ok(())
+}

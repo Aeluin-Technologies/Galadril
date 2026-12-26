@@ -152,7 +152,7 @@ pub(super) fn compare(
     data: impl Iterator<Item = (f64, f64)>,
     models: u32,
 ) -> Result<Comparison, Error> {
-    let factor = 4.0 * f64::from(models);
+    let factor = family_size(models);
     let mut reference = Moments::default();
     let mut challenge = Moments::default();
     let mut shift = Signs::default();
@@ -194,4 +194,22 @@ pub(super) fn compare(
         magnitude,
         status,
     })
+}
+
+// Reserve one sign test for every unordered fit pair, including nonnested pairs.
+// This upper bound is fixed before any evidence-dependent comparison.
+fn family_size(models: u32) -> f64 {
+    let m = f64::from(models);
+    4.0 * m + m * (m - 1.0) / 2.0
+}
+
+pub(super) fn gain_signs(
+    differences: impl Iterator<Item = f64>,
+    models: u32,
+) -> SignTest {
+    let mut signs = Signs::default();
+    for value in differences {
+        signs.record(value);
+    }
+    signs.finish(family_size(models))
 }

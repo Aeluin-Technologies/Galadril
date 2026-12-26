@@ -49,3 +49,24 @@ fn confounding_interval_can_erase_a_positive_association() -> Result<(), Error>
     assert_eq!(sensitivity(1.0, 1.01, 3.0), Err(Error::InvalidValue));
     Ok(())
 }
+
+#[test]
+fn bounded_families_fail_on_lost_precision_and_oversize_inputs()
+-> Result<(), Error> {
+    assert_eq!(compare(std::iter::empty(), 1), Err(Error::Budget));
+    assert_eq!(
+        compare(std::iter::repeat_n((0.0, 1.0), 513), 1),
+        Err(Error::Budget)
+    );
+    assert_eq!(
+        compare([(f64::MAX, 0.0), (-f64::MAX, 0.0)].into_iter(), 1),
+        Err(Error::InvalidValue)
+    );
+    let large = compare(std::iter::repeat_n((0.0, 1.0), 512), 32)?;
+    assert_eq!(large.shift.adjusted_p, 624.0 * 2.0_f64.powi(-511));
+    assert_eq!(
+        sensitivity(f64::MAX, 1.0, f64::MAX),
+        Err(Error::InvalidValue)
+    );
+    Ok(())
+}

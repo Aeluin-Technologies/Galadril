@@ -6,7 +6,17 @@
 #![deny(missing_docs)]
 
 mod diagnostics;
+mod gain;
+mod review;
+mod study;
+#[cfg(test)]
+mod tests;
+
 pub use diagnostics::{Comparison, Residuals, SignTest, Status, sensitivity};
+
+pub use gain::Gain;
+pub use review::{Alternative, Explanation, Measurement, Review};
+pub use study::{Block, Design, Model, Report, Support, challenge};
 
 /// Payload-free refusal before releasing an analysis.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -24,14 +34,6 @@ pub enum Error {
     /// Admission was withdrawn during private computation.
     Cancelled,
 }
-
-#[cfg(test)]
-mod tests;
-
-mod review;
-mod study;
-pub use review::{Alternative, Explanation, Measurement, Review};
-pub use study::{Block, Design, Model, Report, Support, challenge};
 
 impl std::fmt::Display for Error {
     fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

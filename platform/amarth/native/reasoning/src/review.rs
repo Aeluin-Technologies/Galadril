@@ -78,7 +78,7 @@ pub enum Review {
     Reconsider {
         /// Immutable challenged revision.
         predecessor: Revision,
-        /// Cheapest eligible discriminator with a canonical tie break, if available.
+        /// Prefer a direct check on observed predictive gain, then cost and canonical order.
         measurement: Option<Measurement>,
     },
 }
@@ -87,26 +87,42 @@ pub(super) fn review(
     graph: Revision,
     results: impl Iterator<Item = Comparison>,
     allowed: &[(Measurement, u32)],
+    predictive_gain: bool,
 ) -> (Review, &'static [Alternative]) {
-    let mut status = Status::Unresolved;
+    let mut status = if predictive_gain {
+        Status::Discrepancy
+    } else {
+        Status::Unresolved
+    };
     for result in results {
-        match result.status {
-            Status::Discrepancy => {
-                let measurement = allowed
-                    .iter()
-                    .min_by_key(|(test, cost)| (*cost, *test))
-                    .map(|(test, _)| *test);
-                return (
-                    Review::Reconsider {
-                        predecessor: graph,
-                        measurement,
-                    },
-                    &RIVALS,
-                );
-            },
-            Status::Underpowered => status = Status::Underpowered,
-            Status::Unresolved => {},
+        if result.status == Status::Discrepancy {
+            status = Status::Discrepancy;
+            break;
+        }
+        if status == Status::Unresolved
+            && result.status == Status::Underpowered
+        {
+            status = Status::Underpowered;
         }
     }
-    (Review::Abstain(status), &[])
+    if status != Status::Discrepancy {
+        return (Review::Abstain(status), &[]);
+    }
+    let measurement = allowed
+        .iter()
+        .min_by_key(|(test, cost)| {
+            (
+                predictive_gain && *test != Measurement::BaselineStrata,
+                *cost,
+                *test,
+            )
+        })
+        .map(|(test, _)| *test);
+    (
+        Review::Reconsider {
+            predecessor: graph,
+            measurement,
+        },
+        &RIVALS,
+    )
 }
