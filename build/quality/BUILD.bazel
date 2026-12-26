@@ -48,6 +48,10 @@ filegroup(
     testonly = True,
     srcs = [
         "//platform/amarth/adapters/discovery:engineering_docs",
+        "//platform/amarth/adapters/fci:engineering_docs",
+        "//platform/amarth/native/cohort:engineering_docs",
+        "//platform/eskg/selection:engineering_docs",
+        "//platform/knowledge/contracts:engineering_docs",
         "//platform/amarth/native/discovery:engineering_docs",
         "//platform/amarth/native/graph:engineering_docs",
         "//platform/amarth/native/inference:engineering_docs",

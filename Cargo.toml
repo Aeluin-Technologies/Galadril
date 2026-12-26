@@ -2,6 +2,11 @@
 resolver = "3"
 members = [
     "platform/amarth/adapters/discovery",
+    "platform/amarth/adapters/fci",
+    "platform/amarth/native/cohort",
+    "platform/eskg/selection",
+    "platform/knowledge/contracts",
+    "platform/knowledge/contracts/fixtures",
     "platform/amarth/native/discovery",
     "platform/amarth/native/graph",
     "platform/amarth/native/inference",

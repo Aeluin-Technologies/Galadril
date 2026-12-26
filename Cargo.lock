@@ -60,7 +60,23 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "683d7910e743518b0e34f1186f92494becacb047c7b6bf616c96772180fef923"
 
 [[package]]
+name = "amarth-cohort"
+version = "0.1.0"
+dependencies = [
+ "amarth-graph",
+ "knowledge_contract_fixtures",
+ "knowledge_contracts",
+]
+
+[[package]]
 name = "amarth-discovery"
+version = "0.1.0"
+dependencies = [
+ "amarth-graph",
+]
+
+[[package]]
+name = "amarth-fci"
 version = "0.1.0"
 dependencies = [
  "amarth-graph",
@@ -2561,6 +2577,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "eskg_selection"
+version = "0.1.0"
+dependencies = [
+ "eskg_associative",
+ "eskg_core",
+ "knowledge_contract_fixtures",
+ "knowledge_contracts",
+]
+
+[[package]]
 name = "etcetera"
 version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4515,6 +4541,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cb26cec98cce3a3d96cbb7bced3c4b16e3d13f27ec56dbd62cbc8f39cfb9d653"
 dependencies = [
  "cpufeatures 0.2.17",
+]
+
+[[package]]
+name = "knowledge_contract_fixtures"
+version = "0.1.0"
+dependencies = [
+ "knowledge_contracts",
+]
+
+[[package]]
+name = "knowledge_contracts"
+version = "0.1.0"
+dependencies = [
+ "galadril-ontology",
 ]
 
 [[package]]
