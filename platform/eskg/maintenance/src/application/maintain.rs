@@ -1,3 +1,4 @@
+use crate::domain::subscriptions::Scan;
 use crate::domain::{influence::check, invariants::contiguous};
 use crate::{Cut, INDEX_LIMIT, Plan};
 use eskg_core::{Cancellation, ChangeBatch, Error, Key, Ref};
@@ -10,7 +11,8 @@ pub trait Owner: Cancellation {
     /// Complete scientific output, including witnesses, status and obligations.
     type Output;
 
-    /// Revalidate both cuts under live authority before any reuse.
+    /// Authenticate both cuts, including the independent staged run rosters,
+    /// complete input manifests and historical obligations, before any reuse.
     ///
     /// # Errors
     /// Refuse stale pins, denied history and unavailable authority.
@@ -68,9 +70,10 @@ impl<O: Owner> Projection<O> {
     pub fn build(mut cut: Cut, owner: &O) -> Result<Self, Error> {
         check(owner)?;
         owner.readmit(None, &cut)?;
-        cut.validate(owner)?;
+        let mut scan = Scan::new(owner);
+        cut.validate(&mut scan)?;
         let plan = Plan::rebuild(None, &cut);
-        let counts = cut.counts(owner)?;
+        let counts = cut.counts(&mut scan)?;
         let output = stage(owner, None, &cut, None, &plan, &counts)?;
         Ok(Self {
             cut,
@@ -106,11 +109,22 @@ impl<O: Owner> Projection<O> {
         owner: &O,
     ) -> Result<&Plan, Error> {
         check(owner)?;
+        let prior = self.cut.snapshot();
+        let target = next.snapshot();
+        if prior.tenant() != target.tenant()
+            || prior.scope() != target.scope()
+            || prior.profile() != target.profile()
+        {
+            return Err(Error::Scope);
+        }
         owner.readmit(Some(&self.cut), &next)?;
         check(owner)?;
-        next.validate(owner)?;
+        let mut scan = Scan::new(owner);
+        next.validate(&mut scan)?;
         if self.issued.contains(&key) {
             if self.last.as_ref() == Some(&key) && self.cut == next {
+                owner.readmit(Some(&self.cut), &next)?;
+                check(owner)?;
                 return Ok(&self.plan);
             }
             return Err(Error::Conflict);
@@ -125,7 +139,9 @@ impl<O: Owner> Projection<O> {
         let changes =
             self.cut.snapshot.changes_to(&next.snapshot, key.clone())?;
         let mut counts = self.counts.clone();
-        let plan = self.cut.transition(&next, &changes, &mut counts, owner)?;
+        let plan =
+            self.cut
+                .transition(&next, &changes, &mut counts, &mut scan)?;
         let output =
             stage(owner, Some(self), &next, Some(&changes), &plan, &counts)?;
 

@@ -16,10 +16,12 @@ impl Period {
         }
         Ok(Self { start, end })
     }
+
     /// Inclusive lower endpoint.
     pub fn start(self) -> i64 {
         self.start
     }
+
     /// Exclusive upper endpoint.
     pub fn end(self) -> i64 {
         self.end
@@ -46,6 +48,7 @@ impl Extent {
     pub fn period(start: i64, end: i64) -> Result<Self, Error> {
         Period::new(start, end).map(Self::Period)
     }
+
     /// Test an instant without incrementing it.
     pub fn contains(self, t: i64) -> bool {
         match self {
@@ -55,6 +58,7 @@ impl Extent {
             Self::Unknown => false,
         }
     }
+
     /// Whether both contain a common known instant.
     pub fn overlaps(self, other: Self) -> bool {
         match (self, other) {
@@ -63,8 +67,8 @@ impl Extent {
             (Self::Period(a), Self::Period(b)) => {
                 a.start < b.end && b.start < a.end
             },
-            (Self::From(t), Self::Period(p))
-            | (Self::Period(p), Self::From(t)) => t < p.end,
+            (Self::From(t), Self::Period(p)) |
+            (Self::Period(p), Self::From(t)) => t < p.end,
             (Self::From(_), Self::From(_)) => true,
         }
     }
@@ -108,6 +112,7 @@ impl SampleWindow {
         }
         Ok(Self { first, last })
     }
+
     /// Return whether a point is in the window.
     ///
     /// # Errors

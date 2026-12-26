@@ -65,24 +65,27 @@ impl Key {
     /// Validate without normalizing or otherwise conflating distinct names.
     ///
     /// # Errors
-    /// Rejects empty names, surrounding space, control characters and oversized keys.
+    /// Rejects empty names, surrounding space, control characters and
+    /// oversized keys.
     pub fn new(raw: &str) -> Result<Self, Error> {
-        if raw.is_empty()
-            || raw.len() > 256
-            || raw.trim() != raw
-            || raw.chars().any(char::is_control)
+        if raw.is_empty() ||
+            raw.len() > 256 ||
+            raw.trim() != raw ||
+            raw.chars().any(char::is_control)
         {
             return Err(Error::InvalidKey);
         }
         Ok(Self(raw.into()))
     }
+
     /// Original identifier.
     pub fn as_str(&self) -> &str {
         &self.0
     }
 }
 
-/// A non-recyclable line. The host binds issuer injectively to installation, owner, workspace and collection.
+/// A non-recyclable line. The host binds issuer injectively to installation,
+/// owner, workspace and collection.
 #[derive(Clone, Debug, Eq, PartialEq, Hash, Ord, PartialOrd)]
 pub struct Stable {
     tenant: Key,
@@ -109,18 +112,22 @@ impl Stable {
             key: Key::new(key)?,
         })
     }
+
     /// Opaque tenant identifier.
     pub fn tenant(&self) -> &str {
         self.tenant.as_str()
     }
+
     /// Opaque issuer identifier.
     pub fn issuer(&self) -> &str {
         self.issuer.as_str()
     }
+
     /// Opaque key identifier.
     pub fn key(&self) -> &str {
         self.key.as_str()
     }
+
     /// Structural classification.
     pub fn kind(&self) -> Kind {
         self.kind
@@ -150,26 +157,32 @@ impl Ref {
             revision: Key::new(revision)?,
         })
     }
+
     /// Opaque tenant identifier.
     pub fn tenant(&self) -> &str {
         self.stable.tenant()
     }
+
     /// Opaque issuer identifier.
     pub fn issuer(&self) -> &str {
         self.stable.issuer()
     }
+
     /// Opaque key identifier.
     pub fn key(&self) -> &str {
         self.stable.key()
     }
+
     /// Structural classification.
     pub fn kind(&self) -> Kind {
         self.stable.kind()
     }
+
     /// Line shared by all revisions.
     pub fn stable(&self) -> &Stable {
         &self.stable
     }
+
     /// Opaque revision identifier.
     pub fn revision(&self) -> &str {
         self.revision.as_str()

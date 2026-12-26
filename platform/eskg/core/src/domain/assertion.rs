@@ -63,9 +63,9 @@ impl Term {
 pub struct Claim {
     /// Immutable assertion or hypothesis revision.
     pub reference: Ref,
-    /// Exact manifest handle binding the complete GraphGolReference, namespace,
-    /// installation, deployment, archive digest, imports, approved profile,
-    /// required capabilities and verification evidence.
+    /// Exact manifest handle binding the complete GraphGolReference,
+    /// namespace, installation, deployment, archive digest, imports,
+    /// approved profile, required capabilities and verification evidence.
     pub predicate: Ref,
     /// Occurrences in original argument order.
     pub terms: Vec<Term>,

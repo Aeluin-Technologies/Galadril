@@ -1,0 +1,48 @@
+//! Abstract coverage of old and new postings. This proof assumes the
+//! implementation supplies a complete edge relation and reaches closure.
+use vstd::prelude::*;
+
+verus! {
+
+/// Every path in the union starting at a changed input ends in the dirty set.
+proof fn path_coverage(
+    old: Set<(nat, nat)>,
+    new: Set<(nat, nat)>,
+    dirty: Set<nat>,
+    path: Seq<nat>,
+    i: nat,
+)
+    requires
+        i < path.len(),
+        dirty.contains(path[0]),
+        forall |u: nat, v: nat| dirty.contains(u)
+            && (old.contains((u, v)) || new.contains((u, v))) ==> dirty.contains(v),
+        forall |j: int| 0 < j < path.len() ==>
+            old.contains((path[j-1], #[trigger] path[j])) || new.contains((path[j-1], path[j])),
+    ensures
+        dirty.contains(path[i as int]),
+    decreases i,
+{
+    if i > 0 {
+        path_coverage(old, new, dirty, path, (i - 1) as nat);
+        assert(old.contains((path[i - 1], path[i as int]))
+            || new.contains((path[i - 1], path[i as int])));
+    }
+}
+
+/// A changed head moving into or out of a window must dirty that read.
+/// The two memberships are combined before reasoning about multiplicity.
+proof fn moved_occurrence(
+    old_start: int, old_end: int, new_start: int, new_end: int,
+    lower: int, upper: int, witness: int,
+)
+    requires
+        lower <= witness < upper,
+        old_start <= witness < old_end || new_start <= witness < new_end,
+    ensures
+        (old_start < upper && lower < old_end)
+            || (new_start < upper && lower < new_end),
+{
+}
+
+}

@@ -30,6 +30,7 @@ impl Edit {
             gap: None,
         }
     }
+
     /// Stage permanent retirement of an existing line.
     pub fn retire(expected: Ref, reference: Ref) -> Self {
         Self {
@@ -41,31 +42,37 @@ impl Edit {
             gap: None,
         }
     }
+
     /// Record a known availability instant on the aligned clock.
     #[must_use]
     pub fn available_at(mut self, instant: i64) -> Self {
         self.available = Some(instant);
         self
     }
+
     /// Proposed immutable reference.
     pub fn reference(&self) -> &Ref {
         &self.reference
     }
+
     /// Expected predecessor on the same line.
     pub fn expected(&self) -> Option<&Ref> {
         self.expected.as_ref()
     }
+
     /// Live interval, absent for tombstones.
     pub fn extent(&self) -> Option<Extent> {
         self.extent
     }
+
     /// Cross-line ancestry of a fresh split or merge.
     pub fn parents(&self) -> &[Ref] {
         &self.parents
     }
 }
 
-/// One immutable recording point. The next commit on this line closes its record interval.
+/// One immutable recording point. The next commit on this line closes its
+/// record interval.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RevisionHead {
     commit: u64,
@@ -76,16 +83,19 @@ impl RevisionHead {
     pub fn commit(&self) -> u64 {
         self.commit
     }
+
     /// Complete immutable edit.
     pub fn edit(&self) -> &Edit {
         &self.edit
     }
-    /// Require both an authenticated recording timestamp and known availability
-    /// no later than the forecast origin. The caller also pins the cut at origin.
+
+    /// Require both an authenticated recording timestamp and known
+    /// availability no later than the forecast origin. The caller also
+    /// pins the cut at origin.
     pub fn forecast_eligible(&self, recorded: i64, origin: i64) -> bool {
-        self.edit.extent.is_some()
-            && recorded <= origin
-            && self.edit.available.is_some_and(|t| t <= origin)
+        self.edit.extent.is_some() &&
+            recorded <= origin &&
+            self.edit.available.is_some_and(|t| t <= origin)
     }
 }
 
@@ -100,6 +110,7 @@ impl EditBatch {
     pub fn commit(&self) -> u64 {
         self.commit
     }
+
     /// Complete changes in line order.
     pub fn edits(&self) -> &[Edit] {
         &self.edits
@@ -107,7 +118,8 @@ impl EditBatch {
 }
 
 /// Reference history from genesis for one tenant. The host bounds storage and
-/// authenticates external manifests before insertion. No compaction or recovery.
+/// authenticates external manifests before insertion. No compaction or
+/// recovery.
 #[derive(Debug)]
 pub struct History {
     tenant: Key,
@@ -128,14 +140,17 @@ impl History {
             issued: BTreeSet::new(),
         })
     }
+
     /// Owning tenant.
     pub fn tenant(&self) -> &str {
         self.tenant.as_str()
     }
+
     /// Latest private recording position.
     pub fn cut(&self) -> u64 {
         self.cut
     }
+
     /// Private lines, for the trusted admission boundary only.
     pub(crate) fn lines(&self) -> impl Iterator<Item = &Stable> {
         self.lines.keys()
@@ -145,8 +160,9 @@ impl History {
     /// profile bounds one edit to 4096 lines, independently of storage size.
     ///
     /// # Errors
-    /// Rejects duplicate or retired lines, stale predecessors, invalid ancestry,
-    /// revision reuse, foreign tenants, empty batches and exhausted limits.
+    /// Rejects duplicate or retired lines, stale predecessors, invalid
+    /// ancestry, revision reuse, foreign tenants, empty batches and
+    /// exhausted limits.
     pub fn plan_edit(&self, mut edits: Vec<Edit>) -> Result<EditBatch, Error> {
         if edits.is_empty() || edits.len() > 4096 {
             return Err(Error::Budget);
@@ -179,7 +195,8 @@ impl History {
     }
 
     /// Recheck and append in one exclusive operation. A persistent host must
-    /// serialize validation with commit, custody, idempotency and outbox writes.
+    /// serialize validation with commit, custody, idempotency and outbox
+    /// writes.
     ///
     /// # Errors
     /// Propagates validation failures before modifying any line.

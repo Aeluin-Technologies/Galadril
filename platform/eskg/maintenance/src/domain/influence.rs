@@ -1,4 +1,4 @@
-use super::subscriptions::{Subscription, Subscriptions};
+use super::subscriptions::{Scan, Subscription, Subscriptions};
 use eskg_core::{Cancellation, Error, Influence, InfluenceKind, Record, Ref};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -52,17 +52,14 @@ impl Dependencies {
         Ok(index)
     }
 
+    /// Ordered subscription declarations, including currently empty reads.
+    pub fn subscriptions(&self) -> impl Iterator<Item = &Subscription> {
+        self.subscriptions.reads.values()
+    }
+
     /// All influences with group and occurrence multiplicity preserved.
     pub fn inputs(&self, consumer: &Ref) -> impl Iterator<Item = &Influence> {
         self.incoming.get(consumer).into_iter().flatten()
-    }
-
-    /// Matched subscription revisions, including the first member of an empty window.
-    pub fn matching<'a>(
-        &'a self,
-        record: &'a Record,
-    ) -> impl Iterator<Item = &'a Ref> {
-        self.subscriptions.matching(record)
     }
 
     pub(crate) fn closure(
@@ -175,13 +172,17 @@ impl Dependencies {
     pub(crate) fn link_producers(
         &mut self,
         records: &[Record],
-        cancel: &dyn Cancellation,
+        scan: &mut Scan<'_>,
     ) -> Result<(), Error> {
         let mut capacity = INDEX_LIMIT;
         for row in records {
-            check(cancel)?;
+            check(scan.cancel)?;
             if self.incoming.contains_key(&row.reference) {
-                for read in self.subscriptions.matching(row) {
+                for candidate in self.subscriptions.candidates(row) {
+                    if !scan.matches(candidate, row)? {
+                        continue;
+                    }
+                    let read = &candidate.selector;
                     capacity = capacity.checked_sub(1).ok_or(Error::Budget)?;
                     self.derived_members
                         .entry(read.clone())

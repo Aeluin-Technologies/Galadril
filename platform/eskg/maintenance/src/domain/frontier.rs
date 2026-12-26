@@ -1,8 +1,9 @@
 use super::influence::check;
 use super::invariants::consolidate;
+use super::subscriptions::Scan;
 use crate::{Dependencies, INDEX_LIMIT};
 use eskg_core::{
-    Cancellation, ChangeBatch, Error, InfluenceKind, Record, Ref, Snapshot,
+    ChangeBatch, Error, InfluenceKind, Kind, Record, Ref, Snapshot,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -12,12 +13,56 @@ use std::collections::{BTreeMap, BTreeSet};
 pub struct Cut {
     pub(crate) snapshot: Snapshot,
     pub(crate) index: Dependencies,
+    runs: BTreeSet<Ref>,
 }
 
 impl Cut {
     /// Pair an admitted snapshot with its proposed dependencies. Checked on use.
     pub fn new(snapshot: Snapshot, index: Dependencies) -> Self {
-        Self { snapshot, index }
+        Self {
+            snapshot,
+            index,
+            runs: BTreeSet::new(),
+        }
+    }
+
+    /// Declare staged run sinks separately from the input universe. The
+    /// owner must authenticate these exact output slots on each readmission.
+    /// A staged run cannot contribute to any computation in the same cut.
+    ///
+    /// # Errors
+    /// Rejects foreign or non-run references, duplicate slots, collisions
+    /// with input revisions and oversized rosters.
+    pub fn with_runs(
+        snapshot: Snapshot,
+        index: Dependencies,
+        runs: impl IntoIterator<Item = Ref>,
+    ) -> Result<Self, Error> {
+        let mut cut = Self::new(snapshot, index);
+        for run in runs {
+            if cut.runs.len() >= INDEX_LIMIT {
+                return Err(Error::Budget);
+            }
+            if run.kind() != Kind::Run || run.tenant() != cut.snapshot.tenant()
+            {
+                return Err(Error::Scope);
+            }
+            if cut
+                .snapshot
+                .records()
+                .binary_search_by(|row| row.reference.cmp(&run))
+                .is_ok()
+                || !cut.runs.insert(run)
+            {
+                return Err(Error::Conflict);
+            }
+        }
+        Ok(cut)
+    }
+
+    /// Exact staged output slots requiring independent live authorization.
+    pub fn runs(&self) -> &BTreeSet<Ref> {
+        &self.runs
     }
 
     /// Scoped, immutable source projection.
@@ -30,7 +75,7 @@ impl Cut {
         &self.index
     }
 
-    pub(crate) fn keys(&self) -> impl Iterator<Item = &Ref> {
+    fn inputs(&self) -> impl Iterator<Item = &Ref> {
         self.snapshot
             .records()
             .iter()
@@ -38,9 +83,13 @@ impl Cut {
             .chain(self.snapshot.selectors())
     }
 
+    fn keys(&self) -> impl Iterator<Item = &Ref> {
+        self.inputs().chain(&self.runs)
+    }
+
     pub(crate) fn validate(
         &mut self,
-        cancel: &dyn Cancellation,
+        scan: &mut Scan<'_>,
     ) -> Result<(), Error> {
         if self.snapshot.records().len() > INDEX_LIMIT
             || self.snapshot.selectors().len() > INDEX_LIMIT
@@ -56,22 +105,29 @@ impl Cut {
         {
             return Err(Error::Unavailable);
         }
-        let admitted: BTreeSet<_> = self.keys().collect();
+        if self
+            .runs
+            .iter()
+            .any(|run| !self.index.incoming.contains_key(run))
+        {
+            return Err(Error::Unavailable);
+        }
+        let admitted: BTreeSet<_> = self.inputs().collect();
         for (consumer, inputs) in &self.index.incoming {
-            check(cancel)?;
-            if !admitted.contains(consumer)
+            check(scan.cancel)?;
+            if (!admitted.contains(consumer) && !self.runs.contains(consumer))
                 || inputs.iter().any(|e| !admitted.contains(&e.input))
             {
                 return Err(Error::Scope);
             }
         }
-        self.index.link_producers(self.snapshot.records(), cancel)?;
-        self.index.validate_order(cancel)
+        self.index.link_producers(self.snapshot.records(), scan)?;
+        self.index.validate_order(scan.cancel)
     }
 
     pub(crate) fn counts(
         &self,
-        cancel: &dyn Cancellation,
+        scan: &mut Scan<'_>,
     ) -> Result<BTreeMap<Ref, u64>, Error> {
         let mut counts: BTreeMap<_, _> = self
             .snapshot
@@ -81,8 +137,12 @@ impl Cut {
             .map(|s| (s, 0))
             .collect();
         for row in self.snapshot.records() {
-            check(cancel)?;
-            for selector in self.index.matching(row) {
+            check(scan.cancel)?;
+            for read in self.index.subscriptions.candidates(row) {
+                if !scan.matches(read, row)? {
+                    continue;
+                }
+                let selector = &read.selector;
                 adjust(&mut counts, selector, 0, 1)?;
             }
         }
@@ -94,20 +154,20 @@ impl Cut {
         next: &Self,
         changes: &ChangeBatch,
         counts: &mut BTreeMap<Ref, u64>,
-        cancel: &dyn Cancellation,
+        scan: &mut Scan<'_>,
     ) -> Result<Plan, Error> {
         let mut seeds = BTreeSet::new();
         for change in changes.changes() {
-            check(cancel)?;
+            check(scan.cancel)?;
             if let Some(row) = &change.before {
-                self.update(row, &mut seeds, counts, 1, 0)?;
+                self.update(row, &mut seeds, counts, scan, 1, 0)?;
             }
         }
-        self.replace_reads(next, &mut seeds, counts, cancel)?;
+        self.replace_reads(next, &mut seeds, counts, scan)?;
         for change in changes.changes() {
-            check(cancel)?;
+            check(scan.cancel)?;
             if let Some(row) = &change.after {
-                next.update(row, &mut seeds, counts, 0, 1)?;
+                next.update(row, &mut seeds, counts, scan, 0, 1)?;
             }
         }
         let old = &self.index.incoming;
@@ -117,7 +177,7 @@ impl Cut {
                 seeds.insert(consumer.clone());
             }
         }
-        let dirty = self.index.closure(&next.index, seeds, cancel)?;
+        let dirty = self.index.closure(&next.index, seeds, scan.cancel)?;
         let mut operations = self.index.operations(&dirty);
         operations.extend(next.index.operations(&dirty));
         if operations.contains(&InfluenceKind::Probabilistic)
@@ -137,11 +197,16 @@ impl Cut {
         row: &Record,
         seeds: &mut BTreeSet<Ref>,
         counts: &mut BTreeMap<Ref, u64>,
+        scan: &mut Scan<'_>,
         removed: u64,
         added: u64,
     ) -> Result<(), Error> {
         seeds.insert(row.reference.clone());
-        for selector in self.index.matching(row) {
+        for read in self.index.subscriptions.candidates(row) {
+            if !scan.matches(read, row)? {
+                continue;
+            }
+            let selector = &read.selector;
             seeds.insert(selector.clone());
             adjust(counts, selector, removed, added)?;
         }
@@ -153,7 +218,7 @@ impl Cut {
         next: &Self,
         seeds: &mut BTreeSet<Ref>,
         counts: &mut BTreeMap<Ref, u64>,
-        cancel: &dyn Cancellation,
+        scan: &mut Scan<'_>,
     ) -> Result<(), Error> {
         let old = &self.index.subscriptions.reads;
         let new = &next.index.subscriptions.reads;
@@ -162,7 +227,7 @@ impl Cut {
             counts.remove(key);
         }
         for (key, read) in new {
-            check(cancel)?;
+            check(scan.cancel)?;
             if let Some(prior) = old.get(key) {
                 if read != prior {
                     return Err(Error::Conflict);
@@ -173,7 +238,7 @@ impl Cut {
             // Only exact surviving heads remain between the negative and positive phases.
             let mut retained = 0;
             for row in self.snapshot.records() {
-                if read.matches(row)
+                if scan.matches(read, row)?
                     && next.snapshot.records().binary_search(row).is_ok()
                 {
                     retained =

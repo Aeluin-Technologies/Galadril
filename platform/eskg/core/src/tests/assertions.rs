@@ -1,4 +1,58 @@
 use super::*;
+/// Approved fixture dictionary keyed by complete typed addresses. Only the
+/// explicit alias shares its representative with another exact reference.
+fn fixture_binding(address: &Address, cut: u64) -> Result<Binding, Error> {
+    let current = reference(Kind::Entity, "7", "2")?;
+    let entries = [
+        (
+            Address::Exact(reference(Kind::Entity, "a", "1")?),
+            "entity-a",
+        ),
+        (
+            Address::Exact(reference(Kind::Entity, "b", "1")?),
+            "entity-b",
+        ),
+        (
+            Address::Exact(reference(Kind::Entity, "c", "1")?),
+            "entity-c",
+        ),
+        (
+            Address::Exact(reference(Kind::Entity, "7", "1")?),
+            "entity-seven-first",
+        ),
+        (
+            Address::Exact(reference(Kind::Entity, "alias", "1")?),
+            "entity-seven-first",
+        ),
+        (Address::Exact(current.clone()), "entity-seven-second"),
+        (
+            Address::Exact(Ref::new(
+                "tenant",
+                "other",
+                Kind::Entity,
+                "7",
+                "1",
+            )?),
+            "other-seven",
+        ),
+        (Address::AtCut(current.stable().clone()), "stable-seven"),
+    ];
+    let (_, canonical) = entries
+        .iter()
+        .find(|(candidate, _)| candidate == address)
+        .ok_or(Error::InvalidTuple)?;
+    let resolved = match address {
+        Address::Exact(target) => target.clone(),
+        Address::AtCut(_) if cut == 1 => current,
+        Address::AtCut(_) => return Err(Error::Unavailable),
+    };
+    Ok(Binding {
+        resolved: Some(resolved),
+        role_index: 0,
+        ordered: false,
+        canonical: Key::new(canonical)?,
+    })
+}
 
 struct Fixture;
 impl ValidateTuple for Fixture {
@@ -7,9 +61,9 @@ impl ValidateTuple for Fixture {
         request: &TupleRequest<'_>,
     ) -> Result<Vec<Binding>, Error> {
         let claim = request.claim;
-        if claim.predicate.revision() != "active"
-            || request.context.minimum_profile.as_str() != "fixture"
-            || claim.terms.len() != 3
+        if claim.predicate.revision() != "active" ||
+            request.context.minimum_profile.as_str() != "fixture" ||
+            claim.terms.len() != 3
         {
             return Err(Error::Denied);
         }
@@ -18,18 +72,11 @@ impl ValidateTuple for Fixture {
             let Term::Address(role) = term else {
                 return Err(Error::InvalidTuple);
             };
-            let Address::Exact(target) = role.address() else {
-                return Err(Error::InvalidTuple);
-            };
-            if target.kind() != Kind::Entity || role.role() != "member" {
+            if role.role() != "member" {
                 return Err(Error::InvalidTuple);
             }
-            bindings.push(Binding {
-                resolved: Some(target.clone()),
-                role_index: 0,
-                ordered: false,
-                canonical: Key::new(target.key())?,
-            });
+            bindings
+                .push(fixture_binding(role.address(), request.context.cut)?);
         }
         Ok(bindings)
     }
@@ -145,5 +192,77 @@ fn rejects_partial_invalid_and_substituted_incidence() -> Result<(), Error> {
         wrong.terms.push(term);
         assert_eq!(bind(wrong, &context, &Fixture), Err(cause));
     }
+    Ok(())
+}
+
+fn entity_report(
+    target: Address,
+    polarity: Polarity,
+) -> Result<Assertion, Error> {
+    let mut report = claim(["a", "b", "7"])?;
+    report.polarity = polarity;
+    if polarity == Polarity::Negative {
+        report.reference = reference(Kind::Assertion, "b", "1")?;
+    }
+    report.terms.truncate(2);
+    report
+        .terms
+        .push(Term::Address(RoleOccurrence::new("member", 2, target)?));
+    let context = BindingContext {
+        tenant: Key::new("tenant")?,
+        scope: Key::new("read")?,
+        cut: 1,
+        minimum_profile: Key::new("fixture")?,
+    };
+    bind(report, &context, &Fixture)
+}
+
+#[test]
+fn exact_terms_distinguish_issuers_and_revisions() -> Result<(), Error> {
+    let seven = reference(Kind::Entity, "7", "1")?;
+    let report = entity_report(Address::Exact(seven), Polarity::Positive)?;
+    for other in [
+        Ref::new("tenant", "other", Kind::Entity, "7", "1")?,
+        reference(Kind::Entity, "7", "2")?,
+    ] {
+        let contrary =
+            entity_report(Address::Exact(other), Polarity::Negative)?;
+        assert!(!report.opposes_at(&contrary, 0));
+    }
+    Ok(())
+}
+
+#[test]
+fn approved_rewrite_preserves_original_resolution() -> Result<(), Error> {
+    let report = entity_report(
+        Address::Exact(reference(Kind::Entity, "7", "1")?),
+        Polarity::Positive,
+    )?;
+    let alias = reference(Kind::Entity, "alias", "1")?;
+    let contrary =
+        entity_report(Address::Exact(alias.clone()), Polarity::Negative)?;
+    assert!(report.opposes_at(&contrary, 0));
+    assert_eq!(
+        contrary.bindings().last().and_then(|b| b.resolved.as_ref()),
+        Some(&alias)
+    );
+    Ok(())
+}
+
+#[test]
+fn stable_comparison_retains_the_exact_cut_manifest() -> Result<(), Error> {
+    let seven = reference(Kind::Entity, "7", "2")?;
+    let address = Address::AtCut(seven.stable().clone());
+    let report = entity_report(address.clone(), Polarity::Positive)?;
+    let contrary = entity_report(address, Polarity::Negative)?;
+    assert!(report.opposes_at(&contrary, 0));
+    assert_eq!(
+        report.bindings().last().and_then(|b| b.resolved.as_ref()),
+        Some(&seven)
+    );
+    assert!(!report.opposes_at(
+        &entity_report(Address::Exact(seven), Polarity::Negative)?,
+        0
+    ));
     Ok(())
 }
