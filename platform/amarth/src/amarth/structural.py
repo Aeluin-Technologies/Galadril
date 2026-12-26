@@ -363,9 +363,16 @@ class ConditionalEffect:
 
     contract = Method(
         name="amarth.conditional",
-        version="2",
+        version="3",
         capabilities=("total", "heterogeneity", "robustness"),
-        assumptions=("causal_sufficiency", "independent_errors"),
+        assumptions=(
+            "causal_sufficiency",
+            "independent_errors",
+            "independent_sampling_units",
+            "pre_treatment_modifier",
+            "linear_effect_modification",
+            "overlap",
+        ),
         requirements=(
             "pre_treatment_modifier",
             "overlap",
@@ -408,6 +415,22 @@ class ConditionalEffect:
                     "identification",
                     "abstained",
                     "requires_pre_treatment_modifier",
+                ),
+            )
+        # With replicated levels, a contrast outside a level's measured
+        # treatment range would extrapolate even if marginal overlap holds.
+        # Unique continuous values require a separate design justification.
+        strata = scope.frame.groupby(z, observed=True)[x]
+        if strata.size().min() >= 2 and (
+            strata.min().max() > min(plan.control, plan.intervention)
+            or strata.max().min() < max(plan.control, plan.intervention)
+        ):
+            return (
+                scope.record(
+                    self.contract,
+                    "identification",
+                    "abstained",
+                    "outside_modifier_support",
                 ),
             )
         model = EmbeddingConfounderEstimator(refutation_simulations=0)
