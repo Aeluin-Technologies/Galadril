@@ -1,6 +1,7 @@
 //! Offline qualification peer. Public inputs and controlled permissions
 //! only. Never expose this test binary as a scientific or IAM service.
 
+mod anchor;
 mod layout;
 
 use std::collections::BTreeSet;
@@ -23,12 +24,25 @@ use study_receipts::{Evidence, Presentation, SCHEMA};
 
 type Error = Box<dyn std::error::Error>;
 
-fn endpoint(port: &str, kind: &str) -> Result<ScientificContract, Error> {
+struct Study {
+    subject: (&'static str, &'static str),
+    run: &'static str,
+    count: u32,
+    partition: Partition,
+    control: [u8; 32],
+    kinds: &'static [&'static str],
+}
+
+fn endpoint(
+    study: &Study,
+    port: &str,
+    kind: &str,
+) -> Result<ScientificContract, Error> {
     let owner =
         ModuleVersion::new("gol.science".parse()?, Version::new(1, 0, 0));
     let body = serde_json::from_value(serde_json::json!({"fields":{
         "contractModule":port,"contractVersion":"1.0.0","contractName":kind,
-        "subjectModule":"study.oats","subjectVersion":"1.0.0","subjectName":"GrainContrast",
+        "subjectModule":study.subject.0,"subjectVersion":"1.0.0","subjectName":study.subject.1,
         "payloadModule":"study.evidence","payloadVersion":"1.0.0","payloadName":"Receipt",
         "kind":kind
     }}))?;
@@ -48,6 +62,7 @@ fn context() -> Result<Computation, Error> {
 /// Each slot uses a separate run and obligation for the same underlying
 /// study. The host resolves all authority handles independently of stdin.
 fn review(
+    study: &Study,
     kind: &str,
     view: &ListView<'_>,
     gate: &Gate<'_>,
@@ -55,15 +70,12 @@ fn review(
     roots: &[ScientificRoot<'_>],
     proposed: Evidence<'_>,
 ) -> Result<ResultKind, Error> {
-    let source = endpoint("study.producer", kind)?;
-    let target = endpoint("study.review", kind)?;
+    let source = endpoint(study, "study.producer", kind)?;
+    let target = endpoint(study, "study.review", kind)?;
     let read = ScientificRead::check(&source, &target, view)?;
     let partition = gate.control.partition();
-    let run = Identity::new(
-        "experiment".parse()?,
-        source.key().clone(),
-        "yates_1931_v1",
-    )?;
+    let run =
+        Identity::new("experiment".parse()?, source.key().clone(), study.run)?;
     let bytes = original.canonical()?;
     let aliases = BTreeSet::new();
     let values = [bytes.as_slice()];
@@ -80,7 +92,7 @@ fn review(
         run: &run,
         payload: &payload,
         seal: &seal,
-        expected_roots: 72,
+        expected_roots: study.count,
         roots,
     };
     let offer = Presentation {
@@ -90,7 +102,7 @@ fn review(
         partition,
         evidence: proposed,
     };
-    let mut required = BTreeSet::from([[3; 32], obligation.into()]);
+    let mut required = BTreeSet::from([study.control, obligation.into()]);
     required.extend(original.roster.iter().copied());
     let mut stages = Vec::new();
     let checked = offer.review(
@@ -100,8 +112,8 @@ fn review(
         &manifest,
         |stage, obligations| {
             stages.push(stage);
-            // 72 distinct input guards, one result guard and one query guard.
-            (required.len() == 74 && obligations == &required)
+            // Distinct input guards plus the result and query guards.
+            (required.len() == roots.len() + 2 && obligations == &required)
                 .then_some(partition)
         },
     )?;
@@ -115,16 +127,11 @@ fn review(
     Ok(checked.value().input().producer.kind())
 }
 
-fn inspect() -> Result<[ResultKind; 3], Error> {
-    let mut raw = Vec::new();
-    io::stdin().lock().take(32769).read_to_end(&mut raw)?;
-    if raw.len() > 32768 {
-        return Err("oversized input".into());
-    }
-    let request: layout::Offer = serde_json::from_slice(&raw)?;
-    let original = layout::reference()?;
-    let proposed = request.proposed()?;
-
+fn inspect(
+    study: Study,
+    admitted: Evidence<'_>,
+    proposed: Evidence<'_>,
+) -> Result<Vec<ResultKind>, Error> {
     let schema = Schema::compile(SCHEMA)?;
     let module = Ontology::new(schema.module().clone());
     let ty = TypeRef::List {
@@ -135,11 +142,11 @@ fn inspect() -> Result<[ResultKind; 3], Error> {
     };
     let view =
         ListView::check(&schema, &module, &ty, &ty, ListPosition::Read)?;
-    let partition = Partition::new([1; 32], [2; 32])?;
+    let partition = study.partition;
     let control = Dependency::new(
         partition,
-        [3; 32],
-        Flow::new(Classification::Internal),
+        study.control,
+        Flow::new(Classification::Restricted),
     )?;
     let sink = Flow::new(Classification::Restricted);
     let route = Connection {
@@ -151,7 +158,6 @@ fn inspect() -> Result<[ResultKind; 3], Error> {
         sink: &sink,
         route: &route,
     };
-    let admitted = original.evidence();
     let dependencies = admitted
         .roster
         .iter()
@@ -166,20 +172,48 @@ fn inspect() -> Result<[ResultKind; 3], Error> {
             dependency,
         })
         .collect::<Vec<_>>();
-    let slot = |kind| {
-        review(kind, &view, &gate, admitted, &roots, proposed.evidence())
+    study
+        .kinds
+        .iter()
+        .map(|kind| {
+            review(&study, kind, &view, &gate, admitted, &roots, proposed)
+        })
+        .collect()
+}
+
+fn run() -> Result<Vec<ResultKind>, Error> {
+    let mut raw = Vec::new();
+    io::stdin().lock().take(32769).read_to_end(&mut raw)?;
+    if raw.len() > 32768 {
+        return Err("oversized input".into());
+    }
+    // The test supervisor chooses the manifest. No selector travels in stdin.
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    match args.as_slice() {
+        [cut] => return anchor::inspect_cut(cut, &raw),
+        [] => {},
+        _ => return Err("unknown study".into()),
+    }
+    let request: layout::Offer = serde_json::from_slice(&raw)?;
+    let original = layout::reference()?;
+    let proposed = request.proposed()?;
+    let study = Study {
+        subject: ("study.oats", "GrainContrast"),
+        run: "yates_1931_v1",
+        count: 72,
+        partition: Partition::new([1; 32], [2; 32])?,
+        control: [3; 32],
+        kinds: &["Mechanism", "Identification", "Estimate"],
     };
-    Ok([
-        slot("Mechanism")?,
-        slot("Identification")?,
-        slot("Estimate")?,
-    ])
+    inspect(study, original.evidence(), proposed.evidence())
 }
 
 fn main() -> ExitCode {
-    match inspect() {
-        Ok([mechanism, identification, estimate]) => {
-            println!("{mechanism:?} {identification:?} {estimate:?}");
+    match run() {
+        Ok(kinds) => {
+            let names: Vec<_> =
+                kinds.iter().map(|kind| format!("{kind:?}")).collect();
+            println!("{}", names.join(" "));
             ExitCode::SUCCESS
         },
         Err(_) => ExitCode::FAILURE,

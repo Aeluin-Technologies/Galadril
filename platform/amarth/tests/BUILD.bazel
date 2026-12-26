@@ -9,8 +9,11 @@ rust_binary(
     testonly = True,
     srcs = glob(["receipts/*.rs"]),
     compile_data = [
+        "fixtures/anchor-1.json",
+        "fixtures/anchor-2.json",
         "fixtures/yates.oats.txt",
         "fixtures/yates.replay.json",
+        "//platform/amarth:IDENTITY_STUDY.md",
         "//platform/amarth:PAIRED_TRIAL.md",
     ],
     crate_root = "receipts/main.rs",
@@ -22,6 +25,17 @@ rust_binary(
         "@crates//:serde_json",
         "@crates//:sha2",
     ],
+)
+
+py_test(
+    name = "test_identity_transfer",
+    srcs = ["test_identity_transfer.py"],
+    data = [
+        ":review_oats",
+        "fixtures/anchor-1.json",
+        "fixtures/anchor-2.json",
+    ],
+    legacy_create_init = False,
 )
 
 py_test(
