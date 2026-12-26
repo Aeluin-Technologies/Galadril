@@ -987,6 +987,14 @@ def test_ci_requires_remote_builds_tests_and_coverage() -> None:
     }
     assert required <= directives
     assert not any(line.endswith("=local") for line in directives)
+    # Registering the image platforms here would give unrelated tests
+    # the network access required by the Licorne source wheel.
+    for line in directives:
+        if line.startswith(
+            ("build:ci ", "build:ci-test ", "test:ci ", "coverage:ci ")
+        ):
+            assert "--config=ci-push" not in line
+            assert "rbe_network_linux" not in line
 
 
 def test_ci_fails_on_the_first_test_failure() -> None:

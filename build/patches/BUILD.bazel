@@ -6,6 +6,7 @@ exports_files([
     "rules_python_coverage_identity.patch",
     "uv-hub-project-namespace.patch",
     "uv-abi3t-wheel-constraint.patch",
+    "uv-native-wheel-network.patch",
     "buildbuddy_bfd_linker.patch",
     "buildx_directory_inputs.patch",
     "licorne-root-pyproject.patch",

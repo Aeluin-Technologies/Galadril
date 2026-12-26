@@ -49,8 +49,6 @@ build:ci --bes_backend=grpcs://remote.buildbuddy.io
 
 # Use the release compiler settings without varying test inputs by Git commit.
 build:ci-test --nostamp
-# Licorne's source wheel needs the same remote Cargo access as image builds.
-build:ci-test --config=ci-push
 build:ci-push --extra_execution_platforms=//build:rbe_network_linux_x86_64,//build:rbe_network_linux_arm64
 
 # Tests.

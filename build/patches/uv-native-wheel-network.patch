@@ -1,0 +1,16 @@
+--- a/uv/private/sdist_build/repository.bzl
++++ b/uv/private/sdist_build/repository.bzl
+@@ -231,3 +231,7 @@
+         toolchains = repository_ctx.attr.extra_toolchains
+-        extra_env = repository_ctx.attr.extra_env
++        extra_env = dict(repository_ctx.attr.extra_env)
++        # Consume this build policy here, never in the package's build environment.
++        network = extra_env.pop("RULES_PY_SDIST_NETWORK", None)
++        if network != None and network != "external":
++            fail("Invalid native wheel network policy")
+         env_attr = ""
+@@ -248,1 +252,4 @@
+         toolchain_attrs += env_attr
++        if network:
++            # Only the wheel action runs in the target execution group.
++            toolchain_attrs += '\n    exec_properties = {"target.network": "external"},'
