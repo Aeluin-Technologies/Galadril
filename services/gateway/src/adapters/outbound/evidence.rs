@@ -27,7 +27,17 @@ pub(crate) fn configured() -> Result<Option<Arc<dyn EvidencePages>>> {
     let Some(path) = std::env::var_os("GOL_EVIDENCE_DIRECTORY") else {
         return Ok(None);
     };
-    Ok(Some(Arc::new(Volume::open(PathBuf::from(path))?)))
+    Ok(Some(Arc::new(Volume::open(
+        approved_mount(&path)?.to_owned(),
+    )?)))
+}
+
+fn approved_mount(value: &std::ffi::OsStr) -> Result<&'static Path> {
+    ["/var/lib/galadril/evidence", "/evidence"]
+        .into_iter()
+        .map(Path::new)
+        .find(|mount| mount.as_os_str() == value)
+        .context("Unapproved evidence mount")
 }
 
 impl Volume {
@@ -120,14 +130,10 @@ impl Volume {
         let mut remaining = self.limit;
         for entry in directory.read_dir()? {
             let entry = entry?;
-            let name = entry.file_name();
-            if name
-                .to_str()
-                .and_then(|value| value.strip_prefix(".pending-"))
-                .is_some_and(|suffix| Uuid::parse_str(suffix).is_ok()) &&
+            if let Some(stage) = Self::pending_stage(&entry.file_name()) &&
                 entry.file_type()?.is_file()
             {
-                remove_file(entry.path())?;
+                remove_file(directory.join(stage))?;
                 continue;
             }
             remaining = remaining
@@ -158,8 +164,24 @@ impl Volume {
         Ok(())
     }
 
+    fn pending_stage(name: &std::ffi::OsStr) -> Option<String> {
+        let suffix = name.to_str()?.strip_prefix(".pending-")?;
+        let id = Uuid::parse_str(suffix).ok()?;
+        if id.get_version_num() != 4 ||
+            id.get_variant() != uuid::Variant::RFC4122
+        {
+            return None;
+        }
+        let stage = Self::stage_name(id);
+        (name == std::ffi::OsStr::new(&stage)).then_some(stage)
+    }
+
+    fn stage_name(id: Uuid) -> String {
+        format!(".pending-{id}")
+    }
+
     fn create(directory: &Path, path: &Path, data: &[u8]) -> Result<()> {
-        let stage = directory.join(format!(".pending-{}", Uuid::new_v4()));
+        let stage = directory.join(Self::stage_name(Uuid::new_v4()));
         let mut file = OpenOptions::new()
             .create_new(true)
             .write(true)
@@ -194,38 +216,64 @@ impl EvidencePages for Volume {
 
 #[cfg(all(test, unix))]
 mod tests {
-    use std::fs::{DirBuilder, remove_dir, remove_file};
-    use std::os::unix::fs::DirBuilderExt;
+    use std::os::unix::fs::PermissionsExt;
 
     use super::*;
+
+    fn private_volume() -> Result<tempfile::TempDir> {
+        Ok(tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir()?)
+    }
+
+    #[test]
+    fn only_exact_deployment_mounts_enable_evidence() -> Result<()> {
+        for mount in ["/var/lib/galadril/evidence", "/evidence"] {
+            assert_eq!(approved_mount(mount.as_ref())?, Path::new(mount));
+        }
+        for path in [
+            "",
+            "/",
+            "/tmp",
+            "evidence",
+            "/evidence/",
+            "/evidence/../x",
+            "/evidence/sub",
+        ] {
+            assert!(approved_mount(path.as_ref()).is_err());
+        }
+        let volume = private_volume()?;
+        let root = volume.path().canonicalize()?;
+        let link = root.join("alias");
+        std::os::unix::fs::symlink(&root, &link)?;
+        assert!(Volume::open(link).is_err());
+        std::fs::set_permissions(
+            &root,
+            std::fs::Permissions::from_mode(0o750),
+        )?;
+        assert!(Volume::open(root).is_err());
+        Ok(())
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn restart_reassembles_every_signed_dependency_from_disk()
     -> Result<()> {
-        let root = std::env::temp_dir()
-            .canonicalize()?
-            .join(Uuid::new_v4().to_string());
-        DirBuilder::new().mode(0o700).create(&root)?;
+        let volume = private_volume()?;
+        let root = volume.path().canonicalize()?;
         crate::application::usecases::gol::exercise_evidence_restart(|| {
             Ok(Arc::new(Volume::open(root.clone())?))
         })?;
-        let directory = Volume::open(root.clone())?.directory("tenant_a")?;
+        let directory = Volume::open(root)?.directory("tenant_a")?;
         assert!(directory.read_dir()?.count() > 1);
-        for page in directory.read_dir()? {
-            remove_file(page?.path())?;
-        }
-        remove_dir(directory)?;
-        remove_dir(root)?;
+        volume.close()?;
         Ok(())
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn private_pages_survive_restart_and_reject_conflicts() -> Result<()>
     {
-        let root = std::env::temp_dir()
-            .canonicalize()?
-            .join(Uuid::new_v4().to_string());
-        DirBuilder::new().mode(0o700).create(&root)?;
+        let volume = private_volume()?;
+        let root = volume.path().canonicalize()?;
         let address = [7; 32];
         let mut first = Volume::open(root.clone())?;
         first.limit = 1;
@@ -240,14 +288,22 @@ mod tests {
             &[(address, b"immutable"), (address, b"immutable")],
         )?;
         drop(first);
-        let mut reopened = Volume::open(root.clone())?;
+        let mut reopened = Volume::open(root)?;
         reopened.limit = 1;
         let interrupted = reopened
             .directory("a")?
             .join(format!(".pending-{}", Uuid::new_v4()));
+        let foreign = reopened
+            .directory("a")?
+            .join(format!(".pending-{}", Uuid::new_v4().simple()));
+        File::create(&foreign)?;
+        reopened.limit = 2;
         File::create(&interrupted)?;
         reopened.insert("a", &[(address, b"immutable")])?;
         assert!(!interrupted.try_exists()?);
+        assert!(foreign.try_exists()?);
+        remove_file(foreign)?;
+        reopened.limit = 1;
         reopened.insert("a", &[(address, b"immutable")])?;
         assert!(reopened.insert("a", &[(address, b"replacement")]).is_err());
         assert_eq!(reopened.fetch("a", address)?, b"immutable");
@@ -263,12 +319,7 @@ mod tests {
         reopened.insert("b", &[(address, b"b")])?;
         assert_eq!(reopened.fetch("b", address)?, b"b");
         assert_eq!(reopened.fetch("a", address)?, b"immutable");
-        for tenant in ["a", "b"] {
-            let directory = reopened.directory(tenant)?;
-            remove_file(Volume::path(&directory, address))?;
-            remove_dir(directory)?;
-        }
-        remove_dir(root)?;
+        volume.close()?;
         Ok(())
     }
 }

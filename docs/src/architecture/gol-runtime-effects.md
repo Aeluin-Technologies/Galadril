@@ -113,8 +113,10 @@ distinct target entries. The old inline encoding accepts 128 KiB of JSON
 before compression and at most 64 KiB of signed token. No prefix, summary
 or hash can replace an unresolved dependency.
 
-Set GOL_EVIDENCE_DIRECTORY to an absolute, canonical, private directory on
-a persistent volume shared by all issuing and reading Gateway replicas.
+Mount a private persistent volume at `/var/lib/galadril/evidence` (or
+`/evidence` for E2E), shared by all issuing and reading Gateway replicas.
+Set `GOL_EVIDENCE_DIRECTORY` to that exact literal. Other values, including
+aliases, relative paths and trailing separators, fail startup.
 Use a case-sensitive filesystem with atomic hard links and durable file
 and directory sync. Provision mode 0700 owned by the service user, storage
 encryption and an enforced byte and inode quota. Only the Gateway may write

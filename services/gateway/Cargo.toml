@@ -50,6 +50,7 @@ ring = "0.17.14"
 x509-cert = "0.2"
 
 [dev-dependencies]
+tempfile = "3"
 opentelemetry_sdk = "0.32"
 testcontainers-modules = { version = "0.15", features = ["postgres"] }
 
