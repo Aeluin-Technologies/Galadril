@@ -131,13 +131,15 @@ def test_analyze_temporal_data_aligns_and_infers_interval() -> None:
     )
     router = AmarthRouter()
     with (
-        patch.object(router, "_windowed_temporal_discovery", return_value=dag),
+        patch.object(
+            router, "_windowed_temporal_discovery", return_value=(dag, 1)
+        ),
         patch.object(router, "_estimate_effects", return_value=[]),
     ):
         result = router.analyze(frame, "outcome", time_col="timestamp")
 
     assert result["metadata"]["is_temporal"] is True
-    assert result["metadata"]["samples_processed"] == 10
+    assert result["metadata"]["samples_processed"] == 12
     assert result["metadata"]["sampling_interval_seconds"] == 3.0
     assert result["causal_links"][0].time_lag_seconds == 6.0
 
@@ -145,7 +147,7 @@ def test_analyze_temporal_data_aligns_and_infers_interval() -> None:
 def test_temporal_alignment_uses_chronological_order_without_mutating_input() -> (
     None
 ):
-    """Matches every outcome with its predecessor in timestamp order."""
+    """Keep the original observations in timestamp order without lag imputation."""
     frame = pd.DataFrame(
         {
             "timestamp": [
@@ -159,24 +161,21 @@ def test_temporal_alignment_uses_chronological_order_without_mutating_input() ->
     )
     dag: nx.DiGraph[Hashable] = nx.DiGraph()
     dag.add_edge("cause", "outcome", optimal_lag=1)
-    captured: list[pd.DataFrame] = []
-
-    def estimate(
-        *, df: pd.DataFrame, **_kwargs: object
-    ) -> list[CausalEstimateResult]:
-        captured.append(df)
-        return []
-
     router = AmarthRouter()
     with (
-        patch.object(router, "_windowed_temporal_discovery", return_value=dag),
-        patch.object(router, "_estimate_effects", side_effect=estimate),
+        patch.object(
+            router, "_windowed_temporal_discovery", return_value=(dag, 1)
+        ),
+        patch.object(router, "_estimate_effects") as estimator,
     ):
         result = router.analyze(frame, "outcome", time_col="timestamp")
 
-    [aligned] = captured
-    assert aligned["cause"].to_list() == [10.0, 20.0]
-    assert aligned["outcome"].to_list() == [200.0, 300.0]
+    estimator.assert_not_called()
+    assert result["analysis_frame"]["outcome"].to_list() == [
+        100.0,
+        200.0,
+        300.0,
+    ]
     assert result["analysis_frame"]["cause"].to_list() == [10.0, 20.0, 30.0]
     assert frame["cause"].to_list() == [30.0, 10.0, 20.0]
 
@@ -306,14 +305,14 @@ def test_dynamic_parameters_handle_static_and_invalid_window() -> None:
             )
 
 
-def test_preprocess_imputes_scalar_and_vector_data() -> None:
-    """Uses chronological interpolation or static medians without losing vectors."""
+def test_temporal_missing_values_are_independent_of_future_inputs() -> None:
+    """Keep gaps visible, even before a first observation or between vectors."""
     frame = pd.DataFrame(
         {
-            "timestamp": pd.date_range("2026-01-01", periods=3, freq="1s"),
-            "value": [1.0, np.nan, 3.0],
-            "empty": [np.nan, np.nan, np.nan],
-            "vector": [[1.0], None, [3.0]],
+            "timestamp": pd.date_range("2026-01-01", periods=4, freq="1s"),
+            "value": [np.nan, 1.0, np.nan, 3.0],
+            "empty": [np.nan] * 4,
+            "vector": [None, [1.0], None, [3.0]],
         }
     )
     router = AmarthRouter()
@@ -324,10 +323,98 @@ def test_preprocess_imputes_scalar_and_vector_data() -> None:
         "analysis_frame"
     ]
 
-    assert temporal["value"].tolist() == [1.0, 2.0, 3.0]
-    assert static["value"].tolist() == [1.0, 2.0, 3.0]
-    assert "empty" not in temporal
-    assert temporal["vector"].tolist() == [[1.0], [1.0], [3.0]]
+    changed = frame.assign(
+        value=[np.nan, 1.0, np.nan, 500.0],
+        vector=pd.Series([None, [1.0], None, [500.0]], dtype=object),
+    )
+    revised = router.analyze(changed, "value", time_col="timestamp")[
+        "analysis_frame"
+    ]
+    pd.testing.assert_frame_equal(temporal.iloc[:3], revised.iloc[:3])
+    assert temporal["value"].isna().tolist() == [True, False, True, False]
+    assert temporal["vector"].isna().tolist() == [True, False, True, False]
+    assert static["value"].tolist() == [2.0, 1.0, 2.0, 3.0]
+    assert "empty" not in static
+
+
+@pytest.mark.parametrize("gap", ["short", "missing", "irregular"])
+def test_discovery_cannot_bridge_gaps_or_pool_insufficient_windows(
+    gap: str,
+) -> None:
+    """Window membership and elapsed time constrain every lag comparison."""
+    frame = _time_frame(40, "cause", "target")
+    if gap == "missing":
+        frame.loc[20, "target"] = np.nan
+    elif gap == "irregular":
+        frame = frame.drop(index=20)
+    with patch(
+        "amarth.router.discover_graph", return_value=nx.DiGraph()
+    ) as discover:
+        result = AmarthRouter().analyze(
+            frame,
+            "target",
+            time_col="timestamp",
+            window_size="20min" if gap == "short" else "1h",
+        )
+    discover.assert_not_called()
+    assert result["causal_links"] == []
+    assert result["causal_effects"] == []
+    assert result["metadata"]["windows_analyzed"] == 0
+
+
+def test_excluded_columns_cannot_shorten_the_discovery_horizon() -> None:
+    """Missingness outside the selected variables has no statistical role."""
+    frame = _time_frame(60, "target", "source")
+    router = AmarthRouter(max_pcmci_variables=2)
+    with patch(
+        "amarth.router.discover_graph", return_value=nx.DiGraph()
+    ) as discover:
+        clean = router.analyze(frame, "target", time_col="timestamp")
+        extra = router.analyze(
+            frame.assign(excluded=np.nan), "target", time_col="timestamp"
+        )
+    assert clean["metadata"] == extra["metadata"]
+    assert extra["metadata"]["windows_analyzed"] == 1
+    assert extra["metadata"]["samples_processed"] == 60
+    assert extra["metadata"]["inferred_params"]["tau_max"] == 3
+    assert [call.kwargs["tau_max"] for call in discover.call_args_list] == [
+        3,
+        3,
+    ]
+
+
+def test_temporal_projection_cannot_fit_pca_on_future_vectors() -> None:
+    """Only explicit, fixed coordinates may enter a temporal analysis."""
+    frame = _time_frame(4, "target").assign(
+        sensor=pd.Series(
+            [[float(index), float(index**2)] for index in range(4)],
+            dtype=object,
+        )
+    )
+    with patch(
+        "amarth.router.PCA", side_effect=AssertionError("temporal fit")
+    ) as projector:
+        result = AmarthRouter().analyze(
+            frame, "target", time_col="timestamp", embedding_col="sensor"
+        )
+    projector.assert_not_called()
+    assert result["analysis_frame"]["sensor.pc1"].tolist() == [
+        0.0,
+        1.0,
+        4.0,
+        9.0,
+    ]
+
+
+def test_declared_cadence_must_agree_with_the_observed_grid() -> None:
+    """An override must not silently rescale the reported lag."""
+    with pytest.raises(ValueError, match="sampling interval"):
+        AmarthRouter().analyze(
+            _time_frame(30, "cause", "target"),
+            "target",
+            time_col="timestamp",
+            sampling_interval_seconds=1.0,
+        )
 
 
 def test_expand_embeddings_handles_missing_empty_full_and_reduced_vectors() -> (
@@ -372,10 +459,8 @@ def test_expand_embeddings_rejects_inconsistent_dimensions() -> None:
         )
 
 
-def test_windowed_discovery_uses_resampling_fallback_and_prior_support() -> (
-    None
-):
-    """Aggregates an eligible fallback window and annotates prior-supported edges."""
+def test_windowed_discovery_uses_admissible_window_and_prior_support() -> None:
+    """Annotate prior-supported edges within a single eligible window."""
     frame = pd.DataFrame(
         {
             "timestamp": pd.date_range("2026-01-01", periods=30, freq="1min"),
@@ -396,12 +481,28 @@ def test_windowed_discovery_uses_resampling_fallback_and_prior_support() -> (
             frame,
             "y",
             time_col="timestamp",
-            window_size="1min",
+            window_size="30min",
             prior_graph=prior,
         )
 
     discover.assert_called_once()
     assert result["consensus_dag"].edges["x", "y"]["prior_supported"] is True
+
+
+def test_acyclic_lagged_association_cannot_select_an_adjustment_set() -> None:
+    """Z at the outcome time cannot adjust for a treatment two ticks earlier."""
+    frame = _time_frame(60, "z", "x", "y")
+    dag: nx.DiGraph[Hashable] = nx.DiGraph()
+    dag.add_edge("z", "x", optimal_lag=1)
+    dag.add_edge("x", "y", optimal_lag=2)
+    with (
+        patch("amarth.router.discover_graph", return_value=dag),
+        patch("amarth.router.DowhyEstimator") as estimator,
+    ):
+        report = AmarthRouter().analyze(frame, "y", time_col="timestamp")
+    estimator.assert_not_called()
+    assert report["causal_effects"] == []
+    assert len(report["causal_links"]) == 2
 
 
 @pytest.mark.parametrize("strict", [True, False])
@@ -801,8 +902,8 @@ def test_feedback_option_does_not_authorize_static_cycles() -> None:
     estimator.assert_not_called()
 
 
-def test_align_temporal_data_handles_missing_zero_and_positive_lags() -> None:
-    """Shifts only positive-lag antecedents and removes incomplete leading rows."""
+def test_descriptive_lags_never_rewrite_the_observation_frame() -> None:
+    """Keep zero and positive lags separate from effect adjustment."""
     frame = _time_frame(30, "cause", "zero", "out").assign(
         zero=np.arange(4, 34, dtype=float),
         out=np.arange(7, 37, dtype=float),
@@ -818,25 +919,19 @@ def test_align_temporal_data_handles_missing_zero_and_positive_lags() -> None:
     dag: nx.DiGraph[Hashable] = nx.DiGraph()
     dag.add_edge("cause", "out", optimal_lag=1)
     dag.add_edge("zero", "out", optimal_lag=0)
-    captured: list[pd.DataFrame] = []
-
-    def estimate(*, df: pd.DataFrame, **_kwargs: object) -> None:
-        captured.append(df)
-
     with (
         patch("amarth.router.discover_graph", return_value=dag),
-        patch(
-            "amarth.router.DowhyEstimator",
-            return_value=Mock(estimate_effect=estimate),
-        ),
+        patch("amarth.router.DowhyEstimator") as estimator,
     ):
-        shifted = router.analyze(frame, "out", time_col="timestamp")
+        report = router.analyze(frame, "out", time_col="timestamp")
 
-    assert shifted["metadata"]["samples_processed"] == 29
-    assert len(captured) == 2
-    for aligned in captured:
-        assert aligned["cause"].tolist() == list(range(29))
-        assert aligned["zero"].tolist() == list(range(5, 34))
+    estimator.assert_not_called()
+    assert report["metadata"]["samples_processed"] == 30
+    assert {
+        link.source_feature: link.lag_steps for link in report["causal_links"]
+    } == {"cause": 1, "zero": 0}
+    assert report["analysis_frame"]["cause"].tolist() == list(range(30))
+    assert report["analysis_frame"]["zero"].tolist() == list(range(4, 34))
 
 
 def test_estimate_effects_filters_failures_and_failed_refutations() -> None:
