@@ -214,6 +214,16 @@ impl EvidencePages for Volume {
     }
 }
 
+/// Opens a separate volume handle for an integration-test Gateway replica.
+///
+/// # Errors
+///
+/// Rejects missing or non-private fixture directories.
+#[cfg(test)]
+pub(crate) fn test_replica(root: &Path) -> Result<Arc<dyn EvidencePages>> {
+    Ok(Arc::new(Volume::open(root.canonicalize()?)?))
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use std::os::unix::fs::PermissionsExt;
