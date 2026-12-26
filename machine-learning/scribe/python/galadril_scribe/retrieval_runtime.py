@@ -452,7 +452,7 @@ class DocumentRuntime:
                 )
                 try:
                     if self._relation_agent is not None:
-                        entities = ()
+                        entities: tuple[Entity, ...] = ()
                         if self.knowledge is not None:
                             try:
                                 entities = await self._propose_entities(
