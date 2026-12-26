@@ -1,0 +1,13 @@
+load("@rules_rust//rust:defs.bzl", "rust_test")
+
+rust_test(
+    name = "replay_test",
+    srcs = glob(["replay/*.rs"]),
+    crate_root = "replay/contract.rs",
+    edition = "2024",
+    deps = [
+        "//platform/eskg/associative:associative",
+        "//platform/eskg/core:core",
+        "//platform/eskg/maintenance:maintenance",
+    ],
+)
