@@ -17,3 +17,16 @@ py_library(
         "@pip//tigramite",
     ],
 )
+
+py_library(
+    name = "temporal_provider",
+    srcs = ["temporal.py"],
+    imports = ["../.."],
+    visibility = ["//platform/amarth:__subpackages__"],
+    deps = [
+        "@pip//joblib",  # keep
+        "@pip//numpy",
+        "@pip//pydantic",
+        "@pip//tigramite",
+    ],
+)
