@@ -273,3 +273,81 @@ fn binary_regime_laws_must_account_for_all_parents() -> Test {
     }
     Ok(())
 }
+
+#[test]
+fn rare_state_recovery_matches_two_complete_constant_paths() -> Test {
+    let (graph, ids, basis) = trajectory()?;
+    let [_, _, y] = ids;
+    let start = explain(&graph, ids, Mechanism::Dynamic, basis)?;
+    let u = f64::EPSILON / 2.;
+    let prior = 1. - 2. * u;
+    let [a, b] = [0.7, 1. - u];
+    let baseline = BinaryStep {
+        prior,
+        transition: [0., 1.],
+        emission: [a, b],
+    };
+    let plan = RegimePlan {
+        baseline,
+        changed_transition: baseline.transition,
+        changed_emission: baseline.emission,
+    };
+    let samples = [
+        reading(y, 1, Some(true)),
+        reading(y, 2, Some(false)),
+        reading(y, 3, Some(true)),
+    ];
+    // Identity transitions admit exactly two paths. Compute joint prefix
+    // probabilities without reconstructing any posterior complement.
+    let first = (1. - prior) * a + prior * b;
+    let first_two = (1. - prior) * a * (1. - a) + prior * b * (1. - b);
+    let all = (1. - prior) * a * (1. - a) * a + prior * b * (1. - b) * b;
+    let third = all / first_two;
+    let expected = ((1. - first).powi(2) +
+        (1. - first_two / first).powi(2) +
+        (1. - third).powi(2)) /
+        3.;
+    let report = compare_regimes(&start, plan, &samples)?;
+    let Score::MeanBrier(score) = report.stationary else {
+        return Err(Error::NoSupport.into());
+    };
+    assert!(
+        (score - expected).abs() < 1e-14,
+        "score={score}, expected={expected}, third={third}"
+    );
+    assert_eq!(
+        filter(
+            &start,
+            baseline,
+            Reading::Observed {
+                value: true,
+                recorded: 1
+            }
+        ),
+        Err(Error::PrecisionLoss)
+    );
+    Ok(())
+}
+
+#[test]
+fn normalization_cannot_round_a_rare_state_before_feedback() -> Test {
+    let (graph, ids, basis) = trajectory()?;
+    let start = explain(&graph, ids, Mechanism::Dynamic, basis)?;
+    let m = f64::from_bits(1);
+    let model = BinaryStep {
+        prior: m,
+        transition: [0., 1.],
+        emission: [0.7, 1.],
+    };
+    let event = Reading::Observed {
+        value: true,
+        recorded: 1,
+    };
+    assert_eq!(filter(&start, model, event), Err(Error::PrecisionLoss));
+    let uninformative = BinaryStep {
+        emission: [0.7, 0.7],
+        ..model
+    };
+    assert_eq!(filter(&start, uninformative, event)?.posterior, m);
+    Ok(())
+}
