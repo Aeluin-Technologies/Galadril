@@ -21,6 +21,7 @@ py_test(
         "private_source.py",
         "test_private.py",
     ],
+    imports = ["."],
 )
 
 py_test(
@@ -30,6 +31,7 @@ py_test(
         "test_transport.py",
         "transport.py",
     ],
+    imports = ["."],
 )
 
 py_test(
@@ -40,6 +42,7 @@ py_test(
         "pilot.py",
         "test_pilot.py",
     ],
+    imports = ["."],
     deps = [
         "//benchmarks/science/eskg:measure",
         "//benchmarks/science/eskg/representation:views",
