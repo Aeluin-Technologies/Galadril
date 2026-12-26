@@ -1,0 +1,16 @@
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
+
+# gazelle:ignore
+py_library(
+    name = "metal",
+    srcs = ["metal.py"],
+    imports = [".."],
+    visibility = ["//benchmarks/science/eskg:__subpackages__"],
+)
+
+py_test(
+    name = "test_metal",
+    size = "small",
+    srcs = ["test_metal.py"],
+    deps = [":metal"],
+)
