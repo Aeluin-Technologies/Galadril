@@ -94,6 +94,13 @@ impl Lease {
     }
 }
 
+struct OpenedLease {
+    tenant_id: String,
+    metadata_target: Option<String>,
+    context_id: String,
+    lease: Arc<Lease>,
+}
+
 struct WorkerMetadata {
     symbol: RuntimeSymbol,
     schema: Option<serde_json::Value>,
@@ -157,6 +164,117 @@ struct Worker {
 }
 
 impl Worker {
+    fn check_open_scope(&self, request: &RuntimeRequest) -> Result<()> {
+        if let Some((pipeline, revision, block, target)) = &self.ingress_route
+        {
+            ensure!(
+                pipeline == &request.pipeline_id &&
+                    revision == &request.pipeline_revision_id &&
+                    block == &request.block_id &&
+                    request.metadata_target.as_ref() == Some(target),
+                "Upload deployment changed"
+            );
+        }
+        if let Some(scope) = &self.resume {
+            ensure!(
+                scope.pipeline == request.pipeline_id &&
+                    scope.revision == request.pipeline_revision_id &&
+                    scope.block == request.block_id,
+                "GOL lineage scope rejected"
+            );
+        }
+
+        Ok(())
+    }
+
+    fn check_open_projection(&self, request: &RuntimeRequest) -> Result<()> {
+        ensure!(
+            self.sealed
+                .lock()
+                .map_err(|_| anyhow::anyhow!("GOL checkpoint unavailable"))?
+                .as_ref()
+                .map_or_else(
+                    || self.accepts_effect(false),
+                    |sealed| Ok(request.metadata_target.as_deref() ==
+                        Some(&sealed.transfer_target)),
+                )?,
+            "GOL sealed stage only opens its transfer projection"
+        );
+
+        Ok(())
+    }
+
+    fn existing_lease(
+        &self,
+        request: &RuntimeRequest,
+    ) -> Result<Option<(String, Arc<Lease>)>> {
+        Ok(self
+            .leases
+            .lock()
+            .map_err(|_| anyhow::anyhow!("GOL runtime unavailable"))?
+            .iter()
+            .find(|(_, lease)| {
+                lease.pipeline == request.pipeline_id &&
+                    lease.revision == request.pipeline_revision_id &&
+                    lease.block == request.block_id
+            })
+            .map(|(id, lease)| (id.clone(), Arc::clone(lease))))
+    }
+
+    fn retain_metadata(
+        &self,
+        lease: &Lease,
+        key: &str,
+        fields: BTreeSet<Name>,
+    ) -> Result<()> {
+        let mut additions = BTreeSet::new();
+        additions.insert(Dependency {
+            ontology: lease.ontology.clone(),
+            target: key.to_owned(),
+            instance_id: "__schema".into(),
+            revision: lease.source_revision.clone(),
+            operation: Operation::Describe,
+        });
+        for field in fields {
+            additions.insert(Dependency {
+                ontology: lease.ontology.clone(),
+                target: format!("{key}.{field}"),
+                instance_id: "__schema".into(),
+                revision: lease.source_revision.clone(),
+                operation: Operation::Describe,
+            });
+        }
+        drop(self.retain_dependencies(additions)?);
+
+        Ok(())
+    }
+
+    fn computation_scope(
+        &self,
+        actor: &Actor,
+        lease: &Lease,
+    ) -> Result<String> {
+        // Resumed attempts receive a new admission token. Only a verified
+        // origin, principal, flow and deployment may share pure estimates.
+        let scope = serde_json::to_vec(&(
+            "gol.compute.v1",
+            self.source_marker,
+            &self.admission.input.revision,
+            &actor.tenant,
+            &actor.issuer,
+            &actor.subject_type,
+            &actor.subject_id,
+            &actor.clearance.classification,
+            &actor.clearance.compartments,
+            self.admission.context.current_label()?,
+            &lease.pipeline,
+            &lease.revision,
+            &lease.block,
+        ))?;
+
+        Ok(format!("{:x}", Sha256::digest(scope)))
+    }
+
     fn check_effect_ownership(&self, request: &BeginEffects) -> Result<()> {
         ensure!(
             self.sealed
@@ -356,6 +474,72 @@ fn source_head_failure(
         },
         _ => RuntimeError::Denied,
     }
+}
+
+fn worker_description(
+    result: Result<
+        galadril_ontology::export::SymbolDescription,
+        RemoteDescriptionError,
+    >,
+) -> Result<Option<galadril_ontology::export::SymbolDescription>> {
+    match result {
+        Ok(description) => Ok(Some(description)),
+        Err(RemoteDescriptionError::Archive(error)) => Err(error.into()),
+        Err(RemoteDescriptionError::Projection(
+            ExportError::DescriptionDenied(reason),
+        )) => {
+            tracing::warn!(event.name = "gol.worker.metadata.withheld", reason = ?reason);
+            Ok(None)
+        },
+        Err(RemoteDescriptionError::Projection(ExportError::Unavailable)) => {
+            tracing::warn!(
+                event.name = "gol.worker.metadata.withheld",
+                reason = "projection_unavailable"
+            );
+            Ok(None)
+        },
+        Err(RemoteDescriptionError::Projection(error)) => Err(error.into()),
+    }
+}
+
+fn worker_symbol(
+    description: galadril_ontology::export::SymbolDescription,
+    target: &Reference,
+) -> Result<RuntimeSymbol> {
+    let roles = description
+        .roles
+        .iter()
+        .map(|role| {
+            (
+                role.name.to_string(),
+                galadril_registry::gol_service::symbol_key(&role.role.entity),
+            )
+        })
+        .collect();
+    let version = owner(target)?.version().to_string();
+    let mut described = symbol(description)?;
+    let properties = described
+        .properties
+        .into_iter()
+        .map(|property| {
+            (
+                property.name,
+                serde_json::json!({"type": property.type_name}),
+            )
+        })
+        .collect();
+    if matches!(target, Reference::Field(_)) {
+        described.kind = "field".into();
+    }
+    Ok(RuntimeSymbol {
+        key: described.key,
+        name: described.name,
+        kind: described.kind,
+        version,
+        references: described.references,
+        properties,
+        roles,
+    })
 }
 
 fn policy_failure(reason: Denial) -> RuntimeError {
@@ -992,44 +1176,29 @@ impl GolService {
             &request.tenant_id,
             &request.source_object_id,
         )?;
-        if let Some((pipeline, revision, block, target)) =
-            &worker.ingress_route
-        {
-            ensure!(
-                pipeline == &request.pipeline_id &&
-                    revision == &request.pipeline_revision_id &&
-                    block == &request.block_id &&
-                    request.metadata_target.as_ref() == Some(target),
-                "Upload deployment changed"
-            );
-        }
-        if let Some(scope) = &worker.resume {
-            ensure!(
-                scope.pipeline == request.pipeline_id &&
-                    scope.revision == request.pipeline_revision_id &&
-                    scope.block == request.block_id,
-                "GOL lineage scope rejected"
-            );
-        }
+
+        worker.check_open_scope(&request)?;
         *phase = "boundary";
         let _boundary = self.worker_boundary(&worker).await?;
-        ensure!(
-            worker
-                .sealed
-                .lock()
-                .map_err(|_| anyhow::anyhow!("GOL checkpoint unavailable"))?
-                .as_ref()
-                .map_or_else(
-                    || worker.accepts_effect(false),
-                    |sealed| Ok(request.metadata_target.as_deref() ==
-                        Some(&sealed.transfer_target)),
-                )?,
-            "GOL sealed stage only opens its transfer projection"
-        );
+        worker.check_open_projection(&request)?;
 
         *phase = "principal_and_input";
         self.verify_worker(&worker, &request.pipeline_id).await?;
         *phase = "binding";
+        let binding = self.open_binding(&worker, &request).await?;
+        let opened = self.open_lease(&worker, request, binding, phase).await?;
+        *phase = "dependencies";
+        self.recheck_dependencies(&worker, &mut BTreeMap::new(), None)
+            .await?;
+        *phase = "metadata";
+        self.lease_metadata(&worker, opened).await
+    }
+
+    async fn open_binding(
+        &self,
+        worker: &Worker,
+        request: &RuntimeRequest,
+    ) -> Result<GolBinding> {
         let binding = self
             .registry
             .clone()
@@ -1047,106 +1216,120 @@ impl GolService {
             "GOL binding scope changed"
         );
         if binding.pipeline_id != request.pipeline_id {
-            self.verify_pipeline_execute(&worker, &binding.pipeline_id)
+            self.verify_pipeline_execute(worker, &binding.pipeline_id)
                 .await?;
         }
-        let existing = {
-            worker
-                .leases
-                .lock()
-                .map_err(|_| anyhow::anyhow!("GOL runtime unavailable"))?
-                .iter()
-                .find(|(_, lease)| {
-                    lease.pipeline == request.pipeline_id &&
-                        lease.revision == request.pipeline_revision_id &&
-                        lease.block == request.block_id
-                })
-                .map(|(id, lease)| (id.clone(), Arc::clone(lease)))
-        };
-        *phase = "lease";
-        let (context_id, lease) = if let Some((id, lease)) = existing {
-            ensure!(lease.matches_binding(binding), "GOL binding changed");
-            (id, lease)
-        } else {
-            let resource_resolver =
-                ResourceResolverPin::capture(&request, &binding)?;
-            let archive = self
-                .backend()?
-                .open(
-                    &request.tenant_id,
-                    &binding.ontology_id,
-                    Some(&binding.generation),
-                )
-                .await?;
-            let provenance =
-                archive.provenance().context("GOL provenance unavailable")?;
-            ensure!(
-                provenance.source_revision.as_ref() == binding.source_revision,
-                "GOL source binding changed"
-            );
-            let targets = binding.symbols.into_iter().collect::<BTreeSet<_>>();
-            ensure!(
-                !targets.is_empty() && targets.len() <= 1024,
-                "GOL binding selection unavailable"
-            );
 
-            let id = Uuid::new_v4().simple().to_string();
-            let mut leases = worker
-                .leases
-                .lock()
-                .map_err(|_| anyhow::anyhow!("GOL runtime unavailable"))?;
-            ensure!(leases.len() < 256, "GOL runtime capacity reached");
-            ensure!(!leases.contains_key(&id), "GOL runtime unavailable");
-            let mut pins = worker
-                .pins
-                .lock()
-                .map_err(|_| anyhow::anyhow!("GOL runtime unavailable"))?;
-            record_generation_pins(
-                &mut pins,
-                std::iter::once((
-                    binding.ontology_id.clone(),
-                    binding.generation,
-                ))
+        Ok(binding)
+    }
+
+    async fn open_lease(
+        &self,
+        worker: &Worker,
+        request: RuntimeRequest,
+        binding: GolBinding,
+        phase: &mut &'static str,
+    ) -> Result<OpenedLease> {
+        let existing = worker.existing_lease(&request)?;
+        *phase = "lease";
+        if let Some((id, lease)) = existing {
+            ensure!(lease.matches_binding(binding), "GOL binding changed");
+            return Ok(OpenedLease {
+                tenant_id: request.tenant_id,
+                metadata_target: request.metadata_target,
+                context_id: id,
+                lease,
+            });
+        }
+        let resource_resolver =
+            ResourceResolverPin::capture(&request, &binding)?;
+        let archive = self
+            .backend()?
+            .open(
+                &request.tenant_id,
+                &binding.ontology_id,
+                Some(&binding.generation),
+            )
+            .await?;
+        let provenance =
+            archive.provenance().context("GOL provenance unavailable")?;
+        ensure!(
+            provenance.source_revision.as_ref() == binding.source_revision,
+            "GOL source binding changed"
+        );
+        let targets = binding.symbols.into_iter().collect::<BTreeSet<_>>();
+        ensure!(
+            !targets.is_empty() && targets.len() <= 1024,
+            "GOL binding selection unavailable"
+        );
+
+        let id = Uuid::new_v4().simple().to_string();
+        let mut leases = worker
+            .leases
+            .lock()
+            .map_err(|_| anyhow::anyhow!("GOL runtime unavailable"))?;
+        ensure!(leases.len() < 256, "GOL runtime capacity reached");
+        ensure!(!leases.contains_key(&id), "GOL runtime unavailable");
+        let mut pins = worker
+            .pins
+            .lock()
+            .map_err(|_| anyhow::anyhow!("GOL runtime unavailable"))?;
+        record_generation_pins(
+            &mut pins,
+            std::iter::once((binding.ontology_id.clone(), binding.generation))
                 .chain(provenance.dependencies.iter().map(
                     |(name, generation)| {
                         (name.to_string(), generation.to_string())
                     },
                 )),
-            )?;
-            let lease = Arc::new(Lease {
-                pipeline: request.pipeline_id,
-                revision: request.pipeline_revision_id,
-                block: request.block_id,
-                binding_pipeline: binding.pipeline_id,
-                binding_block: binding.block_id,
-                resource_resolver,
-                ontology: binding.ontology_id,
-                source_revision: binding.source_revision,
-                targets,
-                archive,
-                execution_metadata_opened: AtomicBool::new(false),
-            });
-            leases.insert(id.clone(), Arc::clone(&lease));
-            (id, lease)
-        };
-        *phase = "dependencies";
-        self.recheck_dependencies(&worker, &mut BTreeMap::new(), None)
-            .await?;
-        *phase = "metadata";
+        )?;
+        let lease = Arc::new(Lease {
+            pipeline: request.pipeline_id,
+            revision: request.pipeline_revision_id,
+            block: request.block_id,
+            binding_pipeline: binding.pipeline_id,
+            binding_block: binding.block_id,
+            resource_resolver,
+            ontology: binding.ontology_id,
+            source_revision: binding.source_revision,
+            targets,
+            archive,
+            execution_metadata_opened: AtomicBool::new(false),
+        });
+        leases.insert(id.clone(), Arc::clone(&lease));
+
+        Ok(OpenedLease {
+            tenant_id: request.tenant_id,
+            metadata_target: request.metadata_target,
+            context_id: id,
+            lease,
+        })
+    }
+
+    async fn lease_metadata(
+        &self,
+        worker: &Worker,
+        opened: OpenedLease,
+    ) -> Result<RuntimeLease> {
+        let OpenedLease {
+            tenant_id,
+            metadata_target,
+            context_id,
+            lease,
+        } = opened;
         let backend = self.backend()?;
         ensure!(backend.signer.is_some(), "GOL effect signing unavailable");
         let actor = self
-            .actor(&request.tenant_id, &worker.admission.actor.subject_id)
+            .actor(&tenant_id, &worker.admission.actor.subject_id)
             .await?;
         let mut symbols = Vec::new();
         let mut schemas = BTreeMap::new();
         let mut reader_lease = Arc::clone(&lease);
         for key in worker_metadata_targets(
             &lease.targets,
-            request.metadata_target.as_deref(),
+            metadata_target.as_deref(),
         )? {
             let (refreshed, metadata) = retry_worker_metadata(|| {
-                let worker = worker.as_ref();
                 let context_id = context_id.as_str();
                 let actor = &actor;
                 let reader = Arc::clone(&reader_lease);
@@ -1162,7 +1345,7 @@ impl GolService {
             .await?;
             reader_lease = refreshed;
             let Some(metadata) = metadata else {
-                if request.metadata_target.is_some() {
+                if metadata_target.is_some() {
                     return Err(RuntimeError::Denied.into());
                 }
                 continue;
@@ -1170,24 +1353,8 @@ impl GolService {
             if let Some(schema) = metadata.schema {
                 schemas.insert(key.clone(), schema);
             }
-            let mut additions = BTreeSet::new();
-            additions.insert(Dependency {
-                ontology: lease.ontology.clone(),
-                target: key.clone(),
-                instance_id: "__schema".into(),
-                revision: lease.source_revision.clone(),
-                operation: Operation::Describe,
-            });
-            for field in metadata.fields {
-                additions.insert(Dependency {
-                    ontology: lease.ontology.clone(),
-                    target: format!("{key}.{field}"),
-                    instance_id: "__schema".into(),
-                    revision: lease.source_revision.clone(),
-                    operation: Operation::Describe,
-                });
-            }
-            drop(worker.retain_dependencies(additions)?);
+
+            worker.retain_metadata(&lease, key, metadata.fields)?;
             symbols.push(metadata.symbol);
         }
         let version = lease
@@ -1199,31 +1366,14 @@ impl GolService {
             .context("GOL module unavailable")?
             .version()
             .to_string();
-        if request.metadata_target.is_none() {
+        if metadata_target.is_none() {
             reader_lease
                 .execution_metadata_opened
                 .store(true, Ordering::Release);
         }
-        // Resumed attempts receive a new admission token. Only a verified
-        // origin, principal, flow and deployment may share pure estimates.
-        let scope = serde_json::to_vec(&(
-            "gol.compute.v1",
-            worker.source_marker,
-            &worker.admission.input.revision,
-            &actor.tenant,
-            &actor.issuer,
-            &actor.subject_type,
-            &actor.subject_id,
-            &actor.clearance.classification,
-            &actor.clearance.compartments,
-            worker.admission.context.current_label()?,
-            &lease.pipeline,
-            &lease.revision,
-            &lease.block,
-        ))?;
         Ok(RuntimeLease {
-            computation_scope: format!("{:x}", Sha256::digest(scope)),
-            tenant_id: request.tenant_id,
+            computation_scope: worker.computation_scope(&actor, &lease)?,
+            tenant_id,
             ontology_id: lease.ontology.clone(),
             ontology_version: version,
             source_revision: lease.source_revision.clone(),
@@ -1256,79 +1406,51 @@ impl GolService {
             })
             .await?;
         let projection = prepared.projection(access, BTreeSet::new())?;
-        let description = match archive
-            .describe_checked(&projection, &prepared, &backend.provider)
-            .await
-        {
-            Ok(description) => description,
-            Err(RemoteDescriptionError::Archive(error)) => {
-                return Err(error.into());
-            },
-            Err(RemoteDescriptionError::Projection(
-                ExportError::DescriptionDenied(reason),
-            )) => {
-                tracing::warn!(event.name = "gol.worker.metadata.withheld", reason = ?reason);
-                return Ok(None);
-            },
-            Err(RemoteDescriptionError::Projection(
-                ExportError::Unavailable,
-            )) => {
-                tracing::warn!(
-                    event.name = "gol.worker.metadata.withheld",
-                    reason = "projection_unavailable"
-                );
-                return Ok(None);
-            },
-            Err(RemoteDescriptionError::Projection(error)) => {
-                return Err(error.into());
-            },
+        let Some(description) = worker_description(
+            archive
+                .describe_checked(&projection, &prepared, &backend.provider)
+                .await,
+        )?
+        else {
+            return Ok(None);
         };
         let fields: BTreeSet<_> = description
             .properties
             .iter()
             .map(|property| property.name.clone())
             .collect();
-        let roles = description
-            .roles
-            .iter()
-            .map(|role| {
-                (
-                    role.name.to_string(),
-                    galadril_registry::gol_service::symbol_key(
-                        &role.role.entity,
-                    ),
-                )
-            })
-            .collect();
-        let target = &projection.root.access.route.target;
-        let version = owner(target)?.version().to_string();
-        let mut described = symbol(description)?;
-        let properties = described
-            .properties
-            .into_iter()
-            .map(|property| {
-                (
-                    property.name,
-                    serde_json::json!({"type": property.type_name}),
-                )
-            })
-            .collect();
-        if matches!(target, Reference::Field(_)) {
-            described.kind = "field".into();
-        }
+
+        let symbol =
+            worker_symbol(description, &projection.root.access.route.target)?;
         let projection =
             prepared.projection(projection.root.access, fields)?;
+        let schema =
+            Self::worker_schema(backend, archive, &projection, &prepared)
+                .await?;
+        Ok(Some(WorkerMetadata {
+            symbol,
+            schema,
+            fields: projection.root.fields,
+        }))
+    }
+
+    async fn worker_schema(
+        backend: &super::Backend,
+        archive: &RemoteArchive,
+        projection: &galadril_ontology::export::Projection,
+        prepared: &snapshot::Snapshot<'_>,
+    ) -> Result<Option<serde_json::Value>> {
         let options = worker_json_options();
         let mappings = galadril_registry::gol::registered_json_mappings()?;
         let schema = archive
             .export_schema(
                 &ExportRequest {
-                    projection: &projection,
+                    projection,
                     part: SchemaPart::Value,
                     options: &options,
                     mappings: &mappings,
                 },
-                &prepared,
+                prepared,
                 &backend.provider,
             )
             .await;
@@ -1341,19 +1463,7 @@ impl GolService {
             ) => return Err(error.into()),
             Err(_) => None,
         };
-        Ok(Some(WorkerMetadata {
-            symbol: RuntimeSymbol {
-                key: described.key,
-                name: described.name,
-                kind: described.kind,
-                version,
-                references: described.references,
-                properties,
-                roles,
-            },
-            schema,
-            fields: projection.root.fields,
-        }))
+        Ok(schema)
     }
 
     /// Refreshes expired physical readers without resetting calculation state.
