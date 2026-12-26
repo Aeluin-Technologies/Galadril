@@ -1,0 +1,18 @@
+load("//build/quality:rust.bzl", "engineering_rust_docs")
+load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
+
+rust_library(
+    name = "inference",
+    srcs = glob(["src/**/*.rs"]),
+    crate_name = "amarth_inference",
+    edition = "2024",
+    visibility = ["//platform/amarth:__subpackages__"],
+    deps = ["//platform/amarth/native/graph:graph"],
+)
+
+rust_test(
+    name = "inference_test",
+    crate = ":inference",
+)
+
+engineering_rust_docs(["inference"])

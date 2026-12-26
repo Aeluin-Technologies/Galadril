@@ -1,0 +1,12 @@
+[package]
+name = "amarth-discovery"
+version.workspace = true
+edition = "2024"
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+amarth-graph = { path = "../graph" }
+
+[lints]
+workspace = true

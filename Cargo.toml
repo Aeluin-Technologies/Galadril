@@ -1,6 +1,11 @@
 [workspace]
 resolver = "3"
 members = [
+    "platform/amarth/native/discovery",
+    "platform/amarth/native/graph",
+    "platform/amarth/native/inference",
+    "platform/amarth/native/latent",
+    "platform/amarth/native/reasoning",
     "platform/execution/native",
     "platform/execution/protocol",
     "services/execution",
