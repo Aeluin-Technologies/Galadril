@@ -196,6 +196,8 @@ fn send(line: &str) -> Result<(), Error> {
 fn main() -> Result<(), Error> {
     let mut args = std::env::args_os().skip(1);
     let source = args.next().ok_or(Error::Scope)?;
+    let grader = args.next().ok_or(Error::Scope)?;
+    let sibling = args.next().ok_or(Error::Scope)?;
     let arm = match args.next().as_deref().and_then(std::ffi::OsStr::to_str) {
         Some("bm25") => Arm::Bm25,
         Some("walk") => Arm::Walk,
@@ -203,9 +205,17 @@ fn main() -> Result<(), Error> {
         _ => return Err(Error::InvalidTuple),
     };
     if args.next().is_some() ||
-        !matches!(std::fs::File::open(source), Err(e) if e.kind()==io::ErrorKind::PermissionDenied)
+        source == grader ||
+        grader == sibling ||
+        sibling == source
     {
         return Err(Error::Scope);
+    }
+    for file in [source, grader, sibling] {
+        if !matches!(std::fs::File::open(file), Err(e) if e.kind()==io::ErrorKind::PermissionDenied)
+        {
+            return Err(Error::Scope);
+        }
     }
     send("DENIED")?;
     let ranking = retrieve(io::stdin().lock(), arm, || send("SEALED"))?;

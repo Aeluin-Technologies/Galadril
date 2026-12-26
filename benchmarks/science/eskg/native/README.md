@@ -21,12 +21,12 @@ rustc --edition 2024 -O -L . \
   "$REPO/benchmarks/science/eskg/native/worker.rs" -o matched_native
 ```
 
-The coordinator launches `matched_native SOURCE ARM` under its isolation
-profile with inherited descriptors closed. SOURCE is a protected file in
-the grader directory. ARM is exactly `bm25`, `seeds` or `walk`. Require LF
+The coordinator launches `matched_native SOURCE GRADER SIBLING ARM` under its isolation
+profile with inherited descriptors closed. SOURCE, GRADER and SIBLING are distinct protected files in
+the enforced isolation profile. ARM is exactly `bm25`, `seeds` or `walk`. Require LF
 termination throughout, no CR or trailing fields.
 
-1. Wait for flushed `DENIED` after the source-open attempt returns
+1. Wait for flushed `DENIED` after all three open attempts return
    PermissionDenied. A missing file fails. This probe cannot establish
    that other aliases, sibling stores, network or service endpoints are
    inaccessible. The supervisor must enforce those restrictions.
@@ -74,8 +74,15 @@ cannot measure retrieval quality.
 
 Synthetic checks in `//benchmarks/science/eskg/native:matched_test` cover
 budget boundaries, ordinal ties, Unicode, duplicate vectors, malformed
-frames, no-hit lexical behavior and graph influence. A separate local
+frames, no-hit lexical behavior and graph influence. A prior single-source local
 macOS synthetic smoke check under [worker.sb](../worker.sb) withheld
 the query until seal in all three modes. For the three-unit graph fixture
 the lexical, seed and walk orders were respectively [0], [0,1,2] and
 [1,2,0]. This is a protocol check only. No corpus scores are implied.
+
+The three-probe revision repeated the same two-phase results with the
+typed [wire client](wire.py) and three distinct synthetic protected files.
+Making any one of the files readable independently caused refusal before
+the first acknowledgement. The coordinator must supply three independently
+protected paths, validate the LF framing and remove exactly one LF before
+calling `ranking`. The client checks data shape without launching processes.
