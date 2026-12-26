@@ -214,3 +214,49 @@ family adjustment. It does not interpret missing data, select a new scope
 or release an effect. Use [the investigation policy](../vision/automatic-discovery.md)
 to limit dispatch to active live reports. Use the existing proposal and
 host approval paths for writes.
+
+## Certified knowledge on a plugin instance
+
+Declare an entity with a String field named `observations` and an anchored
+rules block in the same published module. The trusted host reads and replaces
+one complete active instance. The existing instance body limit also applies to
+the escaped JSON representation. Preserve other required fields, roles and
+document assertions in every replacement.
+
+```python
+from galadril_plugin_sdk.knowledge import KnowledgeQuery, Observation, Observations
+
+premises = Observations(rows=(
+    Observation(predicate="Edge", arguments=("A", "B"), refuted=False),
+    Observation(predicate="Edge", arguments=("B", "C"), refuted=False),
+))
+observation_field = premises.field_value()
+question = KnowledgeQuery(program="Paths", predicate="Reach", arguments=("A", "C"))
+
+# Save observation_field under observations in a reviewed InstanceCommit.
+saved = await client.commit(approved)
+answer = await client.knowledge(saved, question)
+replayed = await client.knowledge(saved, question, proof=answer.proof)
+```
+
+Every operation obtains fresh credentials for the approved installation and
+workspace. The SDK sends the selector through `pluginContext`. Gateway resolves
+the complete record and rules, verifies the evidence, and performs live access
+checks. The host checks the returned revision and receipt identity on recovery.
+A question cannot supply facts. Keep the opaque proof, certificate and result
+inside the authorized host boundary. They grant no execution or transfer rights.
+
+An observation states its polarity explicitly. Opposed observations may
+coexist. Exact duplicates are rejected. Only a successful query can return
+`supported`, `refuted`, `conflicting` or `unknown`. A stale revision, denial,
+timeout or malformed response raises `InstanceRejected`. No error becomes
+a logical conclusion.
+
+For a correction, review and submit a full replacement against revision N.
+On the returned N+1 instance, call
+`await client.knowledge(updated, question, previous_proof=answer.proof)`.
+Use `Observations(rows=()).field_value()` to retract all premises explicitly.
+Recovery and incremental correction are mutually exclusive. They require the
+same tuple and generation and a fresh authorization decision. Never silently
+retry without the requested evidence. See [the Vision host](../vision/README.md#approved-observations-and-certified-knowledge)
+for worker output.

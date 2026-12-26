@@ -136,7 +136,7 @@ class KnowledgeTests(IsolatedAsyncioTestCase):
         payload = variables["request"]
         assert isinstance(payload, str)
         self.requests.append(_OBJECT.validate_json(payload))
-        if self.denied:
+        if self.denied and "pluginContext" in str(data["query"]):
             return httpx.Response(
                 200, json={"errors": [{"message": "sensitive"}]}
             )
@@ -206,6 +206,63 @@ class KnowledgeTests(IsolatedAsyncioTestCase):
         self.assertEqual(result.status, "unknown")
         self.assertEqual(self.requests[1]["previous_proof"], _PROOF)
         self.assertNotIn("proof", self.requests[1])
+
+    async def test_denial_after_commit_stops_without_a_second_write_or_fallback(
+        self,
+    ) -> None:
+        self.row = self.row.model_copy(update={"revision": 2})
+        self.denied = True
+        with self.assertRaises(InstanceRejected):
+            await certify_proposal(
+                self.client,
+                _output(self.row),
+                output_key="graph",
+                approved=_approval(self.row),
+                query=_QUERY,
+                previous_proof=_PROOF,
+            )
+        self.assertEqual(len(self.requests), 2)
+        self.assertEqual(self.requests[0]["expected_revision"], 1)
+        self.assertEqual(self.requests[1]["previous_proof"], _PROOF)
+
+    async def test_incremental_recovery_rejects_repeated_receipt(self) -> None:
+        self.answer = _answer("2")
+        with self.assertRaises(InstanceRejected):
+            await self.client.knowledge(
+                self.row.model_copy(update={"revision": 2}),
+                _QUERY,
+                previous_proof=_PROOF,
+            )
+        self.assertEqual(len(self.requests), 1)
+
+    def test_receipt_spelling_and_size_are_bounded(self) -> None:
+        for bad in ("", "A", "AB", "AA=", "a a", "AA/", "a" * 1025):
+            with self.assertRaises(ValidationError):
+                KnowledgeResult.model_validate(_answer("1", proof=bad))
+        with self.assertRaises(ValidationError):
+            KnowledgeResult.model_validate(
+                {**_answer("1"), "certificate": "X" * 10973}
+            )
+
+    def test_invalid_fields_never_materialize_premises(self) -> None:
+        for invalid in (
+            None,
+            "[] " + " " * 65536,
+            '[{"predicate":"Edge","arguments":["A"]}]',
+            '[{"predicate":"Edge","arguments":["A"],"refuted":0}]',
+            '[{"predicate":"Edge","arguments":["A"],"refuted":true,"tenant":"hidden"}]',
+        ):
+            with self.assertRaises(ValueError):
+                Observations.from_field(invalid)
+        with self.assertRaises(ValidationError):
+            Observations(
+                rows=tuple(
+                    Observation(
+                        predicate=f"P{i}", arguments=("X" * 64,), refuted=False
+                    )
+                    for i in range(1024)
+                )
+            )
 
     async def test_invalid_review_rejected_before_commit(self) -> None:
         for body in (

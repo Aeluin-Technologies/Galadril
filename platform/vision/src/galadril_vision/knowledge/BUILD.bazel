@@ -1,0 +1,17 @@
+# gazelle:resolve py galadril_plugin_runtime.instances //platform/plugin_runtime:instances
+load("@rules_python//python:defs.bzl", "py_library")
+
+py_library(
+    name = "knowledge",
+    srcs = [
+        "__init__.py",
+        "host.py",
+    ],
+    imports = ["../.."],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//platform/plugin_runtime:instances",
+        "//platform/plugin_sdk",
+        "@pip//pydantic",
+    ],
+)

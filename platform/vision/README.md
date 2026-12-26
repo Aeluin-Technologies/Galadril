@@ -192,3 +192,41 @@ from a trace, command ID or a previously successful effect.
 Use the existing Collector and Grafana datasources for Mimir, Tempo and
 Loki. The [Intake guide](../../docs/src/operations/intake_dashboard.md)
 distinguishes a completed publication from a durable Vision effect.
+
+## Approved observations and certified knowledge
+
+The optional `vision[knowledge]` host integration consumes
+`algorithm_results` from the existing isolated proposal step. Its Bazel
+target is `//platform/vision/src/galadril_vision/knowledge`. It runs in a
+trusted application with a scoped [GatewayInstances client](../plugin_sdk/README.md#certified-knowledge-on-a-plugin-instance).
+Keep client credentials outside the scientific and plugin workers.
+
+```python
+from galadril_plugin_sdk.knowledge import KnowledgeQuery
+from galadril_vision.knowledge import certify_proposal
+
+answer = await certify_proposal(
+    client,
+    vision_result,
+    output_key=approved_output_key,
+    approved=reviewed_commit,
+    query=KnowledgeQuery(program="Paths", predicate="Reach", arguments=("A", "C")),
+)
+```
+
+The host supplies an approved target identity, exact generation, revision,
+request ID and complete body. The algorithm proposes only the local symbol
+and body. The host validates the bounded observation field and checks exact
+agreement with the approved output before committing. A second Gateway
+operation performs the authorized deduction. To maintain a corrected snapshot,
+pass the prior receipt as `previous_proof` alongside the next reviewed command.
+
+A successful commit and a denied knowledge query can occur in the same call.
+Reconcile an uncertain write using its original request ID and command.
+A certificate describes a derivation in the selected model. It neither
+confirms empirical accuracy nor grants a downstream write. This integration
+does not inject conclusions into inference or causal pipelines.
+
+The transport tests in `//platform/vision/tests/knowledge:test_knowledge`
+use the production client and an in-memory HTTP transport. Live authorization,
+storage and proof verification require the Gateway integration suite.

@@ -47,6 +47,7 @@ py_test(
         "//platform/vision/tests/kafka:test_producer",
         "//platform/vision/tests/kafka:test_resolver",
         "//platform/vision/tests/kafka:test_schemas_validator",
+        "//platform/vision/tests/knowledge:test_knowledge",
         "//platform/vision/tests/ontology:test_ontology_runtime",
         "//platform/vision/tests/ontology:test_registry_runtime",
         "//platform/vision/tests/postgres:test_client",
@@ -76,6 +77,7 @@ py_test(
         "//platform/vision/src/galadril_vision/connectors/postgres",
         "//platform/vision/src/galadril_vision/connectors/version",
         "//platform/vision/src/galadril_vision/identity",
+        "//platform/vision/src/galadril_vision/knowledge",  # keep: authorized host coverage
         "//platform/vision/src/galadril_vision/telemetry",
         "//platform/vision/tests/adapters:vision_scribe_fixtures",
         "@pip//anyio",
