@@ -7,6 +7,7 @@ mod tests;
 
 mod contract;
 mod orientation;
+pub mod relational;
 mod search;
 mod subsets;
 

@@ -15,10 +15,10 @@ pub(crate) fn pair(a: Id, b: Id) -> Pair {
 }
 
 pub(crate) struct Session<'a> {
-    request: &'a Request,
-    evidence: &'a mut dyn Evidence,
-    cost: Cost,
-    tests: BTreeMap<Query, Decision>,
+    pub(super) request: &'a Request,
+    pub(super) evidence: &'a mut dyn Evidence,
+    pub(super) cost: Cost,
+    pub(super) tests: BTreeMap<Query, Decision>,
 }
 
 impl Session<'_> {
@@ -31,7 +31,7 @@ impl Session<'_> {
         Ok(())
     }
 
-    fn test(
+    pub(super) fn test(
         &mut self,
         (left, right): Pair,
         given: &[Id],

@@ -345,3 +345,4 @@ fn ranking_is_blind_to_order_and_abstains_outside_support() -> Test {
     assert_eq!(rank_states(study(2, 1)?, &[a]), Err(Error::Binding));
     Ok(())
 }
+mod follow_up;

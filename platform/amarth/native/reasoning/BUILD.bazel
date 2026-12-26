@@ -7,7 +7,12 @@ rust_library(
     crate_name = "amarth_reasoning",
     edition = "2024",
     visibility = ["//platform/amarth:__subpackages__"],
-    deps = ["//platform/amarth/native/graph:graph"],
+    deps = [
+        "//platform/amarth/native/discovery:discovery",
+        "//platform/amarth/native/graph:graph",
+        "//platform/amarth/native/inference:inference",
+        "//platform/amarth/native/latent:latent",
+    ],
 )
 
 rust_test(

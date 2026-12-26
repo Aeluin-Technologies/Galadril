@@ -43,11 +43,9 @@ Worker failure, missing evidence and malformed responses return no report.
 A structurally readable result can abstain because of a cap, ambiguity,
 conflict, background restrictions, RFCI semantics or failed class validation.
 The class receipt's complete separation vector checks any supplied separator
-under D1's [canonical pair and conditioning-mask order](../../native/graph/src/classes.rs).
-The decoder accepts up to 256 variables, 65,536 reports of each kind and
-262,144 conditioning occurrences. D1 has a separate exhaustive work ceiling.
-Requalify the receipt decoder if the signature order or eight-variable
-class profile changes.
+through D1’s typed `CheckedGraph::signature_separated` interface. The decoder
+accepts up to 256 variables, 65,536 reports of each kind and 262,144
+conditioning occurrences. D1 has a separate exhaustive work ceiling.
 
 ## Reproducing the causal-learn cases
 

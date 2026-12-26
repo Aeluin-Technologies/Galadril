@@ -405,3 +405,5 @@ fn ambiguity_and_exhausted_validation_cannot_promote_a_candidate() -> Test {
     assert_eq!(large.checked_class(), Err(GraphError::Budget));
     Ok(())
 }
+
+mod relational;

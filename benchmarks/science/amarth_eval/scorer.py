@@ -237,3 +237,33 @@ def structure(
         len(truth) - matched,
         len(predicted) - matched,
     )
+
+
+@dataclass(frozen=True, slots=True)
+class CalibrationRule:
+    """Predeclared private gate on answers, conditional errors and probabilities."""
+
+    minimum_coverage: float
+    maximum_brier: float
+    maximum_risk: float
+
+    def __post_init__(self) -> None:
+        if not (
+            0 < self.minimum_coverage <= 1
+            and 0 <= self.maximum_brier <= 1
+            and 0 <= self.maximum_risk <= 1
+        ):
+            raise ValueError("Invalid calibration thresholds")
+
+    def accepts(self, result: Evaluation) -> bool:
+        """Reject omitted probabilities and universal abstention even at zero loss."""
+        answers = result.population - result.failures - result.abstentions
+        return (
+            answers > 0
+            and result.coverage >= self.minimum_coverage
+            and sum(b.count for b in result.bins) == answers
+            and result.answered_risk is not None
+            and result.answered_risk <= self.maximum_risk
+            and result.brier is not None
+            and result.brier <= self.maximum_brier
+        )

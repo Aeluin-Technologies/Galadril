@@ -7,6 +7,9 @@ repository.workspace = true
 
 [dependencies]
 amarth-graph = { path = "../graph" }
+amarth-discovery = { path = "../discovery" }
+amarth-inference = { path = "../inference" }
+amarth-latent = { path = "../latent" }
 
 [lints]
 workspace = true

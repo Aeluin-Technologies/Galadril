@@ -209,3 +209,20 @@ and scikit-learn 1.9.1. It took 19.12 seconds elapsed, 15.30 user and
 These whole-run measurements include source projection, control fits,
 process startup, replay and scoring. They cannot establish latency
 percentiles or scaling.
+
+## Selective event calibration
+
+Freeze `CalibrationRule` before truth access for each event and cohort.
+The minimum answer fraction uses all eligible cases, including failures.
+A nonzero answered set and a probability on every answer are mandatory.
+Both conditional classification risk and conditional Brier score must
+meet their respective ceilings. Report the full evaluation even if a rule
+fails. This rule cannot by itself establish calibration across groups.
+
+The synthetic check compares the gate against integer arithmetic on all
+1,000 assignments of three binary labels and five worker choices per case.
+The choices include failure, abstention and an answer missing a probability.
+When probabilities are 1/4 and 3/4, the scaled squared-error sum equals
+the answer count plus eight times the error count. The synthetic thresholds
+are test fixtures. No retrospective acceptance decision was applied to
+the measured causRCA or CausalRivers results.

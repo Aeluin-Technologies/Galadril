@@ -482,3 +482,5 @@ fn alternative_bow_branches_matter_when_conditioned() -> Result<(), GraphError>
     assert_ne!(open, conditioned);
     Ok(())
 }
+
+mod signature;
