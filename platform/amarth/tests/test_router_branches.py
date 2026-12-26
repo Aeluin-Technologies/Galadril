@@ -306,14 +306,14 @@ def test_dynamic_parameters_handle_static_and_invalid_window() -> None:
             )
 
 
-def test_preprocess_imputes_scalar_and_vector_data() -> None:
-    """Uses chronological interpolation or static medians without losing vectors."""
+def test_temporal_missing_values_are_independent_of_future_inputs() -> None:
+    """Keep gaps visible, even before a first observation or between vectors."""
     frame = pd.DataFrame(
         {
-            "timestamp": pd.date_range("2026-01-01", periods=3, freq="1s"),
-            "value": [1.0, np.nan, 3.0],
-            "empty": [np.nan, np.nan, np.nan],
-            "vector": [[1.0], None, [3.0]],
+            "timestamp": pd.date_range("2026-01-01", periods=4, freq="1s"),
+            "value": [np.nan, 1.0, np.nan, 3.0],
+            "empty": [np.nan] * 4,
+            "vector": [None, [1.0], None, [3.0]],
         }
     )
     router = AmarthRouter()
@@ -324,10 +324,73 @@ def test_preprocess_imputes_scalar_and_vector_data() -> None:
         "analysis_frame"
     ]
 
-    assert temporal["value"].tolist() == [1.0, 2.0, 3.0]
-    assert static["value"].tolist() == [1.0, 2.0, 3.0]
-    assert "empty" not in temporal
-    assert temporal["vector"].tolist() == [[1.0], [1.0], [3.0]]
+    changed = frame.assign(
+        value=[np.nan, 1.0, np.nan, 500.0],
+        vector=[None, [1.0], None, [500.0]],
+    )
+    revised = router.analyze(changed, "value", time_col="timestamp")[
+        "analysis_frame"
+    ]
+    pd.testing.assert_frame_equal(temporal.iloc[:3], revised.iloc[:3])
+    assert temporal["value"].isna().tolist() == [True, False, True, False]
+    assert temporal["vector"].isna().tolist() == [True, False, True, False]
+    assert static["value"].tolist() == [2.0, 1.0, 2.0, 3.0]
+    assert "empty" not in static
+
+
+@pytest.mark.parametrize("gap", ["short", "missing", "irregular"])
+def test_discovery_cannot_bridge_gaps_or_pool_insufficient_windows(
+    gap: str,
+) -> None:
+    """Window membership and elapsed time constrain every lag comparison."""
+    frame = _time_frame(40, "cause", "target")
+    if gap == "missing":
+        frame.loc[20, "target"] = np.nan
+    elif gap == "irregular":
+        frame = frame.drop(index=20)
+    with patch(
+        "amarth.router.discover_graph", return_value=nx.DiGraph()
+    ) as discover:
+        result = AmarthRouter().analyze(
+            frame,
+            "target",
+            time_col="timestamp",
+            window_size="20min" if gap == "short" else "1h",
+        )
+    discover.assert_not_called()
+    assert result["causal_links"] == []
+    assert result["causal_effects"] == []
+
+
+def test_temporal_projection_cannot_fit_pca_on_future_vectors() -> None:
+    """Only explicit, fixed coordinates may enter a temporal analysis."""
+    frame = _time_frame(4, "target").assign(
+        sensor=[[float(index), float(index**2)] for index in range(4)]
+    )
+    with patch(
+        "amarth.router.PCA", side_effect=AssertionError("temporal fit")
+    ) as projector:
+        result = AmarthRouter().analyze(
+            frame, "target", time_col="timestamp", embedding_col="sensor"
+        )
+    projector.assert_not_called()
+    assert result["analysis_frame"]["sensor.pc1"].tolist() == [
+        0.0,
+        1.0,
+        4.0,
+        9.0,
+    ]
+
+
+def test_declared_cadence_must_agree_with_the_observed_grid() -> None:
+    """An override must not silently rescale the reported lag."""
+    with pytest.raises(ValueError, match="sampling interval"):
+        AmarthRouter().analyze(
+            _time_frame(30, "cause", "target"),
+            "target",
+            time_col="timestamp",
+            sampling_interval_seconds=1.0,
+        )
 
 
 def test_expand_embeddings_handles_missing_empty_full_and_reduced_vectors() -> (
