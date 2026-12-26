@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Buffer, Hashable, Mapping
 from dataclasses import dataclass
 from math import isfinite
-from typing import Literal, Protocol, TypeIs, runtime_checkable
+from typing import Literal, Protocol, TypedDict, TypeIs, runtime_checkable
 
 import networkx as nx
 import numpy as np
@@ -35,7 +35,7 @@ class _Model(Protocol):
         *,
         method_name: str,
         num_simulations: int,
-        random_state: int,
+        random_state: np.random.RandomState,
         n_jobs: int,
     ) -> object: ...
 
@@ -99,6 +99,21 @@ class _IndexedBounds(Protocol):
 logger = get_logger(__name__)
 
 
+class _RefutationOptions(TypedDict):
+    random_state: np.random.RandomState
+    n_jobs: int
+
+
+def refutation_options() -> _RefutationOptions:
+    """Give each DoWhy 0.14 refutation an independent replayable stream.
+
+    Subset refits pass the state straight to pandas, where an integer seed
+    would restart each draw. Both refuters share the state across joblib
+    tasks, so dispatch serially to avoid cloning it in worker processes.
+    """
+    return {"random_state": np.random.RandomState(0), "n_jobs": 1}
+
+
 type RefutationStatus = Literal[
     "not_run", "indeterminate", "rejected", "not_rejected"
 ]
@@ -130,7 +145,9 @@ class RefutationEvidence:
 
     Both configured refuters compare the original estimate to refits. Their
     automatic test uses a normal approximation below 100 simulations and a
-    bootstrap test otherwise. Non-rejection does not establish causality.
+    bootstrap test otherwise. With few refits the estimated spread is
+    unstable and these results serve only as an exploratory sensitivity
+    check. Non-rejection does not establish causality.
     """
 
     method: RefutationMethod
@@ -228,7 +245,8 @@ class DowhyEstimator:
             refutation_simulations: Bounded random-confounder refits; zero disables.
             confidence_interval_simulations: Bounded bootstrap refits; zero
                 disables confidence intervals to prevent implicit expensive work.
-            n_jobs: Worker limit for DoWhy refutation.
+            n_jobs: Positive worker budget retained for compatibility.
+                Refutation uses one worker even when this limit is higher.
 
         Raises:
             ValueError: If a resource bound is invalid.
@@ -314,8 +332,7 @@ class DowhyEstimator:
                 estimate,
                 method_name=refutation.method,
                 num_simulations=self.refutation_simulations,
-                random_state=0,
-                n_jobs=self.n_jobs,
+                **refutation_options(),
             )
             refutation = RefutationEvidence.from_dowhy(
                 refute,

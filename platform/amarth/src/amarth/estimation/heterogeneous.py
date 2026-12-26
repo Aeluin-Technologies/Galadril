@@ -17,7 +17,7 @@ import lightgbm as lgb
 import networkx as nx
 import numpy as np
 import pandas as pd
-from amarth.estimation.dowhy import RefutationEvidence
+from amarth.estimation.dowhy import RefutationEvidence, refutation_options
 from dowhy import CausalModel
 from sklearn.decomposition import PCA
 from sklearn.exceptions import DataConversionWarning
@@ -69,6 +69,7 @@ class _DmlModel(Protocol):
         method_name: str,
         subset_fraction: float,
         num_simulations: int,
+        random_state: np.random.RandomState,
         n_jobs: int,
     ) -> object: ...
 
@@ -148,7 +149,8 @@ class EmbeddingConfounderEstimator:
             discrete_treatment: True if the treatment is categorical/boolean.
             max_embedding_components: Maximum PCA dimensions passed to DML.
             refutation_simulations: Bounded DoWhy subset refits; zero disables.
-            n_jobs: Thread limit for LightGBM and DoWhy refutation.
+            n_jobs: Thread limit for LightGBM. DoWhy draws subsets serially
+                from a fresh local stream for each estimate.
 
         Raises:
             ValueError: If a resource bound is invalid.
@@ -293,7 +295,7 @@ class EmbeddingConfounderEstimator:
                 method_name=refutation.method,
                 subset_fraction=0.8,
                 num_simulations=self.refutation_simulations,
-                n_jobs=self.n_jobs,
+                **refutation_options(),
             )
             refutation = RefutationEvidence.from_dowhy(
                 refute,
