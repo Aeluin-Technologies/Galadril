@@ -151,6 +151,71 @@ async fn publish(
 }
 
 #[tokio::test]
+async fn stale_profile_remains_recompilable_but_is_unapproved() -> Result<()> {
+    let fixture = rustfs::start()
+        .await
+        .map_err(|error| anyhow::anyhow!("{error}"))?;
+    let store = memory::MemoryStore::default();
+    let writer = registry(store.clone(), fixture.client.clone())?;
+    let draft = writer
+        .save_gol_ontology(draft(LEAF, "1.0.0", "Leaf", "", None))
+        .await?;
+    let revision = &draft.summary.source_revision;
+    let original = approve(&writer, LEAF, revision, &[]).await?;
+    let old = publish(&writer, LEAF, revision, None, &[]).await?;
+
+    let mut authority: galadril_registry::gol::GolAuthorityConfig =
+        serde_json::from_str(include_str!(
+            "../../../infrastructure/gol/authorities.json"
+        ))?;
+    authority.revision.sha256 = [37; 32];
+    let reader = Registry::new(store).with_gol(GolPublicationConfig::new(
+        rustfs::client(&fixture.endpoint),
+        rustfs::BUCKET,
+        authority,
+        registered_external_types()?,
+        std::sync::Arc::new(FixtureMetadata),
+    )?);
+    let stale = reader.gol_workspace(TENANT, LEAF, None).await?;
+    assert_eq!(stale.summary.status, "unapproved");
+    assert_eq!(
+        stale.summary.active_generation.as_deref(),
+        Some(old.generation.as_str())
+    );
+    assert!(!stale.files.is_empty());
+    assert!(
+        reader
+            .publish_gol_ontology(
+                TENANT,
+                LEAF,
+                revision,
+                Some(&old.generation),
+                "alice",
+                &original
+            )
+            .await
+            .is_err()
+    );
+    let updated =
+        publish(&reader, LEAF, revision, Some(&old.generation), &[]).await?;
+    let active = reader.gol_workspace(TENANT, LEAF, None).await?;
+    assert_eq!(active.summary.status, "published");
+    assert_eq!(
+        active.summary.active_generation.as_deref(),
+        Some(updated.generation.as_str())
+    );
+    assert_eq!(
+        writer
+            .gol_workspace(TENANT, LEAF, None)
+            .await?
+            .summary
+            .status,
+        "unapproved"
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn stale_transitive_generation_invalidates_the_root_plan() -> Result<()>
 {
     let fixture = rustfs::start()
