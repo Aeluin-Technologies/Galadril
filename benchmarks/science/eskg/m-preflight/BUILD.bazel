@@ -1,0 +1,16 @@
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
+
+# gazelle:ignore
+py_library(
+    name = "preflight",
+    srcs = ["preflight.py"],
+    imports = ["."],
+    deps = ["@pip//pydantic"],
+)
+
+py_test(
+    name = "test_preflight",
+    size = "small",
+    srcs = ["test_preflight.py"],
+    deps = [":preflight"],
+)
