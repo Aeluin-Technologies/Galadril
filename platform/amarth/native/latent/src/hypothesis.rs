@@ -71,6 +71,8 @@ pub enum Search {
 pub struct Evidence {
     /// Study and cut that own all manifests.
     pub study: Study,
+    /// Exact graph revision referenced by the supporting manifests.
+    pub graph: Revision,
     /// Mechanism law, contrast, timing, support and sampling assumptions.
     pub assumptions: Revision,
     /// Supporting observations and rationale.
@@ -86,14 +88,15 @@ pub struct Evidence {
 }
 
 impl Evidence {
-    fn matches(self, study: Study) -> bool {
+    fn matches(self, graph: &CheckedGraph) -> bool {
         let (Search::Proposed(plan) | Search::Undistinguished(plan)) =
             self.search;
-        self.study == study
+        self.study == graph.study()
+            && self.graph == graph.revision()
             && [self.assumptions, self.support, self.refuter, plan]
                 .into_iter()
                 .chain(self.conflict)
-                .all(|item| item.scope() == study.scope())
+                .all(|item| item.scope() == self.study.scope())
     }
 }
 
@@ -205,7 +208,7 @@ pub fn explain(
         || x == h
         || x == y
         || h == y
-        || !evidence.matches(graph.study())
+        || !evidence.matches(graph)
     {
         return Err(Error::InvalidDesign);
     }

@@ -63,7 +63,8 @@ fn violates_tetrad(
 ) -> bool {
     let interval = |a: f64, b: f64| {
         let product = a * b;
-        let error = radius * (a.abs() + b.abs() + radius) + ROUNDING;
+        let error =
+            radius * (a.abs() + b.abs() + radius) + ROUNDING * product.abs();
         (product - error, product + error)
     };
     let products = [interval(x, w), interval(y, v), interval(z, u)];

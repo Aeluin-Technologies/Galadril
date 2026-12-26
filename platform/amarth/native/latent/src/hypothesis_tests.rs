@@ -39,6 +39,7 @@ fn dag(
 fn evidence(s: Study) -> Result<Evidence, amarth_graph::GraphError> {
     Ok(Evidence {
         study: s,
+        graph: Revision::new(s.scope(), 3, 1)?,
         assumptions: Revision::new(s.scope(), 4, 1)?,
         support: Revision::new(s.scope(), 5, 1)?,
         conflict: None,
@@ -68,6 +69,10 @@ fn mediator_and_confounder_are_not_exchangeable() -> Test {
         assert_eq!(report.variables(), [a, h, y]);
         assert_eq!(report.graph().revision(), graph.revision());
         assert_eq!(report.evidence(), evidence(s)?);
+        let mut stale = evidence(s)?;
+        stale.graph = Revision::new(s.scope(), 3, 2)?;
+        assert!(explain(&graph, [a, h, y], accepted, stale).is_err());
+        assert_eq!(report.discriminator(), None);
         assert!(explain(&graph, [a, h, y], rejected, evidence(s)?).is_err());
     }
     Ok(())

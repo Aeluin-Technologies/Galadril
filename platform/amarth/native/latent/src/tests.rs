@@ -129,3 +129,12 @@ fn independent_standards_distinguish_offset_and_gain_changes()
     );
     Ok(())
 }
+
+#[test]
+fn tiny_nonzero_tetrads_still_use_relative_precision() {
+    let r = 1e-8;
+    assert_eq!(
+        diagnose([r; 3], Some([r, r, 2. * r]), 0.),
+        Ok(FactorCheck::TetradViolation)
+    );
+}
