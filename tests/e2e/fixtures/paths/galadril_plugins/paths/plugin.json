@@ -1,0 +1,74 @@
+{
+  "schema_version": 1,
+  "id": "paths",
+  "version": "1.0.0",
+  "capabilities": [
+    {
+      "id": "paths.algorithm.edges",
+      "plugin_id": "paths",
+      "plugin_version": "1.0.0",
+      "kind": "algorithm",
+      "targets": ["pipeline"],
+      "step_type": "algorithm",
+      "name": "Record directed edges",
+      "description": "Propose explicit support and refutation for graph edges.",
+      "parameters_schema": {"type": "object", "additionalProperties": false}
+    }
+  ],
+  "bindings": {
+    "paths.algorithm.edges": {
+      "proposal": "galadril_plugins.paths.edges.propose",
+      "proposal_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["symbol", "body"],
+        "properties": {
+          "symbol": {"const": "Graph"},
+          "body": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["fields"],
+            "properties": {
+              "fields": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["observations"],
+                "properties": {
+                  "observations": {"type": "string", "minLength": 2, "maxLength": 65536}
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "ontologies": [
+    {
+      "id": "paths.network",
+      "name": "Directed paths",
+      "version": "1.0.0",
+      "files": ["graph.gol"],
+      "contracts": {
+        "paths.algorithm.edges": {"mode": "required", "targets": ["paths.network::Graph"]}
+      }
+    }
+  ],
+  "frontend": {
+    "paths.algorithm.edges": {
+      "version": 1,
+      "permission": "manage",
+      "actions": [],
+      "entries": [
+        {"id": "paths-graph", "kind": "page", "title": "Graph", "route": "/extensions/paths"}
+      ],
+      "business_context": {
+        "version": 1,
+        "ontology_id": "paths.network",
+        "roots": ["Graph"],
+        "documents": false,
+        "max_nodes": 1
+      }
+    }
+  }
+}

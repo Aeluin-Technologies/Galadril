@@ -19,6 +19,7 @@ Production expiration and authentication limits are unchanged.
 | `pipeline_authorization_test` | Missing, malformed, expired and tampered credentials fail closed. GraphQL inventory requires an explicit disposition for new fields. IAM and conversation CRUD use the real Gateway, and revoked administrators lose access. |
 | `pipeline_publication_test` | Real ontology and pipeline revisions, review, denied publication, runtime bindings and retirement. |
 | `gol_lifecycle_test` | Real Registry/Gateway with Chromium for GOL authoring and authorized published projections. |
+| `knowledge_lifecycle_test` | [Paths](fixtures/paths/README.md) publishes a finite rule program, replays a certified conclusion after Gateway restart, compares incremental corrections with full recomputation and requires denial after revocation. |
 | `pipeline_lifecycle_test` | Vision waits for publication without restarting. One Gateway upload goes through S3, Kafka, Intake, resolution and persistence. Verifies upload scope/path denials, derived access and isolation, lineage and caller-linked OTLP traces. |
 | `pipeline_empirical_test` | Retail identity, access oracles, randomized-trial causality and retrieval over the live identities. The dedicated benchmark runs all 240 retail and 205 trial rows. |
 | `empirical_causal.py` | The pinned randomized trial and independently computed uncertainty/effect are compared with live Amarth results, under per-principal access. |

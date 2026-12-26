@@ -1,0 +1,21 @@
+ontology paths.network version "1.0.0" {
+    entity Graph {
+        field observations: String;
+    }
+    access Graph {
+        resource: "gol_resource";
+        permission read_access { relation: "read"; cedar: "Gol::Action::\"read\""; }
+        permission write_access { relation: "write"; cedar: "Gol::Action::\"write\""; }
+        permission describe { relation: "describe"; cedar: "Gol::Action::\"describe\""; }
+        permission transfer { relation: "transfer"; cedar: "Gol::Action::\"transfer\""; }
+        permission execute { relation: "execute"; cedar: "Gol::Action::\"execute\""; }
+    }
+    rules Paths on Graph {
+        domain Node = A | B | C | D;
+        input Edge(Node, Node);
+        output Reach(Node, Node);
+        rule seed: Reach(?x, ?y) :- Edge(?x, ?y);
+        rule step: Reach(?x, ?z) :- Reach(?x, ?y), Edge(?y, ?z);
+        rule opposed: !Reach(?x, ?y) :- !Edge(?x, ?y);
+    }
+}
