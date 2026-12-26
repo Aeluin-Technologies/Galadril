@@ -138,13 +138,14 @@ class AmarthRouter:
         Temporal discovery aligns in stable timestamp order after parsing
         timestamps as UTC. Static discovery normalizes prior labels to scalar
         column names. The supplied frame and graph remain owned by the caller.
-        Permissive mode retains cyclic evidence for description only. Neither
-        path fits or validates a structural model for counterfactuals.
+        With strict_dag=False, feedback is descriptive only and requires a
+        positive lag on each retained edge in every supporting window.
+        Neither path validates a structural model for counterfactuals.
 
         Raises:
             ValueError: A temporal input lacks valid timestamps, a projected
                 embedding feature would overwrite a column, the outcome
-                cannot be resolved, or strict mode encounters a cycle.
+                cannot be resolved, or a cycle violates the feedback policy.
         """
         logger.info("amarth_router_started", rows=len(df), cols=len(df.columns))
         vectors = tuple(
@@ -188,9 +189,9 @@ class AmarthRouter:
                 dag=consensus_dag,
                 target_outcome=resolved_target,
             )
-        elif self.strict_dag:
+        elif self.strict_dag or not time_col:
             raise ValueError(
-                "Strict mode rejects a cycle without a tracked graph revision"
+                "Cannot revise a cycle without a tracked graph revision"
             )
 
         interval_seconds = sampling_interval_seconds or self._infer_interval(
@@ -237,6 +238,10 @@ class AmarthRouter:
             raise ValueError(
                 "temporal analysis requires a timestamp for every row"
             )
+        # A caller-supplied cadence cannot order simultaneous observations.
+        # Only the observation-window adapter owns an aggregation policy.
+        if not timestamps.is_unique:
+            raise ValueError("temporal analysis requires distinct timestamps")
 
         normalized = df.assign(**{column: timestamps})
         if timestamps.is_monotonic_increasing:
@@ -425,6 +430,8 @@ class AmarthRouter:
             for window in candidate_windows
         ]
         consensus = self._aggregate_dags(dags, stability_threshold)
+        if not self.strict_dag and not nx.is_directed_acyclic_graph(consensus):
+            _require_lagged_support(dags, consensus, tau_max)
         if prior_graph is not None:
             for source, target in consensus.edges:
                 consensus.edges[source, target]["prior_supported"] = (
@@ -698,6 +705,23 @@ class AmarthRouter:
         timestamps = pd.to_datetime(df[time_col], utc=True).sort_values()
         intervals = timestamps.diff().dropna().dt.total_seconds()
         return float(intervals.median()) if not intervals.empty else 0.0
+
+
+def _require_lagged_support[Node: Hashable](
+    windows: Sequence[nx.DiGraph[Node]],
+    consensus: nx.DiGraph[Hashable],
+    tau_max: int,
+) -> None:
+    """Check original lags because a positive median can conceal a zero lag."""
+    for window in windows:
+        for source, target, attributes in window.edges(data=True):
+            if not consensus.has_edge(str(source), str(target)):
+                continue
+            lag = attributes.get("optimal_lag")
+            if type(lag) is not int or not 1 <= lag <= tau_max:
+                raise ValueError(
+                    "Temporal feedback requires a positive lag within the discovery horizon"
+                )
 
 
 def _embedding_matrix(

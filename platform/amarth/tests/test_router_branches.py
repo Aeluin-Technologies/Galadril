@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Hashable, Iterator
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from typing import TypedDict
 from unittest.mock import Mock, patch
 
@@ -404,12 +404,34 @@ def test_windowed_discovery_uses_resampling_fallback_and_prior_support() -> (
     assert result["consensus_dag"].edges["x", "y"]["prior_supported"] is True
 
 
+@pytest.mark.parametrize("strict", [True, False])
+def test_same_instant_never_supplies_a_temporal_lag(strict: bool) -> None:
+    """Alias timestamps must not acquire an ordering from their row positions."""
+    origin = datetime(2026, 1, 1, tzinfo=UTC)
+    stamps = [origin + timedelta(seconds=index) for index in range(30)]
+    stamps[-1] = stamps[0].astimezone(timezone(timedelta(hours=2)))
+    frame = _time_frame(30, "cause", "outcome").assign(timestamp=stamps)
+    original = frame.copy(deep=True)
+    with (
+        patch("amarth.router.discover_graph") as discovery,
+        pytest.raises(ValueError, match="distinct timestamps"),
+    ):
+        AmarthRouter(strict_dag=strict).analyze(
+            frame, "outcome", time_col="timestamp", sampling_interval_seconds=1
+        )
+    discovery.assert_not_called()
+    pd.testing.assert_frame_equal(frame, original)
+
+
 def test_sparse_temporal_windows_only_group_observed_rows() -> None:
     """Avoids allocating a fixed interval for every gap between observations."""
     frame = pd.DataFrame(
         {
-            "timestamp": [pd.Timestamp("2026-01-01", tz="UTC")] * 30
-            + [pd.Timestamp("2026-01-02", tz="UTC")] * 30,
+            "timestamp": pd.date_range(
+                "2026-01-01", periods=30, freq="10ns", tz="UTC"
+            ).append(
+                pd.date_range("2026-01-02", periods=30, freq="10ns", tz="UTC")
+            ),
             "cause": np.arange(60, dtype=float),
             "outcome": np.arange(60, dtype=float),
         }
@@ -644,30 +666,77 @@ def test_aggregate_dags_summarizes_supported_edges() -> None:
 
 
 def test_aggregate_dags_handles_empty_and_missing_statistics() -> None:
-    """Defaults missing optional evidence and permits cycles when configured."""
+    """Preserve both delayed directions without effect estimation."""
     router = AmarthRouter(strict_dag=False)
     empty = router.analyze(_time_frame(2, "a", "b"), "b", time_col="timestamp")
     assert len(empty["consensus_dag"]) == 0
     assert empty["metadata"]["counterfactual_ready"] is False
 
     dag: nx.DiGraph[Hashable] = nx.DiGraph([("a", "b"), ("b", "a")])
+    dag.edges["a", "b"]["optimal_lag"] = 1
+    dag.edges["b", "a"]["optimal_lag"] = 2
     with (
         patch("amarth.router.discover_graph", return_value=dag),
         patch("amarth.router.DowhyEstimator") as estimator,
     ):
         result = router.analyze(
-            _time_frame(30, "a", "b"), "b", time_col="timestamp"
+            _time_frame(40, "a", "b"), "b", time_col="timestamp"
         )
 
     estimator.assert_not_called()
     assert result["causal_effects"] == []
     assert set(result["consensus_dag"].edges) == {("a", "b"), ("b", "a")}
     assert not result["metadata"]["counterfactual_ready"]
+    assert result["metadata"]["samples_processed"] == 40
+    assert {link.lag_steps for link in result["causal_links"]} == {1, 2}
     for link in result["causal_links"]:
-        assert link.lag_steps == 0
+        assert link.time_lag_seconds == 60.0 * link.lag_steps
         assert link.p_value is None
         assert link.confidence_score == 1.0
         assert not link.supports_counterfactual
+
+
+@pytest.mark.parametrize("invalid", [0, -1, 4, 1.5, True, None])
+def test_feedback_requires_valid_lags_in_every_supporting_window(
+    invalid: object,
+) -> None:
+    """A positive median cannot authorize instantaneous or unknown feedback."""
+    first: nx.DiGraph[Hashable] = nx.DiGraph()
+    first.add_edge("a", "b", optimal_lag=1)
+    first.add_edge("b", "a", optimal_lag=3)
+    second = first.copy()
+    if invalid is None:
+        del second.edges["b", "a"]["optimal_lag"]
+    else:
+        second.edges["b", "a"]["optimal_lag"] = invalid
+
+    with (
+        patch("amarth.router.discover_graph", side_effect=[first, second]),
+        patch("amarth.router.DowhyEstimator") as estimator,
+        pytest.raises(ValueError, match="lag"),
+    ):
+        AmarthRouter(strict_dag=False).analyze(
+            _time_frame(60, "a", "b"),
+            "b",
+            time_col="timestamp",
+            window_size="30min",
+        )
+    estimator.assert_not_called()
+
+
+def test_feedback_option_does_not_authorize_static_cycles() -> None:
+    """Prior lag attributes alone cannot establish temporal evidence."""
+    prior: nx.DiGraph[Hashable] = nx.DiGraph()
+    prior.add_edge("a", "b", optimal_lag=1)
+    prior.add_edge("b", "a", optimal_lag=1)
+    with (
+        patch("amarth.router.DowhyEstimator") as estimator,
+        pytest.raises(ValueError, match="cycle"),
+    ):
+        AmarthRouter(strict_dag=False).analyze(
+            _time_frame(30, "a", "b"), "b", prior_graph=prior
+        )
+    estimator.assert_not_called()
 
 
 def test_align_temporal_data_handles_missing_zero_and_positive_lags() -> None:

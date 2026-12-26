@@ -8,7 +8,12 @@ import time
 from collections.abc import Callable
 from functools import partial
 
-from assertions import eventually, require_json_object, require_mapping
+from assertions import (
+    eventually,
+    require_json_object,
+    require_mapping,
+    require_sequence,
+)
 from clients import (
     OUTSIDER_ID,
     TENANT_ID,
@@ -51,9 +56,21 @@ async def exercise_causal_branch(
     event_count = causal.get("event_scope_size")
     assert type(event_count) is int and event_count >= 30
     causal_links = causal.get("causal_links")
-    assert type(causal_links) is int and causal_links >= 1
-    assert type(causal.get("validated_effects")) is int
-    assert causal.get("counterfactual_ready") is True
+    assert type(causal_links) is int and 1 <= causal_links <= 2
+    validated = causal.get("validated_effects")
+    assert type(validated) is int and 0 <= validated <= 1
+    # In this two-feature cohort, two links imply delayed feedback.
+    if causal_links == 2:
+        assert validated == 0
+    assert causal.get("counterfactual_ready") is False
+    estimates = require_sequence(causal.get("root_estimates"), "Root estimates")
+    assert len(estimates) == causal_links
+    for row in estimates:
+        estimate = require_mapping(row, "Lagged dependency")
+        assert estimate.get("supports_counterfactual") is False
+        lag = estimate.get("time_lag_seconds")
+        assert type(lag) is int or type(lag) is float
+        assert 1 <= lag <= 10 and int(lag) == lag
     await _verify_causal_snapshot(
         gateway, token, outsider_token, alpha_entity, causal
     )
