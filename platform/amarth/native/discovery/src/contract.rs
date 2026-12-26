@@ -1,7 +1,10 @@
 //! Application ports and private receipts.
 use std::collections::BTreeMap;
 
-use amarth_graph::{CandidateGraph, Revision, Study, Variable, VariableId};
+use amarth_graph::{
+    CandidateGraph, CheckedGraph, Edge, GraphError, Revision, Study, Variable,
+    VariableId,
+};
 
 /// Design declarations from the immutable study manifest. None means unknown.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -204,9 +207,36 @@ pub struct Discovery {
 }
 
 impl Discovery {
-    /// Proposed CPDAG marks only. Ambiguous triples require separate handling.
-    pub fn graph(&self) -> &CandidateGraph {
-        &self.graph
+    /// Admitted study including its exact projection.
+    pub fn study(&self) -> Study {
+        self.graph.study()
+    }
+    /// Reserved output generation.
+    pub fn revision(&self) -> Revision {
+        self.graph.revision()
+    }
+    /// All input coordinates, including isolates.
+    pub fn variables(&self) -> &[Variable] {
+        self.graph.variables()
+    }
+    /// Proposed marks. A tail pair may still reflect ambiguous triple evidence.
+    pub fn edges(&self) -> &[Edge] {
+        self.graph.edges()
+    }
+    /// Check the entire candidate class within the graph validation budget.
+    /// Ambiguous triple evidence leaves the result partial, even when the marks
+    /// alone coincide with a canonical class. No release authority follows.
+    /// # Errors
+    /// Propagates structural failures and exhaustion of the independent class check.
+    pub fn checked_class(&self) -> Result<Option<CheckedGraph>, GraphError> {
+        if self
+            .triples
+            .values()
+            .any(|c| *c == Classification::Ambiguous)
+        {
+            return Ok(None);
+        }
+        self.graph.clone().validate().map(Some)
     }
     /// Full tested family. Independent entries are the separator receipts.
     pub fn tests(&self) -> &BTreeMap<Query, Decision> {
@@ -239,13 +269,15 @@ impl Discovery {
 }
 
 /// Native discovery algorithm or isolated adapter behind a shared study boundary.
-pub trait Discover {
+pub trait Discover<Session: ?Sized> {
+    /// Method-specific private candidate and receipts.
+    type Candidate;
     /// Stage a private candidate from the admitted evidence only.
     /// # Errors
     /// Refuse invalid designs, interrupted work or conflicting evidence.
     fn discover(
         &self,
         request: &Request,
-        evidence: &mut dyn Evidence,
-    ) -> Result<Discovery, Error>;
+        evidence: &mut Session,
+    ) -> Result<Self::Candidate, Error>;
 }

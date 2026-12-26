@@ -215,11 +215,12 @@ fn validate(request: &Request) -> Result<Vec<Id>, Error> {
 /// Search keeps all separators at the first successful depth for each pair.
 pub struct PcStable;
 
-impl Discover for PcStable {
+impl<'e> Discover<dyn Evidence + 'e> for PcStable {
+    type Candidate = Discovery;
     fn discover(
         &self,
         request: &Request,
-        evidence: &mut dyn Evidence,
+        evidence: &mut (dyn Evidence + 'e),
     ) -> Result<Discovery, Error> {
         evidence.check(request).map_err(Error::Stopped)?;
         let ids = validate(request)?;

@@ -72,14 +72,13 @@ fn collider_and_propagation_survive_every_column_permutation() -> Test {
     let expected =
         PcStable.discover(&request(&[1, 2, 3, 4])?, &mut Oracle(fork_tail))?;
     let directions: Vec<_> = expected
-        .graph()
         .edges()
         .iter()
         .filter_map(|edge| edge.direction())
         .map(|(x, y)| (x.key(), y.key()))
         .collect();
     assert_eq!(directions, [(1, 2), (3, 2), (2, 4)]);
-    assert_eq!(expected.graph().edges().len(), 3);
+    assert_eq!(expected.edges().len(), 3);
     let mut cases = 0;
     for a in 1..=4 {
         for b in 1..=4 {
@@ -115,15 +114,9 @@ fn chain_with_isolate_has_no_compelled_direction() -> Test {
         &request(&[1, 2, 3, 4])?,
         &mut Oracle(|x, y, z| y == 4 || ((x, y) == (1, 3) && z.contains(&2))),
     )?;
-    assert_eq!(result.graph().variables().len(), 4);
-    assert_eq!(result.graph().edges().len(), 2);
-    assert!(
-        result
-            .graph()
-            .edges()
-            .iter()
-            .all(|edge| edge.direction().is_none())
-    );
+    assert_eq!(result.variables().len(), 4);
+    assert_eq!(result.edges().len(), 2);
+    assert!(result.edges().iter().all(|edge| edge.direction().is_none()));
     assert_eq!(
         result.triples().values().copied().collect::<Vec<_>>(),
         [Classification::NonCollider]
@@ -141,13 +134,7 @@ fn competing_separators_preserve_ambiguity() -> Test {
         result.triples().values().copied().collect::<Vec<_>>(),
         [Classification::Ambiguous]
     );
-    assert!(
-        result
-            .graph()
-            .edges()
-            .iter()
-            .all(|edge| edge.direction().is_none())
-    );
+    assert!(result.edges().iter().all(|edge| edge.direction().is_none()));
     assert_eq!(
         result
             .tests()
@@ -167,7 +154,7 @@ fn freezes_neighbors_even_when_both_incident_edges_disappear() -> Test {
         &request(&[1, 2, 3])?,
         &mut Oracle(|_, _, z| z.len() == 1),
     )?;
-    assert!(result.graph().edges().is_empty());
+    assert!(result.edges().is_empty());
     assert_eq!(result.cost().attempted, 6);
     assert_eq!(result.cost().deepest, Some(1));
     assert_eq!(result.tests().len(), 6);
@@ -185,7 +172,7 @@ fn honors_asymmetric_pool_and_rejects_conflicting_heads() -> Test {
             _ => false,
         }),
     )?;
-    assert_eq!(result.graph().edges().len(), 3);
+    assert_eq!(result.edges().len(), 3);
     assert!(result.tests().keys().any(|q| q.left.key() == 1
         && q.right.key() == 3
         && q.given.iter().map(|id| id.key()).eq([4])));
@@ -214,7 +201,7 @@ fn costs_distinguish_empty_missing_and_truncated() -> Test {
     r.budget.depth = 0;
     let empty = PcStable.discover(&r, &mut oracle)?;
     assert_eq!(empty.cost().attempted, 3);
-    assert!(empty.graph().edges().is_empty());
+    assert!(empty.edges().is_empty());
     assert!(
         matches!(PcStable.discover(&r,&mut Oracle(|_,_,_|false)),Err(Error::Incomplete(c)) if c.deepest==Some(0))
     );
@@ -368,7 +355,7 @@ fn recover_every_four_vertex_dag_class_from_separation_only() -> Test {
             Err(error) => return Err(error.into()),
         };
         let result = PcStable.discover(&r, &mut oracle)?;
-        let graph = result.graph().clone().validate()?;
+        let graph = result.checked_class()?.ok_or(GraphError::NotCanonical)?;
         assert_eq!(graph.edges().len(), oracle.0.edges().len());
         for (edge, true_edge) in graph.edges().iter().zip(oracle.0.edges()) {
             assert_eq!(
@@ -397,5 +384,20 @@ fn recover_every_four_vertex_dag_class_from_separation_only() -> Test {
         cases += 1;
     }
     assert_eq!(cases, 543);
+    Ok(())
+}
+
+#[test]
+fn ambiguity_and_exhausted_validation_cannot_promote_a_candidate() -> Test {
+    let ambiguous = PcStable.discover(
+        &request(&[3, 1, 2])?,
+        &mut Oracle(|x, y, _| (x, y) == (1, 3)),
+    )?;
+    assert_eq!(ambiguous.checked_class()?, None);
+    let large = PcStable.discover(
+        &request(&[1, 2, 3, 4, 5, 6, 7, 8, 9])?,
+        &mut Oracle(|_, _, _| true),
+    )?;
+    assert_eq!(large.checked_class(), Err(GraphError::Budget));
     Ok(())
 }
