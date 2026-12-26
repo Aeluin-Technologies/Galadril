@@ -1,0 +1,33 @@
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
+
+py_library(
+    name = "amarth_eval",
+    testonly = True,
+    srcs = [
+        "__init__.py",
+        "effects.py",
+        "scorer.py",
+    ],
+    visibility = ["//visibility:private"],
+    deps = [
+        "//benchmarks/science:contracts",
+        "//benchmarks/science/metrics",
+    ],
+)
+
+py_test(
+    name = "scorer_test",
+    size = "small",
+    srcs = ["scorer_test.py"],
+    deps = [
+        ":amarth_eval",
+        "//benchmarks/science:contracts",
+    ],
+)
+
+py_test(
+    name = "effects_test",
+    size = "small",
+    srcs = ["effects_test.py"],
+    deps = [":amarth_eval"],
+)
