@@ -108,3 +108,155 @@ fn inclusion_and_hidden_future_are_explicit() -> Result<(), GraphError> {
     );
     Ok(())
 }
+
+fn nodes<const N: usize>() -> Result<[(VariableId, Role); N], GraphError> {
+    let s = study()?;
+    let mut ids = [(VariableId::new(s, 1)?, Role::Observed); N];
+    for (index, entry) in (1u64..).zip(&mut ids) {
+        entry.0 = VariableId::new(s, index)?;
+    }
+    Ok(ids)
+}
+
+#[test]
+fn ancestral_checks_are_distinct_from_id() -> Result<(), GraphError> {
+    let ids = nodes::<4>()?;
+    let [(x, _), (a, _), (b, _), (y, _)] = ids;
+    let p = study()?.revision();
+    let cycle = vec![
+        Edge::directed(a, b, p)?,
+        Edge::directed(b, x, p)?,
+        Edge::bidirected(x, a, p)?,
+    ];
+    graph(Family::Admg, &ids, cycle.clone())?.validate()?;
+    assert_eq!(
+        graph(Family::Mag, &ids, cycle)?.validate(),
+        Err(GraphError::Incompatible)
+    );
+    let incidence = vec![
+        Edge::new(x, Mark::Tail, a, Mark::Tail, p)?,
+        Edge::directed(b, a, p)?,
+    ];
+    assert_eq!(
+        graph(Family::Mag, &ids, incidence)?.validate(),
+        Err(GraphError::Incompatible)
+    );
+    let inducing = vec![
+        Edge::bidirected(x, a, p)?,
+        Edge::bidirected(a, b, p)?,
+        Edge::bidirected(b, y, p)?,
+        Edge::directed(a, y, p)?,
+        Edge::directed(b, x, p)?,
+    ];
+    assert_eq!(
+        graph(Family::Mag, &ids, inducing)?.validate(),
+        Err(GraphError::NotCanonical)
+    );
+    Ok(())
+}
+
+#[test]
+fn collider_and_descendant_open_the_path() -> Result<(), GraphError> {
+    let ids = nodes::<4>()?;
+    let [(x, _), (a, _), (b, _), (y, _)] = ids;
+    let p = study()?.revision();
+    let edges = vec![
+        Edge::directed(x, a, p)?,
+        Edge::directed(y, a, p)?,
+        Edge::directed(a, b, p)?,
+    ];
+    for family in [Family::Dag, Family::Mag, Family::Admg] {
+        let checked = graph(family, &ids, edges.clone())?.validate()?;
+        assert!(checked.separated(x, y, &[])?);
+        assert!(!checked.separated(y, x, &[b])?);
+        assert!(!checked.separated(x, y, &[a])?);
+        assert!(checked.separated(x, y, &[x]).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn three_vertex_chain_classes_match_the_collider_oracle()
+-> Result<(), GraphError> {
+    let ids = nodes::<3>()?;
+    let [(a, _), (b, _), (c, _)] = ids;
+    let p = study()?.revision();
+    use Mark::{Circle, Head, Tail};
+    let marks = [Tail, Head, Circle];
+    for (x, y, z) in [
+        (a, b, c),
+        (b, a, c),
+        (a, c, b),
+        (c, b, a),
+        (c, a, b),
+        (b, c, a),
+    ] {
+        for family in [Family::Pag, Family::Cpdag] {
+            let outer = if family == Family::Pag { Circle } else { Tail };
+            for mut code in 0..81 {
+                let [l, m, n, r] = [(); 4]
+                    .map(|()| {
+                        let index = code % 3;
+                        code /= 3;
+                        marks.get(index).copied()
+                    })
+                    .map(|opt| opt.ok_or(GraphError::InvalidValue));
+                let (l, m, n, r) = (l?, m?, n?, r?);
+                let edges =
+                    vec![Edge::new(x, l, y, m, p)?, Edge::new(y, n, z, r, p)?];
+                let result = graph(family, &ids, edges)?.validate();
+                let valid = l == outer
+                    && r == outer
+                    && m == n
+                    && (m == Head || m == outer);
+                if valid {
+                    assert_eq!(
+                        result?.receipt().signature().map(<[bool]>::len),
+                        Some(6)
+                    );
+                } else {
+                    assert_eq!(result, Err(GraphError::NotCanonical))
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn exhaustion_and_foreign_handles_fail_closed() -> Result<(), GraphError> {
+    let s = study()?;
+    let [(x, _), (y, _)] = nodes::<2>()?;
+    let foreign = Scope::new(1, 2, 7, 4)?;
+    assert_eq!(
+        Edge::directed(x, y, Revision::new(foreign, 1, 1)?),
+        Err(GraphError::ScopeMismatch)
+    );
+    let cut = Study::new(s.revision(), Revision::new(s.scope(), 2, 2)?)?;
+    assert_eq!(
+        Edge::directed(x, VariableId::new(cut, 2)?, s.revision()),
+        Err(GraphError::ScopeMismatch)
+    );
+    let limits = Limits {
+        work: 0,
+        ..Limits::default()
+    };
+    for family in [Family::Pag, Family::Cpdag, Family::Mag, Family::Dag] {
+        let pair = pair(family, Mark::Tail, Mark::Head)?;
+        let result = CandidateGraph::new(
+            s,
+            pair.revision(),
+            family,
+            pair.variables().to_vec(),
+            pair.edges().to_vec(),
+            limits,
+        )?
+        .validate();
+        if family == Family::Dag {
+            assert_eq!(result?.separated(x, y, &[]), Err(GraphError::Budget));
+        } else {
+            assert_eq!(result, Err(GraphError::Budget))
+        }
+    }
+    Ok(())
+}

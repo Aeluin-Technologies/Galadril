@@ -3,8 +3,7 @@
 use std::collections::{BTreeMap, VecDeque};
 
 use crate::{
-    Edge, Family, GraphError, Mark, Revision, Role, Study, Variable,
-    VariableId,
+    Edge, Family, GraphError, Revision, Role, Study, Variable, VariableId,
 };
 
 /// Admission limits for sparse graph validation and exhaustive checks.
@@ -139,32 +138,20 @@ impl CandidateGraph {
         {
             return Err(GraphError::Incompatible);
         }
-        let order = match self.family {
-            Family::Dag | Family::Admg => Some(self.order()?),
-            Family::Pag | Family::Cpdag => {
-                if self.edges.len() > 1 {
-                    return Err(GraphError::Budget);
-                }
-                let mark = if self.family == Family::Pag {
-                    Mark::Circle
-                } else {
-                    Mark::Tail
-                };
-                if self
-                    .edges
-                    .iter()
-                    .any(|e| e.at_left() != mark || e.at_right() != mark)
-                {
-                    return Err(GraphError::NotCanonical);
-                }
-                None
+        let mut budget = crate::separation::Budget::new(&self);
+        let initial = budget.0;
+        let (order, signature) = match self.family {
+            Family::Dag | Family::Admg => (Some(self.order()?), None),
+            Family::Pag | Family::Cpdag | Family::Mag => {
+                (None, Some(crate::classes::validate(&self, &mut budget)?))
             },
-            Family::Mag => return Err(GraphError::Incompatible),
         };
         Ok(CheckedGraph {
             receipt: Receipt {
                 revision: self.revision,
                 order,
+                signature,
+                work: initial - budget.0,
             },
             candidate: self,
         })
@@ -181,10 +168,7 @@ impl CandidateGraph {
                     if self.family == Family::Admg
                         && (a.is_bidirected() && b.direction().is_some()
                             || b.is_bidirected()
-                                && a.direction().is_some()) =>
-                {
-                    ()
-                },
+                                && a.direction().is_some()) => {},
                 _ => return Err(GraphError::Conflict),
             }
         }
@@ -246,8 +230,18 @@ impl CandidateGraph {
 pub struct Receipt {
     revision: Revision,
     order: Option<Vec<VariableId>>,
+    signature: Option<Vec<bool>>,
+    work: u64,
 }
 impl Receipt {
+    /// Exhaustive work units consumed beyond sparse validation.
+    pub fn work(&self) -> u64 {
+        self.work
+    }
+    /// Complete separation vector for MAGs and checked equivalence classes.
+    pub fn signature(&self) -> Option<&[bool]> {
+        self.signature.as_deref()
+    }
     /// Pinned graph revision.
     pub fn revision(&self) -> Revision {
         self.revision
