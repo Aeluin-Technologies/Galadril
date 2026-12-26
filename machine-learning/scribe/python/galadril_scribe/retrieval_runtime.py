@@ -69,7 +69,7 @@ _tracer = trace.get_tracer("galadril.scribe.documents")
 _ENTITY_PROPOSAL_TIMEOUT = 5.0
 
 if TYPE_CHECKING:
-    from galadril_scribe.official_hipporag import OfficialViewCache
+    from galadril_scribe.official_hipporag import OfficialViewCache, ViewScope
     from galadril_scribe.private_context import PrivateContextProcessor
 
 
@@ -110,6 +110,7 @@ class DocumentRuntime:
         "_gate",
         "_memory_vectors",
         "_memory_index",
+        "_private_graph_scope",
         "_relation_agent",
         "_extraction_gate",
         "_entity_task",
@@ -129,6 +130,7 @@ class DocumentRuntime:
         model_residency: ModelResidency | None = None,
         private_context: PrivateContextProcessor | None = None,
         private_memory: bool = False,
+        private_graph_scope: ViewScope | None = None,
     ) -> None:
         """Reserve optional legacy graph reuse for a single-owner in-process runtime."""
         self.embedder = embedder
@@ -162,6 +164,9 @@ class DocumentRuntime:
             OrderedDict[tuple[str, str], tuple[float, ...]] | None
         ) = OrderedDict() if private_memory else None
         self._memory_index: OfficialViewCache | None = None
+        if private_graph_scope is not None and not private_memory:
+            raise ValueError("A graph scope requires a private runtime")
+        self._private_graph_scope = private_graph_scope
 
     async def close(self) -> None:
         async with self._gate:
@@ -289,7 +294,8 @@ class DocumentRuntime:
 
             def execute() -> tuple[dict[str, float], bool]:
                 profile = request.embedding_profile
-                if profile is None:
+                scope = self._private_graph_scope if profile is None else None
+                if scope is not None:
                     if self._memory_index is None:
                         self._memory_index = OfficialViewCache()
                     view = self._memory_index
@@ -306,10 +312,11 @@ class DocumentRuntime:
                         query=request.query,
                         query_vector=query.vectors[0],
                         recognized=recognized,
+                        scope=scope,
                     )
                     return dict(scores), view.used_graph
                 finally:
-                    if profile is not None:
+                    if scope is None:
                         view.close()
 
             return await run_owned_native(execute)

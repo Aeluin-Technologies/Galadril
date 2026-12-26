@@ -11,6 +11,7 @@ from galadril_scribe.official_hipporag import (
     EvidenceLink,
     OfficialHippoRAG,
     OfficialViewCache,
+    ViewScope,
 )
 from galadril_scribe.retrieval import Fact, Passage
 from galadril_scribe.retrieval_contracts import GraphLink, RankPassages
@@ -188,6 +189,7 @@ def test_changed_vectors_cannot_be_masked_by_a_warm_index() -> None:
         cache.rank(
             passages,
             embeddings,
+            scope=ViewScope("tenant", b"p" * 32, b"r" * 32),
             profile="a" * 64,
             links=(),
             query="Alice",
@@ -210,11 +212,13 @@ def test_warm_view_reuses_index_and_changed_authorized_scope_rebuilds_it() -> (
     passages = corpus()
     embeddings = vectors(OfficialHippoRAG.embedding_texts(passages))
     cache = OfficialViewCache()
+    scope = ViewScope("tenant", b"p" * 32, b"r" * 32)
     try:
         for query in ("Alice", "Where does Alice work?"):
             cache.rank(
                 passages,
                 embeddings,
+                scope=scope,
                 profile="a" * 64,
                 links=(),
                 query=query,
@@ -225,6 +229,7 @@ def test_warm_view_reuses_index_and_changed_authorized_scope_rebuilds_it() -> (
         result = cache.rank(
             passages[:1],
             embeddings,
+            scope=scope,
             profile="a" * 64,
             links=(),
             query="Alice",
@@ -233,6 +238,42 @@ def test_warm_view_reuses_index_and_changed_authorized_scope_rebuilds_it() -> (
         )
         assert cache.builds == 2
         assert {identifier for identifier, _ in result} == {"alice"}
+    finally:
+        cache.close()
+
+
+def test_authority_revision_and_vector_changes_each_force_a_fresh_index() -> (
+    None
+):
+    """Keep content fixed while varying each independent input to reuse."""
+    cache = OfficialViewCache()
+    passages = corpus()
+    embeddings = vectors(OfficialHippoRAG.embedding_texts(passages))
+
+    def rank(scope: ViewScope, profile: str = "a" * 64) -> None:
+        cache.rank(
+            passages,
+            embeddings,
+            profile=profile,
+            scope=scope,
+            links=(),
+            query="Alice",
+            query_vector=(1.0, 0.0, 0.0, 0.0),
+            recognized=(),
+        )
+
+    try:
+        rank(ViewScope("tenant", b"p" * 32, b"r" * 32))
+        rank(ViewScope("other", b"p" * 32, b"r" * 32))
+        rank(ViewScope("other", b"s" * 32, b"r" * 32))
+        scope = ViewScope("other", b"s" * 32, b"t" * 32)
+        rank(scope)
+        rank(scope, "b" * 64)
+        embeddings[passages[0].text] = (1.0, 0.0, 0.0, 0.0)
+        rank(scope, "b" * 64)
+        assert cache.builds == 6
+        rank(scope, "b" * 64)
+        assert cache.builds == 6
     finally:
         cache.close()
 

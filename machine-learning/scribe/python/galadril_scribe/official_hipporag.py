@@ -31,6 +31,7 @@ _upstream_log = logging.getLogger("hipporag")
 _upstream_log.addHandler(logging.NullHandler())
 _upstream_log.propagate = False
 UPSTREAM_COMMIT = "d5c8329422e0a0b834a15874545cb6a74b4f9b26"
+_LINKING_TOP_K = 5
 Triple = tuple[str, str, str]
 
 
@@ -48,6 +49,32 @@ class EvidenceLink:
     passage_id: str
     entity_id: str
     event_id: str
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class ViewScope:
+    """Host-provided cache identity, never an authorization credential.
+
+    The owner must authenticate the tenant and bind the principal, read and
+    influence grants and their generation into the permission revision.
+    The evidence revision commits to the complete admitted source snapshot.
+    Revalidate before use and delivery. Never accept this from a rank payload.
+    """
+
+    tenant: str
+    permission_revision: bytes
+    evidence_revision: bytes
+
+    def __post_init__(self) -> None:
+        if (
+            not self.tenant.strip()
+            or len(self.tenant) > 256
+            or any(
+                type(pin) is not bytes or len(pin) != 32 or not any(pin)
+                for pin in (self.permission_revision, self.evidence_revision)
+            )
+        ):
+            raise ValueError("Invalid graph view scope")
 
 
 class _Embeddings:
@@ -231,13 +258,15 @@ class OfficialHippoRAG:
         self._passages = {passage.id: passage for passage in passages}
         self._links = links
         self._extensions: list[str] = []
-        self._embeddings = _Embeddings(vectors)
+        # Retain exactly the authorized keys even if a caller holds a larger
+        # vector store or changes its mapping after the index has been built.
+        self._embeddings = _Embeddings({key: vectors[key] for key in required})
         config = BaseConfig(
             save_dir=str(directory),
             llm_name="galadril-local-eru",
             embedding_model_name="galadril-profile-" + profile,
             save_openie=False,
-            linking_top_k=5,
+            linking_top_k=_LINKING_TOP_K,
         )
         with _tracer.start_as_current_span(
             "hipporag.index",
@@ -402,36 +431,24 @@ class OfficialViewCache:
         query: str,
         query_vector: tuple[float, ...],
         recognized: tuple[Fact, ...],
+        scope: ViewScope | None = None,
     ) -> list[tuple[str, float]]:
-        digest = hashlib.sha256(b"galadril-official-view-v1")
-
-        def field(value: str) -> None:
-            encoded = value.encode()
-            digest.update(len(encoded).to_bytes(8, "little"))
-            digest.update(encoded)
-
-        field(profile)
-        field(str(len(passages)))
-        for passage in sorted(passages, key=lambda item: item.id):
-            field(passage.id)
-            field(passage.text)
-            field(str(len(passage.facts)))
-            for fact in passage.facts:
-                field(fact.model_dump_json())
-        field(str(len(links)))
-        for link in sorted(
-            links,
-            key=lambda item: (item.passage_id, item.entity_id, item.event_id),
-        ):
-            field(link.passage_id)
-            field(link.entity_id)
-            field(link.event_id)
-        fingerprint = digest.digest()
-        trace.get_current_span().set_attribute(
-            "hipporag.cache_hit", self._fingerprint == fingerprint
-        )
+        """Reuse only an identical authorized index, independently of query seeds."""
         try:
-            if self._fingerprint != fingerprint:
+            if not 1 <= len(passages) <= 256 or len(links) > 1024:
+                raise ValueError("Invalid evidence scope")
+            # Read each key once so the fingerprint and the index use the
+            # same inputs even if the host updates its mapping concurrently.
+            required = OfficialHippoRAG.embedding_texts(passages)
+            snapshot = {key: vectors.get(key, ()) for key in required}
+            fingerprint = (
+                _fingerprint(scope, profile, passages, links, snapshot)
+                if scope is not None
+                else None
+            )
+            hit = fingerprint is not None and self._fingerprint == fingerprint
+            trace.get_current_span().set_attribute("hipporag.cache_hit", hit)
+            if not hit:
                 self.close()
                 self._directory = TemporaryDirectory(
                     prefix="galadril-hipporag-view-"
@@ -439,7 +456,7 @@ class OfficialViewCache:
                 self._engine = OfficialHippoRAG(
                     Path(self._directory.name),
                     passages,
-                    vectors,
+                    snapshot,
                     profile=profile,
                     links=links,
                 )
@@ -453,3 +470,49 @@ class OfficialViewCache:
         except Exception:
             self.close()
             raise
+
+
+def _fingerprint(
+    scope: ViewScope,
+    profile: str,
+    passages: tuple[Passage, ...],
+    links: tuple[EvidenceLink, ...],
+    vectors: Mapping[str, tuple[float, ...]],
+) -> bytes:
+    """Hash the exact inputs used by the pinned text-keyed float32 index."""
+    digest = hashlib.sha256(b"galadril-official-view-v2")
+
+    def field(value: str) -> None:
+        encoded = value.encode()
+        digest.update(len(encoded).to_bytes(8, "little"))
+        digest.update(encoded)
+
+    field(UPSTREAM_COMMIT)
+    field(str(_LINKING_TOP_K))
+    field(scope.tenant)
+    digest.update(scope.permission_revision)
+    digest.update(scope.evidence_revision)
+    field(profile)
+    field(str(len(passages)))
+    for passage in passages:
+        field(passage.id)
+        field(passage.text)
+        field(str(len(passage.facts)))
+        for fact in passage.facts:
+            field(fact.model_dump_json())
+    field(str(len(links)))
+    for link in sorted(
+        links,
+        key=lambda item: (item.passage_id, item.entity_id, item.event_id),
+    ):
+        field(link.passage_id)
+        field(link.entity_id)
+        field(link.event_id)
+    field(str(len(vectors)))
+    for key, vector in vectors.items():
+        if not 1 <= len(vector) <= 4096:
+            raise ValueError("Missing or incompatible evidence embeddings")
+        field(key)
+        field(str(len(vector)))
+        digest.update(np.asarray(vector, dtype="<f4").tobytes())
+    return digest.digest()
