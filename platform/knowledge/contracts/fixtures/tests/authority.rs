@@ -467,3 +467,62 @@ fn cohort_uses_cannot_be_substituted_for_a_feature() -> Result<(), Refused> {
     }
     Ok(())
 }
+
+#[test]
+fn raw_optional_omissions_preserve_exact_debits_and_required_omissions_refuse()
+-> Result<(), Refused> {
+    let (request, [control, link]) = setup()?;
+    let expected = [control, link, site(2, Role::Seed, 7, (1, 0))?];
+    let limits = Limits {
+        sites: 3,
+        bytes: 3072,
+        roots: 3,
+        edge_mass: 42,
+        seed_mass: 7,
+        ..LIMITS
+    };
+    for omitted in 0..8_u32 {
+        for denied_mask in 0..16_u32 {
+            let mut raw = Vec::new();
+            for slot in 0..=3 {
+                if denied_mask & (1 << slot) != 0 {
+                    let mut denied =
+                        site(u32::MAX, Role::Link, i64::MAX, (99, 99))?;
+                    denied.bytes = u64::MAX;
+                    raw.push((false, denied));
+                }
+                if let Some(row) = expected.get(slot) &&
+                    omitted & (1 << slot) == 0
+                {
+                    raw.push((true, row.clone()));
+                }
+            }
+            let proposed: Vec<_> = raw
+                .into_iter()
+                .filter_map(|(eligible, site)| eligible.then_some(site))
+                .collect();
+            let spent = Cell::new(false);
+            let gate = Gate {
+                limit: limits,
+                ..Gate::new(&request, &expected, &spent)
+            };
+            let actual = calculate(gate, &request, &proposed, |admitted| {
+                Ok(admitted
+                    .sites()
+                    .iter()
+                    .map(|s| s.value)
+                    .collect::<Vec<_>>())
+            });
+            let oracle = if omitted == 0 {
+                Ok(vec![1, 42, 7])
+            } else {
+                Err(Refused)
+            };
+            assert_eq!(
+                actual, oracle,
+                "omission={omitted}, denied={denied_mask}"
+            );
+        }
+    }
+    Ok(())
+}

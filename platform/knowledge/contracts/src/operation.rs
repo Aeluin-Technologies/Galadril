@@ -1,6 +1,7 @@
 use galadril_ontology::authorization::Computation;
 use galadril_ontology::connection::Connection;
 
+use crate::invariants::{advance, seal, settle, start};
 use crate::limits::account;
 use crate::{
     Bounds, Clearance, Context, Flow, Limits, Principal, Purpose, Refused,
@@ -133,18 +134,13 @@ fn unique<T: Ord>(values: &[T]) -> bool {
         values.windows(2).all(|pair| matches!(pair,[a,b] if a<b))
 }
 
-fn check_site<P>(
-    context: &Context,
-    site: &Site<P>,
-    position: usize,
-) -> Result<(), Refused> {
+fn check_site<P>(context: &Context, site: &Site<P>) -> Result<(), Refused> {
     let allowed = match site.role {
         Role::Control => true,
         Role::Cohort(_) => context.purpose == Purpose::Cohort,
         _ => context.purpose == Purpose::Ranking,
     };
     if !allowed ||
-        site.position != u32::try_from(position).map_err(|_| Refused)? ||
         site.bytes == 0 ||
         !unique(&site.writers) ||
         !unique(&site.roots) ||
@@ -179,8 +175,8 @@ fn compatible<P>(
         .map_err(|_| Refused)?,
         destination: context.destination.clone(),
     };
-    for (position, site) in sites.iter().enumerate() {
-        check_site(context, site, position)?;
+    for site in sites {
+        check_site(context, site)?;
         if !connection.accepts(
             &site.producer.gol(),
             &site.consumer.gol(),
@@ -264,22 +260,33 @@ pub fn calculate<P: Eq, T>(
         return Err(Refused);
     }
     let limits = decisions(&owner, pinned, expected, limits)?;
-    if expected != sites ||
-        expected
-            .iter()
-            .zip(sites)
-            .any(|(a, b)| !owner.matches_payload(&a.payload, &b.payload))
-    {
+    let mut progress = start();
+    for (approved, proposal) in expected.iter().zip(sites) {
+        let exact = approved == proposal &&
+            owner.matches_payload(&approved.payload, &proposal.payload);
+        if !advance(
+            &mut progress,
+            approved.position,
+            exact,
+            approved.role == Role::Control,
+        ) {
+            return Err(Refused);
+        }
+    }
+    let required = u32::try_from(expected.len()).map_err(|_| Refused)?;
+    let writable = compatible(pinned, expected, &flow, &manifest.sink).is_ok();
+    let accounted = writable && account(expected, limits).is_ok();
+    if !seal(&mut progress, required, writable, accounted) {
         return Err(Refused);
     }
-    compatible(pinned, expected, &flow, &manifest.sink)?;
-    account(expected, limits)?;
     let output = stage(&Admitted {
         context: pinned,
         sites: expected,
         limits,
     })?;
-    owner.fence(pinned, expected)?;
+    if !settle(&mut progress, owner.fence(pinned, expected).is_ok()) {
+        return Err(Refused);
+    }
     drop(owner);
     Ok(output)
 }

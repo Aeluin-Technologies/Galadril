@@ -72,10 +72,7 @@ impl Limits {
 }
 
 fn charge(total: &mut u64, cost: u64, cap: u64) -> Result<(), Refused> {
-    *total = total
-        .checked_add(cost)
-        .filter(|n| *n <= cap)
-        .ok_or(Refused)?;
+    *total = crate::invariants::debit(*total, cost, cap).ok_or(Refused)?;
     Ok(())
 }
 
