@@ -17,6 +17,26 @@ from amarth.estimation.dowhy import DowhyEstimator
 from dowhy import CausalModel
 
 
+def test_identification_retains_actual_adjustment_set() -> None:
+    """Distinguish a measured stratum from no adjustment or unknown evidence."""
+    data = pd.DataFrame(
+        {
+            "pair": pd.Categorical(np.repeat(["a", "b", "c", "d"], 2)),
+            "arm": [0, 1] * 4,
+            "weight": [4.0, 6.1, 5.0, 6.9, 6.0, 7.8, 7.0, 9.2],
+        }
+    )
+    graph: nx.DiGraph[Hashable] = nx.DiGraph(
+        [("pair", "arm"), ("pair", "weight"), ("arm", "weight")]
+    )
+    result = DowhyEstimator(refutation_simulations=0).estimate_effect(
+        data, graph, "arm", "weight"
+    )
+    assert result is not None
+    assert result.ate == pytest.approx(2)
+    assert result.adjustment == ("pair",)
+
+
 @runtime_checkable
 class _NativeRefutation(Protocol):
     @property
@@ -42,6 +62,7 @@ def test_dowhy_replays_one_scalar_estimand(
     assert first is not None
     assert repeated is not None
     assert first.ate == pytest.approx(slope, abs=1e-10)
+    assert first.adjustment == ()
     assert repeated.ate == first.ate
     assert first.is_significant is significant
     assert repeated.is_significant is significant

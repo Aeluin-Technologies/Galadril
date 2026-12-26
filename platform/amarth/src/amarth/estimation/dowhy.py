@@ -41,6 +41,28 @@ class _Model(Protocol):
 
 
 @runtime_checkable
+class _Adjustment(Protocol):
+    def get_adjustment_set(self) -> object: ...
+
+
+def _names(value: object) -> TypeIs[list[object] | tuple[object, ...]]:
+    return isinstance(value, (list, tuple))
+
+
+def _adjustment(estimand: object) -> tuple[str, ...] | None:
+    """Preserve the selected backdoor set, including an explicit empty set."""
+    if not isinstance(estimand, _Adjustment):
+        return None
+    raw = estimand.get_adjustment_set()
+    if not _names(raw):
+        return None
+    names = tuple(
+        item for item in raw if isinstance(item, str) and item.strip()
+    )
+    return names if len(set(names)) == len(raw) else None
+
+
+@runtime_checkable
 class _EffectValue(Protocol):
     @property
     def value(self) -> object: ...
@@ -213,6 +235,7 @@ class CausalEstimateResult:
     ci_lower: float | None
     ci_upper: float | None
     refutation: RefutationEvidence | None = None
+    adjustment: tuple[str, ...] | None = None
 
 
 class DowhyEstimator:
@@ -360,6 +383,11 @@ class DowhyEstimator:
             is_significant=significant,
             refutation_passed=refutation.passed,
             refutation=refutation,
+            adjustment=(
+                _adjustment(identified_estimand)
+                if method_name.startswith("backdoor.")
+                else None
+            ),
             method_name=method_name,
             summary=str(estimate),
             p_value=p_value,
