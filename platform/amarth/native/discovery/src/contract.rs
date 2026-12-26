@@ -124,7 +124,9 @@ pub enum Stop {
 /// operations.
 pub trait Evidence {
     /// Check the entire request against live authority and current
-    /// cancellation. # Errors
+    /// cancellation.
+    ///
+    /// # Errors
     /// Return a stop reason before accessing unavailable evidence.
     fn check(&self, request: &Request) -> Result<(), Stop>;
     /// Evaluate one symmetric query with the pinned sample and mask.
@@ -235,7 +237,9 @@ impl Discovery {
     /// Check the entire candidate class within the graph validation budget.
     /// Ambiguous triple evidence leaves the result partial, even when the
     /// marks alone coincide with a canonical class. No release authority
-    /// follows. # Errors
+    /// follows.
+    ///
+    /// # Errors
     /// Propagates structural failures and exhaustion of the independent class
     /// check.
     pub fn checked_class(&self) -> Result<Option<CheckedGraph>, GraphError> {
