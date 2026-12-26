@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Buffer, Hashable, Mapping
 from dataclasses import dataclass
 from math import isfinite
-from typing import Protocol, TypeIs, runtime_checkable
+from typing import Literal, Protocol, TypeIs, runtime_checkable
 
 import networkx as nx
 import numpy as np
@@ -73,7 +73,16 @@ class _ConfidenceInterval(Protocol):
 @runtime_checkable
 class _Refutation(Protocol):
     @property
+    def estimated_effect(self) -> object: ...
+
+    @property
     def new_effect(self) -> object: ...
+
+    @property
+    def refutation_type(self) -> object: ...
+
+    @property
+    def refutation_result(self) -> object: ...
 
 
 @runtime_checkable
@@ -88,6 +97,86 @@ class _IndexedBounds(Protocol):
 
 
 logger = get_logger(__name__)
+
+
+type RefutationStatus = Literal[
+    "not_run", "indeterminate", "rejected", "not_rejected"
+]
+type RefutationMethod = Literal["random_common_cause", "data_subset_refuter"]
+_REFUTATION_LABELS: dict[RefutationMethod, str] = {
+    "random_common_cause": "Refute: Add a random common cause",
+    "data_subset_refuter": "Refute: Use a subset of data",
+}
+
+
+def _is_refutation_test(value: object) -> TypeIs[dict[object, object]]:
+    return isinstance(value, dict)
+
+
+def _refutation_scalar(value: object) -> float | None:
+    """DoWhy's two stability tests report scalar means and probabilities."""
+    if isinstance(value, bool) or not isinstance(value, (float, int)):
+        return None
+    try:
+        number = float(value)
+    except OverflowError:
+        return None
+    return number if isfinite(number) else None
+
+
+@dataclass(frozen=True, slots=True)
+class RefutationEvidence:
+    """DoWhy 0.14 stability decision, separate from estimation significance.
+
+    Both configured refuters compare the original estimate to refits. Their
+    automatic test uses a normal approximation below 100 simulations and a
+    bootstrap test otherwise. Non-rejection does not establish causality.
+    """
+
+    method: RefutationMethod
+    status: RefutationStatus = "not_run"
+    p_value: float | None = None
+
+    @property
+    def passed(self) -> bool:
+        """Expose the legacy flag only for an interpretable non-rejection."""
+        return self.status == "not_rejected"
+
+    @classmethod
+    def from_dowhy(
+        cls,
+        result: object,
+        *,
+        method: RefutationMethod,
+        ate: float,
+        simulations: int,
+    ) -> RefutationEvidence:
+        """Check the method, tested effect and native decision at alpha 0.05."""
+        unknown = cls(method, "indeterminate")
+        # A single normal-reference draw necessarily has zero variance.
+        if simulations < 2 or not isinstance(result, _Refutation):
+            return unknown
+        test = result.refutation_result
+        if (
+            not isinstance(result.refutation_type, str)
+            or result.refutation_type != _REFUTATION_LABELS[method]
+            or _refutation_scalar(result.estimated_effect) != ate
+            or _refutation_scalar(result.new_effect) is None
+            or not _is_refutation_test(test)
+        ):
+            return unknown
+        probability = _refutation_scalar(test.get("p_value"))
+        rejected = test.get("is_statistically_significant")
+        if (
+            probability is None
+            or not 0 <= probability <= 1
+            or not isinstance(rejected, (bool, np.bool_))
+            or rejected != (probability <= _SIGNIFICANCE_LEVEL)
+        ):
+            return unknown
+        return cls(
+            method, "rejected" if rejected else "not_rejected", probability
+        )
 
 
 @dataclass
@@ -106,6 +195,7 @@ class CausalEstimateResult:
     stderr: float | None
     ci_lower: float | None
     ci_upper: float | None
+    refutation: RefutationEvidence | None = None
 
 
 class DowhyEstimator:
@@ -217,19 +307,22 @@ class DowhyEstimator:
         if ate is None:
             raise ValueError("DoWhy returned a non-finite or non-scalar effect")
 
-        refutation_passed = False
+        refutation = RefutationEvidence("random_common_cause")
         if self.refutation_simulations > 0:
             refute = model.refute_estimate(
                 identified_estimand,
                 estimate,
-                method_name="random_common_cause",
+                method_name=refutation.method,
                 num_simulations=self.refutation_simulations,
                 random_state=0,
                 n_jobs=self.n_jobs,
             )
-            if not isinstance(refute, _Refutation):
-                raise TypeError("DoWhy did not return a refutation result")
-            refutation_passed = _number(refute.new_effect) is not None
+            refutation = RefutationEvidence.from_dowhy(
+                refute,
+                method=refutation.method,
+                ate=ate,
+                simulations=self.refutation_simulations,
+            )
 
         p_value, significant = _significance(estimate)
         stderr = (
@@ -248,7 +341,8 @@ class DowhyEstimator:
             ate=ate,
             edge_status=edge_status,
             is_significant=significant,
-            refutation_passed=refutation_passed,
+            refutation_passed=refutation.passed,
+            refutation=refutation,
             method_name=method_name,
             summary=str(estimate),
             p_value=p_value,

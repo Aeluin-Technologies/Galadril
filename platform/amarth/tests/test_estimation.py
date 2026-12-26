@@ -13,7 +13,7 @@ import networkx as nx
 import numpy as np
 import pandas as pd
 import pytest
-from amarth.estimation.dowhy import DowhyEstimator
+from amarth.estimation.dowhy import DowhyEstimator, RefutationEvidence
 from amarth.estimation.heterogeneous import EmbeddingConfounderEstimator
 
 
@@ -74,7 +74,17 @@ def test_dowhy_estimates_direct_effect_with_statistics(
         get_confidence_intervals=get_confidence_intervals,
         test_stat_significance=lambda: True,
     )
-    refute = Mock(return_value=SimpleNamespace(new_effect=2.4))
+    refute = Mock(
+        return_value=SimpleNamespace(
+            estimated_effect=2.5,
+            new_effect=2.4,
+            refutation_type="Refute: Add a random common cause",
+            refutation_result={
+                "p_value": np.float64(0.6),
+                "is_statistically_significant": np.bool_(False),
+            },
+        )
+    )
     model = _causal_model(estimate, refute=refute)
     with patch("amarth.estimation.dowhy.CausalModel", return_value=model):
         result = DowhyEstimator(
@@ -86,6 +96,9 @@ def test_dowhy_estimates_direct_effect_with_statistics(
     assert result.edge_status == "confirmed"
     assert result.is_significant is True
     assert result.refutation_passed is True
+    assert result.refutation is not None
+    assert result.refutation.status == "not_rejected"
+    assert result.refutation.p_value == pytest.approx(0.6)
     assert result.p_value == pytest.approx(0.01)
     assert result.stderr == pytest.approx(0.2)
     assert (result.ci_lower, result.ci_upper) == pytest.approx((2.1, 2.9))
@@ -320,19 +333,19 @@ def embedding_frame() -> pd.DataFrame:
 
 @pytest.mark.parametrize("subset", [True, False])
 @pytest.mark.parametrize(
-    ("probability", "significant"),
+    ("probability", "significant", "status"),
     [
-        (0.05, True),
-        (0.01, np.bool_(True)),
-        (0.05, False),
-        (0.6, True),
-        (None, False),
-        (float("nan"), False),
-        (float("inf"), False),
-        (1.2, False),
-        (True, False),
-        (0.8, None),
-        (0.8, 0),
+        (0.05, True, "rejected"),
+        (0.01, np.bool_(True), "rejected"),
+        (0.05, False, "indeterminate"),
+        (0.6, True, "indeterminate"),
+        (None, False, "indeterminate"),
+        (float("nan"), False, "indeterminate"),
+        (float("inf"), False, "indeterminate"),
+        (1.2, False, "indeterminate"),
+        (True, False, "indeterminate"),
+        (0.8, None, "indeterminate"),
+        (0.8, 0, "indeterminate"),
     ],
 )
 def test_refit_effect_alone_cannot_validate_either_estimator(
@@ -340,6 +353,7 @@ def test_refit_effect_alone_cannot_validate_either_estimator(
     subset: bool,
     probability: object,
     significant: object,
+    status: str,
 ) -> None:
     """A rejected or malformed refutation must not override estimation evidence."""
     label = (
@@ -384,6 +398,47 @@ def test_refit_effect_alone_cannot_validate_either_estimator(
     assert result is not None
     assert result.p_value == pytest.approx(0.03)
     assert not result.refutation_passed
+    assert result.refutation is not None
+    assert result.refutation.status == status
+    expected = probability if status == "rejected" else None
+    assert result.refutation.p_value == expected
+
+
+@pytest.mark.parametrize(
+    ("field", "invalid"),
+    [
+        ("new_effect", float("inf")),
+        ("new_effect", None),
+        ("new_effect", True),
+        ("new_effect", [1.9]),
+        ("estimated_effect", 17.0),
+        ("refutation_result", None),
+        ("refutation_type", "Refute: Add a random common cause"),
+    ],
+)
+def test_non_rejection_requires_matching_finite_evidence(
+    field: str, invalid: object
+) -> None:
+    """A valid-looking decision cannot certify another method or estimand."""
+    fields: dict[str, object] = {
+        "estimated_effect": 2.0,
+        "new_effect": 1.9,
+        "refutation_type": "Refute: Use a subset of data",
+        "refutation_result": {
+            "p_value": 0.8,
+            "is_statistically_significant": False,
+        },
+    }
+    fields[field] = invalid
+    evidence = RefutationEvidence.from_dowhy(
+        SimpleNamespace(**fields),
+        method="data_subset_refuter",
+        ate=2.0,
+        simulations=5,
+    )
+    assert evidence.status == "indeterminate"
+    assert evidence.p_value is None
+    assert not evidence.passed
 
 
 @pytest.mark.parametrize(
@@ -427,7 +482,17 @@ def test_heterogeneous_estimator_unpacks_embeddings_and_estimates_cates(
         estimator=SimpleNamespace(ate_inference=Mock(return_value=inference)),
     )
     estimate = SimpleNamespace(estimator=econml_wrapper)
-    refute = Mock(return_value=SimpleNamespace(new_effect=1.9))
+    refute = Mock(
+        return_value=SimpleNamespace(
+            estimated_effect=2.0,
+            new_effect=1.9,
+            refutation_type="Refute: Use a subset of data",
+            refutation_result={
+                "p_value": 0.3,
+                "is_statistically_significant": False,
+            },
+        )
+    )
     model = _causal_model(estimate, refute=refute)
     received_causes: set[Hashable] = set()
     received_method_params: dict[str, object] = {}
@@ -467,6 +532,10 @@ def test_heterogeneous_estimator_unpacks_embeddings_and_estimates_cates(
     else:
         assert result.p_value == pytest.approx(expected_p_value)
     assert result.refutation_passed is True
+    assert result.refutation is not None
+    assert result.refutation.method == "data_subset_refuter"
+    assert result.refutation.status == "not_rejected"
+    assert result.refutation.p_value == pytest.approx(0.3)
     expected_causes: set[Hashable] = {"embedding_0", "embedding_1"}
     if edges is not None:
         expected_causes.add("prior")
@@ -707,7 +776,10 @@ def test_heterogeneous_estimator_rejects_invalid_effect_results(
         )
 
 
-def test_heterogeneous_estimator_fits_the_pinned_econml_backend() -> None:
+@pytest.mark.parametrize("simulations", [0, 3])
+def test_heterogeneous_estimator_fits_the_pinned_econml_backend(
+    simulations: int,
+) -> None:
     """Exercises the real DML backend on a reproducible continuous treatment."""
     generator = np.random.default_rng(108)
     confounder = generator.normal(size=512)
@@ -724,13 +796,22 @@ def test_heterogeneous_estimator_fits_the_pinned_econml_backend() -> None:
     )
 
     result = EmbeddingConfounderEstimator(
-        refutation_simulations=0
+        refutation_simulations=simulations
     ).estimate_effect(frame, "treatment", "outcome", "embedding")
 
     assert result is not None
     assert result.ate == pytest.approx(1.5, abs=0.3)
     assert result.p_value is not None
     assert result.p_value < 0.05
+    assert result.refutation is not None
+    assert result.refutation.method == "data_subset_refuter"
+    if simulations:
+        probability = result.refutation.p_value
+        assert probability is not None
+        assert result.refutation_passed == (probability > 0.05)
+    else:
+        assert result.refutation.status == "not_run"
+        assert not result.refutation_passed
 
 
 def test_embedding_boundary_rejects_an_existing_feature_column(

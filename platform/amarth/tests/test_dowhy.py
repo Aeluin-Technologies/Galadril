@@ -6,6 +6,7 @@ from collections.abc import Hashable
 from importlib.metadata import version
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Protocol, runtime_checkable
 from unittest.mock import Mock, patch
 
 import networkx as nx
@@ -13,6 +14,13 @@ import numpy as np
 import pandas as pd
 import pytest
 from amarth.estimation.dowhy import DowhyEstimator
+from dowhy import CausalModel
+
+
+@runtime_checkable
+class _NativeRefutation(Protocol):
+    @property
+    def refutation_result(self) -> dict[str, object]: ...
 
 
 @pytest.mark.parametrize(("slope", "significant"), [(1.5, True), (0.0, False)])
@@ -40,6 +48,9 @@ def test_dowhy_replays_one_scalar_estimand(
     assert first.p_value is not None
     assert repeated.p_value == first.p_value
     assert first.ci_lower is None and first.ci_upper is None
+    assert first.refutation is not None
+    assert first.refutation.status == "not_run"
+    assert not first.refutation_passed
     assert list(graph.edges) == [("treatment", "outcome")]
     pd.testing.assert_frame_equal(frame, original)
 
@@ -72,6 +83,9 @@ def test_single_random_confounder_refit_cannot_validate_an_effect() -> None:
     assert result.ate == pytest.approx(1.5)
     assert result.is_significant
     assert not result.refutation_passed
+    assert result.refutation is not None
+    assert result.refutation.status == "indeterminate"
+    assert result.refutation.p_value is None
 
 
 def test_dowhy_refutes_and_bootstraps_a_bounded_scalar_fit() -> None:
@@ -79,12 +93,51 @@ def test_dowhy_refutes_and_bootstraps_a_bounded_scalar_fit() -> None:
     treatment = np.linspace(-1.0, 1.0, 257)
     frame = pd.DataFrame({"treatment": treatment, "outcome": 1.5 * treatment})
     graph: nx.DiGraph[Hashable] = nx.DiGraph([("treatment", "outcome")])
-    result = DowhyEstimator(
-        refutation_simulations=2, confidence_interval_simulations=8
-    ).estimate_effect(frame, graph, "treatment", "outcome")
+    original = CausalModel.refute_estimate
+    native: list[dict[str, object]] = []
+
+    def capture(
+        model: CausalModel,
+        estimand: object,
+        estimate: object,
+        *,
+        method_name: str,
+        num_simulations: int,
+        random_state: int,
+        n_jobs: int,
+    ) -> object:
+        result = original(
+            model,
+            estimand,
+            estimate,
+            method_name=method_name,
+            num_simulations=num_simulations,
+            random_state=random_state,
+            n_jobs=n_jobs,
+        )
+        assert isinstance(result, _NativeRefutation)
+        native.append(result.refutation_result)
+        return result
+
+    with patch.object(CausalModel, "refute_estimate", new=capture):
+        result = DowhyEstimator(
+            refutation_simulations=2, confidence_interval_simulations=8
+        ).estimate_effect(frame, graph, "treatment", "outcome")
 
     assert result is not None
-    assert result.refutation_passed is True
+    assert result.refutation is not None
+    assert result.refutation.method == "random_common_cause"
+    [decision] = native
+    probability = decision["p_value"]
+    assert isinstance(probability, float)
+    if np.isfinite(probability):
+        assert result.refutation.p_value == probability
+        assert result.refutation_passed == (
+            not decision["is_statistically_significant"]
+        )
+    else:
+        assert result.refutation.status == "indeterminate"
+        assert not result.refutation_passed
     assert (result.ci_lower, result.ci_upper) == pytest.approx(
         (1.5, 1.5), abs=1e-10
     )

@@ -17,6 +17,7 @@ import lightgbm as lgb
 import networkx as nx
 import numpy as np
 import pandas as pd
+from amarth.estimation.dowhy import RefutationEvidence
 from dowhy import CausalModel
 from sklearn.decomposition import PCA
 from sklearn.exceptions import DataConversionWarning
@@ -93,12 +94,6 @@ class _ReportsPValue(Protocol):
     def pvalue(self) -> object: ...
 
 
-@runtime_checkable
-class _RefutationOutcome(Protocol):
-    @property
-    def new_effect(self) -> object: ...
-
-
 logger = get_logger(__name__)
 
 
@@ -114,6 +109,7 @@ class HeterogeneousEstimateResult:
     summary: str
     p_value: float | None
     modifier_slope: float | None = None
+    refutation: RefutationEvidence | None = None
 
 
 class _LightGbmNuisanceOptions(TypedDict):
@@ -288,22 +284,23 @@ class EmbeddingConfounderEstimator:
         cate_std = np.std(cates)
         p_value = _inference_p_value(estimator, effect_modifiers)
 
-        refutation_passed = False
+        refutation = RefutationEvidence("data_subset_refuter")
         if self.refutation_simulations > 0:
             refute_started = perf_counter()
             refute = model.refute_estimate(
                 identified_estimand,
                 estimate,
-                method_name="data_subset_refuter",
+                method_name=refutation.method,
                 subset_fraction=0.8,
                 num_simulations=self.refutation_simulations,
                 n_jobs=self.n_jobs,
             )
-            if not isinstance(refute, _RefutationOutcome):
-                raise TypeError(
-                    "DoWhy returned a refutation without an effect result"
-                )
-            refutation_passed = refute.new_effect is not None
+            refutation = RefutationEvidence.from_dowhy(
+                refute,
+                method=refutation.method,
+                ate=float(ate),
+                simulations=self.refutation_simulations,
+            )
             logger.info(
                 "dml_refutation_completed",
                 elapsed_seconds=round(perf_counter() - refute_started, 3),
@@ -316,7 +313,8 @@ class EmbeddingConfounderEstimator:
             ate=float(ate),
             cate_std=float(cate_std),
             modifier_slope=modifier_slope,
-            refutation_passed=refutation_passed,
+            refutation_passed=refutation.passed,
+            refutation=refutation,
             summary=str(estimate),
             p_value=p_value,
         )
