@@ -16,7 +16,7 @@
 mod application;
 mod domain;
 
-pub use application::maintain::{Owner, Projection, Work};
+pub use application::maintain::{InputChange, Owner, Projection, Work};
 pub use domain::frontier::{Cut, Plan};
 pub use domain::influence::{Dependencies, INDEX_LIMIT};
 pub use domain::subscriptions::{SCAN_LIMIT, Subscription};
