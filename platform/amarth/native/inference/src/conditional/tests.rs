@@ -120,6 +120,47 @@ fn bidirected_link_blocks_exchange_but_joint_normalizes() -> Check {
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+enum CopySource {
+    Action,
+    Hidden,
+}
+
+// Each of the twenty noise assignments has equal population mass.
+// The unrestricted class permits an unused M ↔ Y link. M is independent
+// of the hidden bit U and the noise that flips the response.
+fn conditional_laws(
+    source: CopySource,
+    action: u32,
+    event: u32,
+) -> Result<([u32; 8], (u32, u32)), &'static str> {
+    let mut observed = [0; 8];
+    let mut successes = 0;
+    let mut support = 0;
+    for u in 0_u32..2 {
+        for m in 0_u32..2 {
+            for noise in 0..5 {
+                let response = |a| {
+                    let bit = match source {
+                        CopySource::Action => a,
+                        CopySource::Hidden => u,
+                    };
+                    bit ^ u32::from(noise == 0)
+                };
+                let a = u;
+                let slot = usize::try_from(4 * a + 2 * m + response(a))
+                    .map_err(|_| "axis overflow")?;
+                *observed.get_mut(slot).ok_or("invalid binary cell")? += 1;
+                if m == event {
+                    support += 1;
+                    successes += response(action);
+                }
+            }
+        }
+    }
+    Ok((observed, (successes, support)))
+}
+
 #[test]
 fn conditional_obstruction_requires_maximal_exchanges_and_exact_premises()
 -> Check {
@@ -139,6 +180,26 @@ fn conditional_obstruction_requires_maximal_exchanges_and_exact_premises()
     };
     assert_eq!(witness.query(), &q);
     assert!(witness.joint().district().contains(&y));
+    assert!(witness.exchanges().is_empty());
+    let action = *witness
+        .query()
+        .target
+        .interventions
+        .get(&a)
+        .ok_or("missing action")?;
+    let event = *witness
+        .query()
+        .observed
+        .get(&m)
+        .ok_or("missing observation")?;
+    let (direct, direct_risk) =
+        conditional_laws(CopySource::Action, action, event)?;
+    let (confounded, confounded_risk) =
+        conditional_laws(CopySource::Hidden, action, event)?;
+    assert_eq!(direct, [4, 1, 4, 1, 1, 4, 1, 4]);
+    assert_eq!(direct, confounded);
+    assert_eq!(direct_risk, (8, 10));
+    assert_eq!(confounded_risk, (5, 10));
     q.target.premises = Revision::new(a.study().scope(), 1, 2)?;
     assert!(matches!(
         verify_conditional(&q, &proof),

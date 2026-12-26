@@ -78,6 +78,14 @@ changes the risk of M across models from 0.5 to 0.8. The joint intervention
 is obstructed, yet the conditional risk of Y given M equal to one is 0.8
 in both models. Rule two verifies that M can be exchanged for this target.
 
+For A → Y, A ↔ Y and M ↔ Y, the test also witnesses a conditional
+obstruction directly. Set A equal to a fair hidden bit U and let M be an
+independent fair bit. The unrestricted model allows an unused M ↔ Y link.
+Y copies either A or U with probability 0.8. The two models agree on all
+eight strictly positive observational cells. Under do(A=1), M=1 has mass
+10/20 in both models, but the conditional risks of Y=1 are 8/10 and 5/10.
+These are exact population counts from enumerated noise assignments.
+
 ## Reproducible checks
 
 Run `bazel test --config=remote //platform/amarth/native/inference:inference_test`
