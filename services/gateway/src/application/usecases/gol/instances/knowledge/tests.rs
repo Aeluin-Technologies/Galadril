@@ -353,3 +353,76 @@ async fn retained_classification_and_scope_cannot_be_substituted() -> Result<()>
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn independent_consumer_can_replay_the_exact_logical_proof() -> Result<()>
+{
+    use galadril_ontology::certification::{Pin, verify};
+    use galadril_ontology::deduction::Scope;
+    use galadril_ontology::rules::Polarity;
+    use sha2::{Digest, Sha256};
+
+    use crate::application::usecases::instances::Installation;
+
+    let source = row(1, CHAIN);
+    let release = Installation {
+        capability_id: "data.paths".into(),
+        version: "1".into(),
+        revision: "active".into(),
+        workspace_id: source.workspace_id.clone(),
+    };
+    let request = question();
+    let selector = Selector::bind("alice", &release, &source, &request)?;
+    let history = History::new(vec![source.clone()], &source, selector, None)?;
+    let (_, issued) = solve(
+        &admission()?,
+        &Policy(AtomicBool::new(false)),
+        &history,
+        &request,
+    )
+    .await?;
+
+    let program = Program::compile(RULES)?;
+    let tenant =
+        Sha256::digest(b"galadril.knowledge.tenant.v1\0\"tenant\"").into();
+    let scope = Scope::new(tenant, program.digest()?, 1)?;
+    let edge =
+        |a: &str, b: &str| program.atom("Edge", &[a, b], Polarity::Support);
+    let snapshot =
+        program.snapshot(scope, &[edge("A", "B")?, edge("B", "C")?])?;
+    let collection = Sha256::new()
+        .chain_update(b"galadril.knowledge.collection.v1\0")
+        .chain_update(serde_json::to_vec(&(
+            "tenant",
+            "owner",
+            &source.installation_id,
+            &source.workspace_id,
+            &source.instance_id,
+            &release,
+            &source.definition,
+            "Paths",
+        ))?)
+        .finalize()
+        .into();
+    let inputs = Sha256::new()
+        .chain_update(b"galadril.knowledge.revision.v1\0")
+        .chain_update(serde_json::to_vec(&source)?)
+        .finalize()
+        .into();
+    let pin = Pin::new(collection, [0xcc; 32], inputs)?;
+    let model = verify(pin, &snapshot, &issued.bytes()?)?;
+    ensure!(model.contains(program.atom(
+        "Reach",
+        &["A", "C"],
+        Polarity::Support
+    )?));
+    ensure!(
+        verify(
+            pin,
+            &program.snapshot(scope, &[edge("A", "B")?])?,
+            &issued.bytes()?
+        )
+        .is_err()
+    );
+    Ok(())
+}

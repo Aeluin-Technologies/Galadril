@@ -104,3 +104,32 @@ storage. Operators must provision the evidence volume for private retention
 under the registry persistence policy. Eight requests may be in flight per
 process. A capacity denial, cancellation or partial storage failure never
 mints a usable read grant.
+
+## Independent verification of GOLE v1
+
+An authorized verifier needs the trusted active GOLC header pin, exact
+installation, canonical GOL instance and the independently admitted program.
+The locator is opaque and neither supplies nor authenticates those inputs
+to an external verifier. Decode the certificate as unpadded base64url and
+use `galadril_ontology::certification::verify` without invoking the generator.
+
+For this profile, `H(tag, value)` hashes the ASCII tag, a single zero byte
+and the exact compact UTF-8 bytes from Rust `serde_json::to_vec(value)` with
+SHA-256. Preserve declared struct field order, sorted instance maps and
+the original observation string including whitespace.
+
+1. Construct `deduction::Scope` from `H("galadril.knowledge.tenant.v1", tenant_id)`,
+   `Program::digest()` and the ledger revision. Map every observation through
+   `Program::atom` with its explicit polarity and call `Program::snapshot`.
+2. Compute the collection as `H("galadril.knowledge.collection.v1", tuple)`.
+   The ordered tuple contains the tenant ID, instance namespace actor ID,
+   installation ID, canonical workspace UUID, instance ID, installation
+   selection, definition pin and program name. The selection fields in order
+   are `capability_id`, `version`, `revision` and `workspace_id`, retaining
+   any project prefix on that last selector.
+3. Build `certification::Pin` from this collection, the 32-byte archive pin
+   and `H("galadril.knowledge.revision.v1", instance)` over the full typed
+   record. After successful verification, query both polarities of the
+   requested atom in the returned model. The same canonical bytes apply to
+   the same closure after full or incremental maintenance. The historical
+   obligations of those executions can still differ.
