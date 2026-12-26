@@ -6,7 +6,9 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
+mod classes;
 mod graph;
+mod separation;
 #[cfg(test)]
 mod tests;
 mod vocabulary;
