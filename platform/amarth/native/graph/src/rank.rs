@@ -31,3 +31,31 @@ verus! {
         }
     }
 }
+
+/// Resolve a conditioning subset in one of the bounded signature rows.
+/// The guards cover all 28 pairs and 64 subsets at eight vertices.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+    result.is_some() == (pair < 28 && width <= 64 && subset < width),
+    match result {
+        Some(i) => i == pair * width + subset &&
+            pair * width <= i && i < (pair + 1) * width && i < 1792,
+        None => true,
+    },
+))]
+pub fn signature_index(
+    pair: usize,
+    width: usize,
+    subset: usize,
+) -> Option<usize> {
+    if pair >= 28 || width > 64 || subset >= width {
+        return None;
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(pair * width <= 27 * 64) by(nonlinear_arith)
+            requires pair <= 27, width <= 64;
+        assert((pair + 1) * width == pair * width + width) by(nonlinear_arith);
+    }
+    Some(pair * width + subset)
+}

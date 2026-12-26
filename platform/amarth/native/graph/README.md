@@ -50,3 +50,21 @@ one-to-one mapping from vertices to ranks and complete edge traversal.
 The Rust verifier checks these premises by permutation equality, map
 lookup and iteration over the canonical edges. Map semantics, traversal,
 class reconstruction and the surrounding host are outside the proof.
+
+## Separation lookup by occurrence
+
+Use `CheckedGraph::signature_separated` for static checked MAG, CPDAG
+and PAG queries on resolved variable IDs. This reads the complete
+signature without orienting edges or narrowing the model class. Lookup
+ranks the unordered pair in the strict upper triangle and removes the
+two endpoint bits from the conditioning mask. Generation still enumerates
+all legal subsets independently. The typed lookup cannot establish an
+extra restriction such as absence of selection in a relational design.
+
+The Verus check in `src/rank.rs` also covers the executable signature
+index arithmetic. For pair ordinals below 28, widths up to 64 and
+subset ranks below the width, the resulting index is in that pair's row
+and below 1,792. Rust checks the actual receipt length. Rank construction
+and mask compression are outside this proof. Differential tests compare
+all 1,792 queries in both endpoint orders against direct path search on
+an eight-vertex MAG.
