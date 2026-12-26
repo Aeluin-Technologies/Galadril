@@ -69,3 +69,53 @@ impl Extent {
         }
     }
 }
+
+/// Explicit phenomenon-time query over an already selected head.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TimeFilter {
+    /// Known instant.
+    At(i64),
+    /// Overlap with a nonempty half-open window.
+    Overlap(Period),
+    /// Opt into undated rows only.
+    Undated,
+}
+impl TimeFilter {
+    /// Match a selected live extent.
+    pub fn matches(self, extent: Extent) -> bool {
+        match self {
+            Self::At(t) => extent.contains(t),
+            Self::Overlap(p) => extent.overlaps(Extent::Period(p)),
+            Self::Undated => extent == Extent::Unknown,
+        }
+    }
+}
+
+/// Closed point sample window. Intervals require a separate sampling contract.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SampleWindow {
+    first: i64,
+    last: i64,
+}
+impl SampleWindow {
+    /// Construct an inclusive window, permitting singleton instants.
+    ///
+    /// # Errors
+    /// Rejects inverted bounds.
+    pub fn new(first: i64, last: i64) -> Result<Self, Error> {
+        if first > last {
+            return Err(Error::InvalidTime);
+        }
+        Ok(Self { first, last })
+    }
+    /// Return whether a point is in the window.
+    ///
+    /// # Errors
+    /// Refuses undated rows and unsampled states.
+    pub fn includes(self, extent: Extent) -> Result<bool, Error> {
+        let Extent::Point(t) = extent else {
+            return Err(Error::InvalidTime);
+        };
+        Ok(self.first <= t && t <= self.last)
+    }
+}

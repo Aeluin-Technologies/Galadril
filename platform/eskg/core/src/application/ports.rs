@@ -38,3 +38,107 @@ pub struct Influence {
     /// Position within this group.
     pub occurrence: u32,
 }
+
+use crate::{Error, History, Key, Snapshot, TimeFilter};
+
+/// Host-authenticated partition request. Scope also binds purpose,
+/// destination, workload and mandatory input universe.
+#[derive(Clone, Debug)]
+pub struct Admission {
+    /// Verified tenant namespace.
+    pub tenant: Key,
+    /// Private host binding.
+    pub scope: Key,
+    /// Approved profile.
+    pub profile: Key,
+    /// Closed recording position.
+    pub cut: u64,
+    /// Admitted generation number.
+    pub frontier: u64,
+    /// Optional phenomenon filter. Absence admits all times.
+    pub filter: Option<TimeFilter>,
+    /// Verified selector revisions including negative membership.
+    pub selectors: Vec<Ref>,
+    /// Bound on visible records.
+    pub limit: usize,
+}
+
+/// Live host decisions, never cached in the history. Missing mandatory data
+/// or unknown authorization must be an error, never a partial answer.
+pub trait AdmitCut {
+    /// Validate current authority, universe completeness, profile and pins.
+    /// Called before access and again before returning internal work.
+    ///
+    /// # Errors
+    /// Refuse incomplete, revoked or unsupported requests.
+    fn check(&self, request: &Admission) -> Result<(), Error>;
+    /// Validate all obligations of this exact revision, including controls.
+    /// False is allowed only for a denied member of an expressly restricted projection.
+    ///
+    /// # Errors
+    /// Refuse unavailable evidence or indeterminate access.
+    fn includes(
+        &self,
+        request: &Admission,
+        revision: &Ref,
+    ) -> Result<bool, Error>;
+}
+
+/// Trusted reference scan. The host must isolate the authorization scan's
+/// work from visible quotas and provide a separate atomic release fence.
+///
+/// # Errors
+/// Fails closed on incomplete cuts, authority failure, cancellation or overflow.
+pub fn admit(
+    history: &History,
+    request: Admission,
+    host: &impl AdmitCut,
+    cancel: &impl Cancellation,
+) -> Result<Snapshot, Error> {
+    host.check(&request)?;
+    if history.tenant() != request.tenant.as_str() {
+        return Err(Error::Scope);
+    }
+    if request.cut > history.cut() {
+        return Err(Error::Unavailable);
+    }
+    let mut records = Vec::new();
+    for line in history.lines() {
+        let Some(head) = history.head(line, request.cut)? else {
+            continue;
+        };
+        let Some(extent) = head.edit().extent() else {
+            continue;
+        };
+        let reference = head.edit().reference();
+        if !host.includes(&request, reference)? {
+            continue;
+        }
+        if cancel.cancelled() {
+            return Err(Error::Cancelled);
+        }
+        if request.filter.is_some_and(|filter| !filter.matches(extent)) {
+            continue;
+        }
+        if records.len() >= request.limit {
+            return Err(Error::Budget);
+        }
+        records.push(crate::Record {
+            reference: reference.clone(),
+            extent,
+        });
+    }
+    if cancel.cancelled() {
+        return Err(Error::Cancelled);
+    }
+    host.check(&request)?;
+    Snapshot::new(
+        history.tenant(),
+        request.scope,
+        request.profile,
+        request.cut,
+        request.frontier,
+        records,
+        request.selectors,
+    )
+}

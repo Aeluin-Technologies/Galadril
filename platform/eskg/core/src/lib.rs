@@ -11,3 +11,4 @@ pub use domain::{identity::*, incidence::*, time::*};
 #[cfg(test)]
 mod tests;
 pub use application::snapshot::*;
+pub use domain::revision::*;
