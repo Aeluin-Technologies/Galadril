@@ -164,7 +164,19 @@ SCIENCE_EXECUTION_PROGRESS = """
                prepared_admission_sha256 IS NOT NULL AS staged,
                date_trunc('hour', created_at AT TIME ZONE 'UTC') <>
                    date_trunc('hour', updated_at AT TIME ZONE 'UTC') AS crossed_hour,
-               count(*) AS count
+               count(*) AS count,
+               round(sum(extract(epoch FROM updated_at - created_at)) * 1000)
+                   AS claim_to_update_ms,
+               round(percentile_cont(0.5) WITHIN GROUP (
+                   ORDER BY extract(epoch FROM updated_at - created_at) * 1000
+               )) AS p50_ms,
+               round(percentile_cont(0.95) WITHIN GROUP (
+                   ORDER BY extract(epoch FROM updated_at - created_at) * 1000
+               )) AS p95_ms,
+               round(max(extract(epoch FROM updated_at - created_at)) * 1000)
+                   AS longest_ms,
+               round(extract(epoch FROM max(updated_at) - min(created_at)) * 1000)
+                   AS span_ms
         FROM pipeline_executions
         WHERE tenant_id IN ('debug_tenant', 'isolated_e2e_tenant')
           AND step IN ('infer', 'resolve', 'sink', 'discover')

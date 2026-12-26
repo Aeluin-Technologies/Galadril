@@ -5,6 +5,7 @@ mod checkpoint;
 mod decision;
 mod delivery;
 pub(super) mod document_delivery;
+mod effects;
 mod embedding;
 mod native_authorization;
 mod partition;
@@ -93,6 +94,30 @@ impl Lease {
     }
 }
 
+struct DeliveryAttempt<'a> {
+    tenant: &'a str,
+    source: &'a str,
+    revision: &'a str,
+    marker: [u8; 32],
+    now: Instant,
+}
+
+impl DeliveryAttempt<'_> {
+    fn matches(&self, worker: &Worker) -> bool {
+        worker.ingress_route.is_some() &&
+            worker.source_marker == self.marker &&
+            worker.admission.input.source_object_id.as_ref() == self.source &&
+            worker.admission.input.revision.as_ref() == self.revision
+    }
+}
+
+struct OpenedLease {
+    tenant_id: String,
+    metadata_target: Option<String>,
+    context_id: String,
+    lease: Arc<Lease>,
+}
+
 struct WorkerMetadata {
     symbol: RuntimeSymbol,
     schema: Option<serde_json::Value>,
@@ -103,6 +128,11 @@ struct DependencyAuthority<'a> {
     actor: &'a Actor,
     calculation: &'a Arc<ExecutionContext>,
     facts: &'a QueryContext,
+}
+
+struct EffectSelections {
+    receipts: Vec<Option<String>>,
+    allowed_reads: Option<Vec<bool>>,
 }
 
 struct EffectBatch<'a> {
@@ -151,6 +181,173 @@ struct Worker {
 }
 
 impl Worker {
+    fn check_open_scope(&self, request: &RuntimeRequest) -> Result<()> {
+        if let Some((pipeline, revision, block, target)) = &self.ingress_route
+        {
+            ensure!(
+                pipeline == &request.pipeline_id &&
+                    revision == &request.pipeline_revision_id &&
+                    block == &request.block_id &&
+                    request.metadata_target.as_ref() == Some(target),
+                "Upload deployment changed"
+            );
+        }
+        if let Some(scope) = &self.resume {
+            ensure!(
+                scope.pipeline == request.pipeline_id &&
+                    scope.revision == request.pipeline_revision_id &&
+                    scope.block == request.block_id,
+                "GOL lineage scope rejected"
+            );
+        }
+
+        Ok(())
+    }
+
+    /// Re-read IAM after dependency checks. A changed principal or ceiling
+    /// requires a new admission, even for an otherwise public input.
+    fn check_metadata_actor(&self, current: &Actor) -> Result<()> {
+        let admitted = &self.admission.actor;
+        ensure!(
+            current.tenant == admitted.tenant &&
+                current.issuer == admitted.issuer &&
+                current.subject_type == admitted.subject_type &&
+                current.subject_id == admitted.subject_id &&
+                current.cedar == admitted.cedar &&
+                current.clearance == admitted.clearance,
+            RuntimeError::Denied
+        );
+        Ok(())
+    }
+
+    fn check_open_projection(&self, request: &RuntimeRequest) -> Result<()> {
+        ensure!(
+            self.sealed
+                .lock()
+                .map_err(|_| anyhow::anyhow!("GOL checkpoint unavailable"))?
+                .as_ref()
+                .map_or_else(
+                    || self.accepts_effect(false),
+                    |sealed| Ok(request.metadata_target.as_deref() ==
+                        Some(&sealed.transfer_target)),
+                )?,
+            "GOL sealed stage only opens its transfer projection"
+        );
+
+        Ok(())
+    }
+
+    fn existing_lease(
+        &self,
+        request: &RuntimeRequest,
+    ) -> Result<Option<(String, Arc<Lease>)>> {
+        Ok(self
+            .leases
+            .lock()
+            .map_err(|_| anyhow::anyhow!("GOL runtime unavailable"))?
+            .iter()
+            .find(|(_, lease)| {
+                lease.pipeline == request.pipeline_id &&
+                    lease.revision == request.pipeline_revision_id &&
+                    lease.block == request.block_id
+            })
+            .map(|(id, lease)| (id.clone(), Arc::clone(lease))))
+    }
+
+    fn retain_metadata(
+        &self,
+        lease: &Lease,
+        key: &str,
+        fields: BTreeSet<Name>,
+    ) -> Result<()> {
+        let mut additions = BTreeSet::new();
+        additions.insert(Dependency {
+            ontology: lease.ontology.clone(),
+            target: key.to_owned(),
+            instance_id: "__schema".into(),
+            revision: lease.source_revision.clone(),
+            operation: Operation::Describe,
+        });
+        for field in fields {
+            additions.insert(Dependency {
+                ontology: lease.ontology.clone(),
+                target: format!("{key}.{field}"),
+                instance_id: "__schema".into(),
+                revision: lease.source_revision.clone(),
+                operation: Operation::Describe,
+            });
+        }
+        drop(self.retain_dependencies(additions)?);
+
+        Ok(())
+    }
+
+    fn computation_scope(
+        &self,
+        actor: &Actor,
+        lease: &Lease,
+    ) -> Result<String> {
+        // Resumed attempts receive a new admission token. Only a verified
+        // origin, principal, flow and deployment may share pure estimates.
+        let scope = serde_json::to_vec(&(
+            "gol.compute.v1",
+            self.source_marker,
+            &self.admission.input.revision,
+            &actor.tenant,
+            &actor.issuer,
+            &actor.subject_type,
+            &actor.subject_id,
+            &actor.clearance.classification,
+            &actor.clearance.compartments,
+            self.admission.context.current_label()?,
+            &lease.pipeline,
+            &lease.revision,
+            &lease.block,
+        ))?;
+
+        Ok(format!("{:x}", Sha256::digest(scope)))
+    }
+
+    fn check_effect_ownership(&self, request: &BeginEffects) -> Result<()> {
+        ensure!(
+            self.sealed
+                .lock()
+                .map_err(|_| anyhow::anyhow!("GOL checkpoint unavailable"))?
+                .as_ref()
+                .map_or_else(
+                    || self.accepts_effect(request.native_running.is_some()),
+                    |sealed| Ok(request.native_running.is_none() &&
+                        request.effects.iter().all(|effect| {
+                            effect
+                                .is_checkpoint_release(&sealed.transfer_target)
+                        })),
+                )?,
+            "GOL sealed stage only authorizes its broker transfer"
+        );
+
+        Ok(())
+    }
+
+    fn effect_lease(&self, request: &BeginEffects) -> Result<Arc<Lease>> {
+        let lease = self
+            .leases
+            .lock()
+            .map_err(|_| anyhow::anyhow!("GOL runtime unavailable"))?
+            .get(&request.context_id)
+            .cloned()
+            .context("GOL lease unavailable")?;
+        ensure!(
+            lease.pipeline == request.pipeline_id &&
+                lease.revision == request.pipeline_revision_id &&
+                lease.block == request.block_id &&
+                lease.archive.generation().to_string() ==
+                    request.generation_id,
+            "GOL lease unavailable"
+        );
+
+        Ok(lease)
+    }
+
     /// An incomplete history cannot authorize later control-dependent effects.
     /// Invalidate this admission before releasing the unchanged history.
     fn retain_dependencies(
@@ -310,6 +507,72 @@ fn source_head_failure(
         },
         _ => RuntimeError::Denied,
     }
+}
+
+fn worker_description(
+    result: Result<
+        galadril_ontology::export::SymbolDescription,
+        RemoteDescriptionError,
+    >,
+) -> Result<Option<galadril_ontology::export::SymbolDescription>> {
+    match result {
+        Ok(description) => Ok(Some(description)),
+        Err(RemoteDescriptionError::Archive(error)) => Err(error.into()),
+        Err(RemoteDescriptionError::Projection(
+            ExportError::DescriptionDenied(reason),
+        )) => {
+            tracing::warn!(event.name = "gol.worker.metadata.withheld", reason = ?reason);
+            Ok(None)
+        },
+        Err(RemoteDescriptionError::Projection(ExportError::Unavailable)) => {
+            tracing::warn!(
+                event.name = "gol.worker.metadata.withheld",
+                reason = "projection_unavailable"
+            );
+            Ok(None)
+        },
+        Err(RemoteDescriptionError::Projection(error)) => Err(error.into()),
+    }
+}
+
+fn worker_symbol(
+    description: galadril_ontology::export::SymbolDescription,
+    target: &Reference,
+) -> Result<RuntimeSymbol> {
+    let roles = description
+        .roles
+        .iter()
+        .map(|role| {
+            (
+                role.name.to_string(),
+                galadril_registry::gol_service::symbol_key(&role.role.entity),
+            )
+        })
+        .collect();
+    let version = owner(target)?.version().to_string();
+    let mut described = symbol(description)?;
+    let properties = described
+        .properties
+        .into_iter()
+        .map(|property| {
+            (
+                property.name,
+                serde_json::json!({"type": property.type_name}),
+            )
+        })
+        .collect();
+    if matches!(target, Reference::Field(_)) {
+        described.kind = "field".into();
+    }
+    Ok(RuntimeSymbol {
+        key: described.key,
+        name: described.name,
+        kind: described.kind,
+        version,
+        references: described.references,
+        properties,
+        roles,
+    })
 }
 
 fn policy_failure(reason: Denial) -> RuntimeError {
@@ -611,27 +874,17 @@ impl GolService {
             .lock()
             .map_err(|_| anyhow::anyhow!("GOL runtime unavailable"))?;
         entries.retain(|_, value| checkpoint::worker_is_retained(value, now));
-        for (token, worker) in entries.iter() {
-            if worker.ingress_route.is_some() &&
-                worker.source_marker == source_marker &&
-                worker.admission.input.source_object_id.as_ref() ==
-                    source_object_id &&
-                worker.admission.input.revision.as_ref() == revision
-            {
-                ensure!(
-                    !worker.invalid.load(Ordering::Acquire) &&
-                        worker.expires > now &&
-                        self.admissions
-                            .resolve(token, tenant, &source_object_id, now)?
-                            .is_some(),
-                    "Unsettled delivery"
-                );
-                if worker.admission.actor.clearance == actor.clearance &&
-                    worker.matches_background(facts)
-                {
-                    return Ok(token.clone());
-                }
-            }
+        let attempt = DeliveryAttempt {
+            tenant,
+            source: &source_object_id,
+            revision,
+            marker: source_marker,
+            now,
+        };
+        if let Some(token) =
+            self.reusable_delivery(&attempt, &entries, &actor, facts)?
+        {
+            return Ok(token);
         }
         ensure!(entries.len() < 1024, "GOL runtime capacity reached");
         let token = self.admissions.admit(
@@ -687,6 +940,39 @@ impl GolService {
             }),
         );
         Ok(token)
+    }
+
+    fn reusable_delivery(
+        &self,
+        attempt: &DeliveryAttempt<'_>,
+        entries: &BTreeMap<String, Arc<Worker>>,
+        actor: &Actor,
+        facts: &QueryContext,
+    ) -> Result<Option<String>> {
+        for (token, worker) in entries {
+            if !attempt.matches(worker) {
+                continue;
+            }
+            ensure!(
+                !worker.invalid.load(Ordering::Acquire) &&
+                    worker.expires > attempt.now &&
+                    self.admissions
+                        .resolve(
+                            token,
+                            attempt.tenant,
+                            attempt.source,
+                            attempt.now
+                        )?
+                        .is_some(),
+                "Unsettled delivery"
+            );
+            if worker.admission.actor.clearance == actor.clearance &&
+                worker.matches_background(facts)
+            {
+                return Ok(Some(token.clone()));
+            }
+        }
+        Ok(None)
     }
 
     /// A dedicated deployment credential authenticates the private worker
@@ -893,6 +1179,15 @@ impl GolService {
         }
         ensure!(entries.len() < 1024, "GOL runtime capacity reached");
 
+        self.install_resumed(&mut entries, pending, now)
+    }
+
+    fn install_resumed(
+        &self,
+        entries: &mut BTreeMap<String, Arc<Worker>>,
+        pending: ResumedWorker,
+        now: Instant,
+    ) -> Result<String> {
         let ResumeAuthority {
             actor,
             input,
@@ -946,44 +1241,26 @@ impl GolService {
             &request.tenant_id,
             &request.source_object_id,
         )?;
-        if let Some((pipeline, revision, block, target)) =
-            &worker.ingress_route
-        {
-            ensure!(
-                pipeline == &request.pipeline_id &&
-                    revision == &request.pipeline_revision_id &&
-                    block == &request.block_id &&
-                    request.metadata_target.as_ref() == Some(target),
-                "Upload deployment changed"
-            );
-        }
-        if let Some(scope) = &worker.resume {
-            ensure!(
-                scope.pipeline == request.pipeline_id &&
-                    scope.revision == request.pipeline_revision_id &&
-                    scope.block == request.block_id,
-                "GOL lineage scope rejected"
-            );
-        }
+
+        worker.check_open_scope(&request)?;
         *phase = "boundary";
         let _boundary = self.worker_boundary(&worker).await?;
-        ensure!(
-            worker
-                .sealed
-                .lock()
-                .map_err(|_| anyhow::anyhow!("GOL checkpoint unavailable"))?
-                .as_ref()
-                .map_or_else(
-                    || worker.accepts_effect(false),
-                    |sealed| Ok(request.metadata_target.as_deref() ==
-                        Some(&sealed.transfer_target)),
-                )?,
-            "GOL sealed stage only opens its transfer projection"
-        );
+        worker.check_open_projection(&request)?;
 
         *phase = "principal_and_input";
         self.verify_worker(&worker, &request.pipeline_id).await?;
         *phase = "binding";
+        let binding = self.open_binding(&worker, &request).await?;
+        let opened = self.open_lease(&worker, request, binding, phase).await?;
+        *phase = "metadata";
+        retry_worker_metadata(|| self.lease_metadata(&worker, &opened)).await
+    }
+
+    async fn open_binding(
+        &self,
+        worker: &Worker,
+        request: &RuntimeRequest,
+    ) -> Result<GolBinding> {
         let binding = self
             .registry
             .clone()
@@ -1001,122 +1278,146 @@ impl GolService {
             "GOL binding scope changed"
         );
         if binding.pipeline_id != request.pipeline_id {
-            self.verify_pipeline_execute(&worker, &binding.pipeline_id)
+            self.verify_pipeline_execute(worker, &binding.pipeline_id)
                 .await?;
         }
-        let existing = {
-            worker
-                .leases
-                .lock()
-                .map_err(|_| anyhow::anyhow!("GOL runtime unavailable"))?
-                .iter()
-                .find(|(_, lease)| {
-                    lease.pipeline == request.pipeline_id &&
-                        lease.revision == request.pipeline_revision_id &&
-                        lease.block == request.block_id
-                })
-                .map(|(id, lease)| (id.clone(), Arc::clone(lease)))
-        };
-        *phase = "lease";
-        let (context_id, lease) = if let Some((id, lease)) = existing {
-            ensure!(lease.matches_binding(binding), "GOL binding changed");
-            (id, lease)
-        } else {
-            let resource_resolver =
-                ResourceResolverPin::capture(&request, &binding)?;
-            let archive = self
-                .backend()?
-                .open(
-                    &request.tenant_id,
-                    &binding.ontology_id,
-                    Some(&binding.generation),
-                )
-                .await?;
-            let provenance =
-                archive.provenance().context("GOL provenance unavailable")?;
-            ensure!(
-                provenance.source_revision.as_ref() == binding.source_revision,
-                "GOL source binding changed"
-            );
-            let targets = binding.symbols.into_iter().collect::<BTreeSet<_>>();
-            ensure!(
-                !targets.is_empty() && targets.len() <= 1024,
-                "GOL binding selection unavailable"
-            );
 
-            let id = Uuid::new_v4().simple().to_string();
-            let mut leases = worker
-                .leases
-                .lock()
-                .map_err(|_| anyhow::anyhow!("GOL runtime unavailable"))?;
-            ensure!(leases.len() < 256, "GOL runtime capacity reached");
-            ensure!(!leases.contains_key(&id), "GOL runtime unavailable");
-            let mut pins = worker
-                .pins
-                .lock()
-                .map_err(|_| anyhow::anyhow!("GOL runtime unavailable"))?;
-            record_generation_pins(
-                &mut pins,
-                std::iter::once((
-                    binding.ontology_id.clone(),
-                    binding.generation,
-                ))
+        Ok(binding)
+    }
+
+    async fn open_lease(
+        &self,
+        worker: &Worker,
+        request: RuntimeRequest,
+        binding: GolBinding,
+        phase: &mut &'static str,
+    ) -> Result<OpenedLease> {
+        let existing = worker.existing_lease(&request)?;
+        *phase = "lease";
+        if let Some((id, lease)) = existing {
+            ensure!(lease.matches_binding(binding), "GOL binding changed");
+            return Ok(OpenedLease {
+                tenant_id: request.tenant_id,
+                metadata_target: request.metadata_target,
+                context_id: id,
+                lease,
+            });
+        }
+        let resource_resolver =
+            ResourceResolverPin::capture(&request, &binding)?;
+        let archive = self
+            .backend()?
+            .open(
+                &request.tenant_id,
+                &binding.ontology_id,
+                Some(&binding.generation),
+            )
+            .await?;
+        let provenance =
+            archive.provenance().context("GOL provenance unavailable")?;
+        ensure!(
+            provenance.source_revision.as_ref() == binding.source_revision,
+            "GOL source binding changed"
+        );
+        let targets = binding.symbols.into_iter().collect::<BTreeSet<_>>();
+        ensure!(
+            !targets.is_empty() && targets.len() <= 1024,
+            "GOL binding selection unavailable"
+        );
+
+        let id = Uuid::new_v4().simple().to_string();
+        let mut leases = worker
+            .leases
+            .lock()
+            .map_err(|_| anyhow::anyhow!("GOL runtime unavailable"))?;
+        ensure!(leases.len() < 256, "GOL runtime capacity reached");
+        ensure!(!leases.contains_key(&id), "GOL runtime unavailable");
+        let mut pins = worker
+            .pins
+            .lock()
+            .map_err(|_| anyhow::anyhow!("GOL runtime unavailable"))?;
+        record_generation_pins(
+            &mut pins,
+            std::iter::once((binding.ontology_id.clone(), binding.generation))
                 .chain(provenance.dependencies.iter().map(
                     |(name, generation)| {
                         (name.to_string(), generation.to_string())
                     },
                 )),
-            )?;
-            let lease = Arc::new(Lease {
-                pipeline: request.pipeline_id,
-                revision: request.pipeline_revision_id,
-                block: request.block_id,
-                binding_pipeline: binding.pipeline_id,
-                binding_block: binding.block_id,
-                resource_resolver,
-                ontology: binding.ontology_id,
-                source_revision: binding.source_revision,
-                targets,
-                archive,
-                execution_metadata_opened: AtomicBool::new(false),
-            });
-            leases.insert(id.clone(), Arc::clone(&lease));
-            (id, lease)
-        };
-        *phase = "dependencies";
-        self.recheck_dependencies(&worker, &mut BTreeMap::new(), None)
-            .await?;
-        *phase = "metadata";
+        )?;
+        let lease = Arc::new(Lease {
+            pipeline: request.pipeline_id,
+            revision: request.pipeline_revision_id,
+            block: request.block_id,
+            binding_pipeline: binding.pipeline_id,
+            binding_block: binding.block_id,
+            resource_resolver,
+            ontology: binding.ontology_id,
+            source_revision: binding.source_revision,
+            targets,
+            archive,
+            execution_metadata_opened: AtomicBool::new(false),
+        });
+        leases.insert(id.clone(), Arc::clone(&lease));
+
+        Ok(OpenedLease {
+            tenant_id: request.tenant_id,
+            metadata_target: request.metadata_target,
+            context_id: id,
+            lease,
+        })
+    }
+
+    async fn lease_metadata(
+        &self,
+        worker: &Worker,
+        opened: &OpenedLease,
+    ) -> Result<RuntimeLease> {
+        let OpenedLease {
+            tenant_id,
+            metadata_target,
+            context_id,
+            lease,
+        } = opened;
         let backend = self.backend()?;
         ensure!(backend.signer.is_some(), "GOL effect signing unavailable");
+        // One open is one relationship decision. Retry the entire projection
+        // on transient failure so no grants or symbols cross revisions.
+        let relationships = backend
+            .provider
+            .read_snapshot(&worker.admission.actor.subject_id)
+            .await
+            .ok_or(RuntimeError::Unavailable)?;
+        self.recheck_dependencies(
+            worker,
+            &mut BTreeMap::new(),
+            Some(&relationships),
+        )
+        .await?;
         let actor = self
-            .actor(&request.tenant_id, &worker.admission.actor.subject_id)
+            .actor(tenant_id, &worker.admission.actor.subject_id)
             .await?;
+        worker.check_metadata_actor(&actor)?;
         let mut symbols = Vec::new();
         let mut schemas = BTreeMap::new();
-        let mut reader_lease = Arc::clone(&lease);
+        let mut reader_lease = Arc::clone(lease);
         for key in worker_metadata_targets(
             &lease.targets,
-            request.metadata_target.as_deref(),
+            metadata_target.as_deref(),
         )? {
-            let (refreshed, metadata) = retry_worker_metadata(|| {
-                let worker = worker.as_ref();
-                let context_id = context_id.as_str();
-                let actor = &actor;
-                let reader = Arc::clone(&reader_lease);
-                async move {
-                    let reader =
-                        self.refresh_lease(worker, context_id, reader).await?;
-                    let metadata = self
-                        .worker_metadata(worker, actor, &reader.archive, key)
-                        .await?;
-                    Ok((reader, metadata))
-                }
-            })
-            .await?;
-            reader_lease = refreshed;
+            reader_lease =
+                self.refresh_lease(worker, context_id, reader_lease).await?;
+            let metadata = self
+                .worker_metadata(
+                    worker,
+                    &actor,
+                    &reader_lease.archive,
+                    key,
+                    &relationships,
+                )
+                .await?;
             let Some(metadata) = metadata else {
-                if request.metadata_target.is_some() {
+                if metadata_target.is_some() {
                     return Err(RuntimeError::Denied.into());
                 }
                 continue;
@@ -1124,24 +1425,8 @@ impl GolService {
             if let Some(schema) = metadata.schema {
                 schemas.insert(key.clone(), schema);
             }
-            let mut additions = BTreeSet::new();
-            additions.insert(Dependency {
-                ontology: lease.ontology.clone(),
-                target: key.clone(),
-                instance_id: "__schema".into(),
-                revision: lease.source_revision.clone(),
-                operation: Operation::Describe,
-            });
-            for field in metadata.fields {
-                additions.insert(Dependency {
-                    ontology: lease.ontology.clone(),
-                    target: format!("{key}.{field}"),
-                    instance_id: "__schema".into(),
-                    revision: lease.source_revision.clone(),
-                    operation: Operation::Describe,
-                });
-            }
-            drop(worker.retain_dependencies(additions)?);
+
+            worker.retain_metadata(lease, key, metadata.fields)?;
             symbols.push(metadata.symbol);
         }
         let version = lease
@@ -1153,36 +1438,19 @@ impl GolService {
             .context("GOL module unavailable")?
             .version()
             .to_string();
-        if request.metadata_target.is_none() {
+        if metadata_target.is_none() {
             reader_lease
                 .execution_metadata_opened
                 .store(true, Ordering::Release);
         }
-        // Resumed attempts receive a new admission token. Only a verified
-        // origin, principal, flow and deployment may share pure estimates.
-        let scope = serde_json::to_vec(&(
-            "gol.compute.v1",
-            worker.source_marker,
-            &worker.admission.input.revision,
-            &actor.tenant,
-            &actor.issuer,
-            &actor.subject_type,
-            &actor.subject_id,
-            &actor.clearance.classification,
-            &actor.clearance.compartments,
-            worker.admission.context.current_label()?,
-            &lease.pipeline,
-            &lease.revision,
-            &lease.block,
-        ))?;
         Ok(RuntimeLease {
-            computation_scope: format!("{:x}", Sha256::digest(scope)),
-            tenant_id: request.tenant_id,
+            computation_scope: worker.computation_scope(&actor, lease)?,
+            tenant_id: tenant_id.clone(),
             ontology_id: lease.ontology.clone(),
             ontology_version: version,
             source_revision: lease.source_revision.clone(),
             generation_id: lease.archive.generation().to_string(),
-            context_id,
+            context_id: context_id.clone(),
             symbols,
             schemas,
         })
@@ -1194,6 +1462,7 @@ impl GolService {
         actor: &Actor,
         archive: &RemoteArchive,
         key: &str,
+        relationships: &DecisionProvider<'_>,
     ) -> Result<Option<WorkerMetadata>> {
         let backend = self.backend()?;
         let target = resolve(archive, key)?;
@@ -1209,81 +1478,58 @@ impl GolService {
                 context_flow: &backend.profile.context_floor,
             })
             .await?;
+        let prepared = prepared.at_consistency(&relationships.consistency);
         let projection = prepared.projection(access, BTreeSet::new())?;
-        let description = match archive
-            .describe_checked(&projection, &prepared, &backend.provider)
-            .await
-        {
-            Ok(description) => description,
-            Err(RemoteDescriptionError::Archive(error)) => {
-                return Err(error.into());
-            },
-            Err(RemoteDescriptionError::Projection(
-                ExportError::DescriptionDenied(reason),
-            )) => {
-                tracing::warn!(event.name = "gol.worker.metadata.withheld", reason = ?reason);
-                return Ok(None);
-            },
-            Err(RemoteDescriptionError::Projection(
-                ExportError::Unavailable,
-            )) => {
-                tracing::warn!(
-                    event.name = "gol.worker.metadata.withheld",
-                    reason = "projection_unavailable"
-                );
-                return Ok(None);
-            },
-            Err(RemoteDescriptionError::Projection(error)) => {
-                return Err(error.into());
-            },
+        let Some(description) = worker_description(
+            archive
+                .describe_checked(&projection, &prepared, relationships)
+                .await,
+        )?
+        else {
+            return Ok(None);
         };
         let fields: BTreeSet<_> = description
             .properties
             .iter()
             .map(|property| property.name.clone())
             .collect();
-        let roles = description
-            .roles
-            .iter()
-            .map(|role| {
-                (
-                    role.name.to_string(),
-                    galadril_registry::gol_service::symbol_key(
-                        &role.role.entity,
-                    ),
-                )
-            })
-            .collect();
-        let target = &projection.root.access.route.target;
-        let version = owner(target)?.version().to_string();
-        let mut described = symbol(description)?;
-        let properties = described
-            .properties
-            .into_iter()
-            .map(|property| {
-                (
-                    property.name,
-                    serde_json::json!({"type": property.type_name}),
-                )
-            })
-            .collect();
-        if matches!(target, Reference::Field(_)) {
-            described.kind = "field".into();
-        }
+
+        let symbol =
+            worker_symbol(description, &projection.root.access.route.target)?;
         let projection =
             prepared.projection(projection.root.access, fields)?;
+        let schema = Self::worker_schema(
+            relationships,
+            archive,
+            &projection,
+            &prepared,
+        )
+        .await?;
+        Ok(Some(WorkerMetadata {
+            symbol,
+            schema,
+            fields: projection.root.fields,
+        }))
+    }
+
+    async fn worker_schema(
+        relationships: &DecisionProvider<'_>,
+        archive: &RemoteArchive,
+        projection: &galadril_ontology::export::Projection,
+        prepared: &snapshot::Snapshot<'_>,
+    ) -> Result<Option<serde_json::Value>> {
         let options = worker_json_options();
         let mappings = galadril_registry::gol::registered_json_mappings()?;
         let schema = archive
             .export_schema(
                 &ExportRequest {
-                    projection: &projection,
+                    projection,
                     part: SchemaPart::Value,
                     options: &options,
                     mappings: &mappings,
                 },
-                &prepared,
-                &backend.provider,
+                prepared,
+                relationships,
             )
             .await;
         ensure!(archive.is_live(), RemoteError::Expired);
@@ -1295,19 +1541,7 @@ impl GolService {
             ) => return Err(error.into()),
             Err(_) => None,
         };
-        Ok(Some(WorkerMetadata {
-            symbol: RuntimeSymbol {
-                key: described.key,
-                name: described.name,
-                kind: described.kind,
-                version,
-                references: described.references,
-                properties,
-                roles,
-            },
-            schema,
-            fields: projection.root.fields,
-        }))
+        Ok(schema)
     }
 
     /// Refreshes expired physical readers without resetting calculation state.
@@ -2057,65 +2291,10 @@ impl GolService {
         request: BeginEffects,
         phase: &mut &'static str,
     ) -> Result<EffectResponse> {
-        *phase = "effect_request";
-        request.validate()?;
-        self.validate_attachment_receiver(&request)?;
-        *phase = "admission";
-        let worker = self.worker(
-            &request.admission,
-            &request.tenant_id,
-            &request.source_object_id,
-        )?;
-        ensure!(
-            !request.attests_input() || worker.resume.is_none(),
-            RuntimeError::Denied
-        );
-        *phase = "effect_boundary";
-        let boundary = self.worker_boundary(&worker).await?;
-        *phase = "effect_ownership";
-        ensure!(
-            worker
-                .sealed
-                .lock()
-                .map_err(|_| anyhow::anyhow!("GOL checkpoint unavailable"))?
-                .as_ref()
-                .map_or_else(
-                    || worker.accepts_effect(request.native_running.is_some()),
-                    |sealed| Ok(request.native_running.is_none() &&
-                        request.effects.iter().all(|effect| {
-                            effect
-                                .is_checkpoint_release(&sealed.transfer_target)
-                        })),
-                )?,
-            "GOL sealed stage only authorizes its broker transfer"
-        );
-
-        *phase = "worker_source";
-        self.verify_worker(&worker, &request.pipeline_id).await?;
-        *phase = "lease_binding";
-        let lease = worker
-            .leases
-            .lock()
-            .map_err(|_| anyhow::anyhow!("GOL runtime unavailable"))?
-            .get(&request.context_id)
-            .cloned()
-            .context("GOL lease unavailable")?;
-        ensure!(
-            lease.pipeline == request.pipeline_id &&
-                lease.revision == request.pipeline_revision_id &&
-                lease.block == request.block_id &&
-                lease.archive.generation().to_string() ==
-                    request.generation_id,
-            "GOL lease unavailable"
-        );
-        *phase = "native_settlement";
-        let native_running =
-            self.check_native_running(&worker, &request, &lease).await?;
-        *phase = "parent_pipeline";
-        if lease.binding_pipeline != lease.pipeline {
-            self.verify_pipeline_execute(&worker, &lease.binding_pipeline)
-                .await?;
-        }
+        let (worker, boundary) =
+            self.lock_effect_worker(&request, phase).await?;
+        let (lease, native_running) =
+            self.bind_effect_lease(&worker, &request, phase).await?;
         *phase = "worker_identity";
         let backend = self.backend()?;
         let actor = self
@@ -2128,61 +2307,21 @@ impl GolService {
             .await
             .ok_or(RuntimeError::Unavailable)?;
         *phase = "dependencies";
-        let mut archives = BTreeMap::new();
-        let rechecked = self
-            .recheck_dependencies(&worker, &mut archives, Some(&relationships))
-            .await?;
-        let current = match archives.entry(lease.ontology.clone()) {
-            std::collections::btree_map::Entry::Occupied(entry) => {
-                Arc::clone(entry.get())
-            },
-            std::collections::btree_map::Entry::Vacant(entry) => Arc::clone(
-                entry.insert(Arc::new(
-                    backend
-                        .open(&request.tenant_id, &lease.ontology, None)
-                        .await?,
-                )),
-            ),
-        };
-        let mut batch = EffectBatch {
-            read_budget: ReadBudget::default(),
-            worker: &worker,
-            lease: &lease,
-            actor: &actor,
-            current,
-            archives,
-            rechecked,
-            source_override: None,
-        };
-        let (mut receipts, allowed_reads) = if request.select_readable {
-            let selected = self
-                .select_readable(
-                    &request.effects,
-                    &mut batch,
-                    phase,
-                    &relationships,
-                )
-                .await?;
-            (vec![None; selected.len()], Some(selected))
-        } else {
-            (
-                self.authorize_effects(
-                    &request.effects,
-                    &mut batch,
-                    phase,
-                    &relationships,
-                )
-                .await?,
-                None,
+        let mut batch = self
+            .prepare_effect_batch(
+                backend,
+                &worker,
+                &lease,
+                &actor,
+                &request.tenant_id,
+                &relationships,
             )
-        };
-        // A new permit needs the current Registry decision for the original
-        // publication, including every pinned capability activation.
-        *phase = "live_binding";
-        self.recheck_effect_binding(&request.tenant_id, &lease)
             .await?;
-        *phase = "embedding_profile";
-        self.resolve_embedding_effects(&request, &mut receipts)
+        let EffectSelections {
+            receipts,
+            allowed_reads,
+        } = self
+            .evaluate_effect_batch(&request, &mut batch, phase, &relationships)
             .await?;
         let native_authorization = native_running
             .as_ref()
@@ -2191,68 +2330,15 @@ impl GolService {
             })
             .transpose()?;
         *phase = "release";
-        let (permit, attachment_grant) = if let Some(attachment) =
-            batch.source_override.as_ref()
-        {
-            let (permit, grant) = self.mint_attachment_effect(
-                &request, &worker, attachment, boundary,
-            )?;
-            (permit, Some(grant))
-        } else if let (Some(store), Some(attestation), Some(authorization)) = (
-            &self.native_settlements,
-            native_running.as_ref(),
-            native_authorization.as_deref(),
-        ) {
-            ensure!(
-                worker.covers_native_pending_window(Instant::now()),
-                RuntimeError::Denied
-            );
-            let id = Uuid::new_v4();
-            let hash = request
-                .completion_hash(&id.simple().to_string())
-                .ok_or(RuntimeError::Invalid)?;
-            let reserved = store
-                .reserve(attestation.reservation(hash, authorization))
-                .await
-                .map_err(|_| RuntimeError::Unavailable)?;
-            ensure!(reserved, RuntimeError::Denied);
-
-            // The durable clock starts before the local hold. Until both
-            // exist the worker gate is held here and no permit leaves Gateway.
-            let issued = if worker.covers_native_pending_window(Instant::now())
-            {
-                self.workers.permits.begin_reserved_native(
-                    &request.tenant_id,
-                    &request.context_id,
-                    Arc::clone(&worker.invalid),
-                    boundary,
-                    id,
-                )
-            } else {
-                Err(RuntimeError::Denied.into())
-            };
-            if issued.is_err() {
-                let _rejected = store
-                    .complete(&request.tenant_id, hash, false)
-                    .await
-                    .map_err(|_| RuntimeError::Unavailable)?;
-            }
-            (issued?, None)
-        } else {
-            (
-                self.workers.permits.begin(
-                    &request.tenant_id,
-                    &request.context_id,
-                    Arc::clone(&worker.invalid),
-                    boundary,
-                    self.workers
-                        .permits
-                        .worker_start(Instant::now(), worker.expires)?,
-                    native_authorization.clone(),
-                )?,
-                None,
+        let (permit, attachment_grant) = self
+            .release_permit(
+                &request,
+                &batch,
+                boundary,
+                native_running.as_ref(),
+                native_authorization.as_deref(),
             )
-        };
+            .await?;
         let mut history = worker
             .effects
             .lock()
@@ -2279,6 +2365,228 @@ impl GolService {
         })
     }
 
+    async fn lock_effect_worker(
+        &self,
+        request: &BeginEffects,
+        phase: &mut &'static str,
+    ) -> Result<(Arc<Worker>, tokio::sync::OwnedMutexGuard<()>)> {
+        *phase = "effect_request";
+        request.validate()?;
+        self.validate_attachment_receiver(request)?;
+        *phase = "admission";
+        let worker = self.worker(
+            &request.admission,
+            &request.tenant_id,
+            &request.source_object_id,
+        )?;
+        ensure!(
+            !request.attests_input() || worker.resume.is_none(),
+            RuntimeError::Denied
+        );
+        *phase = "effect_boundary";
+        let boundary = self.worker_boundary(&worker).await?;
+        *phase = "effect_ownership";
+
+        worker.check_effect_ownership(request)?;
+        Ok((worker, boundary))
+    }
+
+    async fn bind_effect_lease<'a>(
+        &self,
+        worker: &'a Worker,
+        request: &'a BeginEffects,
+        phase: &mut &'static str,
+    ) -> Result<(
+        Arc<Lease>,
+        Option<native_authorization::NativeRunningAttestation<'a>>,
+    )> {
+        *phase = "worker_source";
+        self.verify_worker(worker, &request.pipeline_id).await?;
+        *phase = "lease_binding";
+        let lease = worker.effect_lease(request)?;
+        *phase = "native_settlement";
+        let native_running =
+            self.check_native_running(worker, request, &lease).await?;
+        *phase = "parent_pipeline";
+        if lease.binding_pipeline != lease.pipeline {
+            self.verify_pipeline_execute(worker, &lease.binding_pipeline)
+                .await?;
+        }
+
+        Ok((lease, native_running))
+    }
+
+    async fn prepare_effect_batch<'a>(
+        &self,
+        backend: &super::Backend,
+        worker: &'a Worker,
+        lease: &'a Lease,
+        actor: &'a Actor,
+        tenant_id: &str,
+        relationships: &DecisionProvider<'_>,
+    ) -> Result<EffectBatch<'a>> {
+        let mut archives = BTreeMap::new();
+        let rechecked = self
+            .recheck_dependencies(worker, &mut archives, Some(relationships))
+            .await?;
+        let current = match archives.entry(lease.ontology.clone()) {
+            std::collections::btree_map::Entry::Occupied(entry) => {
+                Arc::clone(entry.get())
+            },
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                Arc::clone(entry.insert(Arc::new(
+                    backend.open(tenant_id, &lease.ontology, None).await?,
+                )))
+            },
+        };
+        Ok(EffectBatch {
+            read_budget: ReadBudget::default(),
+            worker,
+            lease,
+            actor,
+            current,
+            archives,
+            rechecked,
+            source_override: None,
+        })
+    }
+
+    async fn evaluate_effect_batch(
+        &self,
+        request: &BeginEffects,
+        batch: &mut EffectBatch<'_>,
+        phase: &mut &'static str,
+        relationships: &DecisionProvider<'_>,
+    ) -> Result<EffectSelections> {
+        let (mut receipts, allowed_reads) = if request.select_readable {
+            let selected = self
+                .select_readable(&request.effects, batch, phase, relationships)
+                .await?;
+            (vec![None; selected.len()], Some(selected))
+        } else {
+            (
+                self.authorize_effects(
+                    &request.effects,
+                    batch,
+                    phase,
+                    relationships,
+                )
+                .await?,
+                None,
+            )
+        };
+        // A new permit needs the current Registry decision for the original
+        // publication, including every pinned capability activation.
+        *phase = "live_binding";
+        self.recheck_effect_binding(&request.tenant_id, batch.lease)
+            .await?;
+        *phase = "embedding_profile";
+        self.resolve_embedding_effects(request, &mut receipts)
+            .await?;
+
+        Ok(EffectSelections {
+            receipts,
+            allowed_reads,
+        })
+    }
+
+    async fn release_permit(
+        &self,
+        request: &BeginEffects,
+        batch: &EffectBatch<'_>,
+        boundary: tokio::sync::OwnedMutexGuard<()>,
+        native_running: Option<
+            &native_authorization::NativeRunningAttestation<'_>,
+        >,
+        native_authorization: Option<&str>,
+    ) -> Result<(String, Option<String>)> {
+        let worker = batch.worker;
+        let issued = if let Some(attachment) = batch.source_override.as_ref() {
+            let (permit, grant) = self.mint_attachment_effect(
+                request, worker, attachment, boundary,
+            )?;
+            (permit, Some(grant))
+        } else if let (Some(store), Some(attestation), Some(authorization)) = (
+            &self.native_settlements,
+            native_running,
+            native_authorization,
+        ) {
+            let permit = self
+                .reserve_native_permit(
+                    request,
+                    worker,
+                    boundary,
+                    store.as_ref(),
+                    attestation,
+                    authorization,
+                )
+                .await?;
+            (permit, None)
+        } else {
+            (
+                self.workers.permits.begin(
+                    &request.tenant_id,
+                    &request.context_id,
+                    Arc::clone(&worker.invalid),
+                    boundary,
+                    self.workers
+                        .permits
+                        .worker_start(Instant::now(), worker.expires)?,
+                    native_authorization.map(str::to_owned),
+                )?,
+                None,
+            )
+        };
+
+        Ok(issued)
+    }
+
+    async fn reserve_native_permit(
+        &self,
+        request: &BeginEffects,
+        worker: &Worker,
+        boundary: tokio::sync::OwnedMutexGuard<()>,
+        store: &dyn super::NativeSettlements,
+        attestation: &native_authorization::NativeRunningAttestation<'_>,
+        authorization: &str,
+    ) -> Result<String> {
+        ensure!(
+            worker.covers_native_pending_window(Instant::now()),
+            RuntimeError::Denied
+        );
+        let id = Uuid::new_v4();
+        let hash = request
+            .completion_hash(&id.simple().to_string())
+            .ok_or(RuntimeError::Invalid)?;
+        let reserved = store
+            .reserve(attestation.reservation(hash, authorization))
+            .await
+            .map_err(|_| RuntimeError::Unavailable)?;
+        ensure!(reserved, RuntimeError::Denied);
+
+        // The durable clock starts before the local hold. Until both
+        // exist the worker gate is held here and no permit leaves Gateway.
+        let issued = if worker.covers_native_pending_window(Instant::now()) {
+            self.workers.permits.begin_reserved_native(
+                &request.tenant_id,
+                &request.context_id,
+                Arc::clone(&worker.invalid),
+                boundary,
+                id,
+            )
+        } else {
+            Err(RuntimeError::Denied.into())
+        };
+        if issued.is_err() {
+            let _rejected = store
+                .complete(&request.tenant_id, hash, false)
+                .await
+                .map_err(|_| RuntimeError::Unavailable)?;
+        }
+
+        issued
+    }
+
     /// A denial can remove one read, but its control flow still belongs to
     /// the calculation. All released reads must pass at the resulting label.
     async fn select_readable(
@@ -2290,7 +2598,46 @@ impl GolService {
     ) -> Result<Vec<bool>> {
         let context = &batch.worker.admission.context;
         let initial_label = context.current_label()?;
-        let mut epoch = initial_label.clone();
+        let (selected, epoch) = self
+            .select_candidates(
+                effects,
+                batch,
+                phase,
+                relationships,
+                initial_label.clone(),
+            )
+            .await?;
+        if epoch != initial_label {
+            self.recheck_selected_reads(
+                effects,
+                &selected,
+                batch,
+                phase,
+                relationships,
+            )
+            .await?;
+            ensure!(
+                context.current_label()? == epoch,
+                "GOL selected reads changed their release label"
+            );
+        }
+        tracing::debug!(
+            event.name = "gol.worker.read_selection",
+            candidates = effects.len(),
+            approved = selected.iter().filter(|allowed| **allowed).count()
+        );
+        Ok(selected)
+    }
+
+    async fn select_candidates(
+        &self,
+        effects: &[RequestedEffect],
+        batch: &mut EffectBatch<'_>,
+        phase: &mut &'static str,
+        relationships: &DecisionProvider<'_>,
+        mut epoch: Flow,
+    ) -> Result<(Vec<bool>, Flow)> {
+        let context = &batch.worker.admission.context;
         let mut selected = Vec::with_capacity(effects.len());
         for effect in effects {
             let decision = self
@@ -2316,600 +2663,31 @@ impl GolService {
                 epoch = context.current_label()?;
             }
         }
-        if epoch != initial_label {
-            for (effect, allowed) in effects.iter().zip(&selected) {
-                if *allowed {
-                    self.authorize_effects(
-                        std::slice::from_ref(effect),
-                        batch,
-                        phase,
-                        relationships,
-                    )
-                    .await?;
-                }
-            }
-            ensure!(
-                context.current_label()? == epoch,
-                "GOL selected reads changed their release label"
-            );
-        }
-        tracing::debug!(
-            event.name = "gol.worker.read_selection",
-            candidates = effects.len(),
-            approved = selected.iter().filter(|allowed| **allowed).count()
-        );
-        Ok(selected)
+
+        Ok((selected, epoch))
     }
 
-    async fn authorize_effects(
+    async fn recheck_selected_reads(
         &self,
         effects: &[RequestedEffect],
+        selected: &[bool],
         batch: &mut EffectBatch<'_>,
         phase: &mut &'static str,
         relationships: &DecisionProvider<'_>,
-    ) -> Result<Vec<Option<String>>> {
-        batch.source_override = if effects
-            .iter()
-            .any(|effect| effect.related_resource.is_some())
-        {
-            let [effect] = effects else {
-                anyhow::bail!(RuntimeError::Invalid);
-            };
-            effect.subject()?;
-            ensure!(
-                batch.lease.targets.contains(&effect.target),
-                RuntimeError::Denied
-            );
-            let requested = effect
-                .related_resource
-                .as_ref()
-                .context(RuntimeError::Invalid)?;
-            *phase = "related_resource";
-            Some(self.admit_related_resource(requested, batch).await?)
-        } else {
-            None
-        };
-        let backend = self.backend()?;
-        let EffectBatch {
-            worker,
-            lease,
-            actor,
-            ref source_override,
-            ..
-        } = *batch;
-        let current = batch.current.as_ref();
-        *phase = "effect_reader";
-        let same_generation =
-            current.generation() == lease.archive.generation();
-        let pinned = if same_generation {
-            ensure!(
-                current.provenance().is_some_and(|provenance| {
-                    provenance.source_revision.as_ref() ==
-                        lease.source_revision
-                }),
-                "GOL source binding changed"
-            );
-            current
-        } else {
-            ensure!(lease.archive.is_live(), RemoteError::Expired);
-            &lease.archive
-        };
-        let mut checked = Vec::with_capacity(effects.len());
-        let mut root_indices = Vec::with_capacity(effects.len());
-        let transfer_source = source_override.as_ref().map_or(
-            worker.admission.input.source_object_id.as_ref(),
-            |dependent| dependent.dependency.instance_id.as_str(),
-        );
-        let transfer_revision = source_override
-            .as_ref()
-            .map_or(worker.admission.input.revision.as_ref(), |dependent| {
-                dependent.dependency.revision.as_str()
-            });
-        let mut writes = Vec::new();
-        let mut provisioned = false;
-        let mut source_digest = None;
-        let mut outcome = worker.admission.context.current_label()?;
-        for effect in effects {
-            *phase = "provenance";
-            ensure!(
-                lease.targets.contains(&effect.target),
-                "GOL target not bound"
-            );
-            let operation = Operation::from(effect.operation);
-            let subject = effect.subject()?;
-            let source_transfer =
-                matches!(subject, EffectSubject::SourceTransfer);
-
-            let instance_id = match subject {
-                EffectSubject::Concrete(id) => id.into(),
-                EffectSubject::SourceTransfer => {
-                    let digest = source_digest.get_or_insert_with(|| {
-                        Sha256::digest(transfer_source.as_bytes())
-                    });
-                    source_instance_id(
-                        digest,
-                        &effect.target,
-                        &effect.destination,
-                        &effect.purpose,
-                    )?
-                },
-            };
-
-            let target = resolve(pinned, &effect.target)?;
-            let projected = if effect.read_fields.is_some() {
-                ensure!(
-                    matches!(target, Reference::Symbol(_)),
-                    "GOL record projection requires a symbol"
-                );
-                Some(effect.read_fields()?)
-            } else {
-                None
-            };
-            let access = Access {
-                route: Route::new(target.clone(), operation),
-                instance: Instance {
-                    tenant: actor.tenant.clone(),
-                    owner: owner(&target)?.clone(),
-                    id: instance_id,
-                },
-                destination: effect.destination.parse()?,
-                purpose: effect.purpose.parse()?,
-            };
-            let receipt = match (&effect.receipt, &effect.proposal) {
-                (Some(receipt), Some(value)) => Some(
-                    backend
-                        .signer
-                        .as_ref()
-                        .context("GOL provenance unavailable")?
-                        .verify_in_batch(
-                            receipt,
-                            &actor.tenant,
-                            &access.instance.id,
-                            value,
-                            &mut batch.read_budget,
-                        )?,
-                ),
-                (None, _)
-                    if operation == Operation::Write || source_transfer =>
-                {
-                    None
-                },
-                _ => anyhow::bail!("GOL value provenance required"),
-            };
-            let receipt_flow = if let Some(receipt) = receipt {
-                ensure!(
-                    receipt.target == target,
-                    "GOL provenance target mismatch"
-                );
-                let before = worker.admission.context.current_label()?;
-                worker.admission.context.include_input(&receipt.flow)?;
-                if worker.admission.context.current_label()? != before {
-                    *phase = "retained_dependencies";
-                    batch.rechecked = self
-                        .recheck_dependencies(
-                            worker,
-                            &mut batch.archives,
-                            relationships.is_pinned().then_some(relationships),
-                        )
-                        .await?;
-                }
-                *phase = "receipt_dependencies";
-                // Native prototypes are private to the published resolver.
-                // A receipt predating producer binding cannot authorize
-                // ranking.
-                if effect.destination == "identity_state" {
-                    ensure!(
-                        receipt.lineage.as_ref().is_some_and(|origin| origin
-                            .produced_by(
-                                &lease.pipeline,
-                                &lease.revision,
-                                &lease.block
-                            )),
-                        RuntimeError::Denied
-                    );
-                }
-                let mut prerequisites = ReadSet::default();
-                for dependency in &receipt.dependencies {
-                    if !batch.rechecked.contains(dependency) {
-                        let dependency_label =
-                            worker.admission.context.current_label()?;
-                        let reads = self
-                            .recheck_dependency(
-                                actor,
-                                &worker.admission.context,
-                                &worker.current_facts(),
-                                dependency,
-                                &mut batch.archives,
-                                relationships,
-                            )
-                            .await?;
-                        prerequisites.add(reads.into_iter().filter(
-                            |read| !receipt.dependencies.contains(read),
-                        ))?;
-                        if worker.admission.context.current_label()? !=
-                            dependency_label
-                        {
-                            batch.rechecked.clear();
-                        } else {
-                            batch.rechecked.insert(dependency.clone());
-                        }
-                    }
-                }
-                *phase = "provenance_budget";
-                prerequisites.reads.extend(receipt.dependencies);
-                drop(worker.retain_dependencies(prerequisites.reads)?);
-                *phase = "provenance";
-                Some(receipt.flow)
-            } else {
-                None
-            };
-            if source_transfer {
-                provisioned |= backend
-                    .provider
-                    .ensure_source_instance(
-                        &access.instance,
-                        transfer_source,
-                        &actor.subject_id,
-                        &lease.ontology,
-                    )
-                    .await?;
-            }
-            // Opaque cross-calculation native state cannot be reclassified by
-            // a request.
-            if effect.destination == "identity_state" {
-                // Every persisted prototype is a concrete GOL value. Reads
-                // require authenticated provenance, then the ordinary live
-                // policy and IFC gates below still decide its disclosure.
-                ensure!(
-                    operation == Operation::Write || receipt_flow.is_some(),
-                    "GOL identity provenance unavailable"
-                );
-            }
-            if effect.destination == "causal_state" &&
-                (!matches!(target, Reference::Symbol(_)) ||
-                    (operation != Operation::Write &&
-                        !(operation == Operation::Read &&
-                            receipt_flow.is_some())))
-            {
-                worker
-                    .admission
-                    .context
-                    .include_input(&backend.profile.shared_state_floor)?;
-                anyhow::bail!("GOL causal-state provenance unavailable");
-            }
-            if operation == Operation::Read &&
-                receipt_flow.is_some() &&
-                matches!(target, Reference::Symbol(_))
-            {
-                // Root access does not confer access to the consumed fields.
-                let fields = match projected {
-                    Some(fields) => fields,
-                    None => effect.read_fields()?,
-                };
-                for name in fields {
-                    let field_target = galadril_ontology::FieldRef::new(
-                        access.instance.owner.clone(),
-                        name.parse()?,
-                    );
-                    let field_access = access_on_route(
-                        &access,
-                        Route::new(field_target, Operation::Read),
-                    );
-                    checked.push(field_access);
-                }
-            }
-            if operation == Operation::Write {
-                *phase = "write_instance";
-                let proposal = effect
-                    .proposal
-                    .as_ref()
-                    .context("GOL proposal required")?;
-                ensure!(
-                    matches!(target, Reference::Symbol(_)),
-                    "GOL partial replacement needs authoritative state"
-                );
-                let prepared = snapshot::Snapshot::prepare_data(
-                    snapshot::SnapshotRequest {
-                        archive: pinned,
-                        access: &access,
-                        actor,
-                        state: Arc::clone(&worker.admission.context),
-                        facts: &worker.current_facts(),
-                        authority: &backend.authority,
-                        context_flow: &backend.profile.context_floor,
-                    },
-                    snapshot::DataSnapshotEvidence::new(
-                        transfer_revision,
-                        receipt_flow.as_ref(),
-                    )?,
-                )
-                .await?;
-                provisioned |= backend
-                    .provider
-                    .ensure_source_instance(
-                        &access.instance,
-                        &worker.admission.input.source_object_id,
-                        &actor.subject_id,
-                        &lease.ontology,
-                    )
-                    .await?;
-                writes.push((
-                    effect,
-                    access_on_route(&access, access.route.clone()),
-                    proposal,
-                    target,
-                    prepared,
-                    receipt_flow.is_some(),
-                ));
-            }
-            // Receipt order follows the request; later observations only
-            // append.
-            root_indices.push(checked.len());
-            checked.push(access);
-        }
-        // A newly provisioned instance may not exist at the initial revision.
-        // Reauthorize the retained union and all proposal and effect routes
-        // at one exact post-provisioning revision before minting any receipt.
-        let fresh;
-        let relationships = if provisioned {
-            *phase = "provisioned_revision";
-            fresh = backend
-                .provider
-                .read_snapshot(&actor.subject_id)
-                .await
-                .ok_or(RuntimeError::Unavailable)?;
-            self.recheck_dependencies(
-                worker,
-                &mut batch.archives,
-                Some(&fresh),
-            )
-            .await?;
-            &fresh
-        } else {
-            relationships
-        };
-        if let Some(active) = batch.archives.get(&lease.ontology) {
-            ensure!(
-                active.generation() == current.generation() &&
-                    active.provenance() == current.provenance(),
-                RuntimeError::Unavailable
-            );
-        }
-        for (effect, access, proposal, target, prepared, verified) in writes {
-            let mut prepared =
-                prepared.at_consistency(&relationships.consistency);
-            *phase = "write_invariant";
-            let contract = pinned
-                    .invariant_contract_checked(
-                        &access,
-                        &prepared,
-                        relationships,
-                    )
-                    .await
-                    .map_err(|error| match error {
-                        InvariantContractError::Denied(reason) => {
-                            tracing::warn!(
-                                event.name = "gol.worker.invariant.denied",
-                                reason = ?reason,
-                                write_scope = if effect.destination == "identity_state"
-                                    && effect.purpose == "identity_resolution" {
-                                    "identity_state"
-                                } else {
-                                    "other"
-                                },
-                                input_receipt = if verified {
-                                    "verified"
-                                } else {
-                                    "fresh"
-                                },
-                                reader = if same_generation {
-                                    "same_generation"
-                                } else {
-                                    "pinned"
-                                },
-                            );
-                            anyhow::Error::from(policy_failure(reason))
-                        },
-                        InvariantContractError::Archive(error) => error.into(),
-                    })?;
-            *phase = "write_proposal_fields";
-            let fields = proposal
-                .as_object()
-                .context("GOL record proposal required")?
-                .keys()
-                .map(|name| name.parse())
-                .collect::<Result<BTreeSet<Name>, _>>()?;
-            prepared
-                .proposed_fields(pinned, &fields, owner(&target)?)
-                .await?;
-            *phase = "write_proposal_projection";
-            let metadata_access =
-                backend.metadata_access(&actor.tenant, target.clone())?;
-            let metadata =
-                snapshot::Snapshot::prepare(snapshot::SnapshotRequest {
-                    archive: pinned,
-                    access: &metadata_access,
-                    actor,
-                    state: Arc::clone(&worker.admission.context),
-                    facts: &worker.current_facts(),
-                    authority: &backend.authority,
-                    context_flow: &backend.profile.context_floor,
-                })
-                .await?
-                .at_consistency(&relationships.consistency);
-            let projection =
-                metadata.projection(metadata_access, fields.clone())?;
-            let pair = snapshot::Pair {
-                metadata,
-                data: prepared,
-            };
-            let options = worker_json_options();
-            let mappings = galadril_registry::gol::registered_json_mappings()?;
-            *phase = "write_proposal_validation";
-            pinned
-                .validate_proposal_for(
-                    &ExportRequest {
-                        projection: &projection,
-                        part: SchemaPart::Value,
-                        options: &options,
-                        mappings: &mappings,
-                    },
-                    proposal,
-                    &access,
-                    &pair,
-                    relationships,
-                    &business::Business::new(contract, proposal),
-                )
-                .await
-                .inspect_err(|error| {
-                    tracing::warn!(
-                        event.name = "gol.worker.write_contract.denied",
-                        reason = ?error
-                    );
-                })?;
-            for field in fields {
-                let field_target = galadril_ontology::FieldRef::new(
-                    access.instance.owner.clone(),
-                    field,
-                );
-                let field_access = access_on_route(
-                    &access,
-                    Route::new(field_target, Operation::Write),
-                );
-                checked.push(field_access);
-            }
-        }
-        *phase = "write_visibility";
-        // Workers observe commit/error status directly. Require its read route
-        // as well as its label; a blind write grant cannot authorize that
-        // result.
-        let observations = checked
-            .iter()
-            .filter(|access| access.route.operation == Operation::Write)
-            .map(|access| {
-                access_on_route(
-                    access,
-                    Route::new(access.route.target.clone(), Operation::Read),
-                )
-            })
-            .collect::<Vec<_>>();
-        checked.extend(observations);
-        // Only static labels are common to instances of the same route.
-        // Every concrete access below still requires an independent decision.
-        let mut routes = BTreeSet::new();
-        for access in &checked {
-            if routes.insert(&access.route) {
-                for descriptor in
-                    pinned.requirements(&access.route).await?.values()
-                {
-                    outcome = outcome
-                        .join(descriptor.flow())
-                        .join(descriptor.control_flow());
-                }
-                if !same_generation {
-                    let target = resolve(
-                        current,
-                        &reference_key(&access.route.target),
-                    )?;
-                    let route = Route::new(target, access.route.operation);
-                    for descriptor in
-                        current.requirements(&route).await?.values()
-                    {
-                        outcome = outcome
-                            .join(descriptor.flow())
-                            .join(descriptor.control_flow());
-                    }
-                }
-            }
-        }
-        // Account for all results and control inputs before testing any
-        // destination.
-        *phase = "outcome_flow";
-        worker.admission.context.include_input(&outcome)?;
-        let mut observed = ReadSet::default();
-        for access in &checked {
-            observed.add(
-                Self::check_effect_policy(
+    ) -> Result<()> {
+        for (effect, allowed) in effects.iter().zip(selected) {
+            if *allowed {
+                self.authorize_effects(
+                    std::slice::from_ref(effect),
                     batch,
-                    backend,
-                    pinned,
-                    access,
-                    CheckedArchive::Pinned,
-                    relationships,
                     phase,
-                )
-                .await?,
-            )?;
-            if same_generation {
-                continue;
-            }
-            // A newly published policy must also approve an already pinned
-            // type reader.
-            *phase = "active_snapshot";
-            let current_target =
-                resolve(current, &reference_key(&access.route.target))?;
-            let current_owner = owner(&current_target)?.clone();
-            let current_access = Access {
-                route: Route::new(current_target, access.route.operation),
-                instance: Instance {
-                    tenant: access.instance.tenant.clone(),
-                    owner: current_owner,
-                    id: access.instance.id.clone(),
-                },
-                destination: access.destination.clone(),
-                purpose: access.purpose.clone(),
-            };
-            observed.add(
-                Self::check_effect_policy(
-                    batch,
-                    backend,
-                    current,
-                    &current_access,
-                    CheckedArchive::Active,
                     relationships,
-                    phase,
                 )
-                .await?,
-            )?;
-        }
-        if let [effect] = effects &&
-            let Some(requested) = &effect.related_resource &&
-            let Some(source) = source_override.as_ref()
-        {
-            *phase = "related_resource_bytes";
-            self.verify_related_resource_bytes(requested, actor, source)
                 .await?;
-        }
-        *phase = "read_provenance";
-        let flow = worker.admission.context.current_label()?;
-        let dependencies = {
-            *phase = "provenance_budget";
-            let retained = worker.retain_dependencies(observed.reads)?;
-            *phase = "sign_receipts";
-            if !effects.iter().any(|effect| {
-                Operation::from(effect.operation) == Operation::Write ||
-                    effect.handoff.is_some()
-            }) {
-                return Ok(vec![None; effects.len()]);
             }
-            retained.clone()
-        };
-        let lineage = worker_origin(worker, lease, actor)?;
-        let generation = pinned.generation().to_string();
-        issue_effect_receipts(
-            backend.signer.as_ref(),
-            effects,
-            &checked,
-            root_indices,
-            EffectAttestation {
-                tenant: &actor.tenant,
-                generation: &generation,
-                source_revision: &lease.source_revision,
-                flow: &flow,
-                dependencies: &dependencies,
-                lineage: &lineage,
-            },
-        )
+        }
+
+        Ok(())
     }
 
     /// Checks one admitted concrete route against one verified policy archive.
@@ -4290,6 +4068,67 @@ mod tests {
         ));
         assert_eq!(directory.calls.load(Ordering::Relaxed), 0);
 
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn metadata_rejects_a_clearance_change_after_admission() -> Result<()>
+    {
+        let (_, _, worker) =
+            runtime_fixture(Arc::new(IdentityProbe::default()))?;
+        let admitted = &worker.admission.actor;
+        worker.check_metadata_actor(admitted)?;
+        let reduced = Actor {
+            issuer: admitted.issuer.clone(),
+            tenant: admitted.tenant.clone(),
+            subject_type: admitted.subject_type.clone(),
+            subject_id: admitted.subject_id.clone(),
+            cedar: admitted.cedar.clone(),
+            clearance: Clearance::new(Classification::Public),
+        };
+        let denied = worker.check_metadata_actor(&reduced);
+        assert!(denied.is_err_and(
+            |error| worker_runtime_failure(&error) == RuntimeError::Denied
+        ));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn sealed_worker_rejects_foreign_projection_and_effect_under_the_gate()
+    -> Result<()> {
+        let directory = Arc::new(IdentityProbe::default());
+        let (service, token, worker) =
+            runtime_fixture(Arc::clone(&directory))?;
+        *worker
+            .sealed
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Fixture checkpoint poisoned"))? =
+            Some(SealedStage {
+                result_hash: [9; 32],
+                transfer_target: "fixture::Source".into(),
+                checkpoint: "checkpoint".into(),
+            });
+
+        let mut projection = runtime_request(&token);
+        projection.metadata_target = Some("fixture::Other".into());
+        let mut phase = "entry";
+        assert!(service.open_worker(projection, &mut phase).await.is_err());
+        assert_eq!(phase, "boundary");
+        assert!(worker.gate.try_lock().is_ok());
+
+        let effect = serde_json::from_value(serde_json::json!({
+            "tenantId": TENANT, "pipelineId": PIPELINE, "pipelineRevisionId": REVISION,
+            "blockId": BLOCK, "sourceObjectId": SOURCE, "admission": token,
+            "contextId": "fixture_context", "generationId": "fixture_generation",
+            "effects": [{
+                "operation":"transfer", "target":"fixture::Other",
+                "destination":"kafka", "purpose":"pipeline_dispatch"
+            }]
+        }))?;
+        assert!(service.begin_effects(effect, &mut phase).await.is_err());
+        assert_eq!(phase, "effect_ownership");
+        assert!(worker.gate.try_lock().is_ok());
+        assert_eq!(directory.calls.load(Ordering::Relaxed), 0);
         Ok(())
     }
 
