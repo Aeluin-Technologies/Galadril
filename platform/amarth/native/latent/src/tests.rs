@@ -201,3 +201,69 @@ fn calibration_matches_integer_contrasts_across_scales() -> Result<(), Error> {
     }
     Ok(())
 }
+
+// Enumerate all five fair structural roots. Each reading has variance 25.
+// A shared shock on the first two sensors breaks independent uniqueness.
+fn simulated_panel(
+    loadings: [i32; 4],
+    shared: bool,
+) -> Result<FactorCheck, Error> {
+    let mut cross = [0_i32; 6];
+    for world in 0..32_u32 {
+        let sign = |bit: u32| if world & (1_u32 << bit) == 0 { -1 } else { 1 };
+        let [a, b, c, d] = loadings;
+        let read = |loading: i32, bit: u32| {
+            loading * sign(0) +
+                if loading.abs() == 3 { 4 } else { 3 } * sign(bit)
+        };
+        let x = read(a, 1);
+        let y = read(b, if shared { 1 } else { 2 });
+        let z = read(c, 3);
+        let w = read(d, 4);
+        for (sum, product) in
+            cross
+                .iter_mut()
+                .zip([x * y, x * z, y * z, x * w, y * w, z * w])
+        {
+            *sum += product;
+        }
+    }
+    let [ab, ac, bc, ad, bd, cd] = cross.map(|sum| f64::from(sum) / 800.);
+    diagnose([ab, ac, bc], Some([ad, bd, cd]), 0.)
+}
+
+#[test]
+fn observed_panels_recover_the_linear_oracle_but_reject_shared_noise()
+-> Result<(), Error> {
+    let choices = [-4, -3, 3, 4];
+    for a in choices {
+        for b in choices {
+            for c in choices {
+                for d in choices {
+                    let loadings = [a, b, c, d];
+                    let FactorCheck::Compatible {
+                        squares: [x, y, z],
+                        fourth: Some(w),
+                    } = simulated_panel(loadings, false)?
+                    else {
+                        return Err(Error::InvalidDesign);
+                    };
+                    for (estimate, loading) in
+                        [x, y, z, w].into_iter().zip(loadings)
+                    {
+                        assert!(
+                            (estimate - f64::from(loading * loading) / 25.)
+                                .abs() <
+                                1e-14
+                        )
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(
+        simulated_panel([3, 4, -3, 4], true)?,
+        FactorCheck::TetradViolation
+    );
+    Ok(())
+}
