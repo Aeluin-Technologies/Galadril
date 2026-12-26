@@ -1,0 +1,23 @@
+# Selection amendment assurance review
+
+**GO for the isolated static Rust slice.** Bind the exact operation, all contributor and authority identities, purpose, endpoint revisions, route, typed resource, occurrence, role and bounds. Check one explicit direct integer route at a time and the complete local batch against all applicable checked ceilings. Reject unsupported mappings and hops. Retrieval and each cohort role require distinct affirmative decisions. A successful result can describe compatibility under supplied authenticated premises only. The library cannot establish issuer trust, live admission, global quota reservation, completeness of unseen controls, or release authority by itself.
+
+## Implementation and model cautions
+
+* Contract lines 93–124 match GOL aebe92f93 rust/src/connection.rs:76–93 and rust/src/authorization/computation.rs:150–208. Check the actual integer against both ports. Include data and control labels before inspecting values. check_write takes a shared reference and a refusal does not itself poison state. Abort the entire calculation or poison on every rejected use. Never let a user-implemented trait, receipt, or a fresh computation turn rejection into permission.
+* Theory lines 28–46, 81–88 and contract lines 35–40, 93–95, 127–134. Use a selection-specific projection pin or keep the broader raw cut strictly private. A readable but ranking-denied revision can change A without changing S. Deriving tie order, tape, public receipt, cursor expiry or a visible budget error from that broader snapshot would violate equal-S. The same applies if a malformed excluded proposal can cause an observable selection failure. Distinguish invalidity within required coverage from isolated rejection at ingress.
+* Static integer totals cannot certify TV or cap the normalized influence of a new positive channel. Do not equate batch arithmetic with cumulative per-operation enforcement across retries, pages or workers. Those guarantees require the live owner and shared journal.
+
+## Walk and mathematical checks
+
+D2 c4da511d0 under platform/eskg/associative/src/domain. channels.rs:84–134 ranks and caps hits, normalizes reciprocal ranks within channels and weights across active channels. incidence.rs:52–82 normalizes outgoing weights within active relations and then by active coefficients. walk.rs:81–119 returns dangling mass to that evaluation's seeds. Lines 128–164 require representable restart with 1−α distinct from 1, allow no-seed abstention, initialize x₀=p and test the first residual from step zero. Approximate, exhausted and empirical outcomes remain separate.
+
+Theory lines 125–154, 156–222 are sound in exact arithmetic. Require a common α, probability seeds, nonnegative stochastic completed rows, consistent coordinate alignment and complete recomputation of induced changes. Subtract the fixed-point equations, compare the row changes under baseline π, and absorb the β contraction. The seed coefficient after division is one. The reverse bound, normalized approximation correction, fixed mixture shares and finite 1-norm padding are valid. Top-k stability is only for a fixed eligible pool, tie order and score observable. No floating-point proof or stability of fusion, effects or changed eligibility follows. The active-channel example correctly defeats transfer of the outside-step coupling.
+
+**Clarify lines 265–268.** A row is a distribution over destinations. Sum repeated arcs to the same destination before taking TV, including overlap with dangling seed probabilities. Splitting one unit arc into two half arcs to the same endpoint leaves TV zero. D2 incidence.rs:35–36,110 sorts by source, channel, evidence and ordinal, so native order cannot be merged by destination. O(n+m) comparison requires prealigned destination-coalesced rows or indexed scratch accumulation with touched entries and constant-time seed lookup. Charge alignment and sorting separately otherwise.
+
+## Sources
+
+The [submission record](https://arxiv.org/abs/2606.12290) confirms both dates. [June §§IV–V](https://arxiv.org/html/2606.12290v1#S5) describe authenticated re-selection. [November §V](https://arxiv.org/html/2606.12290v2#S5) and [Appendix A](https://arxiv.org/html/2606.12290v2#A1) support the own-records and conditional outside-step discussion. Prefer “which passages count in the entity restart denominator” to the broader “phrase frequencies” at theory lines 19–20. Foreign text restart credit terminates locally under that rule. [November §IX](https://arxiv.org/html/2606.12290v2#S9) discusses writer attribution and limits to extension beyond PageRank. The TV proof here is independent.
+
+Static review only. No builds, repository edits, empirical guarantee or deployment approval.
