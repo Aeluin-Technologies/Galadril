@@ -109,15 +109,16 @@ test nor a calibrated probability of causation. Static prior scores retain
 their supplied meaning.
 
 [Vision](../vision/src/galadril_vision/causal/runner.py) projects this summary
-to the existing GOL contracts. Historical CAUSES properties qualify the
-discovery method with `/window_support_fraction`. The closed CausalLink and
+to the existing GOL contracts. The observation path publishes only the
+authorized run summary and cannot emit CAUSES edges. The closed CausalLink and
 CausalRun schemas do not carry individual window records. Root estimate
 columns carry equal temporal scores and stabilities, without a score-kind
 field. [Gateway](../../services/gateway/src/application/usecases/causal.rs)
 checks column alignment and exposes nullable p and q separately for
 [GOL analytics](../../services/gateway/src/application/usecases/gol/host/sources/analytics.rs).
 Keep the authorized Amarth report for window-level audit. The legacy Vision
-cache revision advances to 10 to exclude earlier pooled or imputed summaries.
+cache revision advances to 13 to exclude earlier pooled or imputed summaries
+and runs that could have published graph edges.
 The independent [window qualification](../vision/execution_adapter/qualification/pcmci_windows.py)
 uses only the adjusted value.
 

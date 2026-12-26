@@ -95,25 +95,30 @@ Reprocessing requires a new admitted calculation and an approved profile.
 
 ## ESKG causal analysis
 
-Scheduled causal workers materialize a tenant-scoped `ObservationWindow` from
-raw ESKG events, state values, pgvector embeddings, and existing ontology or
-derived relationships. Amarth jointly scalarizes these modalities, discovers
-directional lagged dependencies with Tigramite PCMCI, and evaluates requested
-effects with DoWhy.
+Scheduled workers materialize a tenant-scoped `ObservationWindow`. Timestamped
+relationships enter the numerical frame at the latest supplied event or
+observation instant. Unknown, offset-free and out-of-slice times are excluded.
+This filter does not provide a historical snapshot of the neighborhood.
+The worker excludes historical CAUSES edges from both traversal and
+relationship features to avoid feeding earlier conclusions back as evidence.
 
-The legacy router path uses cache revision 8. For temporal feedback it
-requires a positive lag within the discovery horizon in every supporting
-window. It preserves both directions as descriptive links and reports zero
-validated effects on cyclic graphs. A reverse link can arise from periodic
-or interpolated observations. It does not establish a causal mechanism.
-Even acyclic graphs with successful effect refutations confer no
-counterfactual eligibility. The required CAUSES string
-`counterfactual_model` carries the sentinel `unvalidated`. Readers must
-never infer model availability from a nonempty string. New link and summary
-flags are false. Existing records keep their original values, including
-historical true flags that may only reflect acyclicity. Readers cannot use
-these as evidence of a validated structural model. Explicit investigations
-retain their separate cache revision and simulation evidence.
+The temporal router uses complete, equally spaced measured rows and excludes
+packed vectors. A window that cannot support PCMCI yields a skipped run with
+`insufficient_temporal_support` if no other window qualifies. A tested
+window with no selected link remains a successful analysis.
+
+Revision 13 publishes a signed CausalRun summary only. The legacy
+`causal_links` column counts descriptive candidates. The confidence column
+repeats the fraction of supporting windows. P and q are local to a single
+analyzed window. No CAUSES edge is created. The existing fenced report bound,
+receipt verification, transaction rollback and execution fence remain in
+force. Link endpoints and per-window evidence stay inside Amarth. A future
+publication contract must carry those records with their own permissions.
+
+Revision 14 keeps explicit hypotheses and simulations in the signed study.
+A simulated counterfactual cannot certify a model for individual decisions.
+Historical entries remain unchanged and may contain eligibility flags set
+from acyclicity alone. They require separate review before reuse.
 
 ## Probabilistic identity resolution
 
