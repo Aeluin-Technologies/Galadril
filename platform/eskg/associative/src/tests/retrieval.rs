@@ -83,13 +83,35 @@ fn paired_recall(attack: bool) -> Result<Vec<(String, u64)>, Error> {
     }
     let mut records = vec![];
     let mut links = vec![];
-    for (passage, _, event, admitted) in raw {
+    let mut tokens = Vec::new();
+    for (passage, text, event, admitted) in raw {
         if admitted {
+            tokens.push((passage, Key::new(text)?));
             records.extend([record(passage.clone()), record(event.clone())]);
             links.extend([edge(event, passage, 0), edge(passage, passage, 0)]);
         }
     }
     let graph = snapshot(records)?;
+    let segments = tokens
+        .iter()
+        .map(|(id, token)| Segment {
+            id,
+            tokens: std::slice::from_ref(token),
+            vector: &[1.],
+        })
+        .collect::<Vec<_>>();
+    let index = Index::build(&graph, &segments, 1, 100, &Live)?;
+    let hits = index.lexical(&[Key::new("same")?], 1.2, 0.75, &Live)?;
+    assert_eq!(
+        hits.iter().map(|h| h.target).collect::<Vec<_>>(),
+        [&p1, &p2]
+    );
+    for hit in hits {
+        let Signal::Bm25(score) = hit.signal else {
+            return Err(Error::InvalidTuple);
+        };
+        assert!((score - 1.2_f64.ln()).abs() < 1e-14);
+    }
     let result = run(&graph, &links, &a, profile(), &Live)?;
     Ok(result
         .passages()
@@ -462,5 +484,68 @@ fn heterogeneous_seed_channels_and_rank_fusion() -> Result<(), Error> {
     )?;
     assert_eq!(result.score(&a).map(Mass::value), Some(0.25));
     assert_eq!(result.score(&b).map(Mass::value), Some(0.75));
+    Ok(())
+}
+
+#[test]
+fn zero_row_channel_does_not_scale_active_rows() -> Result<(), Error> {
+    let s = reference(Kind::Assertion, "s")?;
+    let a = reference(Kind::Passage, "a")?;
+    let graph = snapshot(vec![record(a.clone()), record(s.clone())])?;
+    let active = edge(&s, &a, 0);
+    let inactive = Link {
+        channel: Relation::Similarity,
+        weight: 0.,
+        ..edge(&s, &s, 0)
+    };
+    let config = Profile {
+        coefficients: [0., 0., f64::MIN_POSITIVE, f64::MAX],
+        ..profile()
+    };
+    let baseline = run(&graph, &[active], &s, config, &Live)?;
+    let expanded = run(&graph, &[active, inactive], &s, config, &Live)?;
+    assert_eq!(baseline.score(&a), expanded.score(&a));
+    Ok(())
+}
+
+#[test]
+fn generated_numeric_inputs_reject_invalid_signal_even_below_cap()
+-> Result<(), Error> {
+    let a = reference(Kind::Passage, "a")?;
+    let b = reference(Kind::Passage, "b")?;
+    let graph = snapshot(vec![record(a.clone()), record(b.clone())])?;
+    let consumer = reference(Kind::Run, "check")?;
+    for exponent in 0_u64..2048 {
+        for sign in [0_u64, 1] {
+            let value = f64::from_bits((sign << 63) | (exponent << 52) | 1);
+            let hits = [
+                Hit {
+                    target: &a,
+                    signal: Signal::Distance(0.),
+                },
+                Hit {
+                    target: &b,
+                    signal: Signal::Distance(value),
+                },
+            ];
+            let channels = [Channel {
+                hits: &hits,
+                coefficient: 1.,
+                cap: 1,
+                offset: 1.,
+            }];
+            let result =
+                recall(&graph, &[], &channels, &consumer, profile(), &Live);
+            if value.is_finite() && value >= 0. {
+                let staged = result?;
+                assert_eq!(staged.score(&a).map(Mass::value), Some(1.));
+                assert!(
+                    staged.influences.iter().any(|entry| entry.input == b)
+                );
+            } else {
+                assert_eq!(result.err(), Some(Error::InvalidTuple));
+            }
+        }
+    }
     Ok(())
 }

@@ -70,7 +70,7 @@ fn normalize(
     if active == 0. {
         return Ok(true);
     }
-    for arc in row {
+    for arc in row.iter_mut().filter(|arc| arc.probability > 0.) {
         arc.probability = weight(
             arc.probability
                 * (coefficients
