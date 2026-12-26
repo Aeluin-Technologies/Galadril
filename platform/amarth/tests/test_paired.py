@@ -142,9 +142,10 @@ class PairedTest(unittest.TestCase):
         self.assertAlmostEqual(report.estimate, 11)
         self.assertEqual(report.p_value, 2 / 262144)
         self.assertEqual(report.direction, "positive")
-        self.assertEqual(verify(raw, report.archive()), report)
+        published = _DATA.with_name("yates.replay.json").read_bytes()
+        self.assertEqual(verify(raw, published), report)
         with self.assertRaisesRegex(ValueError, "archive"):
-            verify(raw, report.archive().replace(b"positive", b"negative"))
+            verify(raw, published.replace(b"positive", b"negative"))
         print("FIELD_REPORT", report.archive().decode())
 
 

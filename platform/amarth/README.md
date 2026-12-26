@@ -1,5 +1,8 @@
 # Amarth
 
+The [paired field study](PAIRED_RESULT.md) gives one offline example with a
+frozen contrast, an explicit rival, a replayable result and scope limits.
+
 Use [Causal investigations](../../docs/src/studio/causal-investigations.md)
 to test explicit DAGs, investigate time series, run interventions and inspect
 signed evidence. The opt-in study API separates identified contrasts from

@@ -6,7 +6,10 @@ load("@rules_python//python:defs.bzl", "py_test")
 py_test(
     name = "test_paired",
     srcs = ["test_paired.py"],
-    data = ["fixtures/yates.oats.txt"],
+    data = [
+        "fixtures/yates.oats.txt",
+        "fixtures/yates.replay.json",
+    ],
     legacy_create_init = False,
     deps = [
         "//platform/amarth/src/amarth",
