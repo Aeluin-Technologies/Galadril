@@ -1,0 +1,347 @@
+//! Exercise the real GOL compiler, RustFS active manifest and tenant release
+//! CAS.
+
+use std::sync::Arc;
+
+use anyhow::{Context, Result, ensure};
+use galadril_ontology::SymbolRef;
+use galadril_registry::capabilities::ExecutableCapabilityCatalog;
+use galadril_registry::domain::{PutPipeline, Registry};
+use galadril_registry::gol::{GolFile, registered_external_types};
+use galadril_registry::gol_service::{
+    GolCompileApproval, GolPublicationConfig, MetadataProvisioner,
+    SaveGolOntology,
+};
+use galadril_registry::grpc::RegistryGrpc;
+use galadril_registry::proto::registry_server::Registry as RegistryRpc;
+use galadril_registry::proto::{
+    ExecutableCapabilityResolution, ExecutableCapabilityState,
+    ResolveExecutableCapabilityRequest,
+    SetExecutableCapabilityActivationRequest,
+};
+use galadril_registry::state::GolBindingRecord;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+#[path = "support/memory.rs"]
+mod memory;
+#[path = "support/rustfs.rs"]
+mod rustfs;
+
+const TENANT: &str = "tenant_a";
+const ONTOLOGY: &str = "fixture.linkage";
+const ANCHOR: &str = "fixture.linkage::Sample";
+const FIRST: &str = "capture.acquire";
+const SECOND: &str = "review.inspect";
+const VERSION: &str = "1.0.0";
+const SOURCE: &str = r#"
+ontology fixture.linkage version "1.0.0" {
+    entity Sample { field observations: String; }
+    access Sample {
+        resource: "gol_resource";
+        permission read_access { relation: "mailbox_owner"; cedar: "Gol::Action::\"read\""; }
+        permission write_access { relation: "write"; cedar: "Gol::Action::\"write\""; }
+        permission describe { relation: "describe"; cedar: "Gol::Action::\"describe\""; }
+        permission transfer { relation: "mailbox_owner_transfer"; cedar: "Gol::Action::\"transfer\""; }
+        permission execute { relation: "execute"; cedar: "Gol::Action::\"execute\""; }
+    }
+    rules Paths on Sample {
+        domain Node = A | B | C;
+        input Edge(Node, Node);
+        output Reach(Node, Node);
+        rule seed: Reach(?x, ?y) :- Edge(?x, ?y);
+        rule step: Reach(?x, ?z) :- Reach(?x, ?y), Edge(?y, ?z);
+    }
+    composition Steps on Sample {
+        plugin capture version "1.0.0";
+        plugin review version "1.0.0";
+        source data.raw: i64 version "1.0.0" label Public requires transfer;
+        port algorithm_results.first: i64 version "1.0.0" label Public requires transfer;
+        port algorithm_results.second: i64 version "1.0.0" label Public requires transfer;
+        action capture.acquire uses capture.acquire at kafka for pipeline_dispatch label Public requires transfer;
+        action review.inspect uses review.inspect at kafka for pipeline_dispatch label Public requires transfer;
+        read capture.acquire from data.raw as i64 version "1.0.0";
+        write capture.acquire to algorithm_results.first as i64 version "1.0.0";
+        read review.inspect from data.raw as i64 version "1.0.0";
+        write review.inspect to algorithm_results.second as i64 version "1.0.0";
+        pipeline chain = capture.acquire -> review.inspect;
+    }
+}
+"#;
+
+type Store = memory::MemoryStore;
+
+struct Metadata;
+#[async_trait::async_trait]
+impl MetadataProvisioner for Metadata {
+    async fn provision(
+        &self,
+        tenant: &str,
+        ontology: &str,
+        author: &str,
+        candidates: &[SymbolRef],
+    ) -> Result<()> {
+        ensure!(
+            tenant == TENANT &&
+                ontology == ONTOLOGY &&
+                author == "alice" &&
+                !candidates.is_empty()
+        );
+        Ok(())
+    }
+}
+
+fn catalog(source: &str, output: &str) -> Result<ExecutableCapabilityCatalog> {
+    let mut digest = Sha256::new();
+    for field in ["contract.gol", source] {
+        digest.update(u64::try_from(field.len())?.to_le_bytes());
+        digest.update(field.as_bytes());
+    }
+    let pin = json!({"ontology_id":ONTOLOGY, "source_sha256":format!("{:x}", digest.finalize())});
+    let approval = |id: &str, key: &str| {
+        json!({
+            "capability_id":id,"capability_version":VERSION,
+            "capability_binding":{
+                "artifact_sha256":"a".repeat(64),"projection_version":1,
+                "input_path":"data.raw","output_key":key
+            },
+            "composition_binding":pin
+        })
+    };
+    let mut second = approval(SECOND, output);
+    second.as_object_mut().context("missing approval")?.insert("marketplace".into(),json!({
+        "name":"Review","description":"Review sample","publisher":"Test","origin":"official",
+        "installation":{"version":1,"inputs":[],"outputs":[],"dependencies":[{"capabilityId":FIRST,"version":VERSION}]}
+    }));
+    ExecutableCapabilityCatalog::parse(&serde_json::to_vec(
+        &json!({"capabilities":[approval(FIRST,"first"), second]}),
+    )?)
+}
+
+fn registry(
+    store: Store,
+    client: aws_sdk_s3::Client,
+    catalog: ExecutableCapabilityCatalog,
+) -> Result<Arc<Registry<Store>>> {
+    let config = GolPublicationConfig::new(
+        client,
+        rustfs::BUCKET,
+        serde_json::from_str(include_str!(
+            "../../../infrastructure/gol/authorities.json"
+        ))?,
+        registered_external_types()?,
+        Arc::new(Metadata),
+    )?;
+    Ok(Arc::new(
+        Registry::new(store)
+            .with_gol(config)
+            .with_executable_capability_catalog(catalog),
+    ))
+}
+
+async fn publish(
+    registry: &Registry<Store>,
+    source: &str,
+    head: Option<&str>,
+    generation: Option<&str>,
+) -> Result<String> {
+    let draft = registry
+        .save_gol_ontology(SaveGolOntology {
+            tenant_id: TENANT,
+            ontology_id: ONTOLOGY,
+            display_name: "Sample",
+            files: vec![GolFile {
+                path: "contract.gol".into(),
+                text: source.to_owned(),
+            }],
+            author: "alice",
+            expected_revision: head,
+            origin: None,
+        })
+        .await?;
+    let revision = &draft.summary.source_revision;
+    let preview = registry
+        .preview_gol_dependencies(TENANT, ONTOLOGY, revision, &[])
+        .await?;
+    let approval = GolCompileApproval {
+        approved_owners: vec![],
+        plan_pin: preview.plan_pin.context("missing pin")?,
+    };
+    let validation = registry
+        .validate_gol_ontology(TENANT, ONTOLOGY, revision, &approval)
+        .await?;
+    ensure!(validation.status == "valid", "{:?}", validation.diagnostics);
+    Ok(registry
+        .publish_gol_ontology(
+            TENANT, ONTOLOGY, revision, generation, "alice", &approval,
+        )
+        .await?
+        .generation)
+}
+
+fn request<T>(body: T) -> Result<tonic::Request<T>> {
+    let mut request = tonic::Request::new(body);
+    request
+        .metadata_mut()
+        .insert("x-galadril-registry-key", "07".repeat(32).parse()?);
+    Ok(request)
+}
+
+async fn resolve(
+    grpc: &RegistryGrpc<Store>,
+    id: &str,
+) -> Result<ExecutableCapabilityResolution> {
+    Ok(grpc
+        .resolve_executable_capability(request(
+            ResolveExecutableCapabilityRequest {
+                tenant_id: TENANT.into(),
+                capability_id: id.into(),
+                capability_version: Some(VERSION.into()),
+            },
+        )?)
+        .await?
+        .into_inner())
+}
+
+async fn transition(
+    registry: &Arc<Registry<Store>>,
+    id: &str,
+    state: ExecutableCapabilityState,
+) -> Result<ExecutableCapabilityResolution> {
+    let grpc =
+        RegistryGrpc::new(Arc::clone(registry)).with_gateway_key(&[7; 32])?;
+    let previous = resolve(&grpc, id).await?;
+    Ok(grpc
+        .set_executable_capability_activation(request(
+            SetExecutableCapabilityActivationRequest {
+                tenant_id: TENANT.into(),
+                capability_id: id.into(),
+                capability_version: VERSION.into(),
+                desired_state: state.into(),
+                expected_activation_revision: previous.activation_revision,
+                expected_release_sha256: previous.release_sha256,
+                actor_id: "alice".into(),
+                ..Default::default()
+            },
+        )?)
+        .await?
+        .into_inner())
+}
+
+fn pipeline(parent: &str) -> Value {
+    let action = |step: &str, id: &str, from: &str| {
+        json!({
+            "step":step,"type":"algorithm","input_from":[from],"capability_id":id,
+            "capability_version":VERSION,"ontology_required":true,"params":{"gol_transfer_symbol_key":ANCHOR}
+        })
+    };
+    json!({"name":"Observe","sources":[{"id":"input"}],"pipeline":[
+        action("sample",FIRST,"input"),action("decision", SECOND,parent)
+    ]})
+}
+
+async fn bind(
+    registry: &Registry<Store>,
+    name: &str,
+    parent: &str,
+) -> Result<String> {
+    let view = registry
+        .put_pipeline(PutPipeline {
+            tenant_id: TENANT,
+            pipeline_id: name,
+            name,
+            owner_id: "alice",
+            author: "alice",
+            definition: pipeline(parent),
+            message: "Bind immutable effects",
+            expected_revision_id: None,
+            create_only: true,
+        })
+        .await?;
+    let mut revision = view.head_revision_id;
+    for block in ["sample", "decision"] {
+        let binding = GolBindingRecord {
+            pipeline_id: name.into(),
+            block_id: block.into(),
+            ontology_id: ONTOLOGY.into(),
+            generation: String::new(),
+            source_revision: String::new(),
+            symbols: vec![ANCHOR.into()],
+            updated_at_ms: 0,
+        };
+        revision = registry.put_binding(TENANT, &revision, binding).await?.1;
+    }
+    Ok(revision)
+}
+
+#[tokio::test]
+async fn composition_requires_complete_approvals_and_exact_active_effects()
+-> Result<()> {
+    use ExecutableCapabilityState::{Active, Revoked};
+    let fixture = rustfs::start()
+        .await
+        .map_err(|error| anyhow::anyhow!("{error}"))?;
+    let store = Store::default();
+    let service = registry(
+        store.clone(),
+        fixture.client.clone(),
+        catalog(SOURCE, "second")?,
+    )?;
+    assert!(transition(&service, FIRST, Active).await.is_err());
+    let generation = publish(&service, SOURCE, None, None).await?;
+    ensure!(
+        !rustfs::object_keys(&fixture.client)
+            .await
+            .map_err(|error| anyhow::anyhow!("{error}"))?
+            .is_empty()
+    );
+    let mismatched = registry(
+        store.clone(),
+        rustfs::client(&fixture.endpoint),
+        catalog(SOURCE, "other")?,
+    )?;
+    assert!(transition(&mismatched, FIRST, Active).await.is_err());
+    assert!(transition(&service, SECOND, Active).await.is_err());
+    transition(&service, FIRST, Active).await?;
+    transition(&service, SECOND, Active).await?;
+    let invalid = bind(&service, "invalid", "input").await?;
+    assert!(
+        service
+            .publish_pipeline(TENANT, "invalid", &invalid)
+            .await
+            .is_err()
+    );
+    let revision = bind(&service, "chain", "sample").await?;
+    service.publish_pipeline(TENANT, "chain", &revision).await?;
+    let restarted = registry(
+        store,
+        rustfs::client(&fixture.endpoint),
+        catalog(SOURCE, "second")?,
+    )?;
+    restarted
+        .runtime_pipeline(TENANT, "chain", &revision)
+        .await?;
+    transition(&restarted, FIRST, Revoked).await?;
+    assert!(
+        restarted
+            .runtime_pipeline(TENANT, "chain", &revision)
+            .await
+            .is_err()
+    );
+    let grpc = RegistryGrpc::new(Arc::clone(&restarted))
+        .with_gateway_key(&[7; 32])?;
+    assert!(resolve(&grpc, SECOND).await?.release.is_none());
+    transition(&restarted, FIRST, Active).await?;
+    assert!(resolve(&grpc, SECOND).await?.release.is_none());
+    let head = restarted.gol_workspace(TENANT, ONTOLOGY, None).await?;
+    publish(
+        &restarted,
+        &SOURCE.replace("A | B | C", "A | B | D"),
+        Some(&head.summary.source_revision),
+        Some(&generation),
+    )
+    .await?;
+    assert!(resolve(&grpc, FIRST).await?.release.is_none());
+    drop(fixture.container);
+    Ok(())
+}
