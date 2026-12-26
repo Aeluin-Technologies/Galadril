@@ -358,3 +358,5 @@ fn admission_can_reject_a_substituted_predicate_before_work()
     ));
     Ok(())
 }
+
+mod support;

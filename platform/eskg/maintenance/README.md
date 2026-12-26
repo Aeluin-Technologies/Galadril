@@ -31,7 +31,13 @@ building a freshly admitted cut. No call grants permission to publish.
    ancestry edges. A reached probabilistic or causal dependency requires a
    cold solve. Other locality requires complete influence tracking. The
    owner must decline unsupported recursion or unproved reuse.
-5. The owner evaluates and independently verifies private results. An
+5. Recheck authority after planning and before invoking the owner. During
+   local repair, call `Work::input_changes` once for each dirty consumer.
+   Apply withdrawals before additions, keeping every unchanged input.
+   Changes distinguish kind, group, site and occurrence as well as both
+   references. A cold evaluation sees only additions to the empty manifest.
+   Solver owners decide how to recheck the resulting alternatives.
+6. The owner evaluates and independently verifies private results. An
    exclusive borrow installs the generation only after final readmission and
    cancellation checks. Identical retries of the latest key return the plan.
    Older spent keys conflict. The host must persist the retry journal across
@@ -47,6 +53,12 @@ reevaluation and membership adjustments are selective. Comparing predicates
 is linear within an issuer and kind. Adding a selector scans previous rows.
 An owner may need to recompute the entire projection.
 
+One traversal of all dirty consumers performs two ordered set differences
+per consumer and borrows the admitted edges. The sets are disjoint by
+consumer. The total number of yielded changes cannot exceed the sum of
+the two explicit influence counts. Repeated traversals cost additional
+owner work. The host must budget its own materialization and solver calls.
+
 The reference profile admits 65,536 entries per collection of records,
 explicit edges plus subscriptions, derived membership links, staged sinks
 and spent operation keys. Each build or update permits at most 1,048,576
@@ -60,7 +72,12 @@ need separate host quotas.
 The `maintenance_test` target includes exhaustive 4,096 pairs of three-node
 directed graphs and 4,096 pairs of two-line membership states. The latter
 compare incremental maintenance to both cold reconstruction and direct
-counts. Further tests cover diamond alternatives, a cycle losing its last
+counts. Another 1,024 transitions vary support identity one field at a time
+and in combination. A fan-out test replaces 8,192 inputs and checks that
+the following unchanged cut emits zero edits. The sibling `tests:replay_test`
+uses the native associative index and recall after correction and withdrawal.
+After the last passage disappears, all three empty reads remain mandatory.
+Further tests cover diamond alternatives, a cycle losing its last
 external root, lost acknowledgments, cancellation, stale completions,
 cross-tenant identities and a denied subscription. The owners are test
 fixtures. Actual GOL support checking, live policy enforcement, durable
@@ -74,6 +91,7 @@ verus --crate-type=lib proofs/reachability.rs
 ```
 
 The first checks the production nonwrapping frontier and count arithmetic.
-The second proves path coverage assuming closed reverse postings and
-half-open window coverage for a witnessed membership. It does not verify
+The second proves path coverage assuming closed reverse postings,
+half-open window coverage for a witnessed membership and exact restoration
+of a successor set by withdrawal and insertion. It does not verify
 Rust collection internals, manifest completeness or the work queue.

@@ -219,7 +219,7 @@ impl Cancellation for Admission<'_> {
     }
 }
 
-fn required_inputs(
+pub(super) fn required_inputs(
     graph: &Snapshot,
     run: &Ref,
 ) -> Result<Vec<Influence>, Error> {
