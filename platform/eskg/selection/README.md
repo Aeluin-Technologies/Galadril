@@ -51,7 +51,14 @@ for any subsequent effect. A synthetic owner establishes none of these.
   For n admitted sites charge 32n² + 202n abstract comparison units for
   preparation, ordering, propagation and witness reconstruction. This is
   a profile tariff, not an instruction count. Further bound graph-local
-  row degree, fan-out and incoming occurrences independently of GOL slots.
+  rows, targets and fan-out independently of GOL slots. For each vertex,
+  membership selector, control, auxiliary evidence or prior, debit one row
+  and one target occurrence at its exact ESKG reference. For each mention
+  debit the source row, its outgoing fan-out and the destination target.
+  The shared contract separately accounts for evidence and original roots.
+  These counts precede selection, coalescing, normalization and seed caps.
+  A candidate with a prior and one incoming mention therefore consumes
+  three target occurrences even if the mention has zero weight.
   A cancellation guard checks elapsed time while computing and before
   handing off. Only the host can enforce the cumulative end-to-end budget.
 

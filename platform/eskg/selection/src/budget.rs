@@ -1,8 +1,11 @@
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use eskg_associative::Profile;
 use eskg_core::{Cancellation, Error};
-use knowledge_contracts::Limits;
+use knowledge_contracts::{Limits, Site};
+
+use crate::Input;
 
 /// The host provides an isolated wall-clock allocation. A local timeout
 /// burns this attempt, including all staging work already performed.
@@ -71,24 +74,29 @@ pub(crate) fn profile(sites: usize, limits: Limits) -> Result<Profile, Error> {
     })
 }
 
-/// Enforce graph-local fan-out and destination ceilings in addition to
-/// the contract's GOL source and target ceilings. Independent port slots
-/// can resolve to the same graph occurrence.
+/// Distinct GOL slots may resolve to the same exact graph address.
+/// Each unary site charges its own row and target. Only a directed mention
+/// consumes fan-out, including when its weight is zero.
 pub(crate) fn endpoints(
-    sites: &[knowledge_contracts::Site<crate::Input>],
+    sites: &[Site<Input>],
     limits: Limits,
 ) -> Result<(), Error> {
-    use std::collections::BTreeMap;
     let mut rows = BTreeMap::new();
     let mut targets = BTreeMap::new();
+    let mut fan_out = BTreeMap::new();
     for site in sites {
-        if let crate::Input::Mention { from, to, .. } = &site.payload {
-            debit(
-                rows.entry(from).or_insert(0),
-                limits.fan_out.min(limits.per_row),
-            )?;
-            debit(targets.entry(to).or_insert(0), limits.per_target)?;
-        }
+        let (source, target) = match &site.payload {
+            Input::Mention { from, to, .. } => {
+                debit(fan_out.entry(from).or_default(), limits.fan_out)?;
+                (from, to)
+            },
+            Input::Vertex(record) | Input::Control(record) => {
+                (&record.reference, &record.reference)
+            },
+            Input::Prior(id) | Input::Membership(id) => (id, id),
+        };
+        debit(rows.entry(source).or_default(), limits.per_row)?;
+        debit(targets.entry(target).or_default(), limits.per_target)?;
     }
     Ok(())
 }
