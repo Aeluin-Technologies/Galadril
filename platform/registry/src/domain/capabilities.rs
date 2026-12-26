@@ -9,6 +9,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::domain::frontend::FrontendDescriptor;
+use crate::domain::gol::linkage::CompositionBinding;
 use crate::domain::marketplace::{InstallationSchema, MarketplaceDescriptor};
 use crate::domain::mcp_capability::McpToolBinding;
 use crate::domain::ontology_binding::OntologyBinding;
@@ -62,6 +63,14 @@ struct Approval {
     frontend: Option<FrontendDescriptor>,
     marketplace: Option<MarketplaceDescriptor>,
     ontology_binding: Option<OntologyBinding>,
+    #[serde(default, deserialize_with = "composition_pin")]
+    composition_binding: Option<CompositionBinding>,
+}
+
+fn composition_pin<'de, D: serde::Deserializer<'de>>(
+    value: D,
+) -> Result<Option<CompositionBinding>, D::Error> {
+    CompositionBinding::deserialize(value).map(Some)
 }
 
 #[derive(Deserialize, Serialize)]
@@ -112,6 +121,7 @@ pub(crate) struct ApprovedRelease {
     pub(crate) installation: Option<InstallationSchema>,
     pub(crate) ontology_binding: Option<OntologyBinding>,
     pub(crate) context_ontology: Option<String>,
+    pub(crate) composition_binding: Option<CompositionBinding>,
 }
 
 impl ApprovedRelease {
@@ -141,9 +151,9 @@ impl ApprovedRelease {
     }
 
     fn new(
-        id: &str,
-        version: &str,
+        (id, version): (&str, &str),
         binding: ExecutableBinding,
+        composition_binding: Option<CompositionBinding>,
         archive: Option<&TenantArchive>,
         frontend: Option<FrontendDescriptor>,
         marketplace: Option<MarketplaceDescriptor>,
@@ -172,6 +182,11 @@ impl ApprovedRelease {
                     .is_none_or(MarketplaceDescriptor::official),
                 "A non-official listing requires a tenant archive"
             );
+        }
+        if let Some(pin) = &composition_binding {
+            pin.validate(id, version, &binding)?;
+            digest.update(b"\0galadril.composition.binding.v1\0");
+            digest.update(serde_json::to_vec(&(id, version, pin))?);
         }
         if let Some(pin) = &ontology_binding {
             pin.validate(id, version, frontend.as_ref())?;
@@ -217,6 +232,7 @@ impl ApprovedRelease {
             marketplace_json,
             ontology_binding,
             context_ontology,
+            composition_binding,
             installation,
         })
     }
@@ -391,9 +407,9 @@ impl ExecutableCapabilityCatalog {
                 ),
             };
             let approved = ApprovedRelease::new(
-                &entry.capability_id,
-                &entry.capability_version,
+                (&entry.capability_id, &entry.capability_version),
                 binding,
+                entry.composition_binding,
                 entry.tenant_archive.as_ref(),
                 entry.frontend,
                 entry.marketplace,

@@ -100,6 +100,14 @@ impl<S: RevisionStore> Registry<S> {
                 self.approved_generation(tenant, owner).await?,
             );
         }
+        if resolution.binding.is_some() &&
+            version.is_some_and(|v| {
+                catalog.composition_binding(id, v).is_some()
+            }) &&
+            self.installed_composition(tenant, &state).await.is_err()
+        {
+            resolution.require_publication(None);
+        }
         Ok(resolution)
     }
 
@@ -191,6 +199,7 @@ impl<S: RevisionStore> Registry<S> {
         };
         let mut capabilities = Vec::with_capacity(selected.len());
         let mut publications = BTreeMap::new();
+        let mut composition_ready = None;
         for (id, version) in selected {
             let mut row = catalog.resolution(id, version, current);
             if row.binding.is_some() &&
@@ -208,6 +217,26 @@ impl<S: RevisionStore> Registry<S> {
                         ),
                 };
                 row.require_publication(generation.clone());
+            }
+            if row.binding.is_some() &&
+                version.is_some_and(|v| {
+                    catalog.composition_binding(id, v).is_some()
+                })
+            {
+                let ready = match composition_ready {
+                    Some(value) => value,
+                    None => {
+                        let available = self
+                            .installed_composition(tenant, &state)
+                            .await
+                            .is_ok();
+                        composition_ready = Some(available);
+                        available
+                    },
+                };
+                if !ready {
+                    row.require_publication(None);
+                }
             }
             capabilities.push(row);
         }
@@ -234,7 +263,21 @@ impl<S: RevisionStore> Registry<S> {
         );
         validate_transition(&input)?;
         let catalog = self.executable_capabilities.for_tenant(input.tenant);
+        let composed = input.transition != ActivationTransition::Revoke &&
+            catalog
+                .composition_binding(input.capability_id, input.version)
+                .is_some();
+        let _publication_guard = if composed {
+            ensure!(
+                input.expected_release_sha256.is_some(),
+                "Exact composition approval required"
+            );
+            Some(self.gol_mutation(input.tenant).await?)
+        } else {
+            None
+        };
         if !self.store.tenant_exists(input.tenant).await? {
+            ensure!(!composed, "Composition package unavailable");
             require_submission(
                 catalog,
                 input.capability_id,
@@ -273,6 +316,9 @@ impl<S: RevisionStore> Registry<S> {
             self.approved_generation(input.tenant, owner)
                 .await?
                 .context("Missing approved package publication")?;
+        }
+        if composed {
+            self.installed_composition(input.tenant, &state).await?;
         }
         if changed {
             let message = if input.replacement.is_some() {

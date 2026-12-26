@@ -52,18 +52,22 @@ ontology fixture.linkage version "1.0.0" {
         rule seed: Reach(?x, ?y) :- Edge(?x, ?y);
         rule step: Reach(?x, ?z) :- Reach(?x, ?y), Edge(?y, ?z);
     }
+    types Signals on Sample {
+        module fixture.linkage version "1.0.0";
+        refine Percent = i64[0..100] @label(Public) @requires(transfer);
+    }
     composition Steps on Sample {
         plugin capture version "1.0.0";
         plugin review version "1.0.0";
-        source data.raw: i64 version "1.0.0" label Public requires transfer;
-        port algorithm_results.first: i64 version "1.0.0" label Public requires transfer;
-        port algorithm_results.second: i64 version "1.0.0" label Public requires transfer;
+        source data.raw: Percent version "1.0.0" label Public requires transfer;
+        port algorithm_results.first: Percent version "1.0.0" label Public requires transfer;
+        port algorithm_results.second: Percent version "1.0.0" label Public requires transfer;
         action capture.acquire uses capture.algorithm.acquire at kafka for pipeline_dispatch label Public requires transfer;
         action review.inspect uses review.algorithm.inspect at kafka for pipeline_dispatch label Public requires transfer;
-        read capture.acquire from data.raw as i64 version "1.0.0";
-        write capture.acquire to algorithm_results.first as i64 version "1.0.0";
-        read review.inspect from data.raw as i64 version "1.0.0";
-        write review.inspect to algorithm_results.second as i64 version "1.0.0";
+        read capture.acquire from data.raw as Percent version "1.0.0";
+        write capture.acquire to algorithm_results.first as Percent version "1.0.0";
+        read review.inspect from data.raw as Percent version "1.0.0";
+        write review.inspect to algorithm_results.second as Percent version "1.0.0";
         pipeline chain = capture.acquire -> review.inspect;
     }
 }

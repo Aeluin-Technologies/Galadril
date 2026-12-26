@@ -67,6 +67,11 @@ impl ApprovedRelease {
     /// Keeping old slots declared also prevents reuse after an intermediate
     /// release removed their original declarations.
     pub(crate) fn accepts_data_from(&self, previous: &Self) -> Result<()> {
+        ensure!(
+            previous.composition_binding.is_none() ||
+                self.composition_binding.is_some(),
+            "Replacement would detach the approved composition"
+        );
         let old = previous
             .frontend_json
             .as_deref()
@@ -125,6 +130,7 @@ impl ActivationBinding {
             ) => {
                 approved.frontend_json.is_none() &&
                     approved.marketplace_json.is_none() &&
+                    approved.composition_binding.is_none() &&
                     previous == current
             },
             _ => false,

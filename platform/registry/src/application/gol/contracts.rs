@@ -17,6 +17,7 @@ use crate::domain::gol::{
 pub struct GolPublicationConfig {
     pub(super) artifacts: Arc<dyn GolArtifactRepository>,
     pub(super) authority: GolAuthorityConfig,
+    pub(super) plans: Arc<super::linkage::Plans>,
     pub(super) compiler: crate::domain::gol::GolCompilerProfile,
     pub(super) external_types: ExternalTypeRegistry,
     pub(super) metadata: Arc<dyn MetadataProvisioner>,
@@ -36,6 +37,7 @@ impl GolPublicationConfig {
     ) -> anyhow::Result<Self> {
         Ok(Self {
             compiler: authority.compiler_profile()?,
+            plans: Arc::new(super::linkage::Plans::new()),
             artifacts,
             authority,
             external_types,

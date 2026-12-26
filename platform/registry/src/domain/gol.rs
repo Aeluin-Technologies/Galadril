@@ -1,5 +1,6 @@
 //! Source-only authoring inputs and diagnostics from the sole GOL compiler.
 
+pub(crate) mod linkage;
 mod source;
 
 use std::borrow::Cow;
@@ -300,7 +301,7 @@ impl GolAuthorityConfig {
         })
     }
 
-    /// Binds the approved configuration to the nominal propagation profile.
+    /// Binds the approved configuration to the native knowledge profile.
     /// The domain separator prevents a legacy archive from acquiring new
     /// guarantees merely because Gateway upgraded its reader. The typed
     /// config uses ordered maps and sets. Sequence order remains significant.
@@ -310,7 +311,7 @@ impl GolAuthorityConfig {
     /// Rejects configurations without a deterministic JSON representation.
     pub fn compiler_revision(&self) -> Result<AuthorityRevision> {
         let mut digest = Sha256::new();
-        digest.update(b"galadril.gol.nominal-floors.v1\0");
+        digest.update(b"galadril.gol.knowledge.golc2.v1\0");
         digest.update(serde_json::to_vec(self)?);
         Ok(AuthorityRevision::new(
             self.revision.version.clone(),

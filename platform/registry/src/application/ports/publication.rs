@@ -78,6 +78,9 @@ pub trait GolArtifact: Send + Sync {
     /// Returns the generation of this artifact.
     fn generation(&self) -> Generation;
 
+    /// SHA-256 of the GOLC header from the trusted active manifest.
+    fn archive_sha256(&self) -> [u8; 32];
+
     /// Static authority and module pins read from authenticated bytes.
     fn versions(&self) -> &galadril_ontology::authorization::Versions;
 

@@ -54,9 +54,11 @@ fn check(catalog: &ExecutableCapabilityCatalog, body: &str) -> Result<()> {
     let binding = releases
         .composition_binding(ID, VERSION)
         .context("unknown binding")?;
+    let plan = Plan::compile(body, None)?;
     releases.verify_plan(
         binding,
-        &Plan::compile(body, None)?,
+        &plan,
+        &plan,
         &Flow::new(Classification::Public),
         "transfer",
     )
@@ -145,6 +147,11 @@ fn only_the_exact_two_step_control_graph_can_dispatch() -> Result<()> {
     }
     for nodes in [
         vec![step(ID, "A", &["source"])],
+        vec![
+            step(ID, "A", &["source"]),
+            step(NEXT, "B", &["A"]),
+            json!({"step":"leak","type":"sink","input_from":["B"]}),
+        ],
         vec![step(ID, "A", &["source"]), step(ID, "B", &["source"])],
         vec![
             step(ID, "A", &["source"]),
@@ -184,7 +191,14 @@ fn unsupported_effect_selectors_never_reach_a_worker() -> Result<()> {
         &block(json!({"gol_transfer_symbol_key":"sensor::Sample"})),
         &binding,
     )?;
+    publication.verify_block(
+        &pin,
+        &block(json!({"gol_transfer_symbol_key":"sensor::Sample","trigger":"manual","cron":null,"retry_policy":{"max_retries":0,"delay_seconds":5.0}})),
+        &binding,
+    )?;
     for invalid in [
+        json!({"gol_transfer_symbol_key":"sensor::Sample","trigger":"cron"}),
+        json!({"gol_transfer_symbol_key":"sensor::Sample","retry_policy":{"max_retries":1}}),
         json!({"gol_transfer_symbol_key":"sensor::Other"}),
         json!({"gol_transfer_symbol_key":"sensor::Sample","direct":"hidden input"}),
         json!({"gol_transfer_symbol_key":"sensor::Sample","gol_symbol_key":"other::Secret"}),
@@ -195,5 +209,46 @@ fn unsupported_effect_selectors_never_reach_a_worker() -> Result<()> {
                 .is_err()
         );
     }
+    Ok(())
+}
+
+#[test]
+fn replacing_a_composed_release_cannot_strip_the_contract() -> Result<()> {
+    let source = catalog(&"1".repeat(64), ID)?;
+    let source = source
+        .for_tenant("tenant_a")
+        .approved_release(ID, VERSION)
+        .context("missing composed release")?;
+    let unbound = ExecutableCapabilityCatalog::parse(&serde_json::to_vec(
+        &json!({"capabilities":[{
+            "capability_id":ID,"capability_version":"2.0.0",
+            "capability_binding":{
+                "artifact_sha256":"a".repeat(64),"projection_version":1,
+                "input_path":"data.raw","output_key":"reading"
+            }
+        }]}),
+    )?)?;
+    let target = unbound
+        .for_tenant("tenant_a")
+        .approved_release(ID, "2.0.0")
+        .context("missing target")?;
+    assert!(target.accepts_data_from(source).is_err());
+    Ok(())
+}
+
+#[test]
+fn explicit_null_cannot_disable_composition() -> Result<()> {
+    let bad = json!({"capabilities":[{
+        "capability_id":ID,"capability_version":VERSION,
+        "composition_binding":null,
+        "capability_binding":{
+            "artifact_sha256":"a".repeat(64),"projection_version":1,
+            "input_path":"data.raw","output_key":"reading"
+        }
+    }]});
+    assert!(
+        ExecutableCapabilityCatalog::parse(&serde_json::to_vec(&bad)?)
+            .is_err()
+    );
     Ok(())
 }

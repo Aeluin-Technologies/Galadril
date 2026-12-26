@@ -2,6 +2,7 @@
 
 mod bindings;
 mod contracts;
+mod linkage;
 mod service;
 
 pub use contracts::{
