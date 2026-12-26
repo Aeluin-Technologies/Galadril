@@ -1,6 +1,7 @@
 //! Analytic d-separation oracles, independent of the discovery implementation.
 use super::*;
 use amarth_graph::{Domain, GraphError, Role, Scope};
+use amarth_graph::{Revision, Study, Variable, VariableId};
 
 type Test = Result<(), Box<dyn std::error::Error>>;
 
@@ -27,6 +28,7 @@ fn request(keys: &[u64]) -> Result<Request, GraphError> {
             .collect::<Result<_, _>>()?,
         premises: Premises {
             markov: Some(true),
+            acyclic: Some(true),
             faithful: Some(true),
             sufficient: Some(true),
             independent_units: Some(true),

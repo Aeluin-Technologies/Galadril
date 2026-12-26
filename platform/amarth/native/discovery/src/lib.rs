@@ -4,3 +4,11 @@
 
 #[cfg(test)]
 mod tests;
+
+mod contract;
+mod orientation;
+mod search;
+mod subsets;
+
+pub use contract::*;
+pub use search::PcStable;
