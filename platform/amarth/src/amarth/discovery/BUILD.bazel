@@ -1,6 +1,18 @@
 load("@rules_python//python:defs.bzl", "py_library")
 
 py_library(
+    name = "static_provider",
+    srcs = ["constraint.py"],
+    imports = ["../.."],
+    visibility = ["//platform/amarth:__subpackages__"],
+    deps = [
+        "@pip//causal_learn",  # keep
+        "@pip//numpy",
+        "@pip//pydantic",
+    ],
+)
+
+py_library(
     name = "discovery",
     srcs = [
         "__init__.py",

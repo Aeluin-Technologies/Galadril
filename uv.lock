@@ -223,6 +223,7 @@ name = "amarth"
 version = "0.1.0"
 source = { editable = "platform/amarth" }
 dependencies = [
+    { name = "causal-learn" },
     { name = "dowhy" },
     { name = "econml" },
     { name = "joblib" },
@@ -242,6 +243,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "causal-learn", specifier = "==0.1.4.8" },
     { name = "dowhy", specifier = ">=0.14" },
     { name = "econml", specifier = ">=0.16" },
     { name = "joblib", specifier = ">=1.5" },
