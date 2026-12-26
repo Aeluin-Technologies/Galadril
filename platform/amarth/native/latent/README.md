@@ -21,6 +21,9 @@ and [shared admission](../../../../docs/science/Contracts.md).
 * `filter` performs one binary forward transition and update. The caller
   partitions trajectories, pins the initial law and supplies the last
   filtered probability. A gap requires an ignorable missingness assumption.
+  The scalar interface rejects an update when reconstructing the other
+  tail by subtraction would disagree with its independently computed mass
+  by more than 32 times machine epsilon in relative terms.
   Late observations need retrospective replay. Never carry state across a
   change of identity draw, calibration, authority, study or model revision.
 * `compare_regimes` tests a prespecified break at the first confirmation
@@ -31,7 +34,9 @@ and [shared admission](../../../../docs/science/Contracts.md).
   discriminator. Every slot must refer to the same instrument and hidden
   process in the same graph and cut. Extra incoming parents require a richer
   law and stop this comparison. On an ignorable gap all models advance
-  without scoring. An impossible reading refutes only the corresponding
+  without scoring. Each branch carries both posterior probabilities and
+  scores the probability of the opposite reading directly. An impossible
+  reading refutes only the corresponding
   fully specified model. Precision loss invalidates the comparison. Brier
   scores use predictions made before each observation. Equal scores cannot
   distinguish causes. No significance or change-location claim follows.

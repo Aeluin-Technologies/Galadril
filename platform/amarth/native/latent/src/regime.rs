@@ -1,9 +1,10 @@
 //! Compare a prespecified mechanism break against drift and stationarity.
 use amarth_graph::{Domain, VariableId};
 
+use crate::filter::advance;
 use crate::{
     Alternative, BinaryStep, Error, Evidence, Explanation, Mechanism, Reading,
-    Search, explain, filter,
+    Search, explain,
 };
 
 /// One held-out measurement slot, including explicit ignorable gaps.
@@ -60,6 +61,7 @@ pub struct Comparison {
 
 struct Forecast {
     model: BinaryStep,
+    prior: [f64; 2],
     loss: f64,
     refuted: Option<i64>,
 }
@@ -68,6 +70,7 @@ impl Forecast {
     fn new(model: BinaryStep) -> Self {
         Self {
             model,
+            prior: [1. - model.prior, model.prior],
             loss: 0.,
             refuted: None,
         }
@@ -82,7 +85,7 @@ impl Forecast {
         if self.refuted.is_some() {
             return Ok(());
         }
-        let update = match filter(step, self.model, reading) {
+        let update = match advance(step, self.model, self.prior, reading) {
             Ok(update) => update,
             Err(Error::NoSupport) => {
                 self.refuted = Some(tick);
@@ -90,13 +93,10 @@ impl Forecast {
             },
             Err(error) => return Err(error),
         };
-        self.model.prior = update.posterior;
+        self.prior = update.posterior;
         if let Reading::Observed { value, .. } = reading {
-            let error = if value {
-                1. - update.predictive
-            } else {
-                update.predictive
-            };
+            let [negative, positive] = update.predictive;
+            let error = if value { negative } else { positive };
             let square = error * error;
             if error > 0. && square < f64::MIN_POSITIVE {
                 return Err(Error::PrecisionLoss);
