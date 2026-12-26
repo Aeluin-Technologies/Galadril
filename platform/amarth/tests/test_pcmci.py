@@ -92,9 +92,7 @@ def test_locked_pcmci_retains_raw_p_and_matches_native_adjustment() -> None:
     assert edge["effect_size"] == pytest.approx(adjusted["val_matrix"][0, 1, 1])
 
 
-def test_selects_by_adjusted_value_then_effect_with_raw_p_from_same_lag() -> (
-    None
-):
+def test_adjusted_tie_selects_effect_and_its_own_raw_p() -> None:
     """Include self-history in BH even though only cross-series edges survive."""
     frame = pd.DataFrame({"x": range(16), "y": range(16)})
     raw = np.ones((2, 2, 3))
@@ -133,6 +131,31 @@ def test_bad_positive_lag_probability_rejects_the_entire_family(
             "run_pcmci",
             return_value={"p_matrix": raw, "val_matrix": np.zeros_like(raw)},
         ),
+        pytest.raises(ValueError, match="PCMCI"),
+    ):
+        PcmciDiscoverer(tau_max=1).fit(frame)
+
+
+@pytest.mark.parametrize(
+    "adjusted",
+    [
+        None,
+        np.zeros((2, 2, 1)),
+        np.full((2, 2, 2), np.nan),
+        np.zeros((2, 2, 2)),
+    ],
+)
+def test_bad_adjustment_does_not_fall_back_to_raw_p(adjusted: object) -> None:
+    """Missing, misaligned or impossible corrections cannot drive selection."""
+    frame = pd.DataFrame({"x": range(16), "y": range(16)})
+    raw = np.full((2, 2, 2), 0.01)
+    with (
+        patch.object(
+            PCMCI,
+            "run_pcmci",
+            return_value={"p_matrix": raw, "val_matrix": np.ones_like(raw)},
+        ),
+        patch.object(PCMCI, "get_corrected_pvalues", return_value=adjusted),
         pytest.raises(ValueError, match="PCMCI"),
     ):
         PcmciDiscoverer(tau_max=1).fit(frame)
