@@ -10,6 +10,7 @@ from typing import Never, Self
 
 from .darwin import sample, scratch_bytes
 from .policy import (
+    CONTROLLER_RESERVATION,
     INGESTION,
     MEMORY,
     QUERY,
@@ -35,15 +36,21 @@ class Budget:
         *,
         metal: bool = False,
         shared: Report | None = None,
+        reserve_controller: bool = False,
     ) -> None:
         if controller_pid != os.getpid():
             raise BudgetError("controller")
         self.scratch = scratch
         self._pid = controller_pid
         self._metal = metal
+        if type(reserve_controller) is not bool:
+            raise BudgetError("reservation")
+        self._reservation = CONTROLLER_RESERVATION if reserve_controller else 0
         self._base = shared
         if shared:
             shared.validate()
+            if shared.controller_reservation_bytes != self._reservation:
+                raise BudgetError("reservation")
         self._tokens: dict[Role, int] = {
             "document": shared.document if shared else 0,
             "auxiliary": shared.auxiliary if shared else 0,
@@ -238,7 +245,12 @@ class Budget:
         high_water = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
         if high_water <= 0:
             self._fail("peak_rss")
-        self._rss = max(self._rss, worker_peak + max(rss, high_water))
+        controller_peak = max(rss, high_water)
+        self._rss = max(
+            self._rss, worker_peak + max(controller_peak, self._reservation)
+        )
+        if self._reservation and controller_peak > self._reservation:
+            self._fail("controller_memory")
 
     def _finish(self) -> None:
         if self._error:
@@ -281,6 +293,7 @@ class Budget:
             samples=self._samples,
             max_gap_s=max(self._gap, end - self._last),
             complete=complete,
+            controller_reservation_bytes=self._reservation,
         )
 
     def failed_attempt(self) -> Report:

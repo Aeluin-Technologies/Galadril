@@ -1,0 +1,15 @@
+load("@rules_rust//rust:defs.bzl", "rust_test")
+
+rust_test(
+    name = "cut_test",
+    srcs = glob(["*.rs"]),
+    compile_data = ["li-cut.txt"],
+    crate_root = "cut_test.rs",
+    edition = "2024",
+    deps = [
+        "//platform/amarth/native/cohort",
+        "//platform/amarth/native/graph",
+        "//platform/knowledge/contracts",
+        "//platform/knowledge/contracts:fixtures",
+    ],
+)

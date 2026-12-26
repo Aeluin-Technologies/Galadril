@@ -9,6 +9,7 @@ type Role = Literal["document", "auxiliary", "generated"]
 INGESTION = 1800
 QUERY = 30
 MEMORY = 6 << 30
+CONTROLLER_RESERVATION = 512 << 20
 THREADS = 4
 SCRATCH = 128 << 20
 TOKENS: dict[Role, int] = {
@@ -41,6 +42,7 @@ class Report:
     samples: int
     max_gap_s: float
     complete: bool
+    controller_reservation_bytes: int = 0
 
     def validate(self) -> None:
         """Reject invalid or over-budget immutable feature receipts."""
@@ -67,6 +69,13 @@ class Report:
         for value in (self.peak_rss_bytes, self.peak_threads, self.samples):
             if type(value) is not int or value <= 0:
                 raise BudgetError("sample")
+        if (
+            type(self.controller_reservation_bytes) is not int
+            or self.controller_reservation_bytes
+            not in (0, CONTROLLER_RESERVATION)
+            or self.peak_rss_bytes < self.controller_reservation_bytes
+        ):
+            raise BudgetError("reservation")
         if type(self.peak_metal_bytes) is not int or self.peak_metal_bytes < 0:
             raise BudgetError("metal")
         if self.peak_rss_bytes + self.peak_metal_bytes > MEMORY:

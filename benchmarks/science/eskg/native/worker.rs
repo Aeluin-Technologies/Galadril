@@ -218,8 +218,25 @@ fn main() -> Result<(), Error> {
         }
     }
     send("DENIED")?;
-    let ranking = retrieve(io::stdin().lock(), arm, || send("SEALED"))?;
-    send(
+    serve(io::stdin().lock(), arm, send)
+}
+
+fn serve(
+    input: impl BufRead,
+    arm: Arm,
+    mut output: impl FnMut(&str) -> Result<(), Error>,
+) -> Result<(), Error> {
+    let mut seal_failed = false;
+    let ranking = match retrieve(input, arm, || {
+        let sent = output("SEALED");
+        seal_failed = sent.is_err();
+        sent
+    }) {
+        Ok(value) => value,
+        Err(cause) if seal_failed => return Err(cause),
+        Err(_) => return output("REFUSED"),
+    };
+    output(
         &ranking
             .iter()
             .map(usize::to_string)
