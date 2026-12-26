@@ -5,6 +5,7 @@ description = "Amarth, find the causal between the correlations."
 readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [
+    "causal-learn==0.1.4.8",
     "pandas>=2",
     "networkx>=3.6",
     "dowhy>=0.14",
