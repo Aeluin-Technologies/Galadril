@@ -34,9 +34,7 @@ from galadril_vision.connectors.postgres.fence import (
     ExecutionFence,
     ExecutionFenceLost,
 )
-from galadril_vision.connectors.postgres.graph import (
-    GraphStore,
-)
+from galadril_vision.connectors.postgres.graph import GraphStore
 from pydantic import JsonValue, TypeAdapter
 
 _JSON_OBJECT = TypeAdapter(dict[str, JsonValue])
@@ -176,6 +174,32 @@ async def test_causal_graph_without_approved_space_omits_vectors() -> None:
         "FROM entity_embeddings" not in query
         for query, _ in client.connection.calls
     )
+
+
+@pytest.mark.anyio
+@pytest.mark.usefixtures("admitted_sql_transport")
+async def test_historical_causal_edges_cannot_supply_new_discovery_evidence() -> (
+    None
+):
+    """Exclude earlier conclusions from both graph traversal and feature reads."""
+    graph = _graph_scope()
+    with (
+        patch.object(
+            graph, "get_entity_k_hop_neighbors", return_value=("two",)
+        ) as neighbors,
+        patch.object(
+            graph, "get_relationship_observations", return_value=()
+        ) as features,
+    ):
+        await _causal_runner(_Client(), graph=graph, k_max=2).run()
+    for query in (neighbors, features):
+        query.assert_awaited_once()
+        assert query.await_args is not None
+        kinds = TypeAdapter(tuple[str, ...]).validate_python(
+            query.await_args.kwargs["relationship_types"]
+        )
+        assert "TRIGGERS" in kinds
+        assert "CAUSES" not in kinds
 
 
 @pytest.mark.anyio
