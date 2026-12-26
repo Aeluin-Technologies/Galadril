@@ -4,15 +4,72 @@ from dataclasses import dataclass
 from importlib import import_module
 from importlib.metadata import version
 from itertools import combinations
-from typing import Literal, Protocol, runtime_checkable
+from typing import (
+    Annotated,
+    Literal,
+    Protocol,
+    Self,
+    TypedDict,
+    runtime_checkable,
+)
 
 import numpy as np
 from numpy.typing import NDArray
-from pydantic import FiniteFloat, TypeAdapter
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    FiniteFloat,
+    StringConstraints,
+    TypeAdapter,
+    model_validator,
+)
 
 type Rows = tuple[tuple[float, ...], ...]
 type Matrix = tuple[tuple[int, ...], ...]
 type Data = NDArray[np.float64]
+type Method = Literal["pc", "fci", "ges"]
+type Column = Annotated[str, StringConstraints(min_length=1, max_length=128)]
+
+
+class StaticDesign(BaseModel):
+    """Caller declarations for one authorized, already projected static sample.
+
+    Assumptions are required inputs, never conclusions drawn from the data.
+    Preserve the exact variable order used for the anonymous provider columns.
+    """
+
+    model_config = ConfigDict(
+        strict=True, frozen=True, extra="forbid", revalidate_instances="always"
+    )
+    method: Method
+    columns: tuple[Column, ...] = Field(min_length=3, max_length=4)
+    independent_sampling_units: bool
+    acyclic: bool
+    faithful: bool
+    linear_gaussian: bool
+    selection_free: bool
+    causal_sufficiency: bool
+
+    @model_validator(mode="after")
+    def admit(self) -> Self:
+        """Reject ambiguous variables and unsupported scientific designs."""
+        if len(set(self.columns)) != len(self.columns) or any(
+            name != name.strip() for name in self.columns
+        ):
+            raise ValueError("Invalid column manifest")
+        if not (
+            self.independent_sampling_units
+            and self.acyclic
+            and self.faithful
+            and self.linear_gaussian
+            and self.selection_free
+        ):
+            raise ValueError("Unsupported static design")
+        if self.method != "fci" and not self.causal_sufficiency:
+            raise ValueError("PC and GES require causal sufficiency")
+        return self
 
 
 class _Array(Protocol):
@@ -46,19 +103,29 @@ class _Pc(Protocol):
     ) -> _PcResult: ...
 
 
-def _data(rows: Rows) -> Data:
+def _data(rows: Rows, width: int) -> Data:
     if version("causal-learn") != "0.1.4.8":
         raise ValueError("Unsupported causal-learn version")
-    if not 256 <= len(rows) <= 4096 or len(rows[0]) not in (3, 4):
+    if not 256 <= len(rows) <= 4096:
         raise ValueError("Unsupported dimensions")
-    if any(len(row) != len(rows[0]) for row in rows):
-        raise ValueError("Ragged study")
+    if any(len(row) != width for row in rows):
+        raise ValueError("Rows disagree with the column manifest")
     values = TypeAdapter(tuple[tuple[FiniteFloat, ...], ...]).validate_python(
         rows, strict=True
     )
     data = np.asarray(values, dtype=np.float64)
-    if np.linalg.matrix_rank(data - data.mean(axis=0)) != data.shape[1]:
-        raise ValueError("Singular study")
+    # Fisher-Z inverts correlation submatrices. GES works from covariances.
+    # Even finite, full-rank inputs can overflow in the provider's products.
+    try:
+        with np.errstate(over="raise", divide="raise", invalid="raise"):
+            covariance = np.cov(data, rowvar=False)
+            if not np.isfinite(covariance).all():
+                raise ValueError("Nonfinite covariance")
+            if np.linalg.matrix_rank(covariance, hermitian=True) != width:
+                raise ValueError("Singular covariance")
+            np.linalg.cholesky(covariance)
+    except (FloatingPointError, np.linalg.LinAlgError) as error:
+        raise ValueError("Unstable covariance") from error
     return data
 
 
@@ -74,6 +141,7 @@ def read_endpoints(raw: object, width: int, *, circles: bool) -> Matrix:
                 code not in allowed
                 or (i == j and code != 0)
                 or (code == 0) != (values[j][i] == 0)
+                or (not circles and code == values[j][i] == 1)
             ):
                 raise ValueError("Invalid endpoint pair")
     return tuple(tuple(row) for row in values)
@@ -94,32 +162,37 @@ def _pc(data: Data) -> _PcResult:
     )
 
 
-def stable_pc(rows: Rows) -> Matrix:
-    """Return original row-endpoint marks for 3 or 4 columns.
-
-    The caller must attest faithful, sufficient, selection-free independent
-    Gaussian sampling and pin the column map. No DAG conversion is performed.
-    Invalid shapes, rank or endpoints raise ValueError.
-    """
-    data = _data(rows)
-    return read_endpoints(
-        _pc(data).G.graph.tolist(), len(rows[0]), circles=False
-    )
+class _GesResult(TypedDict):
+    G: _Graph
+    score: object
 
 
-type Pair = tuple[int, int]
+@runtime_checkable
+class _Ges(Protocol):
+    def ges(
+        self, X: Data, *, score_func: str, lambda_value: float
+    ) -> _GesResult: ...
+
+
 type Separator = tuple[int, int, tuple[int, ...]]
 type WorkerEdge = tuple[int, int, int, int, tuple[str, ...]]
 
 
 @dataclass(frozen=True)
 class Static:
-    """Complete static marks, auxiliary evidence and replay-only CI values."""
+    """Candidate marks and method-specific evidence, without identification."""
 
+    design: StaticDesign
     matrix: Matrix
     separators: tuple[Separator, ...] | None
     edges: tuple[WorkerEdge, ...]
     tests: tuple[tuple[Separator, float], ...]
+    bic_score: float | None = None
+
+    @property
+    def family(self) -> Literal["CPDAG", "PAG"]:
+        """Return the target graph family, without certifying class membership."""
+        return "PAG" if self.design.method == "fci" else "CPDAG"
 
 
 class _Node(Protocol):
@@ -185,10 +258,19 @@ def _table(data: Data, width: int) -> tuple[tuple[Separator, float], ...]:
     return tuple(records)
 
 
-def _logs(raw: object, width: int) -> tuple[Separator, ...]:
+def _column_index(value: object) -> object:
+    # Skeleton discovery can retain NumPy scalars inside object-array tuples.
+    return value.__index__() if isinstance(value, np.integer) else value
+
+
+type _ColumnIndex = Annotated[int, BeforeValidator(_column_index)]
+
+
+def read_separators(raw: object, width: int) -> tuple[Separator, ...]:
+    """Keep ordered PC reports, including repeated separators."""
     logs = TypeAdapter(
-        list[list[list[tuple[int, ...]] | None]]
-    ).validate_python(raw)
+        list[list[list[tuple[_ColumnIndex, ...]] | None]]
+    ).validate_python(raw, strict=True)
     if len(logs) != width or any(len(row) != width for row in logs):
         raise ValueError("Invalid separator axes")
     output: list[Separator] = []
@@ -213,8 +295,10 @@ def read_edges(items: list[_Edge], matrix: Matrix) -> tuple[WorkerEdge, ...]:
     }
     results: list[WorkerEdge] = []
     for edge in items:
-        x = names[edge.get_node1().get_name()]
-        y = names[edge.get_node2().get_name()]
+        x = names.get(edge.get_node1().get_name())
+        y = names.get(edge.get_node2().get_name())
+        if x is None or y is None:
+            raise ValueError("Unknown FCI endpoint")
         a, b = edge.get_endpoint1().value, edge.get_endpoint2().value
         if (min(x, y), max(x, y)) not in expected or (
             matrix[x][y],
@@ -238,26 +322,42 @@ def read_edges(items: list[_Edge], matrix: Matrix) -> tuple[WorkerEdge, ...]:
     return tuple(results)
 
 
-def fit_static(rows: Rows, method: Literal["pc", "fci"]) -> Static:
+def fit_static(rows: Rows, design: StaticDesign) -> Static:
     """Fit one admitted static design and preserve native endpoint pairs.
 
     Require faithful acyclic Gaussian data, independent rows and no selection.
-    PC additionally needs sufficiency. Its extra exhaustive Fisher-Z table
+    PC and GES additionally need sufficiency. The PC exhaustive Fisher-Z table
     serves differential replay only, separate from actual search witnesses.
     FCI has no public separator table. Worker colors are unverified metadata.
     """
-    data = _data(rows)
-    width = len(rows[0])
-    if method == "pc":
+    design = StaticDesign.model_validate(design)
+    width = len(design.columns)
+    data = _data(rows, width)
+    if design.method == "pc":
         result = _pc(data)
         return Static(
+            design,
             read_endpoints(result.G.graph.tolist(), width, circles=False),
-            _logs(result.sepset.tolist(), width),
+            read_separators(result.sepset.tolist(), width),
             (),
             _table(data, width),
         )
+    if design.method == "ges":
+        provider = import_module("causallearn.search.ScoreBased.GES")
+        if not isinstance(provider, _Ges):
+            raise ValueError("Unavailable GES")
+        record = provider.ges(
+            data, score_func="local_score_BIC", lambda_value=0.5
+        )
+        score = TypeAdapter(FiniteFloat).validate_python(
+            record["score"], strict=True
+        )
+        matrix = read_endpoints(
+            record["G"].graph.tolist(), width, circles=False
+        )
+        return Static(design, matrix, None, (), (), bic_score=score)
     module = import_module("causallearn.search.ConstraintBased.FCI")
-    if method != "fci" or not isinstance(module, _Fci):
+    if not isinstance(module, _Fci):
         raise ValueError("Unsupported algorithm")
     graph, edges = module.fci(
         data,
@@ -268,4 +368,4 @@ def fit_static(rows: Rows, method: Literal["pc", "fci"]) -> Static:
         show_progress=False,
     )
     matrix = read_endpoints(graph.graph.tolist(), width, circles=True)
-    return Static(matrix, None, read_edges(edges, matrix), ())
+    return Static(design, matrix, None, read_edges(edges, matrix), ())

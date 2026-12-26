@@ -65,11 +65,10 @@ Counterfactuals recover observation-specific noise before applying the
 intervention. Their interpretation depends on the supplied causal model and
 its assumptions.
 
-PCMCI is the only observational discovery algorithm in Amarth. The former
-NOTEARS, DirectLiNGAM, and Peter-Clark adapters were removed because ESKG
-inference is explicitly time-ordered. Static input must provide an existing
-ontology or analytical `prior_graph`; Amarth will not invent directionality
-when temporal evidence is absent.
+The online router uses PCMCI for temporal discovery. Static input to the
+router still requires an existing ontology or analytical `prior_graph`.
+The separate [offline static provider](STATIC.md) preserves candidate
+equivalence classes without publishing edges or changing the router.
 
 Heterogeneous estimation uses EconML `LinearDML` with analytic inference,
 bounded cross-fitting, single-threaded LightGBM learners, and at most 16 PCA
