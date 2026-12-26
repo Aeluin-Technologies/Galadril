@@ -5,6 +5,7 @@ py_library(
     name = "measure",
     srcs = ["measure.py"],
     imports = ["."],
+    visibility = ["//benchmarks/science/eskg/matched:__pkg__"],
     deps = ["@pip//pydantic"],
 )
 
