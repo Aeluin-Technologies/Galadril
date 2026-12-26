@@ -14,6 +14,9 @@ import pytest
 from amarth import Observation, ObservationWindow
 from amarth.estimation.dowhy import CausalEstimateResult
 from amarth.router import AmarthRouter
+from tigramite import data_processing as pp
+from tigramite.independence_tests.parcorr import ParCorr
+from tigramite.pcmci import PCMCI
 
 
 class _RouterBounds(TypedDict, total=False):
@@ -762,12 +765,91 @@ def test_aggregate_dags_summarizes_supported_edges() -> None:
     [link] = result["causal_links"]
     assert link.lag_steps == 2
     assert link.effect_size == pytest.approx(0.8)
+    with pytest.raises(ValueError, match="statistic"):
+        type(link).model_validate_json(
+            link.model_copy(update={"effect_size": -0.8}).model_dump_json()
+        )
     assert link.p_value is None
     assert link.q_value is None
     assert link.confidence_score == link.stability == 1.0
     assert [
         (w.lag_steps, w.p_value, w.q_value) for w in link.window_evidence
     ] == [(1, 0.01, 0.02), (3, 0.03, 0.04)]
+
+
+def test_window_statistics_survive_a_sign_change_and_round_trip() -> None:
+    """Compare two fitted windows directly with the pinned Tigramite provider."""
+    rng = np.random.default_rng(42)
+    values = rng.normal(size=(200, 2))
+    values[1:100, 1] += 1.5 * values[:99, 0]
+    values[102:, 1] -= 1.5 * values[100:-2, 0]
+    frame = pd.DataFrame(values, columns=["x", "y"])
+    frame["time"] = pd.date_range("2026-01-01", periods=200, freq="s", tz="UTC")
+    report = AmarthRouter().analyze(
+        frame, "y", time_col="time", window_size="100s"
+    )
+    [link] = report["causal_links"]
+    assert link.p_value is link.q_value is None
+    replay = type(link).model_validate_json(link.model_dump_json())
+    assert len(replay.window_evidence) == 2
+    single = AmarthRouter().analyze(
+        frame.iloc[:100], "y", time_col="time", window_size="100s"
+    )
+    [one] = single["causal_links"]
+    with pytest.raises(ValueError, match="statistic"):
+        type(one).model_validate_json(
+            one.model_copy(
+                update={"effect_size": -one.effect_size}
+            ).model_dump_json()
+        )
+    legacy = one.model_dump_json(
+        exclude={"window_evidence": {"__all__": {"statistic"}}}
+    )
+    assert (
+        type(one).model_validate_json(legacy).window_evidence[0].statistic
+        is None
+    )
+    for i, evidence in enumerate(replay.window_evidence):
+        source = values[100 * i : 100 * (i + 1)]
+        provider = PCMCI(
+            dataframe=pp.DataFrame(source, var_names=["x", "y"]),
+            cond_ind_test=ParCorr(significance="analytic"),
+            verbosity=0,
+        )
+        raw = provider.run_pcmci(
+            tau_min=1,
+            tau_max=10,
+            pc_alpha=0.2,
+            alpha_level=0.05,
+            max_conds_dim=5,
+            fdr_method="none",
+        )
+        adjusted = provider.run_pcmci(
+            tau_min=1,
+            tau_max=10,
+            pc_alpha=0.2,
+            alpha_level=0.05,
+            max_conds_dim=5,
+            fdr_method="fdr_bh",
+        )
+        lag = i + 1
+        assert evidence.lag_steps == lag
+        assert evidence.p_value == pytest.approx(
+            raw["p_matrix"].item(0, 1, lag), abs=0
+        )
+        assert evidence.q_value == pytest.approx(
+            adjusted["p_matrix"].item(0, 1, lag), abs=0
+        )
+        assert evidence.statistic == pytest.approx(
+            raw["val_matrix"].item(0, 1, lag)
+        )
+        assert evidence.statistic is not None
+        assert (evidence.statistic > 0) == (i == 0)
+        for invalid in (True, 1.01, float("nan")):
+            with pytest.raises(ValueError):
+                type(evidence).model_validate(
+                    {**evidence.model_dump(), "statistic": invalid}
+                )
 
 
 def test_single_support_does_not_promote_local_significance() -> None:
