@@ -84,20 +84,6 @@ pub struct Question {
 }
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub struct ReplySource {
-    pub account: String,
-    pub message: String,
-}
-
-fn mailbox_identifier(value: &str) -> bool {
-    value.len() == 32 &&
-        value.bytes().all(|byte| {
-            byte.is_ascii_digit() || matches!(byte, b'a'..=b'f')
-        })
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct WebSite {
     pub origin: String,
     pub result_count: u8,
@@ -181,16 +167,6 @@ pub enum AgentActivity {
         id: String,
         sites: Vec<WebSite>,
     },
-    EmailDraft {
-        id: String,
-        to: Vec<String>,
-        cc: Vec<String>,
-        bcc: Vec<String>,
-        subject: String,
-        body: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        reply_source: Option<ReplySource>,
-    },
     Billing {
         provider: String,
         reason: String,
@@ -257,19 +233,13 @@ impl UsageActivityWire {
 }
 
 impl AgentActivity {
-    /// Parses activity from the live Scribe boundary. Older stored mail
-    /// proposals remain readable through the historical activity schema.
+    /// Admits only current progress variants at the Scribe boundary.
     ///
     /// # Errors
     ///
-    /// Rejects invalid payloads and retired mail draft activity.
+    /// Rejects unknown variants and malformed or oversized activity.
     pub(crate) fn parse_live(content: &str) -> Result<Self> {
-        let activity = Self::parse(content)?;
-        ensure!(
-            !matches!(activity, Self::EmailDraft { .. }),
-            "Mail draft activity is retired"
-        );
-        Ok(activity)
+        Self::parse(content)
     }
 
     /// Screens progress before storage so private reasoning cannot enter
@@ -331,45 +301,6 @@ impl AgentActivity {
                             Some(site.origin.as_str()) &&
                         origins.insert(&site.origin)),
                     "Invalid public search sites"
-                );
-            },
-            Self::EmailDraft {
-                id,
-                to,
-                cc,
-                bcc,
-                subject,
-                body,
-                reply_source,
-            } => {
-                ensure!(
-                    reply_source.as_ref().is_none_or(|source| {
-                        mailbox_identifier(&source.account) &&
-                            mailbox_identifier(&source.message)
-                    }),
-                    "Invalid reply source"
-                );
-                ensure!(
-                    identifier(id) &&
-                        !to.is_empty() &&
-                        to.len() <= 20 &&
-                        cc.len() <= 20 &&
-                        bcc.len() <= 20,
-                    "Invalid email proposal"
-                );
-                ensure!(
-                    bounded(subject, 998, false) &&
-                        bounded(body, 16384, false) &&
-                        !subject.chars().any(char::is_control),
-                    "Invalid email content"
-                );
-                ensure!(
-                    to.iter().chain(cc).chain(bcc).all(|address| address
-                        .len() <=
-                        320 &&
-                        address.contains('@') &&
-                        !address.chars().any(char::is_control)),
-                    "Invalid email recipients"
                 );
             },
             Self::Billing { provider, reason } => ensure!(
@@ -639,45 +570,6 @@ mod tests {
         assert!(serde_json::from_str::<AgentActivity>(retired).is_err());
         assert!(AgentActivity::parse(retired).is_err());
         assert!(AgentActivity::parse_live(retired).is_err());
-    }
-
-    #[test]
-    fn email_drafts_have_no_sender_or_execution_authority() -> Result<()> {
-        let value = serde_json::json!({"type":"email_draft","id":"draft_1","to":["to@example.org"],"cc":[],"bcc":[],"subject":"Hello","body":"A draft"});
-        let historical = value.to_string();
-        AgentActivity::parse(&historical)?;
-        assert!(AgentActivity::parse_live(&historical).is_err());
-        let mut injected = value;
-        if let Some(fields) = injected.as_object_mut() {
-            fields.insert(
-                "account".into(),
-                serde_json::json!("another-account"),
-            );
-        }
-        ensure!(
-            AgentActivity::parse(&injected.to_string()).is_err(),
-            "Sender authority must remain in the interface"
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn reply_sources_survive_replay_without_accepting_foreign_authority()
-    -> Result<()> {
-        let value = serde_json::json!({"type":"email_draft","id":"reply","to":["to@example.org"],"cc":[],"bcc":[],"subject":"Re: Question","body":"Reply","reply_source":{"account":"a".repeat(32),"message":"b".repeat(32)}});
-        let parsed = AgentActivity::parse(&value.to_string())?;
-        assert_eq!(serde_json::to_value(parsed)?, value);
-        let mut invalid = value;
-        if let Some(source) = invalid
-            .get_mut("reply_source")
-            .and_then(Value::as_object_mut)
-        {
-            source.insert("tenant".into(), serde_json::json!("foreign"));
-        } else {
-            anyhow::bail!("Reply source missing");
-        }
-        assert!(AgentActivity::parse(&invalid.to_string()).is_err());
-        Ok(())
     }
 
     #[test]

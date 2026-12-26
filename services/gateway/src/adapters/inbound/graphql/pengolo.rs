@@ -192,7 +192,10 @@ pub struct Message {
     pub source_unavailable: bool,
     #[serde(default)]
     pub tool_checkpoints: Vec<ToolCheckpoint>,
-    #[serde(default)]
+    #[serde(
+        default,
+        deserialize_with = "crate::adapters::legacy_drafts::replay"
+    )]
     pub email_drafts: Vec<String>,
     #[serde(default)]
     pub activity_kinds: Vec<String>,

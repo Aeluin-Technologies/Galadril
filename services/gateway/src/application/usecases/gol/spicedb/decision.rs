@@ -163,8 +163,6 @@ fn permission_label(permission: &str) -> &'static str {
         "execute" => "execute",
         "transfer" => "transfer",
         "describe" => "describe",
-        "mailbox_owner" => "mailbox_owner",
-        "mailbox_owner_transfer" => "mailbox_owner_transfer",
         _ => "other",
     }
 }
