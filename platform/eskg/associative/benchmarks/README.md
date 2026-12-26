@@ -4,7 +4,8 @@ This synthetic kernel comparison complements the [scientific benchmark](../../..
 All profiles use a single tenant and one concurrent caller. No labels,
 source annotations, relevant-document IDs or ground truth enter retrieval.
 Seeds are specified directly. Expected values live in the test harness.
-Preserve failed runs. No latency threshold or superiority claim applies.
+Each case has an isolated identity namespace. No mutable state passes
+between studies. Preserve failed runs. No latency threshold or superiority claim applies.
 
 ## BuildBuddy replay
 
@@ -12,7 +13,8 @@ Run the following standalone on an authorized BuildBuddy worker, with
 the repository's remote credentials configured outside the tree.
 
 ```sh
-bazel test --config=remote -c opt --nocache_test_results \
+bazel test --config=ci --noannounce_rc --nostamp -c opt --nocache_test_results \
+  --spawn_strategy=remote --strategy=TestRunner=remote --noremote_local_fallback \
   --test_arg=--nocapture --test_arg=--test-threads=1 --test_output=all \
   //platform/eskg/associative/benchmarks:walk_benchmark_test
 ```

@@ -16,8 +16,8 @@ structure that changes retrieval without appearing among the citations
 and recompute on authenticated structure. Their
 [v2, 24 November 2026, §V and Appendix A](https://arxiv.org/html/2606.12290v2)
 allows another writer's contributions through that writer's own records,
-also changing how restart credit travels and how phrase frequencies are
-computed. Its coupling argument requires agreement on transitions conditional
+also changing how restart credit travels and which passages count in the
+entity restart denominator. Its coupling argument requires agreement on transitions conditional
 on staying outside those records. The abstract landing page alone does
 not describe this revision adequately. Neither the reported measurements
 nor the paper's selector assumptions establish a Galadril guarantee.

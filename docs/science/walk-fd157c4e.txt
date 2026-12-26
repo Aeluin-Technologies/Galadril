@@ -1,0 +1,33 @@
+extracted_prpack seed=0 components=8 max_abs_error=1.6490e-13
+extracted_prpack seed=3 components=8 max_abs_error=1.6492e-13
+extracted_prpack seed=7 components=8 max_abs_error=0.0000e0
+native_postings repetition=0 documents=4096 edits_per_kind=1 delta_ns=625842 rebuild_ns=24688145 replacements=2 lexical_hits=999 vector_hits=4096
+native_postings repetition=1 documents=4096 edits_per_kind=1 delta_ns=625591 rebuild_ns=23438372 replacements=2 lexical_hits=999 vector_hits=4096
+native_postings repetition=2 documents=4096 edits_per_kind=1 delta_ns=615012 rebuild_ns=23553251 replacements=2 lexical_hits=999 vector_hits=4096
+native_postings repetition=3 documents=4096 edits_per_kind=1 delta_ns=615891 rebuild_ns=23493451 replacements=2 lexical_hits=999 vector_hits=4096
+native_postings repetition=0 documents=4096 edits_per_kind=32 delta_ns=1253203 rebuild_ns=24548653 replacements=64 lexical_hits=1008 vector_hits=4096
+native_postings repetition=1 documents=4096 edits_per_kind=32 delta_ns=1158883 rebuild_ns=23516061 replacements=64 lexical_hits=1008 vector_hits=4096
+native_postings repetition=2 documents=4096 edits_per_kind=32 delta_ns=1134102 rebuild_ns=23775363 replacements=64 lexical_hits=1008 vector_hits=4096
+native_postings repetition=3 documents=4096 edits_per_kind=32 delta_ns=1164713 rebuild_ns=23502071 replacements=64 lexical_hits=1008 vector_hits=4096
+native_postings repetition=0 documents=4096 edits_per_kind=256 delta_ns=4952191 rebuild_ns=23459152 replacements=512 lexical_hits=1000 vector_hits=4096
+native_postings repetition=1 documents=4096 edits_per_kind=256 delta_ns=5086341 rebuild_ns=23404021 replacements=512 lexical_hits=1000 vector_hits=4096
+native_postings repetition=2 documents=4096 edits_per_kind=256 delta_ns=4783541 rebuild_ns=23739672 replacements=512 lexical_hits=1000 vector_hits=4096
+native_postings repetition=3 documents=4096 edits_per_kind=256 delta_ns=4789450 rebuild_ns=23394152 replacements=512 lexical_hits=1000 vector_hits=4096
+native_ppr instant=0 leaves=1024 arcs=2048 repetition=0 elapsed_ns=2554566 residual_evals=172 l1=8.0796e-13 inline_payload_bytes=393584
+native_ppr instant=0 leaves=1024 arcs=2048 repetition=1 elapsed_ns=2305685 residual_evals=172 l1=8.0796e-13 inline_payload_bytes=393584
+native_ppr instant=0 leaves=1024 arcs=2048 repetition=2 elapsed_ns=2298555 residual_evals=172 l1=8.0796e-13 inline_payload_bytes=393584
+native_ppr instant=1 leaves=2048 arcs=4096 repetition=0 elapsed_ns=5032380 residual_evals=172 l1=7.2781e-13 inline_payload_bytes=786800
+native_ppr instant=1 leaves=2048 arcs=4096 repetition=1 elapsed_ns=5001870 residual_evals=172 l1=7.2781e-13 inline_payload_bytes=786800
+native_ppr instant=1 leaves=2048 arcs=4096 repetition=2 elapsed_ns=4933771 residual_evals=172 l1=7.2781e-13 inline_payload_bytes=786800
+native_ppr instant=3 leaves=4096 arcs=8192 repetition=0 elapsed_ns=10224803 residual_evals=174 l1=7.4335e-13 inline_payload_bytes=1573232
+native_ppr instant=3 leaves=4096 arcs=8192 repetition=1 elapsed_ns=10002292 residual_evals=174 l1=7.4335e-13 inline_payload_bytes=1573232
+native_ppr instant=3 leaves=4096 arcs=8192 repetition=2 elapsed_ns=10127343 residual_evals=174 l1=7.4335e-13 inline_payload_bytes=1573232
+native_ppr instant=7 leaves=8192 arcs=16384 repetition=0 elapsed_ns=22523249 residual_evals=173 l1=7.6517e-13 inline_payload_bytes=3146096
+native_ppr instant=7 leaves=8192 arcs=16384 repetition=1 elapsed_ns=21772387 residual_evals=173 l1=7.6517e-13 inline_payload_bytes=3146096
+native_ppr instant=7 leaves=8192 arcs=16384 repetition=2 elapsed_ns=22565539 residual_evals=173 l1=7.6517e-13 inline_payload_bytes=3146096
+native_ppr instant=8 leaves=7168 arcs=14336 repetition=0 elapsed_ns=18518630 residual_evals=173 l1=7.3326e-13 inline_payload_bytes=2752880
+native_ppr instant=8 leaves=7168 arcs=14336 repetition=1 elapsed_ns=18667550 residual_evals=173 l1=7.3326e-13 inline_payload_bytes=2752880
+native_ppr instant=8 leaves=7168 arcs=14336 repetition=2 elapsed_ns=18994842 residual_evals=173 l1=7.3326e-13 inline_payload_bytes=2752880
+native_ppr instant=14 leaves=1024 arcs=2048 repetition=0 elapsed_ns=2309714 residual_evals=172 l1=8.0796e-13 inline_payload_bytes=393584
+native_ppr instant=14 leaves=1024 arcs=2048 repetition=1 elapsed_ns=2331354 residual_evals=172 l1=8.0796e-13 inline_payload_bytes=393584
+native_ppr instant=14 leaves=1024 arcs=2048 repetition=2 elapsed_ns=2302186 residual_evals=172 l1=8.0796e-13 inline_payload_bytes=393584
