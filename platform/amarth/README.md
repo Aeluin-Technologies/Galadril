@@ -5,6 +5,8 @@ to test explicit DAGs, investigate time series, run interventions and inspect
 signed evidence. The opt-in study API separates identified contrasts from
 candidate links produced by the legacy router.
 
+The [offline temporal profiles](TEMPORAL.md) retain full PCMCI+ and
+experimental LPCMCI frames. Only PCMCI runs in the online discovery router.
 
 [Automatic discovery](../vision/automatic-discovery.md) covers detector contracts, authorized evidence, investigation routing and temporal analysis with Amarth.
 
@@ -163,7 +165,7 @@ Counterfactuals recover observation-specific noise before applying the
 intervention. Their interpretation depends on the supplied causal model and
 its assumptions.
 
-PCMCI is the only observational discovery algorithm in Amarth. The former
+PCMCI is the online router's only observational discovery method. The former
 NOTEARS, DirectLiNGAM, and Peter-Clark adapters were removed because ESKG
 inference is explicitly time-ordered. Static input must provide an existing
 ontology or analytical `prior_graph`; Amarth will not invent directionality

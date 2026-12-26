@@ -154,3 +154,15 @@ py_test(
         "@pip//pytest",
     ],
 )
+
+py_test(
+    name = "test_temporal",
+    srcs = ["test_temporal.py"],
+    legacy_create_init = False,
+    deps = [
+        "//platform/amarth/src/amarth/discovery:temporal_provider",
+        "@pip//numpy",
+        "@pip//pydantic",
+        "@pip//tigramite",
+    ],
+)
