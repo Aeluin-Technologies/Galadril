@@ -61,7 +61,7 @@ impl Counts {
         check(cancel)?;
         let mut terms = Terms::new();
         let mut length = 0;
-        features.tokens(text, &mut |term| {
+        let mut accept = |term: &str| {
             if length >= limit {
                 return Err(Error::Budget);
             }
@@ -72,7 +72,13 @@ impl Counts {
             length += 1;
             *terms.entry(key).or_default() += 1;
             Ok(())
+        };
+        let mut status = Ok(());
+        features.tokens(text, &mut |term| {
+            status = status.and_then(|()| accept(term));
+            status
         })?;
+        status?;
         Ok(Self { terms, length })
     }
 }

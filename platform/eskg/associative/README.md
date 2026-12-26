@@ -58,3 +58,35 @@ from this directory with version 0.2026.10.04.426d8b0. The scalar guards
 check resolved index bounds and budget subtraction. The exact mass identity
 assumes normalized rows and a common integer denominator. Verus does not
 verify the input adapter, address map construction or floating-point solver.
+
+## Bounded session retrieval
+
+The [reviewed replay profile](BLOCKS.md) is available through
+`Blocked::build`, consuming `query` and the two cold `BlockSearch::walk`
+arms. Supply the entire preselected snapshot, one selector, and immutable
+`Session` slices in exact snapshot order. The caller owns an authenticated
+ordinal mapping and the pinned pure `SessionFeatures` adapter. In the
+session experiment this means zero-padded ordinal keys, ordered lowercase
+alphanumeric token emission and 1024 signed hash coordinates. Alternative
+feature spaces require a separately approved profile and must never be
+mixed or compared as identical inputs.
+
+The adapter must not hold an uncharged second index or read a wider view.
+Bind every input and feature revision before processing. Byte limits in
+the library are checked against borrowed lines. The outer worker must also
+enforce the limits while reading and allocating its immutable frame and
+feature scratch. The 30-second local timer starts at build. The host owns
+the end-to-end deadline including startup, admission and release.
+
+Request a tile in 1 through 127. The source tile shrinks automatically if
+required by the global vocabulary or maximum document length. The 2^27
+coordinate-product ceiling admits at most 512 sessions. A too-small tile
+can exhaust cumulative replay limits, which is an explicit refusal. The
+private statistics expose reservation upper bounds. They are unsuitable
+for public output or RSS measurement. Do not retry or publish staged
+outputs if either walk fails.
+
+Synthetic comparisons use independent dense scores and exhaustive directed
+neighbors and exercise 129 documents across tiles. Original S and M workers,
+full-corpus parity, isolation evidence and any quality claims are outside
+these library checks.

@@ -372,3 +372,100 @@ fn refuse_overruns_and_incomplete_replays() -> Result<(), Error> {
     assert!(Blocked::build(&view, &docs, &Hash, 7, &Live).is_err());
     Ok(())
 }
+
+#[test]
+fn bucket_collision_does_not_merge_lexical_terms() -> Result<(), Error> {
+    parity(
+        &[
+            "key109 key109".to_owned(),
+            "key202".to_owned(),
+            "key202 key109".to_owned(),
+        ],
+        "key109",
+        &[1, 2],
+    )
+}
+
+#[test]
+fn one_item_over_and_one_pass_over_are_refused() -> Result<(), Error> {
+    let view = graph(1)?;
+    let input = ["ab ".repeat(147_949)];
+    let docs = sessions(&view, &input);
+    let sealed = Blocked::build(&view, &docs, &Hash, 1, &Live)?;
+    assert_eq!(sealed.query("")?.stats().peak_items, 150_000);
+    let sealed = Blocked::build(&view, &docs, &Hash, 1, &Live)?;
+    assert_eq!(sealed.query("ab").err(), Some(Error::Budget));
+    for n in [30, 31, 513] {
+        let view = graph(n)?;
+        let input = vec![String::new(); n];
+        let docs = sessions(&view, &input);
+        let tile = if n > 31 { 127 } else { 1 };
+        let staged = Blocked::build(&view, &docs, &Hash, tile, &Live);
+        if n == 30 {
+            assert_eq!(staged?.query("")?.stats().passes, 32);
+        } else {
+            assert_eq!(staged.err(), Some(Error::Budget));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn failed_arm_burns_both_and_cancellation_drops_the_query() -> Result<(), Error>
+{
+    use std::cell::Cell;
+    struct Stop(Cell<bool>);
+    impl Cancellation for Stop {
+        fn cancelled(&self) -> bool {
+            self.0.get()
+        }
+    }
+    let stop = Stop(Cell::new(false));
+    let view = graph(2)?;
+    let input = ["alpha".to_owned(), "beta".to_owned()];
+    let docs = sessions(&view, &input);
+    let history = Blocked::build(&view, &docs, &Hash, 1, &stop)?;
+    stop.0.set(true);
+    assert_eq!(history.query("alpha").err(), Some(Error::Cancelled));
+    let mut result =
+        Blocked::build(&view, &docs, &Hash, 1, &Live)?.query("alpha")?;
+    let run = address(Kind::Run, "once")?;
+    result.walk(false, &run)?;
+    assert_eq!(result.walk(false, &run).err(), Some(Error::Conflict));
+    assert_eq!(result.walk(true, &run).err(), Some(Error::Conflict));
+    Ok(())
+}
+
+struct Bad;
+impl SessionFeatures for Bad {
+    fn tokens(
+        &self,
+        _text: &str,
+        emit: &mut dyn FnMut(&str) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        if emit("").is_err() {
+            return Ok(());
+        }
+        Ok(())
+    }
+
+    fn vector(
+        &self,
+        _id: Option<&Ref>,
+        _: &Terms,
+        _: &Terms,
+        _: u32,
+        _: &mut [f64],
+    ) -> Result<(), Error> {
+        Ok(())
+    }
+}
+
+#[test]
+fn suppressed_token_refusal_is_terminal() -> Result<(), Error> {
+    let view = graph(1)?;
+    let input = ["malformed".to_owned()];
+    let docs = sessions(&view, &input);
+    assert!(Blocked::build(&view, &docs, &Bad, 1, &Live).is_err());
+    Ok(())
+}

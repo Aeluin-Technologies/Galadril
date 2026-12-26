@@ -136,3 +136,6 @@ impl BlockStats {
         Ok((ITEMS - terms - 2 * SLOT).min(TOKENS - self.tokens))
     }
 }
+
+#[cfg(test)]
+mod tests;
