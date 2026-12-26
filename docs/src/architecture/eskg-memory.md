@@ -432,10 +432,19 @@ preconditions hold. A dictionary or program change requires fresh certification.
 Reauthorize all retained inputs and controls before reuse. Never translate
 revocation into a negative delta.
 
+### GOL P2 dependencies and rollout
+
+Independent authority and scientific reviews accepted this amendment for
+P2.1 in-memory work only. The proposed upstream contract
+is `Aeluin-Technologies/GOL`, branch `feat/scalable-knowledge-p2`, document
+`docs/scalable-knowledge.md`, sections 3–10. Replace the development
+reference with a qualified immutable revision on adoption. The current
+dependency remains pinned. Do not implement missing semantics in services.
+
 GOL 0.3.0 pre-expands finite clauses. A binary transitive closure over n
 members needs n²+n³ grounded rules, already 4,352 at n = 16. Use the existing
-profile for fitting partitions. For larger domains add a separately versioned
-GOL profile with an authenticated finite symbol dictionary, range-restricted
+profile for fitting partitions. Require P2.1–2 and P2.4 for scalable dynamic
+domains with an authenticated finite symbol dictionary, range-restricted
 typed rule templates, indexed semi-naive joins and canonical substitutions.
 Preserve repeated variables, constants, explicit polarity and source rule
 occurrences. Require an independent exhaustive join checker over the final
@@ -444,6 +453,46 @@ cardinality, schema, boundaries and completeness to the trusted snapshot.
 Verify no missing, duplicate or reordered pages. A self-reported digest
 cannot establish completeness. Reject unsupported readers and excessive work.
 Compare against eager grounding on their entire common fragment.
+
+P2.3 provides a single nominal type graph and checked schema mappings.
+An incidence key includes tenant, issuer, assertion, revision, declaring
+relation and role, and ordinal. Keep original occurrence keys through
+equality merges and splits. Reuse GOL instance and role validators.
+During History v1 import, each assertion without a predecessor starts
+a distinct line. Verify cut-by-cut equivalence before switching readers.
+Cold-rebuild changed equality classes and all affected programs initially,
+including rules whose constants change with unchanged base tuples. Refresh
+canonical witness depths after a shortcut even if membership is unchanged.
+
+P2.5 standard types distinguish media observations, passage anchors, named
+participants, latent identity partitions and relation alternatives, joint
+distributions, associative weights and causal mechanisms. Preserve model
+support, calibration, lineage and intervention assumptions separately.
+LI-ESKG, the walk engine and Amarth own their respective computations.
+The first sparse fragment rejects mixing epistemic kinds even through
+intermediate predicates. GOL checks later explicit projections. Apply
+bounded temporal operators to signed literals with complete shifted
+coverage. Exclude unknown time from certain-time inference.
+
+The [Registry](../../../platform/registry/KNOWLEDGE.md) static link and
+single schema digest, [Vision](../../../platform/vision/rust/GOL_PROJECTIONS.md)
+direct parents and [Gateway](../../../services/gateway/KNOWLEDGE.md)
+complete partitions and bounded contiguous history remain binding until
+their replacements qualify. For P2.6, Registry validates the static GOLM
+contracts and binds installations, capabilities, archive pins and the
+complete contributor set in a separate deployment plan. Gateway admits
+the plan, workspace, delegation, use sites, destinations and authority
+version vector before reading any inputs. Vision may consume multi-producer
+joins only through those typed, validated contracts. No ad hoc bridge,
+implicit empty producer or effect cycle is admissible.
+
+Authenticate the minimum profile independently of each artifact across
+local, remote, cached and export paths. Require GOLC v3 for mixed projects
+even on ordinary symbol reads. Refuse downgraded envelopes and v1 instances
+requiring P2 even with the correct definition digest. Pin source versions
+and segmentation before committing input pages, then the input root,
+GOLE v2 semantic root and custody root in that order. Recheck all historical
+dependencies and live permissions at release.
 
 For G grounded rules and L body occurrences a counter worklist can saturate
 in O(M+G+L) operations with direct indexing. Tree maps add logarithmic lookup.
@@ -521,6 +570,18 @@ to publish identities or conclusions.
 | 4 | LI-ESKG batch contract, Vision collective factors, durable hypotheses and incremental corrections. | Enumerated posterior and decision oracles, admission races, calibration and component replay. |
 | 5 | Certify temporal assertions, alternative supports and sparse GOL joins where required. Connect Amarth window receipts. | Independent replay, full versus incremental equality, Verus obligations, current scientific assertions on both engines. |
 | 6 | Exercise all consumers and SDKs in the deployed stack. Backfill, shadow and switch by approved installation. | Quality, safety, cost, recovery and independent review gates on exact revisions. Retire superseded writers, readers, storage and dependencies after rollback rehearsal. |
+
+Run GOL P2.0 review alongside stage 0. Stages 1–5 may characterize current
+contracts and prepare failing fixtures in parallel. Gate new stage 2
+instances on P2.2–3, stage 3 and 4 scientific projections on P2.5 and
+cross-producer operations on P2.6. Stage 5 needs P2.1–5 for temporal
+maintenance. Activate only capabilities released through P2.7 with an
+immutable dependency update, signed commits and independent review.
+Exercise `//platform/registry:gol_linkage_test`,
+`//platform/vision/rust:gol_composition_test`, `//services/gateway:gateway_test`,
+`//tests/e2e:knowledge_lifecycle_test`, SDK compatibility and the full
+`bazel test //...` suite on BuildBuddy exclusively, including CI. Archive
+the tested revision, feature matrix, proof output and invocation evidence.
 
 ### Migration and rollback
 
