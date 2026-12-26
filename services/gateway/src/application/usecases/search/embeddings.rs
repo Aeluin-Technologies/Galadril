@@ -4,9 +4,7 @@ use std::sync::Weak;
 
 use anyhow::{Context, Result, bail};
 
-use super::service::{
-    EmbeddingSearch, GlobalSearchHit, HARD_LIMIT, SearchService,
-};
+use super::service::{EmbeddingSearch, HARD_LIMIT, SearchService};
 use crate::application::ports::conversation_agent::DocumentOperation;
 use crate::application::ports::embedding_profiles::{
     EmbeddingProfile, EmbeddingUse,
@@ -197,53 +195,6 @@ impl SearchService {
                 None
             },
         }
-    }
-
-    /// Appends embedding hits only after per-entity authorization succeeds.
-    pub(super) async fn push_authorized_embeddings(
-        &self,
-        tenant_id: &str,
-        user_id: &str,
-        policy_context: &QueryContext,
-        rows: Vec<EmbeddingRow>,
-        out: &mut Vec<GlobalSearchHit>,
-        lim: usize,
-    ) -> Result<()> {
-        for r in rows {
-            if out.len() >= lim {
-                break;
-            }
-
-            let ctx = QueryContext {
-                entity_id: Some(r.entity_id.clone()),
-                modality: Some(r.modality.clone()),
-                state_type: None,
-                gis_zone: None,
-                ..policy_context.clone()
-            };
-
-            let ok = self
-                .evidence_visible(
-                    tenant_id,
-                    user_id,
-                    &ctx,
-                    &r.entity_id,
-                    &r.metadata,
-                )
-                .await?;
-
-            if ok {
-                out.push(GlobalSearchHit::Embedding {
-                    profile_id: r.profile_id,
-                    entity_id: r.entity_id,
-                    modality: r.modality,
-                    created_at_ms: r.created_at_ms,
-                    metadata: redact_worker_provenance(r.metadata),
-                    score: r.score,
-                });
-            }
-        }
-        Ok(())
     }
 
     /// Returns visible embeddings with private worker provenance removed.

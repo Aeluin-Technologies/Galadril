@@ -8,6 +8,7 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 use crate::application::ports::embedding_profiles::EmbeddingProfiles;
 use crate::application::ports::entity_state_store::EntityStateStore;
@@ -21,7 +22,7 @@ pub(super) const HARD_LIMIT: usize = 50;
 const SEARCH_BATCH: usize = 32;
 const SEARCH_SCAN_LIMIT: usize = 1024;
 
-/// Traversal order is encoded numerically in existing continuation tokens.
+/// Traversal order is encoded numerically in continuation tokens.
 #[derive(Clone, Copy, Serialize, Deserialize)]
 #[serde(try_from = "u8", into = "u8")]
 enum SearchPhase {
@@ -64,12 +65,21 @@ impl SearchPhase {
 struct SearchCursor {
     scope: String,
     phase: SearchPhase,
-    offset: u32,
+    // Replayed only after authorization. Never serialize a storage position.
+    prefix: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     profile: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+/// Only a paginated search looks ahead for another authorized row.
+#[derive(Clone, Copy)]
+enum SearchWindow<'a> {
+    Page(Option<&'a str>),
+    First,
+    Events,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub enum GlobalSearchHit {
     EntityState {
         entity_id: String,
@@ -306,6 +316,31 @@ impl SearchService {
         after: Option<&str>,
     ) -> Result<crate::application::ports::pagination::Page<GlobalSearchHit>>
     {
+        self.search_window(
+            tenant,
+            user,
+            context,
+            query,
+            limit,
+            SearchWindow::Page(after),
+        )
+        .await
+    }
+
+    /// The cursor commits only to the visible prefix of its current phase.
+    /// On resume we replay that prefix with live checks. A change to a
+    /// previously returned row requires a restart instead of silently
+    /// skipping the next authorized row. Hidden rows never enter the digest.
+    async fn search_window(
+        &self,
+        tenant: &str,
+        user: &str,
+        context: &QueryContext,
+        query: StructuredSearchQuery<'_>,
+        limit: usize,
+        window: SearchWindow<'_>,
+    ) -> Result<crate::application::ports::pagination::Page<GlobalSearchHit>>
+    {
         let query = query.normalized()?;
         anyhow::ensure!(
             [
@@ -331,20 +366,30 @@ impl SearchService {
         )
             .hash(&mut hash);
         let scope = format!("{:016x}", hash.finish());
-        let mut cursor = if let Some(after) = after {
+        let mut cursor = if let SearchWindow::Page(Some(after)) = window {
             anyhow::ensure!(after.len() <= 256, "Invalid search cursor");
             let cursor: SearchCursor =
                 serde_json::from_slice(&URL_SAFE_NO_PAD.decode(after)?)?;
             anyhow::ensure!(
-                cursor.scope == scope && cursor.offset <= 1_000_000,
+                cursor.scope == scope &&
+                    cursor
+                        .prefix
+                        .as_ref()
+                        .is_none_or(|value| value.len() == 43) &&
+                    matches!(cursor.phase, SearchPhase::Embeddings) ==
+                        cursor.profile.is_some(),
                 "Invalid search cursor"
             );
             cursor
         } else {
             SearchCursor {
                 scope,
-                phase: SearchPhase::States,
-                offset: 0,
+                phase: if matches!(window, SearchWindow::Events) {
+                    SearchPhase::Events
+                } else {
+                    SearchPhase::States
+                },
+                prefix: None,
                 profile: None,
             }
         };
@@ -352,12 +397,9 @@ impl SearchService {
         let mut items = Vec::with_capacity(limit);
         let mut scanned = 0;
         let mut embedding = None;
-        let after = loop {
-            if scanned >= SEARCH_SCAN_LIMIT {
-                break Some(
-                    URL_SAFE_NO_PAD.encode(serde_json::to_vec(&cursor)?),
-                );
-            }
+        let mut pending = cursor.prefix.take();
+        let mut source_offset = 0u32;
+        let after = 'scan: loop {
             let rows: Vec<GlobalSearchHit> = match cursor.phase {
                 SearchPhase::States => {
                     let rows = if let Some(entity) = query.entity_id {
@@ -366,7 +408,7 @@ impl SearchService {
                                 tenant,
                                 entity,
                                 SEARCH_BATCH,
-                                cursor.offset,
+                                source_offset,
                             )
                             .await?
                     } else if let Some(text) = query.text {
@@ -375,7 +417,7 @@ impl SearchService {
                                 tenant,
                                 text,
                                 SEARCH_BATCH,
-                                cursor.offset,
+                                source_offset,
                             )
                             .await?
                     } else {
@@ -398,7 +440,7 @@ impl SearchService {
                             query.event_type,
                             query.text,
                             SEARCH_BATCH,
-                            cursor.offset,
+                            source_offset,
                         )
                         .await?
                         .into_iter()
@@ -434,8 +476,7 @@ impl SearchService {
                             cursor
                                 .profile
                                 .as_deref()
-                                .map_or(cursor.offset == 0, |pin| pin ==
-                                    value.profile()),
+                                .is_none_or(|pin| pin == value.profile()),
                             "Search profile changed"
                         );
                         cursor.profile = Some(value.profile().to_owned());
@@ -449,7 +490,7 @@ impl SearchService {
                                 .as_ref()
                                 .context("Missing search embedding")?,
                             SEARCH_BATCH,
-                            cursor.offset,
+                            source_offset,
                         )
                         .await?
                         .into_iter()
@@ -466,46 +507,57 @@ impl SearchService {
                 SearchPhase::Events | SearchPhase::Embeddings => Vec::new(),
             };
             let exhausted = rows.len() < SEARCH_BATCH;
+            source_offset = source_offset
+                .checked_add(u32::try_from(rows.len())?)
+                .context("Search position overflow")?;
             for hit in rows {
-                if self.hit_visible(tenant, user, context, &hit).await? {
-                    if items.len() == limit {
-                        if let Some(operand) = &embedding {
-                            self.approved(
-                                tenant,
-                                user,
-                                context,
-                                operand.contract(),
-                            )
-                            .await?;
-                        }
-                        return Ok(
-                            crate::application::ports::pagination::Page {
-                                items,
-                                after: Some(
-                                    URL_SAFE_NO_PAD
-                                        .encode(serde_json::to_vec(&cursor)?),
-                                ),
-                            },
-                        );
-                    }
-                    items.push(hit);
-                }
-                cursor.offset = cursor
-                    .offset
-                    .checked_add(1)
-                    .context("Search cursor overflow")?;
+                // Incomplete scans must never create a sparse page or a
+                // continuation token that discloses an inaccessible row count.
                 anyhow::ensure!(
-                    cursor.offset <= 1_000_000,
-                    "Search continuation limit exceeded"
+                    scanned < SEARCH_SCAN_LIMIT,
+                    "Search scan incomplete"
                 );
                 scanned += 1;
+                if !self.hit_visible(tenant, user, context, &hit).await? {
+                    continue;
+                }
+                if items.len() == limit {
+                    break 'scan Some(
+                        URL_SAFE_NO_PAD.encode(serde_json::to_vec(&cursor)?),
+                    );
+                }
+                if matches!(window, SearchWindow::Page(_)) {
+                    let bytes = serde_json::to_vec(&(&cursor.prefix, &hit))?;
+                    cursor.prefix =
+                        Some(URL_SAFE_NO_PAD.encode(Sha256::digest(bytes)));
+                    if pending.is_some() {
+                        if pending == cursor.prefix {
+                            pending = None;
+                        }
+                        continue;
+                    }
+                }
+                items.push(hit);
+                if items.len() == limit &&
+                    !matches!(window, SearchWindow::Page(_))
+                {
+                    break 'scan None;
+                }
             }
             if exhausted {
+                anyhow::ensure!(
+                    pending.is_none(),
+                    "Search results changed, restart search"
+                );
+                if matches!(window, SearchWindow::Events) {
+                    break None;
+                }
                 let Some(next) = cursor.phase.next() else {
                     break None;
                 };
                 cursor.phase = next;
-                cursor.offset = 0;
+                cursor.prefix = None;
+                source_offset = 0;
             }
         };
         if let Some(operand) = &embedding {
@@ -514,7 +566,6 @@ impl SearchService {
         }
         tracing::debug!(
             returned = items.len(),
-            scanned,
             continued = after.is_some(),
             "Search page authorized"
         );
@@ -620,125 +671,17 @@ impl SearchService {
         query: StructuredSearchQuery<'_>,
         limit: usize,
     ) -> Result<Vec<GlobalSearchHit>> {
-        let query = query.normalized()?;
-        let lim = limit.clamp(1, HARD_LIMIT);
-        let mut out = Vec::with_capacity(lim);
-
-        let state_rows = if let Some(entity_id) = query.entity_id {
-            self.states
-                .latest_states_for_entity(tenant_id, entity_id, lim)
-                .await
-                .context("Failed to fetch entity state history")?
-        } else if let Some(text) = query.text {
-            self.states
-                .search_by_name(tenant_id, text, lim)
-                .await
-                .context("Failed to search entity states")?
-        } else {
-            Vec::new()
-        };
-        for row in state_rows {
-            let authorization_context = QueryContext {
-                entity_id: Some(row.entity_id.clone()),
-                state_type: row.state_type.clone(),
-                ..policy_context.clone()
-            };
-            if self
-                .evidence_visible(
-                    tenant_id,
-                    user_id,
-                    &authorization_context,
-                    &row.entity_id,
-                    &row.metadata,
-                )
-                .await?
-            {
-                out.push(GlobalSearchHit::EntityState {
-                    entity_id: row.entity_id,
-                    state: redact_worker_provenance(row.metadata),
-                    state_type: row.state_type,
-                });
-            }
-        }
-
-        if out.len() < lim &&
-            (query.event_type.is_some() || query.text.is_some())
-        {
-            let events = self
-                .store
-                .search_events(
-                    tenant_id,
-                    query.event_type,
-                    query.text,
-                    lim.saturating_sub(out.len()),
-                )
-                .await
-                .context("Failed to search events")?;
-            for event in events {
-                if self
-                    .auth
-                    .is_authorized(
-                        user_id,
-                        tenant_id,
-                        Permission::View,
-                        "event",
-                        &event.event_id,
-                        Some(policy_context),
-                    )
-                    .await
-                    .context("Failed to authorize event hit")?
-                {
-                    out.push(GlobalSearchHit::Event {
-                        event_id: event.event_id,
-                        event_type: event.event_type,
-                        event_time_ms: event.event_time_ms,
-                        properties: redact_worker_provenance(event.properties),
-                    });
-                }
-            }
-        }
-
-        if let Some(text) = query.text &&
-            out.len() < lim &&
-            let Some(embedding) = self
-                .optional_embedding(
-                    tenant_id,
-                    user_id,
-                    policy_context,
-                    text,
-                    query.modality,
-                )
-                .await
-        {
-            let rows = self
-                .store
-                .search_embeddings_top_k(
-                    tenant_id,
-                    query.modality,
-                    &embedding,
-                    lim.saturating_sub(out.len()),
-                )
-                .await
-                .context("Failed to search entity embeddings")?;
-            self.push_authorized_embeddings(
+        Ok(self
+            .search_window(
                 tenant_id,
                 user_id,
                 policy_context,
-                rows,
-                &mut out,
-                lim,
+                query,
+                limit,
+                SearchWindow::First,
             )
-            .await?;
-            self.approved(
-                tenant_id,
-                user_id,
-                policy_context,
-                embedding.contract(),
-            )
-            .await?;
-        }
-        out.truncate(lim);
-        Ok(out)
+            .await?
+            .items)
     }
 
     /// Returns visible events with private worker provenance removed.
@@ -751,29 +694,41 @@ impl SearchService {
         text: Option<&str>,
         limit: usize,
     ) -> Result<Vec<EventRow>> {
-        let rows = self
-            .store
-            .search_events(tenant_id, event_type, text, limit)
+        let query = StructuredSearchQuery {
+            event_type,
+            text,
+            ..StructuredSearchQuery::default()
+        };
+        let page = self
+            .search_window(
+                tenant_id,
+                user_id,
+                policy_context,
+                query,
+                limit,
+                SearchWindow::Events,
+            )
             .await?;
-        let mut authorized = Vec::with_capacity(rows.len());
-        for mut row in rows {
-            if self
-                .auth
-                .is_authorized(
-                    user_id,
-                    tenant_id,
-                    Permission::View,
-                    "event",
-                    &row.event_id,
-                    Some(policy_context),
-                )
-                .await?
-            {
-                row.properties = redact_worker_provenance(row.properties);
-                authorized.push(row);
-            }
-        }
-        Ok(authorized)
+        page.items
+            .into_iter()
+            .map(|hit| {
+                let GlobalSearchHit::Event {
+                    event_id,
+                    event_type,
+                    event_time_ms,
+                    properties,
+                } = hit
+                else {
+                    bail!("Unexpected event search result");
+                };
+                Ok(EventRow {
+                    event_id,
+                    event_type,
+                    event_time_ms,
+                    properties,
+                })
+            })
+            .collect()
     }
 
     /// Requires evidence provenance to be readable independently of a shared
