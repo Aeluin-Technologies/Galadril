@@ -38,3 +38,25 @@ A synthetic owner exercises the isolated boundary. It cannot establish
 deployed authorization or journal completeness. No retrieval score,
 cohort sampling from a ranking, unsupported conversion, automated effect,
 identification or publication is available here.
+
+## Comparison tariff
+
+Before comparing the frame or allocating row state, reserve
+`128 + 32 × M + 384 × S` logical comparison units against the minimum
+approved ceiling. M counts every mandatory member including exclusions.
+S counts all admitted sites after the single frame control, including
+aliases, repeated uses, masks and surplus sites. Checked arithmetic or
+insufficient capacity refuses the entire attempt.
+
+The fixed charge covers context, design and thirteen column comparisons.
+The member charge covers roster matching and all branches of the binary
+contrast. Each scalar reserves 128 units for column lookup, occurrence,
+scope, domain, time and consistency checks, plus 256 ordered-key comparisons
+for the two maps. With the pinned Rust B-tree implementation, a node has
+at most eleven keys. Even a conservative sixteen levels for the global
+observation map and four for thirteen per-member bindings require at most
+220 key comparisons for one entry lookup and one binding insertion.
+Revisit the tariff when changing maps, limits or the toolchain. A typed
+key comparison is one unit regardless of its representation. The charge
+is a logical work reservation, separate from the owner's authorization,
+byte, elapsed-time and cross-attempt accounting.

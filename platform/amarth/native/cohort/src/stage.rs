@@ -237,13 +237,9 @@ pub(super) fn stage(
     batch: &Admitted<'_, CohortSite>,
     plan: &StudyPlan,
 ) -> Result<StagedCohort, InvalidFrame> {
+    reserve_comparisons(batch, plan)?;
     if batch.purpose() != Purpose::Cohort || batch.context() != plan.context()
     {
-        return Err(InvalidFrame);
-    }
-    let count =
-        u64::try_from(plan.members().len()).map_err(|_| InvalidFrame)?;
-    if count > batch.limits().selected || batch.limits().draws < 1 {
         return Err(InvalidFrame);
     }
     let (control, sites) = batch.sites().split_first().ok_or(InvalidFrame)?;
@@ -270,4 +266,34 @@ pub(super) fn stage(
         plan: plan.clone(),
         rows,
     })
+}
+
+/// Logical comparison tariff for the bounded direct-integer profile.
+/// Charge the full admitted roster before even comparing the frame.
+fn reserve_comparisons(
+    batch: &Admitted<'_, CohortSite>,
+    plan: &StudyPlan,
+) -> Result<(), InvalidFrame> {
+    const FRAME: u64 = 128;
+    const MEMBER: u64 = 32;
+    const SCALAR: u64 = 384;
+
+    let limits = batch.limits();
+    let members =
+        u64::try_from(plan.members().len()).map_err(|_| InvalidFrame)?;
+    let sites =
+        u64::try_from(batch.sites().len()).map_err(|_| InvalidFrame)?;
+    let scalars = sites.checked_sub(1).ok_or(InvalidFrame)?;
+    let required = members
+        .checked_mul(MEMBER)
+        .and_then(|cost| cost.checked_add(FRAME))
+        .and_then(|cost| cost.checked_add(scalars.checked_mul(SCALAR)?))
+        .ok_or(InvalidFrame)?;
+    if required > limits.comparisons ||
+        members > limits.selected ||
+        limits.draws == 0
+    {
+        return Err(InvalidFrame);
+    }
+    Ok(())
 }
