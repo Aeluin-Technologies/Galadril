@@ -452,9 +452,20 @@ class SpiceDBProbe:
                 ),
             )
         )
-        return int(response.permissionship) == int(
-            CheckPermissionResponse.PERMISSIONSHIP_HAS_PERMISSION
-        )
+        # A conditional or incomplete check cannot witness a revocation.
+        if not response.checked_at.token.strip():
+            raise AssertionError("SpiceDB check missing revision")
+        if (
+            response.permissionship
+            == CheckPermissionResponse.PERMISSIONSHIP_HAS_PERMISSION
+        ):
+            return True
+        if (
+            response.permissionship
+            == CheckPermissionResponse.PERMISSIONSHIP_NO_PERMISSION
+        ):
+            return False
+        raise AssertionError("SpiceDB check indeterminate")
 
     async def source_raw_id(self, entity_id: str) -> str | None:
         """Reads the derived entity's exact raw lineage edge."""

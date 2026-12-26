@@ -4543,9 +4543,18 @@ def test_spicedb_probe_allowed_supports_canonical_resources(
         decision.ClearField("permissionship")
         with pytest.raises(AssertionError, match="indeterminate"):
             await read()
+        decision.permissionship = e2e_clients.CheckPermissionResponse.PERMISSIONSHIP_CONDITIONAL_PERMISSION
+        with pytest.raises(AssertionError, match="indeterminate"):
+            await read()
+        decision.checked_at.token = " "
+        decision.permissionship = (
+            e2e_clients.CheckPermissionResponse.PERMISSIONSHIP_HAS_PERMISSION
+        )
+        with pytest.raises(AssertionError, match="missing revision"):
+            await read()
 
     asyncio.run(exercise())
-    assert len(requests) == 5
+    assert len(requests) == 7
     assert all(request.consistency.fully_consistent for request in requests)
     assert requests[0].resource.object_id == "tenant/raw/report=2Etxt"
     assert requests[1].resource.object_id == "tenant/raw/report=2Etxt"
