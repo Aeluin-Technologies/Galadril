@@ -64,6 +64,7 @@ name = "amarth-cohort"
 version = "0.1.0"
 dependencies = [
  "amarth-graph",
+ "amarth-inference",
  "knowledge_contract_fixtures",
  "knowledge_contracts",
 ]
