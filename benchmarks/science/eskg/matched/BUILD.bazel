@@ -13,3 +13,12 @@ py_test(
     srcs = ["test_grader.py"],
     deps = [":grader"],
 )
+
+py_test(
+    name = "test_private",
+    size = "small",
+    srcs = [
+        "private_source.py",
+        "test_private.py",
+    ],
+)
