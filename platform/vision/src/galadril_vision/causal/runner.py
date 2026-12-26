@@ -696,22 +696,33 @@ def _relationship_timestamp(
     properties: Mapping[str, object],
     window_start: datetime,
     window_end: datetime,
-) -> datetime:
-    value = properties.get("timestamp") or properties.get("observed_at")
-    if isinstance(value, datetime):
-        parsed = value
-    elif isinstance(value, str):
+) -> datetime | None:
+    """Admit an observation no earlier than every supplied evidence clock.
+
+    An event time and the time it became observable can differ. The current
+    observation contract carries one instant. Reject an unknown clock or a
+    clock outside the slice instead of fabricating a time at its boundary.
+    """
+    available: datetime | None = None
+    for key in ("timestamp", "observed_at"):
+        if key not in properties:
+            continue
+        value = properties[key]
         try:
-            parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-        except ValueError:
-            return window_start
-    else:
-        return window_start
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=window_start.tzinfo or UTC)
-    if not window_start <= parsed <= window_end:
-        return window_start
-    return parsed
+            parsed = (
+                datetime.fromisoformat(value)
+                if isinstance(value, str)
+                else value
+            )
+            if not isinstance(parsed, datetime) or parsed.utcoffset() is None:
+                return None
+            instant = parsed.astimezone(UTC)
+        except (OverflowError, ValueError):
+            return None
+        if not window_start <= instant <= window_end:
+            return None
+        available = instant if available is None else max(available, instant)
+    return available
 
 
 def _build_observation_window(
@@ -783,12 +794,16 @@ def _build_observation_window(
             source_node_id=source,
             target_node_id=target,
             relationship_type=relationship_type,
-            observed_at=_relationship_timestamp(
-                properties, window_start, window_end
-            ),
+            observed_at=available,
             properties=_relationship_properties(properties),
         )
         for source, target, relationship_type, properties in relationship_rows
+        if (
+            available := _relationship_timestamp(
+                properties, window_start, window_end
+            )
+        )
+        is not None
     )
     return ObservationWindow(
         start=window_start,
@@ -974,7 +989,7 @@ class AmarthCausalRunner:
         )
         window_start = window_end - effective_spec.lookback
         cache_payload: dict[str, object] = {
-            "v": 10 if effective_spec.investigation is None else 7,
+            "v": 11 if effective_spec.investigation is None else 12,
             "embedding_space": self._embedding_profile.space_id
             if self._embedding_profile
             else None,

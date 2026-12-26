@@ -299,15 +299,20 @@ async def test_analysis_receives_states_embeddings_scalar_values_and_edges() -> 
     ("format_name", "expected_second"),
     [
         ("aware", 2),
-        ("naive", 3),
+        ("naive", None),
         ("zulu", 4),
-        ("outside", 0),
-        ("bad", 0),
-        ("missing", 0),
+        ("outside", None),
+        ("old", None),
+        ("bad", None),
+        ("missing", None),
+        ("late", 12),
+        ("unknown_at_cut", None),
+        ("malformed_second_clock", None),
+        ("boundary", 0),
     ],
 )
 async def test_relationship_observation_uses_the_bounded_window(
-    format_name: str, expected_second: int
+    format_name: str, expected_second: int | None
 ) -> None:
     runner = _causal_runner(_Client(), k_max=2)
     analysis = _ObservationCapture()
@@ -328,6 +333,17 @@ async def test_relationship_observation_uses_the_bounded_window(
                 .replace("+00:00", "Z")
             },
             "outside": {"timestamp": (end + timedelta(seconds=1)).isoformat()},
+            "old": {"timestamp": start - timedelta(seconds=2)},
+            "late": {
+                "timestamp": start + timedelta(seconds=3),
+                "observed_at": start + timedelta(seconds=12),
+            },
+            "unknown_at_cut": {
+                "timestamp": start + timedelta(seconds=3),
+                "observed_at": end + timedelta(seconds=1),
+            },
+            "malformed_second_clock": {"timestamp": start, "observed_at": ""},
+            "boundary": {"observed_at": start},
             "bad": {"timestamp": "invalid"},
             "missing": {},
         }
@@ -347,10 +363,90 @@ async def test_relationship_observation_uses_the_bounded_window(
         assert (await runner.run())["status"] == "success"
 
     (window,) = analysis.windows
+    if expected_second is None:
+        assert window.relationships == ()
+        return
     (relationship,) = window.relationships
     assert relationship.observed_at == window.start + timedelta(
         seconds=expected_second
     )
+
+
+@pytest.mark.anyio
+@pytest.mark.usefixtures("admitted_sql_transport")
+async def test_simulation_is_preserved_without_certifying_counterfactuals() -> (
+    None
+):
+    """Run an explicit additive study through the public Vision coordinator."""
+    client = _Client()
+    runner = _causal_runner(client, k_max=2)
+    spec = build_slice_spec_from_step_params(
+        {
+            "target": "entity:one",
+            "bucket": "1s",
+            "lookback": "30m",
+            "k_max": 2,
+            "amarth_target_outcome": "State.y",
+            "investigation": {
+                "version": 1,
+                "variables": [
+                    {"name": name, "feature": f"State.{name}"} for name in "xy"
+                ],
+                "treatment": "x",
+                "outcome": "y",
+                "control": -0.5,
+                "intervention": 0.5,
+                "graphs": [
+                    {
+                        "name": "additive",
+                        "edges": [{"source": "x", "target": "y"}],
+                        "assumptions": [
+                            "causal_sufficiency",
+                            "linear_additive",
+                            "independent_errors",
+                        ],
+                    }
+                ],
+            },
+        }
+    )
+    start = datetime(2026, 9, 30, tzinfo=UTC)
+    rng = Random(23)
+    rows: list[tuple[datetime, str, dict[str, float], str, str]] = []
+    for i in range(256):
+        x = rng.gauss(0, 1)
+        values = {"x": x, "y": 2 * x + rng.gauss(0, 0.1)}
+        rows.append(
+            (start + timedelta(seconds=i), "State", values, "one", str(i))
+        )
+    window = (("one",), tuple(row[4] for row in rows), tuple(rows), (), (), ())
+    with patch.object(runner, "_graph_window", return_value=window):
+        result = await runner.run(
+            spec=spec,
+            at=start + timedelta(minutes=30),
+            target_outcome="State.y",
+        )
+    assert result["status"] == "success"
+    (stored,) = (
+        args[-1]
+        for query, args in client.connection.calls
+        if "INSERT INTO causal_runs" in query
+    )
+    assert isinstance(stored, str)
+    summary = _JSON_OBJECT.validate_json(stored)["gol_value"]
+    assert isinstance(summary, dict) and isinstance(
+        summary["investigation"], str
+    )
+    document = _JSON_OBJECT.validate_json(summary["investigation"])
+    records = document["records"]
+    assert isinstance(records, list)
+    assert any(
+        isinstance(row, dict)
+        and row.get("kind") == "counterfactual"
+        and row.get("status") == "simulated"
+        for row in records
+    )
+    assert summary["counterfactual_ready"] is False
 
 
 def test_causal_slice_uses_owned_limits_from_step_parameters() -> None:
@@ -1121,7 +1217,7 @@ async def test_legacy_router_uses_distinct_cache_revision() -> None:
     async def prior_success(
         _pg: PostgresClient, _tenant: str, key: str, _target: str
     ) -> GolEffect | None:
-        if key == "revision-9":
+        if key in {"revision-9", "revision-10"}:
             return Mock(spec=GolEffect)
         return None
 
@@ -1135,7 +1231,7 @@ async def test_legacy_router_uses_distinct_cache_revision() -> None:
     ):
         result = await _causal_runner(client).run()
     assert result["reason"] == "empty_slice"
-    assert result["cache_key"] == "revision-10"
+    assert result["cache_key"] == "revision-11"
 
 
 @pytest.mark.anyio

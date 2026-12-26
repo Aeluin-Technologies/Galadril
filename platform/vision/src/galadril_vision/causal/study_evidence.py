@@ -42,8 +42,7 @@ def study_summary(report: Report) -> dict[str, object]:
         "persisted_edges": 0,
         "causal_links": 0,
         "validated_effects": 0,
-        "counterfactual_ready": any(
-            row.kind == "counterfactual" and row.status == "simulated"
-            for row in report.records
-        ),
+        # A simulation is conditional on the study's assumptions. The report
+        # carries no independent certificate validating individual mechanisms.
+        "counterfactual_ready": False,
     }
