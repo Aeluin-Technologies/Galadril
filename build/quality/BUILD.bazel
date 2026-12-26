@@ -47,6 +47,7 @@ filegroup(
     name = "rust_docs",
     testonly = True,
     srcs = [
+        "//platform/amarth/adapters/discovery:engineering_docs",
         "//platform/amarth/native/discovery:engineering_docs",
         "//platform/amarth/native/graph:engineering_docs",
         "//platform/amarth/native/inference:engineering_docs",

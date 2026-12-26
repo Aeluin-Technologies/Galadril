@@ -85,6 +85,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "amarth-pcmci-plus"
+version = "0.1.0"
+dependencies = [
+ "amarth-graph",
+]
+
+[[package]]
 name = "amarth-reasoning"
 version = "0.1.0"
 dependencies = [
