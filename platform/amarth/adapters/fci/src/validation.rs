@@ -260,49 +260,16 @@ pub fn import<'a>(
     })
 }
 
-// D1 classes::signature orders canonical endpoint pairs lexicographically
-// and packs conditioning masks by ascending key, skipping the endpoints.
 fn verify_separators(
     graph: &CheckedGraph,
     reported: &[Separator],
 ) -> Result<(), Abstain> {
-    if reported.is_empty() {
-        return Ok(());
-    }
-    let vars = graph.variables();
-    if !(2..=8).contains(&vars.len()) {
-        return Err(Abstain::Budget);
-    }
-    let signature =
-        graph.receipt().signature().ok_or(Abstain::NonCanonical)?;
-    let stride = 1_usize << (vars.len() - 2);
-    let mut chunks = signature.chunks_exact(stride);
-    let mut by_pair = BTreeMap::new();
-    for (i, x) in vars.iter().enumerate() {
-        for y in vars.iter().skip(i + 1) {
-            by_pair.insert(
-                (x.id(), y.id()),
-                chunks.next().ok_or(Abstain::NonCanonical)?,
-            );
-        }
-    }
-    if chunks.next().is_some() || !chunks.remainder().is_empty() {
-        return Err(Abstain::NonCanonical);
-    }
     for s in reported {
-        let mask = vars
-            .iter()
-            .map(|v| v.id())
-            .filter(|&v| v != s.x && v != s.y)
-            .enumerate()
-            .filter(|(_, v)| s.given.contains(v))
-            .fold(0_usize, |bits, (i, _)| bits | (1 << i));
-        if by_pair
-            .get(&pair(s.x, s.y))
-            .and_then(|values| values.get(mask)) !=
-            Some(&true)
-        {
-            return Err(Abstain::Conflict);
+        match graph.signature_separated(s.x, s.y, &s.given) {
+            Ok(true) => {},
+            Ok(false) => return Err(Abstain::Conflict),
+            Err(GraphError::Budget) => return Err(Abstain::Budget),
+            Err(_) => return Err(Abstain::NonCanonical),
         }
     }
     Ok(())

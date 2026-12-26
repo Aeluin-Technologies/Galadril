@@ -79,7 +79,7 @@ pub(super) fn reconstruct(
             }
             result.lookups += 1;
             let separated = g
-                .separated(q.left, q.right, &q.given)
+                .signature_separated(q.left, q.right, &q.given)
                 .map_err(|_| Error::Incomplete(s.cost))?;
             if separated != (*decision == Decision::Independent) {
                 continue 'candidate;
