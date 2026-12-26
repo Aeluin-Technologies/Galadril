@@ -167,7 +167,10 @@ class Budget:
             index = self._live.pop(pid)
             self._peaks[index] = max(self._peaks[index], usage.ru_maxrss)
             self._worker_cpu += usage.ru_utime + usage.ru_stime
-            self.check()
+            if self._error:
+                self._record_rss(0)
+            else:
+                self.check()
 
     def _monitor(self) -> None:
         next_sample = self._started + INTERVAL_S
@@ -218,8 +221,16 @@ class Budget:
                 self._peaks[index] = max(self._peaks[index], worker[0])
                 threads += worker[1]
         self._threads = max(self._threads, threads)
+        self._record_rss(rss)
         if threads > THREADS:
             self._fail("threads")
+        if self._rss + self._device > MEMORY:
+            self._fail("memory")
+        self._scratch = max(self._scratch, scratch_bytes(self.scratch))
+        if self._scratch > SCRATCH:
+            self._fail("scratch")
+
+    def _record_rss(self, rss: int) -> None:
         worker_peak = max(
             (sum(self._peaks[i] for i in group) for group in self._groups),
             default=0,
@@ -228,11 +239,6 @@ class Budget:
         if high_water <= 0:
             self._fail("peak_rss")
         self._rss = max(self._rss, worker_peak + max(rss, high_water))
-        if self._rss + self._device > MEMORY:
-            self._fail("memory")
-        self._scratch = max(self._scratch, scratch_bytes(self.scratch))
-        if self._scratch > SCRATCH:
-            self._fail("scratch")
 
     def _finish(self) -> None:
         if self._error:

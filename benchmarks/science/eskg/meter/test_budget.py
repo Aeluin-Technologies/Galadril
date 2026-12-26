@@ -2,6 +2,7 @@
 
 import os
 import random
+import resource
 import sys
 import threading
 import time
@@ -96,6 +97,20 @@ class BudgetTest(unittest.TestCase):
             Budget(os.getpid(), self.root),
         ):
             self.fail("linked store accepted")
+
+    def test_failed_attempt_retains_final_child_high_water(self) -> None:
+        budget = Budget(os.getpid(), self.root)
+        usage = resource.getrusage(resource.RUSAGE_SELF)
+        with patch("meter.budget.sample", return_value=(1024, 1)):
+            with self.assertRaisesRegex(BudgetError, "document"), budget:
+                budget.watch(999999)
+                try:
+                    budget.debit("document", 2**21 + 1)
+                finally:
+                    budget.reap(999999, usage)
+        self.assertGreaterEqual(
+            budget.failed_attempt().peak_rss_bytes, 2 * usage.ru_maxrss
+        )
 
     def test_pending_child_rejected(self) -> None:
         with patch("meter.budget.sample", return_value=(1024, 1)):
