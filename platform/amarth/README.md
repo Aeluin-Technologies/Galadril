@@ -45,16 +45,56 @@ evidence is aligned to the window's fixed bucket cadence. Dense vectors remain
 packed during ingestion and are projected to a bounded number of PCA components
 only when the numerical discovery matrix is assembled.
 
-Temporal discovery delegates to Tigramite PCMCI. Amarth applies
-Benjamini-Hochberg false-discovery-rate correction and emits one `CausalLink`
-per directional dependency with:
+### Interpreting PCMCI results
 
-- `confidence_score`, derived from corrected statistical confidence and
-  cross-window stability;
-- `lag_steps` and `time_lag_seconds`;
-- effect size, p-value, q-value, discovery method, and ESKG node provenance;
-- `supports_counterfactual`, indicating that the resulting graph is a DAG that
-can be fitted as a DoWhy structural causal model.
+The [PCMCI adapter](src/amarth/discovery/pcmci.py) runs Tigramite 5.2.10.1
+once per window with analytic partial correlation (ParCorr). Interpret the
+tests only with regular sampling, stationarity, adequate history and
+conditioning rank, and a plausible linear model with Gaussian innovations.
+Causal interpretation additionally requires defensible lag bounds, causal
+sufficiency, the causal Markov and faithfulness assumptions, and absence of
+selection bias. A selected link alone cannot establish these conditions or
+identify an intervention effect.
+
+For each window, `p_value` is the raw momentary conditional independence
+(MCI) p-value. Tigramite's `get_corrected_pvalues` computes `q_value` as its
+Benjamini-Hochberg adjustment across all ordered pairs at lags 1 through
+`tau_max`, including self-history. Lag zero is excluded. FDR control depends
+on valid tests and appropriate dependence assumptions. A missing or malformed
+probability tensor, invalid positive-lag probability or adjustment below the
+raw value raises `ValueError` before edge selection. Positive-lag ParCorr
+statistics must also be finite and in `[-1, 1]`. The pinned SciPy
+`pearsonr` already clips rounding errors at these bounds.
+
+For each distinct source and target, Amarth retains candidates with
+`q_value <= mci_alpha` and absolute partial correlation at least
+`min_effect_size`. The smallest adjusted value wins, then the largest
+absolute correlation, then the earliest lag. The raw and adjusted values and
+signed statistic all refer to that lag. The legacy `confidence_score` of
+`1 - q_value` is a ranking heuristic without posterior calibration.
+
+The [router](src/amarth/router.py) aggregates retained edges into
+[`CausalLink`](src/amarth/observations.py) records with node provenance,
+lag in steps and seconds, and a separate DAG eligibility flag for
+counterfactuals. For consensus edges it summarizes lag, effect, raw and
+adjusted values by separate medians across supporting windows, converting
+median lag to integer steps. These summaries can come from different windows
+and do not constitute a pooled test. The median score is multiplied by the
+fraction of windows supporting the edge.
+
+For legacy analyses, [Vision](../vision/src/galadril_vision/causal/runner.py)
+preserves both fields on CAUSES relationships and in root estimate columns. The
+[Gateway](../../services/gateway/src/application/usecases/causal.rs) checks
+column alignment and exposes both fields separately for
+[GOL analytics](../../services/gateway/src/application/usecases/gol/host/sources/analytics.rs).
+The [window qualification](../vision/execution_adapter/qualification/pcmci_windows.py)
+uses only the adjusted value.
+
+Earlier adapter revisions copied the adjusted value into both fields.
+Existing records remain unchanged. Equality can also occur legitimately,
+so use producer provenance to identify affected records. Recovering a raw
+value requires rerunning the authorized source window with its original
+settings and the corrected adapter.
 
 For forward interventions and factual counterfactuals, `WhatIfSimulator`
 fits a continuous, invertible additive-noise model to a caller-supplied DAG

@@ -494,7 +494,7 @@ class AmarthRouter:
     def _aggregate_dags[Node: Hashable](
         self, dags: Sequence[nx.DiGraph[Node]], stability_threshold: float
     ) -> nx.DiGraph[Hashable]:
-        """Combines window evidence into calibrated lag and confidence values."""
+        """Summarize supporting windows and weight the score by stability."""
         if not dags:
             return nx.DiGraph()
         stats: dict[tuple[str, str], _EdgeStatistics] = {}

@@ -72,6 +72,8 @@ def test_causal_link_contains_lag_confidence_and_eskg_provenance() -> None:
 
             [link] = result["causal_links"]
             assert link.confidence_score == 0.87
+            assert link.p_value == 0.01
+            assert link.q_value == 0.02
             assert link.time_lag_seconds == 3.0
             assert link.source_node_ids == (f"{scope}:vision-event",)
             assert link.target_node_ids == (f"{scope}:text-state",)

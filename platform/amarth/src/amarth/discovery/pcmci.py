@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Hashable
+from typing import TypeGuard
 
 import networkx as nx
 import numpy as np
@@ -13,6 +14,33 @@ from tigramite.independence_tests.parcorr import ParCorr
 from tigramite.pcmci import PCMCI
 
 logger = get_logger(__name__)
+
+
+type _Shape = tuple[int, int, int]
+type _Tensor = np.ndarray[_Shape, np.dtype[np.float64]]
+
+
+def _is_array(
+    value: object,
+) -> TypeGuard[np.ndarray[tuple[int, ...], np.dtype[np.generic]]]:
+    return isinstance(value, np.ndarray)
+
+
+def _is_tensor(value: object, shape: _Shape) -> TypeGuard[_Tensor]:
+    """Check Tigramite's source, target and lag axes before indexing."""
+    return (
+        _is_array(value) and value.dtype == np.float64 and value.shape == shape
+    )
+
+
+def _probabilities(value: object, shape: _Shape) -> _Tensor:
+    """Reject an invalid family before filtering individual candidates."""
+    if not _is_tensor(value, shape):
+        raise ValueError("Invalid PCMCI probability matrix")
+    lagged = value[:, :, 1:]
+    if not np.all((0 <= lagged) & (lagged <= 1)):
+        raise ValueError("Invalid PCMCI probability")
+    return value
 
 
 class PcmciDiscoverer:
@@ -37,7 +65,11 @@ class PcmciDiscoverer:
         self.max_conditioning_dimension = max_conditioning_dimension
 
     def fit(self, df: pd.DataFrame) -> nx.DiGraph[Hashable]:
-        """Runs PCMCI and retains the strongest significant lag per pair."""
+        """Select by adjusted significance, then absolute signed statistic.
+
+        Preserve the raw MCI p-value and its BH adjustment at that lag.
+        Raise ValueError if the provider returns an invalid test family.
+        """
         numeric = df.select_dtypes(include=[np.number])
         graph: nx.DiGraph[Hashable] = nx.DiGraph()
         graph.add_nodes_from(numeric.columns)
@@ -58,12 +90,32 @@ class PcmciDiscoverer:
             tau_max=self.tau_max,
             pc_alpha=self.pc_alpha,
             alpha_level=self.mci_alpha,
-            fdr_method="fdr_bh",
+            fdr_method="none",
             max_conds_dim=self.max_conditioning_dimension,
         )
-        q_matrix = result["p_matrix"]
-        value_matrix = result["val_matrix"]
         variables = numeric.columns.tolist()
+        shape = (len(variables), len(variables), self.tau_max + 1)
+        p_matrix = _probabilities(result.get("p_matrix"), shape)
+        value_matrix = result.get("val_matrix")
+        # ParCorr uses scipy.stats.pearsonr, which clips roundoff to [-1, 1].
+        if not _is_tensor(value_matrix, shape) or not np.all(
+            np.abs(value_matrix[:, :, 1:]) <= 1.0
+        ):
+            raise ValueError("Invalid PCMCI statistic matrix")
+
+        # Correct the full family, including self-history, before selection.
+        q_matrix = _probabilities(
+            pcmci.get_corrected_pvalues(
+                p_matrix=p_matrix,
+                tau_min=1,
+                tau_max=self.tau_max,
+                exclude_contemporaneous=True,
+                fdr_method="fdr_bh",
+            ),
+            shape,
+        )
+        if np.any(q_matrix[:, :, 1:] < p_matrix[:, :, 1:]):
+            raise ValueError("Invalid PCMCI adjustment")
 
         for source_index, source in enumerate(variables):
             for target_index, target in enumerate(variables):
@@ -71,13 +123,10 @@ class PcmciDiscoverer:
                     continue
                 candidates: list[tuple[float, int, float]] = []
                 for lag in range(1, self.tau_max + 1):
-                    q_value = float(q_matrix[source_index, target_index, lag])
-                    effect = float(
-                        value_matrix[source_index, target_index, lag]
-                    )
+                    q_value = q_matrix.item(source_index, target_index, lag)
+                    effect = value_matrix.item(source_index, target_index, lag)
                     if (
-                        np.isfinite(q_value)
-                        and q_value <= self.mci_alpha
+                        q_value <= self.mci_alpha
                         and abs(effect) >= self.min_effect_size
                     ):
                         candidates.append((q_value, lag, effect))
@@ -97,9 +146,9 @@ class PcmciDiscoverer:
                     weight=effect,
                     effect_size=effect,
                     optimal_lag=lag,
-                    p_value=q_value,
+                    p_value=p_matrix.item(source_index, target_index, lag),
                     q_value=q_value,
-                    confidence_score=float(np.clip(1.0 - q_value, 0.0, 1.0)),
+                    confidence_score=1.0 - q_value,
                     status="temporal_confirmed",
                     method="tigramite.pcmci",
                 )
