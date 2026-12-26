@@ -1,5 +1,8 @@
 # Offline temporal discovery
 
+The [regime profile](REGIMES.md) runs separately with optional OR-Tools.
+It assumes piecewise stationary data and can abstain on a provider result.
+
 The [adapter](src/amarth/discovery/temporal.py) uses Tigramite 5.2.10.1
 on one authorized projection. It neither reads tenants nor publishes to
 Vision or ESKG. The caller must enforce one authority scope, bind the sample

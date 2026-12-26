@@ -30,3 +30,19 @@ py_library(
         "@pip//tigramite",
     ],
 )
+
+py_library(
+    name = "regime_provider",
+    srcs = ["regimes.py"],
+    imports = ["../.."],
+    visibility = ["//platform/amarth:__subpackages__"],
+    deps = [
+        ":temporal_provider",
+        "@pip//networkx",  # keep
+        "@pip//numpy",
+        "@pip//ortools",  # keep
+        "@pip//pydantic",
+        "@pip//scikit_learn",  # keep
+        "@pip//tigramite",
+    ],
+)

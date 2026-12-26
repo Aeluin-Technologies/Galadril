@@ -16,6 +16,9 @@ dependencies = [
     "tigramite>=5.2",
 ]
 
+[project.optional-dependencies]
+regimes = ["ortools==9.15.6755"]
+
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
