@@ -877,7 +877,7 @@ def _fit_for_contract(
     initialization: list[_NuisanceInitialization] = []
     fitted = SimpleNamespace(
         estimator=SimpleNamespace(
-            effect=Mock(return_value=np.array([1.0])),
+            effect=Mock(return_value=np.ones(len(frame))),
             estimator=SimpleNamespace(
                 ate_inference=Mock(
                     return_value=SimpleNamespace(
@@ -1020,6 +1020,35 @@ def test_heterogeneous_estimator_rejects_invalid_effect_results(
             return_value=_causal_model(third_party_estimate),
         ),
         pytest.raises(TypeError, match=message),
+    ):
+        _fit_scalar(
+            EmbeddingConfounderEstimator(refutation_simulations=0),
+            embedding_frame,
+        )
+
+
+@pytest.mark.parametrize(
+    "effects",
+    [
+        [],
+        [1.0],
+        [1.0, float("nan"), 2.0],
+        [1.0, 2.0, float("inf")],
+        [[1.0, 2.0, 3.0]],
+    ],
+)
+def test_effect_output_requires_one_finite_scalar_per_observation(
+    embedding_frame: pd.DataFrame, effects: object
+) -> None:
+    estimate = SimpleNamespace(
+        estimator=SimpleNamespace(effect=Mock(return_value=np.asarray(effects)))
+    )
+    with (
+        patch(
+            "amarth.estimation.heterogeneous.CausalModel",
+            return_value=_causal_model(estimate),
+        ),
+        pytest.raises(ValueError, match="one finite effect"),
     ):
         _fit_scalar(
             EmbeddingConfounderEstimator(refutation_simulations=0),
