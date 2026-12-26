@@ -1,6 +1,6 @@
 """Private synthetic vectors for fixed-denominator evaluation."""
 
-from itertools import combinations
+from itertools import combinations, product
 from unittest import TestCase, main
 
 from science.amarth_eval.scorer import (
@@ -34,12 +34,44 @@ class EvaluationTest(TestCase):
             Prediction(Disposition.CLEAR),
             Prediction(Disposition.ALARM, probability=0),
             Prediction(Disposition.CLEAR, probability=1),
+            Prediction(Disposition.ALARM, probability=0.25),
         ):
             self.assertFalse(
                 rule.accepts(evaluate(labels, {"a": yes, "b": invalid}))
             )
         with self.assertRaises(ValueError):
             CalibrationRule(0, 0, 0)
+
+    def test_selective_rule_matches_exhaustive_integer_oracle(self) -> None:
+        rule = CalibrationRule(0.5, 0.25, 0.5)
+        actions = (
+            Prediction(Disposition.FAILED),
+            Prediction(Disposition.ABSTAIN),
+            Prediction(Disposition.CLEAR),
+            Prediction(Disposition.CLEAR, probability=0.25),
+            Prediction(Disposition.ALARM, probability=0.75),
+        )
+        for bits in product((False, True), repeat=3):
+            labels = {str(i): Reference(bit) for i, bit in enumerate(bits)}
+            for choices in product(range(5), repeat=3):
+                submitted = {str(i): actions[j] for i, j in enumerate(choices)}
+                answers = sum(j >= 2 for j in choices)
+                errors = sum(
+                    (j == 4) != bit
+                    for j, bit in zip(choices, bits, strict=True)
+                    if j >= 2
+                )
+                # With probabilities 1/4 and 3/4, squared errors scaled by 16
+                # are 1 for a correct answer and 9 for a wrong one.
+                expected = (
+                    answers >= 2
+                    and 2 not in choices
+                    and answers + 8 * errors <= 4 * answers
+                    and 2 * errors <= answers
+                )
+                self.assertEqual(
+                    rule.accepts(evaluate(labels, submitted)), expected
+                )
 
     def test_scoring_key_changes_score_only(self) -> None:
         frozen = Prediction(Disposition.ALARM, ("a", "b", "c"), 0.75)
