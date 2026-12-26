@@ -339,3 +339,44 @@ fn parent_output_requires_the_exact_typed_installation() -> Result<()> {
     assert!(check(&foreign, &external).is_err());
     Ok(())
 }
+
+#[test]
+fn approval_grammar_separates_parent_results_and_legacy_sources() -> Result<()>
+{
+    use crate::domain::gol::projection::valid_algorithm_projection as valid;
+    for version in [1, 2] {
+        assert!(valid(version, "data", "output"));
+        assert!(valid(version, "data.a.b.c.d.e.f.g", "output"));
+        assert!(valid(version, "record.raw_payload.field", "output"));
+        for malformed in [
+            "data.",
+            "data.a.b.c.d.e.f.g.h",
+            "record.raw_payload",
+            "record.storage_path",
+            "record.raw_payload.01",
+            "algorithm_results.output",
+        ] {
+            assert!(!valid(version, malformed, "output"));
+        }
+    }
+    assert!(valid(2, "algorithm_results.first", "second"));
+    assert!(!valid(2, "algorithm_results.second", "second"));
+    assert!(!valid(2, "algorithm_results.first.raw", "second"));
+    for version in [0, 3, 257] {
+        assert!(!valid(version, "data", "output"));
+    }
+    for path in ["data.raw", "algorithm_results.value"] {
+        let doc = json!({"capabilities":[{
+            "capability_id":NEXT, "capability_version":VERSION,
+            "capability_binding":{
+                "artifact_sha256":"a".repeat(64),"projection_version":2,
+                "input_path":path,"output_key":"status"
+            }
+        }]});
+        assert!(
+            ExecutableCapabilityCatalog::parse(&serde_json::to_vec(&doc)?)
+                .is_err()
+        );
+    }
+    Ok(())
+}

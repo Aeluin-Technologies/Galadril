@@ -353,3 +353,130 @@ fn signed_projection_checks_port_and_action_types_before_each_effect()
     );
     Ok(())
 }
+
+fn parent_approval(
+    key: &Value,
+) -> Result<ProjectionApproval, serde_json::Error> {
+    serde_json::from_value(json!({
+        "schema":r#"module m version "1.0.0"; refine Percent = i64[0..100];"#,
+        "input_port":"Percent","read":"Percent","write":"Percent","output_port":"Percent",
+        "parent_output":key
+    }))
+}
+
+#[test]
+fn typed_result_is_not_a_generic_field_path() -> Result<(), Box<dyn Error>> {
+    let contract = parent_approval(&json!("first"))?
+        .compile()
+        .ok_or("profile")?;
+    let pin = contract.pin().to_owned();
+    assert!(
+        PluginProjection::new("algorithm_results.first", "second", 1, None)
+            .is_err()
+    );
+    assert!(
+        PluginProjection::new(
+            "algorithm_results.first",
+            "second",
+            2,
+            Some(Box::new(contract))
+        )
+        .is_err()
+    );
+    for key in [
+        json!(null),
+        json!(""),
+        json!("0"),
+        json!("first.extra"),
+        json!("first[0]"),
+    ] {
+        assert!(parent_approval(&key).is_err());
+    }
+
+    let digest = "a".repeat(64);
+    let definition = json!({
+        "sources":[{"id":"input","topic":"raw","schema_path":"raw.avsc"}],
+        "pipeline":[
+            {"step":"capture","type":"algorithm","input_from":["input"],"capability_id":"capture.acquire","capability_version":"1.0.0",
+             "params":{"gol_transfer_symbol_key":"m::Sample"},"ontology_required":true,
+             "capability_binding":{"projection_version":2,"input_path":"data.raw","output_key":"first","artifact_sha256":digest,"gol_projection_sha256":"b".repeat(64)}},
+            {"step":"review","type":"algorithm","input_from":["capture"],"capability_id":"review.inspect","capability_version":"1.0.0",
+             "params":{"gol_transfer_symbol_key":"m::Sample"},"ontology_required":true,
+             "capability_binding":{"projection_version":2,"input_path":"algorithm_results.first","output_key":"second","artifact_sha256":digest,"gol_projection_sha256":pin}}
+        ]
+    });
+    let compile = |wire: &Value,
+                   approval: Option<ProjectionApproval>|
+     -> Result<PluginCapability, Box<dyn Error>> {
+        let publication = Publication::from_runtime_definition(
+            crate::publication::PublicationId::new(
+                "tenant",
+                "fixture",
+                "0123456789abcdef0123456789abcdef",
+            )?,
+            &serde_json::to_vec(wire)?,
+        )?;
+        let step = publication.step("review").ok_or("missing step")?;
+        Ok(PluginCapability::compile(
+            &publication,
+            step,
+            &crate::ArtifactDigest::try_from(digest.clone())?,
+            approval,
+        )?)
+    };
+    let profile = || parent_approval(&json!("first")).map(Some);
+    assert!(compile(&definition, None).is_err());
+    assert!(
+        compile(&definition, Some(parent_approval(&json!("other"))?)).is_err()
+    );
+
+    let projection = compile(&definition, profile()?)?.projection;
+    let input = object(
+        json!({"data":{"raw":10},"algorithm_results":{"first":42,"other":55}}),
+    )?;
+    assert_eq!(projection.input(&input)?, json!(42));
+    for rejected in [
+        json!({"first":101}),
+        json!({"other":42}),
+        json!({"first":{"nested":42}}),
+    ] {
+        assert!(
+            projection
+                .input(&object(json!({"algorithm_results":rejected}))?)
+                .is_err()
+        );
+    }
+
+    for (field, replacement) in [
+        ("/pipeline/1/input_from", json!(["input"])),
+        (
+            "/pipeline/1/capability_binding/input_path",
+            json!("data.raw"),
+        ),
+        (
+            "/pipeline/1/capability_binding/input_path",
+            json!("algorithm_results.other"),
+        ),
+        ("/pipeline/0/capability_binding/output_key", json!("other")),
+        (
+            "/pipeline/0/params/gol_transfer_symbol_key",
+            json!("m::Other"),
+        ),
+    ] {
+        let mut changed = definition.clone();
+        *changed.pointer_mut(field).ok_or("missing field")? = replacement;
+        assert!(compile(&changed, profile()?).is_err(), "{field}");
+    }
+    for index in [0, 1] {
+        let mut legacy = definition.clone();
+        let policy = legacy
+            .pointer_mut(&format!("/pipeline/{index}/capability_binding"))
+            .and_then(Value::as_object_mut)
+            .ok_or("missing policy")?;
+        policy.remove("gol_projection_sha256");
+        policy.insert("projection_version".into(), json!(1));
+        assert!(compile(&legacy, profile()?).is_err());
+        assert!(compile(&legacy, None).is_err());
+    }
+    Ok(())
+}

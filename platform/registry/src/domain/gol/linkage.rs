@@ -183,7 +183,44 @@ impl ReleaseSet {
             );
             verify_projection(plan, step, release, anchor, guard)?;
             verify_dependencies(plan, step, release)?;
+            self.verify_parent_output(plan, step, binding)?;
         }
+        Ok(())
+    }
+
+    // A linked result cannot be supplied by an external source or imported
+    // under a different authority. Matching the complete package pin keeps
+    // both transfer sites on the same live anchor, generation and schema.
+    fn verify_parent_output(
+        &self,
+        plan: &Plan,
+        step: &Step,
+        binding: &CompositionBinding,
+    ) -> Result<()> {
+        let Some(input) = step
+            .reads
+            .keys()
+            .next()
+            .filter(|key| key.as_str().starts_with("algorithm_results."))
+        else {
+            return Ok(());
+        };
+        let parent = step
+            .predecessors
+            .first()
+            .and_then(|key| plan.actions().get(key))
+            .context("Result input requires its direct producer")?;
+        ensure!(
+            plan.ports().get(input).is_some_and(|port| !port.external) &&
+                parent.writes.contains_key(input),
+            "Result input must be the immediate predecessor output"
+        );
+        let version = release_version(plan, parent)?;
+        ensure!(
+            self.composition_binding(parent.capability.as_str(), &version) ==
+                Some(binding),
+            "Result input requires the same approved composition"
+        );
         Ok(())
     }
 }

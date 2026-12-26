@@ -270,15 +270,8 @@ pub(crate) struct CapabilityBinding {
     pub(crate) output_key: String,
 }
 
-fn field_name(name: &str) -> bool {
-    name.len() <= 64 &&
-        name.as_bytes().first().is_some_and(u8::is_ascii_alphabetic) &&
-        name.bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
-}
-
 impl CapabilityBinding {
-    fn validate(&self) -> Result<()> {
+    fn validate(&self, composed: bool) -> Result<()> {
         ensure!(
             self.artifact_sha256.len() == 64 &&
                 self.artifact_sha256
@@ -287,21 +280,13 @@ impl CapabilityBinding {
                         (b'a'..=b'f').contains(&byte)),
             "Invalid executable artifact digest"
         );
-        let mut path = self.input_path.split('.');
-        let permitted = match path.next() {
-            Some("data") => true,
-            Some("record") => {
-                path.next() == Some("raw_payload") &&
-                    path.next().is_some_and(field_name)
-            },
-            _ => false,
-        };
         ensure!(
-            self.projection_version == 1 &&
-                self.input_path.split('.').count() <= 8 &&
-                permitted &&
-                path.all(field_name) &&
-                field_name(&self.output_key),
+            (self.projection_version == 1 || composed) &&
+                crate::domain::gol::projection::valid_algorithm_projection(
+                    u32::from(self.projection_version),
+                    &self.input_path,
+                    &self.output_key,
+                ),
             "Invalid executable proposal projection"
         );
         Ok(())
@@ -388,7 +373,7 @@ impl ExecutableCapabilityCatalog {
                 entry.resource_resolver_binding,
             ) {
                 (Some(algorithm), None, None, None) => {
-                    algorithm.validate()?;
+                    algorithm.validate(entry.composition_binding.is_some())?;
                     ExecutableBinding::Algorithm(algorithm)
                 },
                 (None, Some(source), None, None) => {

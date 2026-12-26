@@ -1,7 +1,8 @@
 //! Typed projections for the trusted Vision host.
 //!
 //! The Registry derives one commitment from four ordered endpoint types and
-//! the canonical schema. Only the commitment travels in a runtime definition.
+//! the canonical schema and any approved parent output key. The schema
+//! stays private to the hosts.
 //! Host approval is supplied independently and never goes to an executable.
 
 use std::collections::BTreeMap;
@@ -13,6 +14,45 @@ use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+fn field_name(name: &str) -> bool {
+    name.len() <= 64 &&
+        name.as_bytes().first().is_some_and(u8::is_ascii_alphabetic) &&
+        name.bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+}
+
+/// Checks only the closed wire grammar of an algorithm approval. Version
+/// two adds one exact result key. It still requires a Registry-approved
+/// composition, matching published producer and live authorization at use.
+#[must_use]
+pub fn valid_algorithm_projection(
+    version: u32,
+    input_path: &str,
+    output_key: &str,
+) -> bool {
+    if !matches!(version, 1 | 2) ||
+        !field_name(output_key) ||
+        input_path.split('.').take(9).count() > 8
+    {
+        return false;
+    }
+    let mut path = input_path.split('.');
+    match path.next() {
+        Some("data") => path.all(field_name),
+        Some("record") => {
+            path.next() == Some("raw_payload") &&
+                path.next().is_some_and(field_name) &&
+                path.all(field_name)
+        },
+        Some("algorithm_results") if version == 2 => {
+            path.next()
+                .is_some_and(|key| field_name(key) && key != output_key) &&
+                path.next().is_none()
+        },
+        _ => false,
+    }
+}
+
 /// Private operator deployment data for one plugin projection. The schema
 /// is the complete body of the corresponding native GOL types block.
 #[derive(Deserialize)]
@@ -23,6 +63,18 @@ pub struct ProjectionApproval {
     read: String,
     write: String,
     output_port: String,
+    #[serde(default, deserialize_with = "parent_key")]
+    parent_output: Option<String>,
+}
+
+fn parent_key<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    let key = String::deserialize(deserializer)?;
+    if !field_name(&key) {
+        return Err(serde::de::Error::custom("invalid result key"));
+    }
+    Ok(Some(key))
 }
 
 /// A statically checked value profile. No permission is conveyed by a match.
@@ -32,6 +84,7 @@ pub struct ProjectionContract {
     input: [String; 2],
     output: [String; 2],
     pin: String,
+    parent_output: Option<String>,
 }
 
 impl ProjectionApproval {
@@ -46,12 +99,17 @@ impl ProjectionApproval {
         for name in endpoints {
             schema.requirements(name).ok()?;
         }
-        let pin = commitment(digest, endpoints.map(String::as_str));
+        let pin = commitment(
+            digest,
+            endpoints.map(String::as_str),
+            self.parent_output.as_deref(),
+        );
         Some(ProjectionContract {
             schema,
             input: [self.input_port, self.read],
             output: [self.write, self.output_port],
             pin,
+            parent_output: self.parent_output,
         })
     }
 }
@@ -61,6 +119,13 @@ impl ProjectionContract {
     #[must_use]
     pub fn pin(&self) -> &str {
         &self.pin
+    }
+
+    /// Sole key readable from a checkpointed predecessor. An absent key
+    /// confines this contract to external input projections.
+    #[must_use]
+    pub fn parent_output(&self) -> Option<&str> {
+        self.parent_output.as_deref()
     }
 
     /// Check the exact projected input against its port and read contract.
@@ -93,7 +158,11 @@ impl ProjectionContract {
     }
 }
 
-fn commitment(schema: [u8; 32], endpoints: [&str; 4]) -> String {
+fn commitment(
+    schema: [u8; 32],
+    endpoints: [&str; 4],
+    parent: Option<&str>,
+) -> String {
     let mut digest = Sha256::new();
     digest.update(b"galadril.gol.projection.v2\0");
     digest.update(schema);
@@ -102,11 +171,16 @@ fn commitment(schema: [u8; 32], endpoints: [&str; 4]) -> String {
         digest.update(name.as_bytes());
         digest.update([0]);
     }
+    if let Some(key) = parent {
+        digest.update(b"parent_output\0");
+        digest.update(key.as_bytes());
+        digest.update([0]);
+    }
     format!("{:x}", digest.finalize())
 }
 
 /// Seal only a graph already reconciled with every active installation.
-/// Ordinary authoring and approval records retain projection version one.
+/// Existing external projection approvals retain their original pin.
 pub(crate) fn seal(plan: &Plan, definition: &mut Value) -> Result<()> {
     let schema = plan
         .schema_digest()
@@ -132,6 +206,7 @@ pub(crate) fn seal(plan: &Plan, definition: &mut Value) -> Result<()> {
                 write.as_str(),
                 output.shape.as_str(),
             ],
+            source.as_str().strip_prefix("algorithm_results."),
         );
         ensure!(
             pins.insert(step.capability.as_str(), pin).is_none(),
@@ -153,9 +228,10 @@ pub(crate) fn seal(plan: &Plan, definition: &mut Value) -> Result<()> {
             .and_then(Value::as_object_mut)
             .context("Missing approved binding")?;
         ensure!(
-            binding.get("projection_version").and_then(Value::as_u64) ==
-                Some(1) &&
-                !binding.contains_key("gol_projection_sha256"),
+            matches!(
+                binding.get("projection_version").and_then(Value::as_u64),
+                Some(1 | 2)
+            ) && !binding.contains_key("gol_projection_sha256"),
             "Unexpected stored projection"
         );
         binding.insert("projection_version".into(), Value::from(2));
