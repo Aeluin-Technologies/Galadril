@@ -1,11 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use eskg_core::{Cancellation, ChangeBatch, Error, Key, Ref};
+use eskg_core::{Cancellation, ChangeBatch, Error, Influence, Key, Ref};
 
 use crate::domain::influence::check;
 use crate::domain::invariants::contiguous;
 use crate::domain::subscriptions::Scan;
-use crate::{Cut, INDEX_LIMIT, Plan};
+use crate::{Cut, Dependencies, INDEX_LIMIT, Plan};
 
 /// Trusted composition port. Evaluation must be pure and bounded. The host
 /// must authenticate complete inputs, historical reuse and every control read.
@@ -38,8 +38,19 @@ pub trait Owner: Cancellation {
     fn verify(&self, next: &Cut, value: &Self::Output) -> Result<(), Error>;
 }
 
+/// One changed direct input, retaining site, group and occurrence identity.
+/// This describes maintenance of the manifest. No solver conclusion follows.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum InputChange<'a> {
+    /// Withdraw this exact former contribution.
+    Removed(&'a Influence),
+    /// Include this exact current contribution.
+    Added(&'a Influence),
+}
+
 /// Borrowed private work. No previous output is supplied for cold evaluation.
 pub struct Work<'a, V> {
+    previous_inputs: Option<&'a Dependencies>,
     /// Previous verified output for local repair.
     pub previous: Option<&'a V>,
     /// Complete target cut.
@@ -52,6 +63,38 @@ pub struct Work<'a, V> {
     pub operations: &'a BTreeSet<eskg_core::InfluenceKind>,
     /// Updated selector cardinalities, including empty selections.
     pub counts: &'a BTreeMap<Ref, u64>,
+}
+
+impl<V> Work<'_, V> {
+    /// Replay direct input changes for one consumer, removals before
+    /// additions. A cold solve starts empty so every current input is
+    /// added. Repaired consumers can retain unchanged alternatives,
+    /// including repeated uses of an occurrence at other sites. Selector
+    /// membership has its own counts.
+    ///
+    /// Visit each dirty consumer once. The iterator borrows the two admitted
+    /// sets without allocating a second manifest. Across distinct consumers
+    /// each set participates in at most two differences.
+    pub fn input_changes(
+        &self,
+        consumer: &Ref,
+    ) -> impl Iterator<Item = InputChange<'_>> {
+        static EMPTY: BTreeSet<Influence> = BTreeSet::new();
+        let prior = self
+            .previous_inputs
+            .and_then(|index| index.incoming.get(consumer))
+            .unwrap_or(&EMPTY);
+        let current = self
+            .next
+            .dependencies()
+            .incoming
+            .get(consumer)
+            .unwrap_or(&EMPTY);
+        prior
+            .difference(current)
+            .map(InputChange::Removed)
+            .chain(current.difference(prior).map(InputChange::Added))
+    }
 }
 
 /// One in-memory private generation. Exclusive mutation serializes success
@@ -171,10 +214,12 @@ fn stage<O: Owner>(
     counts: &BTreeMap<Ref, u64>,
 ) -> Result<O::Output, Error> {
     check(owner)?;
+    owner.readmit(prior.map(|view| &view.cut), next)?;
+    check(owner)?;
+    let reusable = prior.filter(|_| !plan.rebuild_required());
     let output = owner.evaluate(Work {
-        previous: prior
-            .filter(|_| !plan.rebuild_required())
-            .map(|view| &view.output),
+        previous_inputs: reusable.map(|view| view.cut.dependencies()),
+        previous: reusable.map(|view| &view.output),
         next,
         changes,
         dirty: plan.dirty(),

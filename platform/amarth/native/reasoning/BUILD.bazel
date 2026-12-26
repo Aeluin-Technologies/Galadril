@@ -27,3 +27,20 @@ rust_binary(
         "//platform/amarth/native/graph:graph",
     ],
 )
+
+rust_binary(
+    name = "lag_screen",
+    testonly = True,
+    srcs = glob(["lag_screen/*.rs"]),
+    crate_root = "lag_screen/main.rs",
+    edition = "2024",
+    deps = [
+        "//platform/amarth/native/discovery:discovery",
+        "//platform/amarth/native/graph:graph",
+    ],
+)
+
+rust_test(
+    name = "lag_screen_test",
+    crate = ":lag_screen",
+)

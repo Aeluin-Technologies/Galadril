@@ -46,3 +46,18 @@ proof fn moved_occurrence(
 }
 
 }
+
+verus! {
+/// Each member is an entire influence including both endpoints, dependency
+/// kind, group, site and occurrence. Applying all withdrawals and then all
+/// additions preserves unchanged alternatives and recovers the successor.
+proof fn exact_repair<T>(prior:Set<T>, next:Set<T>)
+    ensures
+        prior.difference(prior.difference(next)).union(next.difference(prior)) =~= next,
+        prior.difference(prior.difference(next)) =~= prior.intersect(next),
+        prior.difference(next).disjoint(next.difference(prior)),
+{
+    assert forall |edge:T| prior.difference(next).contains(edge) implies
+        !next.difference(prior).contains(edge) by {}
+}
+}
