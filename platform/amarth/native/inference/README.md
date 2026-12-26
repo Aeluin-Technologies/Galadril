@@ -51,6 +51,33 @@ before sample processing, between divisions or factors, and before returning.
 Stage results privately and fence any disclosure against revocation. These
 in-process checks provide no service-level isolation or effect permit.
 
+## Conditional interventions
+
+For a nonempty same-world observation event use `identify_conditional`
+and `verify_conditional`. The finite positive, single-law assumptions still
+apply. The unrestricted model permits relabeling states. A negative result
+concerns identification throughout this model, independent of any special
+numerical law. Selected samples, additional experiments and restricted
+structural equations require separate analyses.
+
+The [IDC reduction](../../../../docs/science/amarth/Amarth-Identification.md)
+exchanges each eligible observation for an action at the observed value.
+Replay reconstructs the rule-two graph from the original edges and current
+actions, uses D1 separation for every outcome, and checks that no exchange
+remains before accepting the reduced joint certificate. Each pass allows
+128 pair checks with at most 250000 search operations per pair, subject to
+the graph's lower work bound. Exhaustion leaves the query incomplete.
+The estimator restricts the joint to any remaining observation event and
+checks the event mass before division. Missing sample support leaves the
+structural certificate intact.
+
+For A → M → Y with A ↔ M, let A equal a fair hidden bit. M copies either A
+or the bit with probability 0.8, and Y copies M with probability 0.8 using
+independent noise. Both models agree observationally. Setting A to one
+changes the risk of M across models from 0.5 to 0.8. The joint intervention
+is obstructed, yet the conditional risk of Y given M equal to one is 0.8
+in both models. Rule two verifies that M can be exchanged for this target.
+
 ## Reproducible checks
 
 Run `bazel test --config=remote //platform/amarth/native/inference:inference_test`
@@ -59,9 +86,12 @@ oracle enumerates 512 disturbance assignments for each of 64 ordered three-node
 mixed graphs. The 384 single-action queries give 325 identified risks compared
 against direct intervention within 1e-12 and 59 obstruction replays. The count
 is a regression vector. A single SCM per graph cannot prove nonidentification.
+The same SCMs supply 768 conditional queries over both observation levels.
+All 584 identified conditional risks match direct intervention and event
+restriction within 1e-12. The remaining 184 have obstruction replays.
 An independent binary completion oracle checks all 255 nonempty two-by-two
 tables with counts from zero through three.
 
-No conditional IDC, selected populations, cross-world mediation, dynamic
+No selected populations, cross-world mediation, dynamic
 policy learning, active experiment execution or external estimator adapter
 is admitted. No benchmark or production qualification follows from these tests.

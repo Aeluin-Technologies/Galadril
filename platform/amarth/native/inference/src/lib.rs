@@ -4,6 +4,7 @@
 #![deny(missing_docs)]
 
 mod bounds;
+mod conditional;
 mod estimate;
 mod identify;
 mod randomized;
@@ -15,6 +16,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use amarth_graph::{CheckedGraph, Domain, Family, Revision, Role, VariableId};
 pub use bounds::bounds;
+pub use conditional::{
+    ConditionalFunctional, ConditionalObstruction, ConditionalProof,
+    ConditionalQuery, ConditionalVerified, identify_conditional,
+    verify_conditional,
+};
 pub use estimate::Sample;
 pub use identify::identify;
 pub use randomized::{Assignment, Contrast, Stratum, randomized};
