@@ -13,7 +13,7 @@ pub enum Assignment {
 pub struct Stratum {
     /// Relative size in the predeclared target, independent of realized counts.
     pub target_mass: u32,
-    /// Independent units indexed by [assigned arm][binary outcome].
+    /// Independent units indexed by `[assigned arm][binary outcome]`.
     pub arms: [[u32; 2]; 2],
     /// Assignment for evaluating a frozen policy, without deployment.
     pub policy: Assignment,

@@ -1,7 +1,7 @@
 //! Sharp identification sets for binary responses under consistency alone.
 
 /// Compute plug-in limits on the average effect E[Y(1)−Y(0)] for complete
-/// target counts indexed by [treatment][response]. Each missing response can
+/// target counts indexed by `[treatment][response]`. Each missing response can
 /// be zero or one independently. These are identification endpoints under
 /// consistency alone, without sampling uncertainty. None means no observations.
 pub fn bounds([[c0, c1], [t0, t1]]: [[u32; 2]; 2]) -> Option<(f64, f64)> {
