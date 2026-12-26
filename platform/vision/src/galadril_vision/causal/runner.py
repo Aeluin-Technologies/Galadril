@@ -875,7 +875,8 @@ def _analyze(
 ) -> AnalysisResult | Report:
     """Keep statistical links separate from claims under supplied causal hypotheses."""
     if study is None:
-        return AmarthRouter(strict_dag=True).analyze_observation_window(
+        # Positive-lag feedback is descriptive and skips effect estimation.
+        return AmarthRouter(strict_dag=False).analyze_observation_window(
             window, outcome, analysis_window_size=duration
         )
     return investigate(study, window)

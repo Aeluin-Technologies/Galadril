@@ -101,9 +101,13 @@ derived relationships. Amarth jointly scalarizes these modalities, discovers
 directional lagged dependencies with Tigramite PCMCI, and evaluates requested
 effects with DoWhy.
 
-The legacy router path uses cache revision 8. It rejects cyclic consensus
-graphs and publishes no counterfactual eligibility, including for acyclic
-graphs with successful effect refutations. The required CAUSES string
+The legacy router path uses cache revision 8. For temporal feedback it
+requires a positive lag within the discovery horizon in every supporting
+window. It preserves both directions as descriptive links and reports zero
+validated effects on cyclic graphs. A reverse link can arise from periodic
+or interpolated observations. It does not establish a causal mechanism.
+Even acyclic graphs with successful effect refutations confer no
+counterfactual eligibility. The required CAUSES string
 `counterfactual_model` carries the sentinel `unvalidated`. Readers must
 never infer model availability from a nonempty string. New link and summary
 flags are false. Existing records keep their original values, including
