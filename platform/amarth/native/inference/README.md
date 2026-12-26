@@ -86,6 +86,79 @@ eight strictly positive observational cells. Under do(A=1), M=1 has mass
 10/20 in both models, but the conditional risks of Y=1 are 8/10 and 5/10.
 These are exact population counts from enumerated noise assignments.
 
+## Fixed-target intervention intervals
+
+`standardize` accepts two verified DAG functionals with the same graph,
+sample, premises and single binary outcome. Their only action sets the same
+binary treatment to zero and one respectively. The exact treatment parents
+W block every back-door path at its first noncollider and precede treatment.
+The outcome cannot itself be a parent. The host must authenticate a separate
+`IndependentTarget` declaration binding the target masses, sampling units,
+eligibility, independent ascertainment, exchangeability, consistency,
+no interference, target transport of both arm risks and prespecified support
+limits. The calculation uses no fit or adaptive selection. The summary and
+its cell counts are private diagnostics. They grant no authority and cannot
+replace proof replay.
+
+The target weights w are fixed before sampling. The estimator sums each
+stratum risk times its target weight. Each unit in arm a, stratum j has
+weight wⱼ/nₐⱼ. For both arm risks and their difference, let S be the sum of
+squared unit weights, adding both arms for the difference. Conditional on
+the allocation and parent strata, independent binary responses give the
+two-sided Hoeffding tail bound 2 exp(−2r²/S). With radius √(2.4 S), the
+union bound for the three estimates is 6 exp(−4.8) < 0.05. Intersect the
+interval with the parameter range. Standard errors separately use the
+sum of wⱼ² p̂ₐⱼ(1−p̂ₐⱼ)/(nₐⱼ−1). An observed constant response can have a
+zero estimated standard error while its confidence interval retains width.
+
+Refuse missing parents, missing target mass, unsupported designs, and any
+stratum below either the declared independent arm count or observed arm
+share. The latter is a diagnostic and cannot establish population positivity.
+These checks use treatment and baseline counts only. Zero successes are
+valid observations for this binary mean estimator. The original full joint
+plug-in evaluator continues to reject zero cells. No interval here covers
+clustering, estimated target weights, data-dependent selection, other queries
+or structural uncertainty.
+
+### Exact coverage and local timing
+
+`interval_tests::exact_conditional_joint_coverage_includes_constant_observed_arms`
+enumerates 9⁴ possible response totals with eight independent observations
+in each of four arm-stratum cells. Integer binomial weights sum to 4³² for
+each design. The two target strata have masses 3 and 1. Risks below are in
+control-stratum order followed by treatment-stratum order. Bias was below
+1e−12 in magnitude. All allocations met the prespecified support checks.
+
+| Arm risks | Joint coverage | Difference RMSE | Mean difference interval width |
+| --- | ---: | ---: | ---: |
+| .25, .75, .75, .25 | 99.822% | .17116 | 1.20584 |
+| .50, .50, .50, .50 | 99.660% | .19764 | 1.22129 |
+| .75, .75, .25, .25 | 99.808% | .17116 | 1.08436 |
+
+These intervals are conservative. A separate oracle checks all 121 pairs
+of arm counts from zero through ten against a minimum of two per arm and a
+25% minimum share. There is no extrapolation or trimming.
+
+Direct optimized Rust 1.99.0 on an Apple M2, macOS arm64, one test thread,
+one synthetic study. Run `interval_tests::dense_intervention_profile_cost_and_shape`
+with `--nocapture --test-threads=1`. Every binary axis other than treatment
+and response is a treatment parent. All cells contain 25 independent units
+and target masses are uniform. The clock includes grouping, intervals,
+shape and null-effect checks and report drop. Graph proof construction and
+host authorization are outside the measurement. First is the first call per
+shape. Subsequent calls reuse the immutable sample. Values are microseconds.
+
+| Cells | Repetitions | First | p50 | p95 | p99 | Reports/s |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 8 | 2000 | 4.375 | .458 | 1.042 | 1.875 | 1490603 |
+| 4096 | 128 | 73.208 | 78.167 | 246.500 | 335.083 | 9964 |
+| 65536 | 32 | 1528.250 | 1544.625 | 2120.583 | 2422.625 | 600 |
+
+Across all shapes, macOS `time -l` measured 0.07 s elapsed, 0.06 s user,
+0.00 s system and 3,489,792 bytes maximum resident size for the test process.
+These short measurements characterize this implementation. They provide no
+service latency guarantee or evidence about shared workloads.
+
 ## Reproducible checks
 
 Run `bazel test --config=remote //platform/amarth/native/inference:inference_test`

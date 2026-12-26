@@ -10,7 +10,7 @@ use super::*;
 
 type Check = Result<(), Box<dyn std::error::Error>>;
 
-fn ids() -> Result<[VariableId; 3], GraphError> {
+pub(super) fn ids() -> Result<[VariableId; 3], GraphError> {
     let scope = Scope::new(1, 2, 3, 4)?;
     let study =
         Study::new(Revision::new(scope, 1, 1)?, Revision::new(scope, 2, 1)?)?;
@@ -21,7 +21,7 @@ fn ids() -> Result<[VariableId; 3], GraphError> {
     ])
 }
 
-fn graph(
+pub(super) fn graph(
     family: Family,
     vars: &[VariableId],
     edges: Vec<Edge>,
@@ -42,7 +42,11 @@ fn graph(
     .validate()
 }
 
-fn question(g: &CheckedGraph, a: VariableId, y: VariableId) -> Query<'_> {
+pub(super) fn question(
+    g: &CheckedGraph,
+    a: VariableId,
+    y: VariableId,
+) -> Query<'_> {
     Query {
         graph: g,
         law: g.study().projection(),

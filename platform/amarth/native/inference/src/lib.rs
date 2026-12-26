@@ -7,6 +7,8 @@ mod bounds;
 mod conditional;
 mod estimate;
 mod identify;
+#[cfg(test)]
+mod interval_tests;
 mod randomized;
 mod replay;
 #[cfg(test)]
@@ -22,6 +24,10 @@ pub use conditional::{
     verify_conditional,
 };
 pub use estimate::Sample;
+pub use estimate::intervals::{
+    ArmRisk, Confidence, IndependentTarget, Standardized, standardize,
+    standardize_while,
+};
 pub use identify::identify;
 pub use randomized::{Assignment, Contrast, Stratum, randomized};
 pub use replay::{Obstruction, verify};
