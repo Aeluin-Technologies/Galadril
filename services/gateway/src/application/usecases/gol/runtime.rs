@@ -30,10 +30,14 @@ impl std::error::Error for RuntimeError {}
 /// A worker's expectation is only a constraint on Registry's live answer.
 /// Explicit null, unknown versions and unversioned legacy responses fail
 /// closed.
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub(super) struct ProjectionDigest(Box<str>);
 
 impl ProjectionDigest {
+    pub(super) fn as_str(&self) -> &str {
+        &self.0
+    }
+
     fn parse<'de, D: serde::Deserializer<'de>>(
         input: D,
     ) -> Result<Option<Self>, D::Error> {
@@ -55,7 +59,7 @@ impl ProjectionDigest {
         ) {
             (None, Some(1), None) => true,
             (Some(expected), Some(2), Some(active)) => {
-                expected.0.as_ref() == active
+                expected.as_str() == active
             },
             _ => false,
         }

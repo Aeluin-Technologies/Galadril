@@ -277,6 +277,7 @@ impl GolService {
         origin.handoff = Some(command.clone());
         let seal = NativeOwnerSeal {
             binding: StageCheckpointBinding {
+                projection_publication_sha256: None,
                 tenant: &request.tenant_id,
                 source: &request.source_object_id,
                 pipeline: &request.pipeline_id,
@@ -432,7 +433,8 @@ impl Worker {
             .map_err(|_| anyhow::anyhow!("GOL checkpoint unavailable"))?;
         if let Some(existing) = sealed.as_ref() {
             ensure!(
-                existing.result_hash == binding.result_hash &&
+                existing.projection.is_none() &&
+                    existing.result_hash == binding.result_hash &&
                     existing.transfer_target == binding.transfer_target,
                 "GOL Native result unavailable"
             );
@@ -465,6 +467,7 @@ impl Worker {
             "GOL Native ownership unavailable"
         );
         *sealed = Some(SealedStage {
+            projection: None,
             result_hash: binding.result_hash,
             transfer_target: binding.transfer_target.to_owned(),
             checkpoint: checkpoint.clone(),

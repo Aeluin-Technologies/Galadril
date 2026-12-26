@@ -588,6 +588,8 @@ impl LabelReceipt {
 /// Binds private stage provenance to the exact durable command and result.
 #[derive(Clone, Copy)]
 pub(super) struct StageCheckpointBinding<'a> {
+    /// Present only on an admitted typed publication.
+    pub projection_publication_sha256: Option<&'a str>,
     pub tenant: &'a str,
     pub source: &'a str,
     pub pipeline: &'a str,
@@ -599,6 +601,20 @@ pub(super) struct StageCheckpointBinding<'a> {
 }
 
 impl<'a> StageCheckpointBinding<'a> {
+    /// Select the version solely from the required publication. Never
+    /// retry verification under a legacy key after a v2 failure.
+    fn format(&self) -> Result<u8> {
+        let Some(pin) = self.projection_publication_sha256 else {
+            return Ok(1);
+        };
+        ensure!(
+            pin.len() == 64 &&
+                pin.bytes().all(|byte| canonical_nibble(byte).is_some()),
+            "Invalid GOL checkpoint publication"
+        );
+        Ok(2)
+    }
+
     fn scope(&self) -> CheckpointScope<'a> {
         CheckpointScope {
             tenant: self.tenant,
@@ -709,6 +725,12 @@ pub(super) struct StageCheckpointEvidence<'a> {
 )]
 pub(super) struct StageCheckpoint<Dependencies = BTreeSet<Dependency>> {
     format: u8,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "checkpoint_projection"
+    )]
+    projection_publication_sha256: Option<String>,
     tenant: String,
     command_proof_hash: [u8; 32],
     result_hash: [u8; 32],
@@ -720,6 +742,13 @@ pub(super) struct StageCheckpoint<Dependencies = BTreeSet<Dependency>> {
         deserialize_with = "deserialize_dependencies"
     )]
     pub dependencies: Dependencies,
+}
+
+/// Omission is the only valid v1 representation. Reject explicit null.
+fn checkpoint_projection<'de, D: Deserializer<'de>>(
+    input: D,
+) -> Result<Option<String>, D::Error> {
+    String::deserialize(input).map(Some)
 }
 
 /// Complete authorization history captured before a Native result is prepared.
@@ -1143,7 +1172,10 @@ impl ReceiptSigner {
     ) -> Result<String> {
         binding.scope().check_origin(evidence.origin)?;
         let checkpoint = StageCheckpoint {
-            format: 1,
+            format: binding.format()?,
+            projection_publication_sha256: binding
+                .projection_publication_sha256
+                .map(str::to_owned),
             tenant: binding.tenant.to_owned(),
             command_proof_hash: binding.command_proof_hash,
             result_hash: binding.result_hash,
@@ -1153,7 +1185,7 @@ impl ReceiptSigner {
             dependencies: evidence.dependencies,
         };
         self.seal(
-            &self.stage_checkpoint_key(),
+            &self.stage_checkpoint_key(binding),
             binding.tenant,
             b"checkpoint",
             evidence.dependencies,
@@ -1168,7 +1200,7 @@ impl ReceiptSigner {
         binding: &StageCheckpointBinding<'_>,
     ) -> Result<StageCheckpoint> {
         let checkpoint: StageCheckpoint = serde_json::from_slice(&self.open(
-            &self.stage_checkpoint_key(),
+            &self.stage_checkpoint_key(binding),
             binding.tenant,
             b"checkpoint",
             token,
@@ -1177,7 +1209,9 @@ impl ReceiptSigner {
         .context("GOL checkpoint unavailable")?;
         binding.scope().check_origin(&checkpoint.origin)?;
         ensure!(
-            checkpoint.format == 1 &&
+            checkpoint.format == binding.format()? &&
+                checkpoint.projection_publication_sha256.as_deref() ==
+                    binding.projection_publication_sha256 &&
                 checkpoint.tenant == binding.tenant &&
                 checkpoint.command_proof_hash == binding.command_proof_hash &&
                 checkpoint.result_hash == binding.result_hash &&
@@ -1321,9 +1355,16 @@ impl ReceiptSigner {
         Ok(Uuid::from_bytes(*prefix).simple().to_string())
     }
 
-    fn stage_checkpoint_key(&self) -> hmac::Key {
-        let domain =
-            hmac::sign(&self.key, b"galadril.gol.stage-checkpoint.v1");
+    fn stage_checkpoint_key(
+        &self,
+        binding: &StageCheckpointBinding<'_>,
+    ) -> hmac::Key {
+        let label = if binding.projection_publication_sha256.is_some() {
+            b"galadril.gol.stage-checkpoint.v2"
+        } else {
+            b"galadril.gol.stage-checkpoint.v1"
+        };
+        let domain = hmac::sign(&self.key, label);
         hmac::Key::new(hmac::HMAC_SHA256, domain.as_ref())
     }
 

@@ -246,8 +246,10 @@ impl Worker {
                 .as_ref()
                 .map_or_else(
                     || self.accepts_effect(false),
-                    |sealed| Ok(request.metadata_target.as_deref() ==
-                        Some(&sealed.transfer_target)),
+                    |sealed| Ok(sealed.projection ==
+                        request.projection_publication_sha256 &&
+                        request.metadata_target.as_deref() ==
+                            Some(&sealed.transfer_target)),
                 )?,
             "GOL sealed stage only opens its transfer projection"
         );
@@ -427,6 +429,7 @@ impl Worker {
 }
 
 struct SealedStage {
+    projection: Option<ProjectionDigest>,
     result_hash: [u8; 32],
     transfer_target: String,
     checkpoint: String,
@@ -3483,6 +3486,7 @@ mod tests {
             pins: BTreeMap::new(),
             source_marker: worker.source_marker,
             sealed: Some(SealedStage {
+                projection: None,
                 result_hash: [9; 32],
                 transfer_target: "fixture::Source".into(),
                 checkpoint: proof.into(),
@@ -3724,6 +3728,7 @@ mod tests {
         };
         let seal = NativeOwnerSeal {
             binding: StageCheckpointBinding {
+                projection_publication_sha256: None,
                 tenant: TENANT,
                 source: SOURCE,
                 pipeline: PIPELINE,
@@ -4182,6 +4187,7 @@ mod tests {
             .lock()
             .map_err(|_| anyhow::anyhow!("Fixture checkpoint poisoned"))? =
             Some(SealedStage {
+                projection: None,
                 result_hash: [9; 32],
                 transfer_target: "fixture::Source".into(),
                 checkpoint: "checkpoint".into(),

@@ -62,6 +62,20 @@ Gateway cannot enforce the v2 protocol.
 
 A matching digest grants no permission. Tenant, source, lineage, generation,
 capability activation, relationship and information-flow checks still apply.
-The binding relies on authenticated Registry and Vision hosts and immutable
-published revision identities. Changing the serialization requires a coordinated
-publication refresh. Persisted checkpoints still require live authorization.
+The binding relies on authenticated Registry and Vision hosts. Changing the
+serialization requires a coordinated publication refresh.
+
+### Stage checkpoints
+
+Gateway signs the admitted lease's historical publication SHA-256 inside each
+typed stage checkpoint (format 2, HMAC domain `galadril.gol.stage-checkpoint.v2`).
+The signed payload is identical in meaning for inline and detached evidence.
+Restoration requires the stored digest, Vision's expectation and the live
+Registry response to agree even when the revision identifier has not changed.
+The sealed admission retains that digest until the transfer is authorized.
+A restored checkpoint never authorizes fresh computation.
+
+Version 1 keeps its original encoding and key domain. It is accepted only for
+a live v1 binding. There is no fallback between formats. Any experimental
+typed result sealed before format 2 lacks this evidence and must be recomputed
+under a fresh admission. Do not relabel or re-sign it as a v2 result.

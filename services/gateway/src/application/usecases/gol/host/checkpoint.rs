@@ -154,6 +154,10 @@ impl GolService {
             .lock()
             .map_err(|_| anyhow::anyhow!("GOL checkpoint unavailable"))?;
         if let Some(existing) = sealed.as_ref() {
+            ensure!(
+                existing.projection == lease.projection,
+                RuntimeError::Denied
+            );
             return Ok(existing.checkpoint.clone());
         }
 
@@ -173,6 +177,10 @@ impl GolService {
             .context("GOL checkpoint signing unavailable")?
             .issue_stage_checkpoint(
                 &StageCheckpointBinding {
+                    projection_publication_sha256: lease
+                        .projection
+                        .as_ref()
+                        .map(ProjectionDigest::as_str),
                     tenant: &request.tenant_id,
                     source: &request.source_object_id,
                     pipeline: &request.pipeline_id,
@@ -195,6 +203,7 @@ impl GolService {
             "GOL checkpoint calculation unavailable"
         );
         *sealed = Some(SealedStage {
+            projection: lease.projection.clone(),
             result_hash: request.result_hash,
             transfer_target: request.transfer_target,
             checkpoint: checkpoint.clone(),
@@ -219,6 +228,10 @@ impl GolService {
             .verify_stage_checkpoint(
                 &request.checkpoint,
                 &StageCheckpointBinding {
+                    projection_publication_sha256: request
+                        .projection_publication_sha256
+                        .as_ref()
+                        .map(ProjectionDigest::as_str),
                     tenant: &request.tenant_id,
                     source: &request.source_object_id,
                     pipeline: &request.pipeline_id,
@@ -262,6 +275,7 @@ impl GolService {
             pins: origin.pins,
             source_marker: origin.source_marker,
             sealed: Some(SealedStage {
+                projection: request.projection_publication_sha256,
                 result_hash: request.result_hash,
                 transfer_target: request.transfer_target,
                 checkpoint: request.checkpoint,
@@ -476,7 +490,8 @@ pub(super) fn current_admission(
             (None, None)
                 if !scope.exact_handoff && !pending.scope.exact_handoff => {},
             (Some(expected), Some(existing))
-                if existing.checkpoint == expected.checkpoint =>
+                if existing.checkpoint == expected.checkpoint &&
+                    existing.projection == expected.projection =>
             {
                 // Do not admit a competing release while an earlier
                 // broker effect with the same ledger record is unresolved.
