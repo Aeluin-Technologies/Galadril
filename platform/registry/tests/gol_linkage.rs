@@ -31,8 +31,8 @@ mod rustfs;
 const TENANT: &str = "tenant_a";
 const ONTOLOGY: &str = "fixture.linkage";
 const ANCHOR: &str = "fixture.linkage::Sample";
-const FIRST: &str = "capture.acquire";
-const SECOND: &str = "review.inspect";
+const FIRST: &str = "capture.algorithm.acquire";
+const SECOND: &str = "review.algorithm.inspect";
 const VERSION: &str = "1.0.0";
 const SOURCE: &str = r#"
 ontology fixture.linkage version "1.0.0" {
@@ -58,8 +58,8 @@ ontology fixture.linkage version "1.0.0" {
         source data.raw: i64 version "1.0.0" label Public requires transfer;
         port algorithm_results.first: i64 version "1.0.0" label Public requires transfer;
         port algorithm_results.second: i64 version "1.0.0" label Public requires transfer;
-        action capture.acquire uses capture.acquire at kafka for pipeline_dispatch label Public requires transfer;
-        action review.inspect uses review.inspect at kafka for pipeline_dispatch label Public requires transfer;
+        action capture.acquire uses capture.algorithm.acquire at kafka for pipeline_dispatch label Public requires transfer;
+        action review.inspect uses review.algorithm.inspect at kafka for pipeline_dispatch label Public requires transfer;
         read capture.acquire from data.raw as i64 version "1.0.0";
         write capture.acquire to algorithm_results.first as i64 version "1.0.0";
         read review.inspect from data.raw as i64 version "1.0.0";
