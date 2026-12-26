@@ -128,7 +128,7 @@ journal. Keep old keys and pages for recovery, and halt issuance before
 a rollback to an older reader.
 
 With a volume, large receipts, stage checkpoints and native baselines use
-[GOLP v1](https://github.com/Aeluin-Technologies/GOL/blob/8c67f93b84c01b39234a9c74404ba594eafb9f89/docs/provenance-pages.md).
+[GOLP v1](https://github.com/Aeluin-Technologies/GOL/blob/aebe92f9320ba064c392c303b94651576a4e4e52/docs/provenance-pages.md).
 Non-lineage value receipts still require at most 4,096 obligations. The
 extended graph variant permits at most 16,384 concrete checks, 8 MiB of
 expanded strings and 8 MiB of serialized evidence. The graph retains

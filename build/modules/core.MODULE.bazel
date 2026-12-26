@@ -153,8 +153,8 @@ register_toolchains(
 )
 
 # Both binding inputs come from the same commit as the Cargo engine.
-_GOL_REV = "8c67f93b84c01b39234a9c74404ba594eafb9f89"
-_GOL_SHA256 = "a306b1a42b06a81f98b3674ee0af127f2ec39d2168606c89d538c07f9a6f96c8"
+_GOL_REV = "aebe92f9320ba064c392c303b94651576a4e4e52"
+_GOL_SHA256 = "33220fb30d867a904b91b5dd41ab1cd924b815c6fe830598d2ca902eaa10163e"
 _GOL_URL = "https://codeload.github.com/Aeluin-Technologies/GOL/tar.gz/" + _GOL_REV
 
 http_archive(

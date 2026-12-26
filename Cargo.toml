@@ -26,7 +26,7 @@ license = ""
 repository = "https://github.com/RealHinome/Galadril"
 
 [workspace.dependencies]
-galadril-ontology = { git = "https://github.com/Aeluin-Technologies/GOL.git", rev = "8c67f93b84c01b39234a9c74404ba594eafb9f89", default-features = false }
+galadril-ontology = { git = "https://github.com/Aeluin-Technologies/GOL.git", rev = "aebe92f9320ba064c392c303b94651576a4e4e52", default-features = false }
 tokio = "1"
 serde = "1"
 anyhow = "1"
