@@ -31,8 +31,8 @@ pub struct InclusionComparison {
     pub matches_rival: bool,
 }
 
-fn total(cells: [u32; 4]) -> Result<u128, Error> {
-    let sum = cells.into_iter().map(u128::from).sum();
+fn total([a, b, c, d]: [u32; 4]) -> Result<u64, Error> {
+    let sum = crate::frequencies::total(a, b, c, d);
     if sum == 0 {
         return Err(Error::InvalidDesign);
     }
@@ -46,7 +46,7 @@ fn same_law(left: [u32; 4], right: [u32; 4]) -> Result<bool, Error> {
     Ok(left
         .into_iter()
         .zip(right)
-        .all(|(x, y)| u128::from(x) * b == u128::from(y) * a))
+        .all(|(x, y)| crate::frequencies::equal_fraction(x, a, y, b)))
 }
 
 fn check_design(selection: &Explanation<'_>) -> Result<(), Error> {
