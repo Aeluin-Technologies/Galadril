@@ -89,3 +89,9 @@ mod regime_tests;
 
 mod regime;
 pub use regime::{Comparison, RegimePlan, Sample, Score, compare_regimes};
+
+#[cfg(test)]
+mod inclusion_tests;
+
+mod inclusion;
+pub use inclusion::{CellSupport, InclusionComparison, compare_inclusion};
