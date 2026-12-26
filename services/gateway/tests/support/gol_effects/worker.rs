@@ -253,14 +253,63 @@ async fn pinned_worker_rechecks_metadata_and_evidence_on_each_open()
     let delivery =
         journal_delivery(&storage, &journal, publication, revision, &facts)
             .await?;
-    let mut service = live_service(
+    let service = worker_gateway(
+        &storage,
+        authority.clone(),
+        &endpoint,
+        &running.registry_endpoint,
+        Arc::clone(&journal),
+        &delivery,
+    )
+    .await?;
+    let (admission, lease) =
+        check_reopening(&service, &engine, &delivery, &facts).await?;
+    let instance = source_instance_id(
+        &Sha256::digest(SOURCE.as_bytes()),
+        RECORD,
+        "browser",
+        "ontology_exploration",
+    )?;
+    let proposal = json!({"title":"Authorized result"});
+    let writer = WorkerSession {
+        service: &service,
+        delivery: &delivery,
+        admission: &admission,
+        lease: &lease,
+    };
+    let receipt = writer.write(&instance, &proposal).await?;
+    let reader = worker_gateway(
         &storage,
         authority,
         &endpoint,
         &running.registry_endpoint,
+        journal,
+        &delivery,
     )
-    .await?
-    .with_ingress_journal(journal);
+    .await?;
+    check_reader(
+        &reader, &engine, &delivery, &facts, &instance, &proposal, &receipt,
+    )
+    .await?;
+    drop(running.shutdown);
+    running.server.await??;
+    spice.stop().await?;
+    storage.container.stop().await?;
+    Ok(())
+}
+
+async fn worker_gateway(
+    storage: &RustFs,
+    authority: GolAuthorityConfig,
+    endpoint: &str,
+    registry_endpoint: &str,
+    journal: Arc<Journal>,
+    delivery: &Session,
+) -> Result<GolService> {
+    let mut service =
+        live_service(storage, authority, endpoint, registry_endpoint)
+            .await?
+            .with_ingress_journal(journal);
     service
         .backend
         .as_mut()
@@ -271,10 +320,181 @@ async fn pinned_worker_rechecks_metadata_and_evidence_on_each_open()
             format!("{TENANT}/{}", delivery.group),
             Flow::new(Classification::Public),
         );
-    check_reopening(&service, &engine, &delivery, &facts).await?;
-    drop(running.shutdown);
-    running.server.await??;
-    spice.stop().await?;
-    storage.container.stop().await?;
+
+    Ok(service)
+}
+
+struct WorkerSession<'a> {
+    service: &'a GolService,
+    delivery: &'a Session,
+    admission: &'a str,
+    lease: &'a RuntimeLease,
+}
+
+impl WorkerSession<'_> {
+    async fn apply(
+        &self,
+        effect: &serde_json::Value,
+        select_readable: bool,
+    ) -> Result<EffectResponse> {
+        let request = serde_json::from_value(json!({
+            "tenantId": TENANT, "pipelineId": PIPELINE, "pipelineRevisionId": self.delivery.route.revision_id,
+            "blockId": BLOCK, "sourceObjectId": SOURCE, "admission": self.admission,
+            "contextId": self.lease.context_id, "generationId": self.lease.generation_id,
+            "selectReadable": select_readable, "effects": [effect]
+        }))?;
+        let mut phase = "begin";
+        let mut result =
+            Box::pin(self.service.begin_effects(request, &mut phase))
+                .await
+                .with_context(|| {
+                    format!("Worker effect stopped at {phase}")
+                })?;
+        assert!(result.allowed);
+        let complete = EffectRequest::Complete(CompleteEffects {
+            tenant_id: TENANT.into(),
+            pipeline_id: PIPELINE.into(),
+            pipeline_revision_id: self.delivery.route.revision_id.clone(),
+            block_id: BLOCK.into(),
+            source_object_id: SOURCE.into(),
+            admission: self.admission.into(),
+            context_id: self.lease.context_id.clone(),
+            generation_id: self.lease.generation_id.clone(),
+            completion: result
+                .permit
+                .take()
+                .context("Missing effect permit")?,
+            succeeded: true,
+        });
+        let closed = Box::pin(
+            self.service
+                .runtime_effect(complete, EffectAuthority::Worker),
+        )
+        .await?;
+        assert!(closed.allowed);
+        Ok(result)
+    }
+
+    async fn write(
+        &self,
+        instance: &str,
+        proposal: &serde_json::Value,
+    ) -> Result<String> {
+        let effect = json!({
+            "operation":"write", "target":RECORD, "instanceId":instance,
+            "destination":"browser","purpose":"ontology_exploration","proposal":proposal
+        });
+        let result = self.apply(&effect, false).await?;
+        assert!(result.allowed_reads.is_none());
+        let Ok([Some(token)]) = <[_; 1]>::try_from(result.receipts) else {
+            anyhow::bail!("Expected exactly one signed write")
+        };
+        let signer = self
+            .service
+            .backend()?
+            .signer
+            .as_ref()
+            .context("Missing receipt signer")?;
+        let receipt = signer.verify(&token, TENANT, instance, proposal)?;
+        assert_eq!(receipt.generation, self.lease.generation_id);
+        assert_eq!(receipt.source_revision, self.lease.source_revision);
+        assert!(
+            receipt
+                .dependencies
+                .iter()
+                .any(|d| d.instance_id == SOURCE &&
+                    d.revision == self.delivery.object_etag)
+        );
+        assert!(
+            receipt
+                .dependencies
+                .iter()
+                .any(|d| d.instance_id == instance &&
+                    d.operation == Operation::Read &&
+                    d.target == "fixture.contract::Record.title")
+        );
+        assert!(
+            signer
+                .verify(&token, "tenant_b", instance, proposal)
+                .is_err()
+        );
+        assert!(
+            signer
+                .verify(
+                    &token,
+                    TENANT,
+                    instance,
+                    &json!({"title":"substitution"})
+                )
+                .is_err()
+        );
+        Ok(token)
+    }
+
+    async fn select_title(
+        &self,
+        instance: &str,
+        proposal: &serde_json::Value,
+        receipt: &str,
+    ) -> Result<bool> {
+        let effect = json!({
+            "operation":"read", "target":RECORD,"instanceId":instance, "receipt":receipt,
+            "destination":"browser","purpose":"ontology_exploration","proposal":proposal,
+            "readFields":["title"]
+        });
+        let result = self.apply(&effect, true).await?;
+        assert!(matches!(result.receipts.as_slice(), [None]));
+        let Some([selected]) = result.allowed_reads.as_deref() else {
+            anyhow::bail!("Expected one decision for the projected title")
+        };
+        Ok(*selected)
+    }
+}
+
+/// A second Gateway has no in-memory authorization history for the receipt.
+/// A successful read must retain the concrete input for subsequent opens.
+async fn check_reader(
+    service: &GolService,
+    engine: &LothEngine,
+    delivery: &Session,
+    facts: &QueryContext,
+    instance: &str,
+    proposal: &serde_json::Value,
+    receipt: &str,
+) -> Result<()> {
+    let admission = service.admit_delivery(delivery, facts).await?;
+    let lease = open_projection(service, delivery, &admission).await?;
+    let reader = WorkerSession {
+        service,
+        delivery,
+        admission: &admission,
+        lease: &lease,
+    };
+    let archive = service.backend()?.open(TENANT, PACKAGE, None).await?;
+    let target = resolve(&archive, RECORD)?;
+    let resource = Instance {
+        tenant: TENANT.into(),
+        owner: owner(&target)?.clone(),
+        id: instance.into(),
+    }
+    .object_id()
+    .context("Missing record identity")?;
+    engine
+        .revoke_relation("gol_resource", &resource, "owner", "user", USER)
+        .await?;
+    assert!(!reader.select_title(instance, proposal, receipt).await?);
+    engine
+        .register_relation("gol_resource", &resource, "readers", "user", USER)
+        .await?;
+    assert!(reader.select_title(instance, proposal, receipt).await?);
+    let warm = open_projection(service, delivery, &admission).await?;
+    assert_eq!(warm.context_id, lease.context_id);
+    engine
+        .revoke_relation("gol_resource", &resource, "readers", "user", USER)
+        .await?;
+    assert!(matches!(
+        Box::pin(service.runtime_open(projection(&admission, delivery))).await,
+        Err(RuntimeError::Denied)
+    ));
     Ok(())
 }
