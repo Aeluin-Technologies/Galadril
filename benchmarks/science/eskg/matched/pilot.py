@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import math
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Protocol
@@ -31,6 +32,8 @@ class Response:
     outcome: Outcome
     order: tuple[int, ...]
     prefix_lengths: tuple[int, ...]
+    aliases: int = 0
+    tie_changed: bool = False
 
 
 class Methods(Protocol):
@@ -54,6 +57,8 @@ class Case:
     control: Outcome | None
     control_score: Score | None
     commitment: bytes
+    aliases: int
+    tie_changed: bool
 
 
 def masked(source: History) -> History:
@@ -165,7 +170,14 @@ def run_history(
     def assess(arm: Arm, result: Response) -> Score | None:
         digest.update(
             repr(
-                (arm, result.outcome, result.order, result.prefix_lengths)
+                (
+                    arm,
+                    result.outcome,
+                    result.order,
+                    result.prefix_lengths,
+                    result.aliases,
+                    result.tie_changed,
+                )
             ).encode()
         )
         selected(arm, result.outcome, result.order, origins)
@@ -195,6 +207,8 @@ def run_history(
         control.outcome if control else None,
         control_score,
         digest.digest(),
+        responses[Arm.OFFICIAL].aliases,
+        responses[Arm.OFFICIAL].tie_changed,
     )
 
 
@@ -207,6 +221,10 @@ class Summary:
     joint_coverage: int
     averages: dict[str, Score]
     counts: dict[str, dict[str, int]]
+    aliases: int
+    tie_changes: int
+    categories: dict[str, dict[str, Score]]
+    category_sizes: dict[str, int]
 
 
 def _average(scores: list[Score]) -> Score:
@@ -276,4 +294,30 @@ class Campaign:
             sum(all(v in success for v in r.outcomes.values()) for r in valid),
             means,
             counts,
+            sum(r.aliases for r in rows),
+            sum(r.tie_changed for r in rows),
+            {
+                category: {
+                    arm.value: _average(
+                        [r.scores[arm] for r in valid if r.category == category]
+                    )
+                    for arm in Arm
+                }
+                for category in sorted({r.category for r in valid})
+            },
+            dict(Counter(r.category for r in valid)),
         )
+
+
+def replay(
+    source: History,
+    position: int,
+    variant: Variant,
+    fresh: Callable[[], Methods],
+) -> Case:
+    """Compare two complete private traces before admitting the pilot case."""
+    actual = run_history(source, position, variant, fresh())
+    check = run_history(masked(source), position, variant, fresh())
+    if actual.commitment != check.commitment:
+        raise ValueError("Annotation replay mismatch")
+    return actual

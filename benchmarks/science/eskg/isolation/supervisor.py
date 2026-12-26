@@ -14,6 +14,7 @@ import time
 from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from enum import Enum, auto
 from pathlib import Path
 from typing import Protocol
 
@@ -22,6 +23,10 @@ _MAX_LINE = 80 << 20
 
 class IsolationError(RuntimeError):
     """Stop the study without disclosing paths or worker output."""
+
+
+class WorkerRefused(RuntimeError):
+    """Authenticated worker explicitly declined the requested representation."""
 
 
 class Meter(Protocol):
@@ -85,6 +90,7 @@ def _command(
     rules = [
         "(version 1)",
         "(deny default (with no-log))",
+        "(deny process-info* file-map-executable nvram* (with no-log))",
         '(allow file-read-data (literal "/"))',
         '(allow sysctl-read (sysctl-name "hw.pagesize_compat"))',
         '(allow process-exec (literal (param "EXEC")))',
@@ -103,7 +109,9 @@ def _command(
             '(allow sysctl-read (sysctl-name "kern.ostype") (sysctl-name "kern.osrelease") (sysctl-name "kern.version") (sysctl-name "hw.machine") (sysctl-name "kern.hostname"))'
         )
         rules.append('(allow file-read-data (literal "/dev/urandom"))')
-        rules.append('(allow file-read-metadata (literal (param "SCRATCH")))')
+        rules.append(
+            '(allow file-read-metadata file-read-data (literal (param "SCRATCH")))'
+        )
         rules.append('(allow file-write-data (literal "/dev/null"))')
         _pin(executable, runtime.executable_sha256)
         for i, path in enumerate((*runtime.libraries, *runtime.assets)):
@@ -151,6 +159,15 @@ def _command(
     return [*command, "-p", "\n".join(rules), *argv, *map(str, controls)]
 
 
+class _Phase(Enum):
+    LAUNCHED = auto()
+    ADMITTED = auto()
+    INGESTING = auto()
+    SEALED = auto()
+    QUERY_SENT = auto()
+    FINISHED = auto()
+
+
 class Channel:
     """Bounded single-reader duplex pipe. Only the trusted scheduler sends queries."""
 
@@ -161,7 +178,7 @@ class Channel:
         self.meter = meter
         self.deadline = deadline
         self.pending = bytearray()
-        self.sealed = False
+        self.phase = _Phase.LAUNCHED
         if process.stdin is None or process.stdout is None:
             raise IsolationError("missing pipes")
         self.writer = process.stdin
@@ -176,10 +193,22 @@ class Channel:
             raise TimeoutError
         return min(remaining, 0.05)
 
+    def admit(self) -> None:
+        """Require one initial denial acknowledgment before any data."""
+        if self.phase != _Phase.LAUNCHED or self._frame(6) != b"DENIED":
+            raise IsolationError("missing denial acknowledgment")
+        self.phase = _Phase.ADMITTED
+
     def send(self, data: bytes) -> None:
         """Write one approved frame within the cumulative deadline."""
         if not data or len(data) > _MAX_LINE:
             raise IsolationError("invalid input length")
+        if self.phase == _Phase.ADMITTED:
+            self.phase = _Phase.INGESTING
+        elif self.phase == _Phase.SEALED:
+            self.phase = _Phase.QUERY_SENT
+        else:
+            raise IsolationError("unexpected worker input phase")
         view = memoryview(data)
         while view:
             if select.select([], [self.writer], [], self._remaining())[1]:
@@ -192,6 +221,16 @@ class Channel:
 
     def read_line(self, limit: int) -> bytes:
         """Read a bounded private frame without the LF delimiter."""
+        if self.phase != _Phase.INGESTING:
+            raise IsolationError("unexpected feature frame")
+        frame = self._frame(limit)
+        if frame == b"REFUSED":
+            raise WorkerRefused
+        if frame in {b"DENIED", b"SEALED"}:
+            raise IsolationError("unexpected control frame")
+        return frame
+
+    def _frame(self, limit: int) -> bytes:
         if not 0 < limit <= _MAX_LINE:
             raise IsolationError("invalid output bound")
         start = 0
@@ -208,17 +247,23 @@ class Channel:
 
     def seal(self) -> None:
         """Require exactly one document seal before the query."""
-        if self.sealed or self.read_line(6) != b"SEALED":
+        if self.phase != _Phase.INGESTING:
+            raise IsolationError("unexpected document seal")
+        response = self._frame(7)
+        if response == b"REFUSED":
+            raise WorkerRefused
+        if response != b"SEALED":
             raise IsolationError("invalid document seal")
-        self.sealed = True
+        self.phase = _Phase.SEALED
 
     def finish(self, limit: int) -> bytes:
         """Close input, require one final response, EOF and successful termination."""
-        if not self.sealed:
-            raise IsolationError("missing document seal")
+        if self.phase != _Phase.QUERY_SENT:
+            raise IsolationError("missing query")
+        self.phase = _Phase.FINISHED
         self.writer.close()
-        response = self.read_line(limit)
-        if self.pending or self._read(1):
+        response = self._frame(limit)
+        if response in {b"DENIED", b"SEALED"} or self.pending or self._read(1):
             raise IsolationError("unexpected worker output")
         while not _reap(self.process, self.meter, False):
             time.sleep(min(0.001, self._remaining()))
@@ -327,8 +372,7 @@ class Sandbox:
             try:
                 meter.watch(process.pid)
                 channel = Channel(process, meter, deadline)
-                if channel.read_line(6) != b"DENIED":
-                    raise IsolationError("missing denial acknowledgment")
+                channel.admit()
                 if not os.path.samestat(info, source.lstat()):
                     raise IsolationError("source changed")
                 yield channel

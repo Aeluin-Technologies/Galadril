@@ -26,6 +26,8 @@ class Outcome(StrEnum):
     FALLBACK = "official_dense"
     FAILED = "failure"
     REFUSED = "refused"
+    HIDDEN = "official_hidden_error"
+    MISSING = "official_missing_seeds"
     TIMEOUT = "timeout"
     CAP = "budget"
     NO_INPUT = "no_eligible_sessions"

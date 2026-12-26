@@ -5,10 +5,11 @@ from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from embeddings.encoder import Usage, profile
+from embeddings.encoder import Quota, Usage, profile
 from embeddings.worker import (
     decode_history,
     decode_query,
+    decode_refusal,
     encode_history,
     encode_query,
     require_denied,
@@ -41,7 +42,7 @@ class Fake:
             document=0 if query or auxiliary else n,
             query=n if query else 0,
             auxiliary=n if auxiliary else 0,
-            probes=n,
+            probes=2 * n,
         )
         return (X,) * n
 
@@ -57,11 +58,11 @@ class WorkerTest(unittest.TestCase):
         self.assertEqual(history.extras, (X,))
         self.assertEqual(history.prefix_lengths, (5,))
         self.assertEqual(
-            history.usage, Usage(document=1, auxiliary=1, probes=2, prefix=1)
+            history.usage, Usage(document=1, auxiliary=1, probes=4, prefix=1)
         )
         question = decode_query(answer, history)
         self.assertEqual(question.vector, X)
-        self.assertEqual(question.usage, history.usage.debit(probes=1, query=1))
+        self.assertEqual(question.usage, history.usage.debit(probes=2, query=1))
         for bad in (
             packet[:-1],
             packet + packet,
@@ -72,7 +73,7 @@ class WorkerTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 decode_history(bad, *HISTORY)
         with self.assertRaises(ValueError):
-            decode_query(answer.replace(b'"probes":3', b'"probes":2'), history)
+            decode_query(answer.replace(b'"probes":6', b'"probes":2'), history)
 
     def test_framing(self) -> None:
         for bad in (
@@ -88,10 +89,28 @@ class WorkerTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 encode_history(bad_texts, ("x",), ())
 
+    def test_refusal_prevents_partial_release(self) -> None:
+        class Denied(Fake):
+            def prefix(self, text: str, limit: int = 512) -> str:
+                self.meter = self.meter.debit(prefix=4)
+                raise Quota("unsupported size")
+
+        out = BytesIO()
+        serve(Denied(), BytesIO(REQUEST), out)
+        self.assertEqual(decode_refusal(out.getvalue()), Usage(prefix=4))
+        for bad in (
+            b"REFUSED",
+            out.getvalue()[:-1],
+            out.getvalue() * 2,
+            b"REFUSED {}\n",
+        ):
+            with self.assertRaises(ValueError):
+                decode_refusal(bad)
+
     def test_budget(self) -> None:
         maximum = Usage(document=2**21, auxiliary=2**21 - 1, probes=1)
         for key in ("document", "auxiliary", "probes", "query", "prefix"):
-            with self.assertRaises(ValueError):
+            with self.assertRaises(Quota):
                 maximum.debit(**{key: 1})
 
     def test_readable_or_missing_source_is_not_denial(self) -> None:

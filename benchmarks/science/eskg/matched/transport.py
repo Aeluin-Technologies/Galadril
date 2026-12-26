@@ -24,3 +24,23 @@ def exchange(
     begin_query()
     channel.send(question())
     return channel.finish(4096)
+
+
+def fused(
+    lexical: SealedPipe,
+    dense: SealedPipe,
+    documents: bytes,
+    vectors: bytes,
+    begin_query: Callable[[], None],
+    question: Callable[[], bytes],
+    combine: Callable[[bytes], bytes],
+) -> bytes:
+    """Seal both stores before releasing even the lexical query."""
+    lexical.send(documents)
+    lexical.seal()
+    dense.send(vectors)
+    dense.seal()
+    begin_query()
+    lexical.send(question())
+    dense.send(combine(lexical.finish(4096)))
+    return dense.finish(32768)
