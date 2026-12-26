@@ -1,4 +1,5 @@
-//! ESKG scoped revision and incidence contracts. Values never convey authority.
+//! ESKG scoped revision and incidence contracts. Values never convey
+//! authority.
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
@@ -8,7 +9,11 @@ mod domain;
 #[cfg(test)]
 mod tests;
 
-pub use application::{bind::*, ports::*, snapshot::*};
-pub use domain::{
-    assertion::*, identity::*, incidence::*, revision::*, time::*,
-};
+pub use application::bind::*;
+pub use application::ports::*;
+pub use application::snapshot::*;
+pub use domain::assertion::*;
+pub use domain::identity::*;
+pub use domain::incidence::*;
+pub use domain::revision::*;
+pub use domain::time::*;

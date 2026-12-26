@@ -19,39 +19,43 @@ impl Assertion {
     pub fn claim(&self) -> &Claim {
         &self.claim
     }
-    /// Original-order resolution manifest for exact citations and at-cut selectors.
+
+    /// Original-order resolution manifest for exact citations and at-cut
+    /// selectors.
     pub fn bindings(&self) -> &[Binding] {
         &self.bindings
     }
-    /// Compare opposite signs only in one complete context at a common instant.
-    /// Compatible but distinct worlds require another explicit owner operation.
+
+    /// Compare opposite signs only in one complete context at a common
+    /// instant. Compatible but distinct worlds require another explicit
+    /// owner operation.
     pub fn opposes_at(&self, other: &Self, time: i64) -> bool {
         let (a, b) = (&self.claim, &other.claim);
-        self.context == other.context
-            && a.reference != b.reference
-            && a.predicate == b.predicate
-            && a.environment == b.environment
-            && a.polarity != b.polarity
-            && self.arguments == other.arguments
-            && a.extent.contains(time)
-            && b.extent.contains(time)
+        self.context == other.context &&
+            a.reference != b.reference &&
+            a.predicate == b.predicate &&
+            a.environment == b.environment &&
+            a.polarity != b.polarity &&
+            self.arguments == other.arguments &&
+            a.extent.contains(time) &&
+            b.extent.contains(time)
     }
 }
 
 fn check_terms(claim: &Claim, tenant: &str) -> Result<(), Error> {
-    if claim.terms.is_empty()
-        || claim.sources.is_empty()
-        || !matches!(
+    if claim.terms.is_empty() ||
+        claim.sources.is_empty() ||
+        !matches!(
             claim.reference.kind(),
             Kind::Assertion | Kind::Hypothesis | Kind::State
-        )
-        || claim.predicate.kind() != Kind::Definition
+        ) ||
+        claim.predicate.kind() != Kind::Definition
     {
         return Err(Error::InvalidTuple);
     }
-    if claim.terms.len() > 4096
-        || claim.sources.len() > 4096
-        || claim.competitors.len() > 4096
+    if claim.terms.len() > 4096 ||
+        claim.sources.len() > 4096 ||
+        claim.competitors.len() > 4096
     {
         return Err(Error::Budget);
     }
@@ -78,8 +82,8 @@ fn check_terms(claim: &Claim, tenant: &str) -> Result<(), Error> {
                 return Err(Error::Scope);
             },
             Term::Literal(v)
-                if v.datatype.tenant() != tenant
-                    || v.unit
+                if v.datatype.tenant() != tenant ||
+                    v.unit
                         .as_ref()
                         .is_some_and(|r| r.tenant() != tenant) =>
             {
@@ -128,9 +132,9 @@ pub fn bind(
     for (term, binding) in claim.terms.iter().zip(&bindings) {
         let (name, ordinal) = term.position();
         let role = (binding.role_index, binding.ordered);
-        if !matches_target(term, binding)
-            || names.insert(name, role).is_some_and(|r| r != role)
-            || indices
+        if !matches_target(term, binding) ||
+            names.insert(name, role).is_some_and(|r| r != role) ||
+            indices
                 .insert(binding.role_index, name)
                 .is_some_and(|n| n != name)
         {

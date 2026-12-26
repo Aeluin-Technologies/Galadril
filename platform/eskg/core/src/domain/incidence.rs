@@ -41,14 +41,17 @@ impl RoleOccurrence {
             address,
         })
     }
+
     /// Declared role key.
     pub fn role(&self) -> &str {
         self.role.as_str()
     }
+
     /// Zero-based occurrence within a role.
     pub fn ordinal(&self) -> u32 {
         self.ordinal
     }
+
     /// Original term.
     pub fn address(&self) -> &Address {
         &self.address

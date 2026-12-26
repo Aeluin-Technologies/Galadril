@@ -23,7 +23,8 @@ pub enum InfluenceKind {
     Execution,
 }
 
-/// Directed dependency from an input to a consumer. Only logical groups are alternatives.
+/// Directed dependency from an input to a consumer. Only logical groups are
+/// alternatives.
 #[derive(Clone, Debug, Eq, PartialEq, Hash, Ord, PartialOrd)]
 pub struct Influence {
     /// Exact contributor.
@@ -72,7 +73,8 @@ pub trait AdmitCut {
     /// Refuse incomplete, revoked or unsupported requests.
     fn check(&self, request: &Admission) -> Result<(), Error>;
     /// Validate all obligations of this exact revision, including controls.
-    /// False is allowed only for a denied member of an expressly restricted projection.
+    /// False is allowed only for a denied member of an expressly restricted
+    /// projection.
     ///
     /// # Errors
     /// Refuse unavailable evidence or indeterminate access.
@@ -87,7 +89,8 @@ pub trait AdmitCut {
 /// work from visible quotas and provide a separate atomic release fence.
 ///
 /// # Errors
-/// Fails closed on incomplete cuts, authority failure, cancellation or overflow.
+/// Fails closed on incomplete cuts, authority failure, cancellation or
+/// overflow.
 pub fn admit(
     history: &History,
     request: Admission,
@@ -176,7 +179,8 @@ pub trait ValidateTuple {
     /// one canonical binding per argument in original order.
     ///
     /// # Errors
-    /// Refuse unknown or stale pins, incomplete inputs, semantic or access failures.
+    /// Refuse unknown or stale pins, incomplete inputs, semantic or access
+    /// failures.
     fn validate(
         &self,
         request: &TupleRequest<'_>,

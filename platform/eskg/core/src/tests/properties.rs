@@ -1,5 +1,6 @@
-use super::*;
 use std::cell::Cell;
+
+use super::*;
 
 #[test]
 fn interval_overlap_matches_enumerated_shared_instants() -> Result<(), Error> {
@@ -124,6 +125,7 @@ impl AdmitCut for Revoke {
             Ok(())
         }
     }
+
     fn includes(&self, _: &Admission, _: &Ref) -> Result<bool, Error> {
         self.0.set(true);
         Ok(true)
@@ -273,5 +275,84 @@ fn split_accepts_only_exact_partitions() -> Result<(), Error> {
             }
         }
     }
+    Ok(())
+}
+
+#[test]
+fn replay_identity_binds_both_private_recording_cuts() -> Result<(), Error> {
+    let batch = |before, after| {
+        let old = Snapshot::new(
+            "tenant",
+            Key::new("read")?,
+            Key::new("profile")?,
+            before,
+            1,
+            generated(1)?,
+            vec![],
+        )?;
+        let next = Snapshot::new(
+            "tenant",
+            Key::new("read")?,
+            Key::new("profile")?,
+            after,
+            2,
+            generated(2)?,
+            vec![],
+        )?;
+        old.changes_to(&next, Key::new("retry")?)
+    };
+    let original = batch(1001, 1003)?;
+    let diagnostics = format!("{original:?}");
+    assert!(!diagnostics.contains("1001"));
+    assert!(!diagnostics.contains("1003"));
+    assert_eq!(original, batch(1001, 1003)?);
+    for retry in [batch(1002, 1003)?, batch(1001, 1004)?] {
+        assert_eq!(original.changes(), retry.changes());
+        assert_ne!(original, retry);
+    }
+    Ok(())
+}
+
+struct DenyThenCancel(Cell<u32>);
+impl Cancellation for DenyThenCancel {
+    fn cancelled(&self) -> bool {
+        self.0.get() > 0
+    }
+}
+impl AdmitCut for DenyThenCancel {
+    fn check(&self, _: &Admission) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn includes(&self, _: &Admission, _: &Ref) -> Result<bool, Error> {
+        self.0.set(self.0.get() + 1);
+        Ok(false)
+    }
+}
+#[test]
+fn denied_history_still_stops_at_cancellation() -> Result<(), Error> {
+    let mut history = History::new("tenant")?;
+    history.apply(
+        generated(15)?
+            .into_iter()
+            .map(|record| Edit::write(None, record.reference, record.extent))
+            .collect(),
+    )?;
+    let request = Admission {
+        tenant: Key::new("tenant")?,
+        scope: Key::new("restricted")?,
+        profile: Key::new("profile")?,
+        cut: 1,
+        frontier: 1,
+        filter: None,
+        selectors: vec![],
+        limit: 0,
+    };
+    let gate = DenyThenCancel(Cell::new(0));
+    assert_eq!(
+        admit(&history, request, &gate, &gate),
+        Err(Error::Cancelled)
+    );
+    assert_eq!(gate.0.get(), 1);
     Ok(())
 }

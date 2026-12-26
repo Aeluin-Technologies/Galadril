@@ -32,7 +32,10 @@ semantic compiler is linked. The Cargo and Bazel libraries have no dependencies.
   API authenticates a caller. The host must bind each projection frontier
   to one complete snapshot, including its selector membership revisions.
   `changes_to` compares consecutive visible generations as ordered sets.
-  It cannot detect a fabricated input history. The host must check live
+  Batch equality includes both private recording cuts for retry validation.
+  The host must authenticate the complete manifest at each cut. An equal
+  visible delta alone cannot substitute for a batch identity.
+  The kernel cannot detect a fabricated input history. The host must check live
   rights and serialize releases with revocation independently.
 * `History::apply` models exclusive serialization. A durable owner must
   commit head comparisons, allocations, custody, idempotency, invalidation

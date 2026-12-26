@@ -152,6 +152,7 @@ impl AdmitCut for Restricted {
             Err(Error::Denied)
         }
     }
+
     fn includes(&self, _request: &Admission, r: &Ref) -> Result<bool, Error> {
         Ok(r.issuer() == "installation" && r.revision() != "revoked")
     }

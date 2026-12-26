@@ -3,7 +3,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::{Edit, Error, Extent, History, Period, Ref};
 
 impl Edit {
-    /// Create a new residual or merged line. The same batch must retire all parents.
+    /// Create a new residual or merged line. The same batch must retire all
+    /// parents.
     ///
     /// # Errors
     /// Rejects empty or oversized ancestry.
@@ -30,6 +31,7 @@ impl Edit {
         edit.extent = None;
         edit
     }
+
     /// Declared hole, distinct from an ordinary retirement.
     pub fn gap_period(&self) -> Option<Period> {
         self.gap
@@ -54,8 +56,8 @@ impl History {
                 .checked_sub(edit.parents().len())
                 .ok_or(Error::Budget)?;
             for parent in edit.parents() {
-                if !retired.contains(parent)
-                    || parent.kind() != edit.reference().kind()
+                if !retired.contains(parent) ||
+                    parent.kind() != edit.reference().kind()
                 {
                     return Err(Error::InvalidLineage);
                 }
