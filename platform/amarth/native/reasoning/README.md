@@ -5,7 +5,26 @@ on complete independent matched blocks in two prespecified environments.
 The host supplies already authorized observations and fits. Scoring labels,
 generators, answer graphs and calibration keys stay with the
 [private scorer](../../../../benchmarks/science/amarth_eval/README.md).
-The only Rust dependency is the checked Amarth graph.
+The Rust crate depends on graph, discovery, latent and inference. These
+dependencies run in one direction. No upstream crate imports the scorer.
+
+## Follow-up decisions
+
+The private review functions accept one upstream result at a time. The
+caller independently resolves all expected inputs. Each follow-up borrows
+the original evidence, so it preserves ambiguity and conflict information.
+
+* Discovery compares the entire request, including the unordered variable
+  universe. A partial candidate still needs independent confirmation.
+  The host must bind and authorize a fresh roster before confirmation.
+* A latent explanation requires the original ordered motif, mechanism and
+  evidence. An observational proposal preserves the reviewed plan pin.
+  Indistinguishable rivals yield an abstention under the searched scope.
+  Randomization requires separate design review and grants no effect.
+* A verified marginal result requires equality of the complete query.
+  An obstruction remains nonidentifiable. A verified functional requires
+  a separate support check. Incomplete work, failed replay and missing
+  samples cannot serve as evidence of structural nonidentification.
 
 ## Interpretation
 

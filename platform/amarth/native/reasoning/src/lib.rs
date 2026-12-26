@@ -6,6 +6,7 @@
 #![deny(missing_docs)]
 
 mod diagnostics;
+mod follow_up;
 mod gain;
 mod ranking;
 mod review;
@@ -14,6 +15,9 @@ mod study;
 mod tests;
 
 pub use diagnostics::{Comparison, Residuals, SignTest, Status, sensitivity};
+pub use follow_up::{
+    FollowUp, Next, review_discovery, review_explanation, review_inference,
+};
 pub use gain::Gain;
 pub use ranking::{StateEvidence, rank_states};
 pub use review::{Alternative, Explanation, Measurement, Review};
