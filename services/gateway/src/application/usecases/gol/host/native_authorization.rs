@@ -227,7 +227,7 @@ impl GolService {
             .signer
             .as_ref()
             .context("GOL provenance unavailable")?;
-        let authorization = signer.verify_native_authorization(
+        let mut authorization = signer.verify_native_authorization(
             &request.native_authorization,
             &NativeAuthorizationBinding {
                 tenant: &request.tenant_id,
@@ -263,7 +263,7 @@ impl GolService {
             &mut authority,
             &authorization.origin,
             &command,
-            &authorization.dependencies,
+            &mut authorization.dependencies,
             Some(&request.transfer_target),
         )
         .await?;
@@ -454,6 +454,9 @@ impl Worker {
         self.admission
             .context
             .include_input(recovery.evidence.flow)?;
+        drop(
+            self.retain_dependencies(recovery.evidence.dependencies.clone())?,
+        );
         let checkpoint = issue(&self.admission.context.current_label()?)?;
         ensure!(
             Instant::now() < self.expires,

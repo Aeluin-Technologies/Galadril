@@ -74,7 +74,7 @@ impl GolService {
         &self,
         request: ResumeRequest,
     ) -> Result<bool> {
-        let receipt = self.command_lineage(&request)?;
+        let mut receipt = self.command_lineage(&request)?;
         let input_verified = receipt.verify_lookup_input(
             &request.block_id,
             request.command_id,
@@ -92,7 +92,7 @@ impl GolService {
             &mut authority,
             &origin,
             command,
-            &receipt.dependencies,
+            &mut receipt.dependencies,
             None,
         )
         .await?;
@@ -206,7 +206,7 @@ impl GolService {
             command_id: request.command_id,
             input_digest: None,
         };
-        let checkpoint = self
+        let mut checkpoint = self
             .backend()?
             .signer
             .as_ref()
@@ -232,7 +232,7 @@ impl GolService {
             &mut authority,
             &origin,
             &command,
-            &checkpoint.dependencies,
+            &mut checkpoint.dependencies,
             Some(&request.transfer_target),
         )
         .await?;
@@ -268,7 +268,7 @@ impl GolService {
         authority: &mut ResumeAuthority,
         origin: &LineageOrigin,
         command: &CommandHandoff,
-        dependencies: &BTreeSet<Dependency>,
+        dependencies: &mut BTreeSet<Dependency>,
         target: Option<&str>,
     ) -> Result<()> {
         let actor = &authority.actor;
@@ -331,7 +331,7 @@ impl GolService {
     async fn recheck_checkpoint_dependencies(
         &self,
         authority: &mut ResumeAuthority,
-        dependencies: &BTreeSet<Dependency>,
+        dependencies: &mut BTreeSet<Dependency>,
     ) -> Result<()> {
         let actor = &authority.actor;
         let state = Arc::new(ExecutionContext::from_inputs(
@@ -339,17 +339,23 @@ impl GolService {
             actor.clearance.clone(),
             authority.input.flow.clone(),
         )?);
-        self.recheck_dependency_set(
-            DependencyAuthority {
-                actor,
-                calculation: &state,
-                facts: &authority.facts,
-            },
-            dependencies,
-            &mut BTreeMap::new(),
-            None,
-        )
-        .await?;
+        let added = self
+            .recheck_dependency_set(
+                DependencyAuthority {
+                    actor,
+                    calculation: &state,
+                    facts: &authority.facts,
+                },
+                dependencies,
+                &mut BTreeMap::new(),
+                None,
+            )
+            .await?;
+        ensure!(
+            super::detached_budget(dependencies, &added),
+            RuntimeError::Denied
+        );
+        dependencies.extend(added);
         authority.input.flow = state.current_label()?;
 
         Ok(())
@@ -467,6 +473,15 @@ pub(super) fn current_admission(
                     !worker.invalid.load(Ordering::Acquire) &&
                     now < worker.expires
                 {
+                    worker
+                        .admission
+                        .context
+                        .include_input(&pending.authority.input.flow)?;
+                    drop(
+                        worker.retain_dependencies(
+                            pending.dependencies.clone(),
+                        )?,
+                    );
                     return Ok(Some(token.clone()));
                 }
                 worker.invalid.store(true, Ordering::Release);

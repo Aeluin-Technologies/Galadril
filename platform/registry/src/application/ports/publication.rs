@@ -78,6 +78,9 @@ pub trait GolArtifact: Send + Sync {
     /// Returns the generation of this artifact.
     fn generation(&self) -> Generation;
 
+    /// Static authority and module pins read from authenticated bytes.
+    fn versions(&self) -> &galadril_ontology::authorization::Versions;
+
     /// Returns the private provenance retained with this artifact, if present.
     fn provenance(&self) -> Option<&PublicationProvenance>;
 

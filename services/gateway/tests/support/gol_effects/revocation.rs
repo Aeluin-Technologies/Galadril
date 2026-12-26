@@ -1,16 +1,29 @@
 use super::*;
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn revoked_instance_grant_is_not_recovered_by_traversal() -> Result<()> {
     let authority = serde_json::from_str(include_str!(
         "../../../../../infrastructure/gol/authorities.json"
     ))?;
     let storage = start_storage().await?;
     let (spice, engine, endpoint) = authority_fixture().await?;
-    let service =
+    let mut service =
         live_service(&storage, authority, &endpoint, "http://127.0.0.1:9")
             .await?;
-    check_instance_revocation(&service, &engine, &storage).await?;
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    let volume = builder.tempdir()?;
+    service.backend.as_mut().context("missing backend")?.signer =
+        Some(ReceiptSigner::new(&KEY)?.with_pages(
+            crate::adapters::outbound::evidence::test_replica(volume.path())?,
+        ));
+    check_instance_revocation(&service, &engine, &storage, volume.path())
+        .await?;
+    volume.close()?;
     spice.stop().await?;
     storage.container.stop().await?;
     Ok(())
@@ -22,6 +35,7 @@ async fn check_instance_revocation(
     service: &GolService,
     engine: &LothEngine,
     storage: &RustFs,
+    volume: &std::path::Path,
 ) -> Result<()> {
     use galadril_ontology::instance::{Instance as Record, InstanceBody};
 
@@ -176,6 +190,15 @@ async fn check_instance_revocation(
             InstanceOperation::Model,
         )
         .await?;
+    check_detached_revocation(
+        service,
+        engine,
+        &facts,
+        &resource(&record, &owner)?,
+        &record.definition.generation,
+        volume,
+    )
+    .await?;
     let mut relation = record.clone();
     relation.definition = pair;
     relation.instance_id = Uuid::new_v4().to_string();
@@ -289,5 +312,112 @@ async fn check_instance_revocation(
                 .is_err()
         );
     }
+    Ok(())
+}
+
+/// The output remains readable but its signed, independently authorized input
+/// loses the only read grant after the first successful disclosure.
+async fn check_detached_revocation(
+    service: &GolService,
+    engine: &LothEngine,
+    facts: &QueryContext,
+    output: &Instance,
+    generation: &str,
+    volume: &std::path::Path,
+) -> Result<()> {
+    let source = Instance {
+        id: "observation-1".into(),
+        ..output.clone()
+    };
+    let id = source.object_id().context("input identity")?;
+    let ontology =
+        authorization_object_id(&format!("{TENANT}/{SAMPLE_PACKAGE}"))
+            .into_owned();
+    let raw = authorization_object_id("tenant_a/instance-source");
+    for (relation, subject, value) in [
+        ("scope", "tenant", TENANT),
+        ("ontology", "ontology", ontology.as_str()),
+        ("source", "raw", raw.as_ref()),
+        ("readers", "user", USER),
+    ] {
+        engine
+            .register_relation("gol_resource", &id, relation, subject, value)
+            .await?;
+    }
+
+    let target: Reference = output.owner.clone().into();
+    let key = reference_key(&target);
+    let value = json!({"code":"A","title":"Example"});
+    let dependencies = BTreeSet::from([Dependency {
+        ontology: SAMPLE_PACKAGE.into(),
+        target: key.clone(),
+        instance_id: source.id.into_string(),
+        revision: "1".into(),
+        operation: Operation::Read,
+    }]);
+    // Synthetic generation history forces a multi-page receipt independently
+    // of the number of SpiceDB checks required by this fixture.
+    let origin = LineageOrigin {
+        issuer: "fixture_issuer".into(),
+        subject_id: USER.into(),
+        source_object_id: "raw:tenant_a/instance-source".into(),
+        source_revision: "1".into(),
+        source_marker: [53; 32],
+        pipeline_id: PIPELINE.into(),
+        pipeline_revision_id: REVISION.into(),
+        producer_block: None,
+        pins: (0..1536)
+            .map(|id| (format!("fixture.input_{id}"), generation.into()))
+            .collect(),
+        handoff: None,
+    };
+    let scope = ReceiptScope {
+        tenant: TENANT,
+        target: &target,
+        instance_id: &output.id,
+        generation,
+        source_revision: "1",
+        dependencies: &dependencies,
+        lineage: Some(&origin),
+    };
+    let token = ReceiptSigner::new(&KEY)?
+        .with_pages(crate::adapters::outbound::evidence::test_replica(volume)?)
+        .batch()
+        .prepare(&scope, &Flow::new(Classification::Restricted), &value)?
+        .publish()?;
+    assert!(
+        ReceiptSigner::new(&KEY)?
+            .verify(&token, TENANT, &output.id, &value)
+            .is_err()
+    );
+    let release = || {
+        service.verify_record_release(
+            (TENANT, USER),
+            facts,
+            (&output.id, &key, &token),
+            &value,
+            &["title"],
+        )
+    };
+    release().await?;
+    engine
+        .revoke_relation("gol_resource", &id, "readers", "user", USER)
+        .await?;
+    let receipt = service
+        .backend()?
+        .signer
+        .as_ref()
+        .context("missing signer")?
+        .verify(&token, TENANT, &output.id, &value)?;
+    assert!(receipt.dependencies == dependencies);
+    let error = release().await.err().context("input revocation ignored")?;
+    assert_eq!(
+        error.downcast_ref::<RuntimeError>(),
+        Some(&RuntimeError::Denied)
+    );
+    engine
+        .register_relation("gol_resource", &id, "readers", "user", USER)
+        .await?;
+    release().await?;
     Ok(())
 }

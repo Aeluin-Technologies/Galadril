@@ -299,6 +299,10 @@ impl<S: RevisionStore> Registry<S> {
                         .source_revision
                         .to_string(),
                 );
+                if !config.approves(archive.as_ref()) {
+                    summary.status = "unapproved".into();
+                    return Ok(summary);
+                }
                 summary.status = "published".into();
                 if record.ontology_id == DOCUMENT_ONTOLOGY {
                     let pinned = self
@@ -340,6 +344,9 @@ impl<S: RevisionStore> Registry<S> {
             return Ok(None);
         };
         let archive = package.open_generation(generation).await?;
+        if !config.approves(archive.as_ref()) {
+            return Ok(None);
+        }
         let Some(provenance) = archive.provenance() else {
             return Ok(None);
         };
@@ -436,7 +443,7 @@ impl<S: RevisionStore> Registry<S> {
         revision: &str,
         dependencies: &[GolDependency],
     ) -> Result<String> {
-        let host = self.gol.as_ref().map(|config| &config.authority);
+        let host = self.gol.as_ref().map(|config| &config.compiler.revision);
         let bytes = serde_json::to_vec(&(
             tenant,
             ontology,
@@ -976,6 +983,10 @@ impl<S: RevisionStore> Registry<S> {
         let owner_name = owner.to_string();
         let store = config.artifacts.package(tenant, &owner_name).await?;
         let archive = store.open().await?;
+        ensure!(
+            config.approves(archive.as_ref()),
+            "GOL dependency profile changed"
+        );
         let generation = archive.generation();
         let provenance = archive
             .provenance()

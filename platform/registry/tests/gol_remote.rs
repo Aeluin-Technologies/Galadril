@@ -6,12 +6,14 @@ use std::sync::atomic::Ordering;
 use anyhow::{Context, Result, ensure};
 use aws_sdk_s3::Client;
 use galadril_ontology::SymbolRef;
-use galadril_registry::domain::Registry;
+use galadril_ontology::archive::remote::RemoteError;
+use galadril_registry::domain::{PutPipeline, Registry};
 use galadril_registry::gol::{GolFile, registered_external_types};
 use galadril_registry::gol_service::{
     GolCompileApproval, GolDependency, GolPublication, GolPublicationConfig,
     MetadataProvisioner, SaveGolOntology,
 };
+use galadril_registry::state::GolBindingRecord;
 
 #[path = "support/memory.rs"]
 mod memory;
@@ -148,6 +150,193 @@ async fn publish(
         .with_context(|| {
             format!("failed to activate fixture package {ontology}")
         })
+}
+
+async fn transfer_pipeline(
+    registry: &Registry<memory::MemoryStore>,
+    pipeline: &str,
+    selector: &str,
+) -> Result<String> {
+    let draft = registry.put_pipeline(PutPipeline {
+        tenant_id: TENANT,
+        pipeline_id: pipeline,
+        name: "Summary",
+        owner_id: "alice",
+        definition: serde_json::json!({
+            "sources":[{"id":"input"}],
+            "pipeline":[{
+                "step":"summary","type":"inference","input_from":["input"],"ontology_required":true,
+                "model_requirement":{"slot":"summary","capability":"generation"},
+                "params":{"gol_transfer_symbol_key":selector}
+            }]
+        }),
+        author: "alice",
+        message: "Draft",
+        expected_revision_id: None,
+        create_only: true,
+    }).await?;
+    Ok(draft.head_revision_id)
+}
+
+fn transfer_binding(pipeline: &str) -> GolBindingRecord {
+    GolBindingRecord {
+        pipeline_id: pipeline.into(),
+        block_id: "summary".into(),
+        ontology_id: LEAF.into(),
+        generation: String::new(),
+        source_revision: String::new(),
+        symbols: vec!["fixture.leaf::Leaf".into()],
+        updated_at_ms: 0,
+    }
+}
+
+async fn require_republication_and_rebinding(
+    writer: &Registry<memory::MemoryStore>,
+    reader: &Registry<memory::MemoryStore>,
+    old: &GolPublication,
+    pinned_reads: &std::sync::atomic::AtomicUsize,
+) -> Result<GolPublication> {
+    let pipeline = "migration";
+    let draft =
+        transfer_pipeline(writer, pipeline, "fixture.leaf::Leaf").await?;
+    let rejected = reader
+        .put_binding(TENANT, &draft, transfer_binding(pipeline))
+        .await
+        .err()
+        .context("stale archive accepted for binding")?;
+    assert_eq!(rejected.to_string(), "GOL archive profile changed");
+    assert!(
+        reader
+            .list_bindings(TENANT, Some(pipeline), None, 1)
+            .await?
+            .is_empty()
+    );
+
+    let (previous, pinned) = writer
+        .put_binding(TENANT, &draft, transfer_binding(pipeline))
+        .await?;
+    assert_eq!(previous.generation, old.generation);
+    let rejected = reader
+        .publish_pipeline(TENANT, pipeline, &pinned)
+        .await
+        .err()
+        .context("stale archive accepted for release")?;
+    assert_eq!(rejected.to_string(), "GOL archive profile changed");
+
+    let updated = publish(
+        reader,
+        LEAF,
+        &old.source_revision,
+        Some(&old.generation),
+        &[],
+    )
+    .await?;
+    assert_ne!(updated.generation, previous.generation);
+    let rejected = reader
+        .publish_pipeline(TENANT, pipeline, &pinned)
+        .await
+        .err()
+        .context("new archive silently replaced a stale pin")?;
+    assert!(matches!(
+        rejected.downcast_ref::<RemoteError>(),
+        Some(RemoteError::Conflict)
+    ));
+
+    let (current, revision) = reader
+        .put_binding(TENANT, &pinned, transfer_binding(pipeline))
+        .await?;
+    assert_eq!(current.generation, updated.generation);
+    assert_eq!(current.source_revision, old.source_revision);
+    reader.publish_pipeline(TENANT, pipeline, &revision).await?;
+    let before = pinned_reads.load(Ordering::Relaxed);
+    let deployed = reader
+        .gol_binding(TENANT, pipeline, &revision, "summary")
+        .await?;
+    assert_eq!(
+        pinned_reads.load(Ordering::Relaxed) - before,
+        1,
+        "the deployed root and its local binding share one pinned snapshot"
+    );
+    assert_eq!(deployed.generation, updated.generation);
+    assert_eq!(deployed.source_revision, old.source_revision);
+    let historical = reader
+        .list_bindings(TENANT, Some(pipeline), Some(&pinned), 1)
+        .await?;
+    assert!(
+        matches!(historical.as_slice(), [item] if item.generation == old.generation)
+    );
+    Ok(updated)
+}
+
+#[tokio::test]
+async fn stale_profile_remains_recompilable_but_is_unapproved() -> Result<()> {
+    let fixture = rustfs::start()
+        .await
+        .map_err(|error| anyhow::anyhow!("{error}"))?;
+    let store = memory::MemoryStore::default();
+    let pinned_reads = std::sync::Arc::clone(&store.pinned_reads);
+    let writer = registry(store.clone(), fixture.client.clone())?;
+    let draft = writer
+        .save_gol_ontology(draft(LEAF, "1.0.0", "Leaf", "", None))
+        .await?;
+    let revision = &draft.summary.source_revision;
+    let original = approve(&writer, LEAF, revision, &[]).await?;
+    let old = publish(&writer, LEAF, revision, None, &[]).await?;
+
+    let mut authority: galadril_registry::gol::GolAuthorityConfig =
+        serde_json::from_str(include_str!(
+            "../../../infrastructure/gol/authorities.json"
+        ))?;
+    authority.revision.sha256 = [37; 32];
+    let reader = Registry::new(store).with_gol(GolPublicationConfig::new(
+        rustfs::client(&fixture.endpoint),
+        rustfs::BUCKET,
+        authority,
+        registered_external_types()?,
+        std::sync::Arc::new(FixtureMetadata),
+    )?);
+    let stale = reader.gol_workspace(TENANT, LEAF, None).await?;
+    assert_eq!(stale.summary.status, "unapproved");
+    assert_eq!(
+        stale.summary.active_generation.as_deref(),
+        Some(old.generation.as_str())
+    );
+    assert!(!stale.files.is_empty());
+    assert!(
+        reader
+            .publish_gol_ontology(
+                TENANT,
+                LEAF,
+                revision,
+                Some(&old.generation),
+                "alice",
+                &original
+            )
+            .await
+            .is_err()
+    );
+    let updated = require_republication_and_rebinding(
+        &writer,
+        &reader,
+        &old,
+        &pinned_reads,
+    )
+    .await?;
+    let active = reader.gol_workspace(TENANT, LEAF, None).await?;
+    assert_eq!(active.summary.status, "published");
+    assert_eq!(
+        active.summary.active_generation.as_deref(),
+        Some(updated.generation.as_str())
+    );
+    assert_eq!(
+        writer
+            .gol_workspace(TENANT, LEAF, None)
+            .await?
+            .summary
+            .status,
+        "unapproved"
+    );
+    Ok(())
 }
 
 #[tokio::test]
@@ -587,10 +776,6 @@ async fn check_generation_import(
 #[tokio::test]
 async fn model_transfer_must_belong_to_the_published_block_binding()
 -> Result<()> {
-    use galadril_registry::domain::PutPipeline;
-    use galadril_registry::state::GolBindingRecord;
-    use serde_json::json;
-
     let fixture = rustfs::start()
         .await
         .map_err(|error| anyhow::anyhow!("{error}"))?;
@@ -604,29 +789,9 @@ async fn model_transfer_must_belong_to_the_published_block_binding()
         ("foreign", "fixture.other::Leaf", false),
         ("local", "fixture.leaf::Leaf", true),
     ] {
-        let draft = registry.put_pipeline(PutPipeline {
-            tenant_id:TENANT, pipeline_id:pipeline, name:"Summary", owner_id:"alice",
-            definition:json!({"sources":[{"id":"input"}],"pipeline":[{
-                "step":"summary","type":"inference","input_from":["input"],"ontology_required":true,
-                "model_requirement":{"slot":"summary","capability":"generation"},
-                "params":{"gol_transfer_symbol_key":selector}
-            }]}),
-            author:"alice",message:"Draft",expected_revision_id:None,create_only:true,
-        }).await?;
+        let draft = transfer_pipeline(&registry, pipeline, selector).await?;
         let (_, revision) = registry
-            .put_binding(
-                TENANT,
-                &draft.head_revision_id,
-                GolBindingRecord {
-                    pipeline_id: pipeline.into(),
-                    block_id: "summary".into(),
-                    ontology_id: LEAF.into(),
-                    generation: String::new(),
-                    source_revision: String::new(),
-                    symbols: vec!["fixture.leaf::Leaf".into()],
-                    updated_at_ms: 0,
-                },
-            )
+            .put_binding(TENANT, &draft, transfer_binding(pipeline))
             .await?;
         let publication =
             registry.publish_pipeline(TENANT, pipeline, &revision).await;

@@ -201,3 +201,20 @@ async fn durable_native_holds_are_distinct_and_never_cache_a_receipt()
     assert!(ordinary_gate.try_lock().is_err());
     Ok(())
 }
+
+#[test]
+fn release_needs_a_full_permit_window_after_evidence_persistence() -> TestResult
+{
+    let length = Duration::from_secs(30);
+    let permits = Permits::new(1, length)?;
+    let start = Instant::now();
+    let deadline = start.checked_add(length).ok_or("deadline")?;
+    assert_eq!(permits.worker_start(start, deadline)?, start);
+    assert!(
+        permits
+            .worker_start(start + Duration::from_nanos(1), deadline)
+            .is_err()
+    );
+    assert!(permits.worker_start(deadline, deadline).is_err());
+    Ok(())
+}

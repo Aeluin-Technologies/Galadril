@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::application::ports::revision::RevisionStore;
-use crate::application::registry::Registry;
+use crate::application::registry::{AdmittedPipeline, Registry};
 use crate::domain::gol::{symbol_key, validate_gol_identity};
 use crate::domain::identity::{valid_tenant, validate_identity};
 use crate::domain::resource_capability::{
@@ -58,6 +58,10 @@ impl<S: RevisionStore> Registry<S> {
             .await?
             .open()
             .await?;
+        ensure!(
+            config.approves(archive.as_ref()),
+            "GOL archive profile changed"
+        );
         let candidates = archive
             .provenance()
             .context("published GOL provenance unavailable")?
@@ -121,6 +125,10 @@ impl<S: RevisionStore> Registry<S> {
                         .context("bound GOL generation unavailable");
                 },
             };
+            ensure!(
+                config.approves(archive.as_ref()),
+                "GOL archive profile changed"
+            );
             ensure!(
                 archive.provenance().is_some_and(|provenance| {
                     provenance.source_revision.as_ref() ==
@@ -187,6 +195,10 @@ impl<S: RevisionStore> Registry<S> {
             .open_generation(binding.generation.parse()?)
             .await
             .context("Resource resolver GOL generation unavailable")?;
+        ensure!(
+            config.approves(archive.as_ref()),
+            "GOL archive profile changed"
+        );
         let provenance = archive
             .provenance()
             .context("Resource resolver GOL provenance unavailable")?;
@@ -319,27 +331,19 @@ impl<S: RevisionStore> Registry<S> {
         revision: &str,
         block: &str,
     ) -> Result<RuntimeGolBinding<'_>> {
-        let compiled =
-            self.runtime_pipeline(tenant, pipeline, revision).await?;
-        self.compiled_gol_binding(
-            tenant,
-            pipeline,
-            revision,
-            block,
-            &compiled.definition,
-        )
-        .await
+        let admitted = self.admit_pipeline(tenant, pipeline, revision).await?;
+        self.compiled_gol_binding(admitted, block).await
     }
 
-    /// Resolve only from a root already checked by runtime_pipeline.
+    /// Consume the checked root and reuse its snapshot only for local steps.
+    /// A compiler-supplied origin still resolves its own pinned revision.
     pub(crate) async fn compiled_gol_binding(
         &self,
-        tenant: &str,
-        pipeline: &str,
-        revision: &str,
+        admitted: AdmittedPipeline<'_>,
         block: &str,
-        definition: &Value,
     ) -> Result<RuntimeGolBinding<'_>> {
+        let (tenant, pipeline, record, pinned) = admitted.into_parts();
+        let definition = &record.definition;
         let step = definition
             .get("pipeline")
             .and_then(Value::as_array)
@@ -349,8 +353,8 @@ impl<S: RevisionStore> Registry<S> {
                 })
             })
             .context("GOL runtime block unavailable")?;
-        let (pipeline, revision, block) = match step.get("origin") {
-            None | Some(Value::Null) => (pipeline, revision, block),
+        let (pipeline, mut snapshot, block) = match step.get("origin") {
+            None | Some(Value::Null) => (pipeline, pinned, block),
             Some(origin) => {
                 let part = |key| {
                     origin
@@ -358,14 +362,18 @@ impl<S: RevisionStore> Registry<S> {
                         .and_then(Value::as_str)
                         .context("GOL block origin unavailable")
                 };
-                (
-                    part("pipeline_id")?,
-                    part("revision_id")?,
-                    part("block_id")?,
-                )
+                let revision = part("revision_id")?;
+                let child = part("pipeline_id")?;
+                let step_id = part("block_id")?;
+                drop(pinned);
+                let owner = self.store.load(tenant, Some(revision)).await?;
+                ensure!(
+                    owner.revision_id == revision,
+                    "unexpected origin revision"
+                );
+                (child, owner, step_id)
             },
         };
-        let mut snapshot = self.store.load(tenant, Some(revision)).await?;
         let binding = snapshot
             .state
             .bindings

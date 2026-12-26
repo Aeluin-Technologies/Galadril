@@ -12,6 +12,7 @@ from unittest.mock import patch
 from assertions import require_json_object, require_mapping, require_sequence
 from clients import (
     CausalScope,
+    CausalSkipped,
     GatewayClient,
     GraphQLOperationError,
     WorkerRequest,
@@ -24,6 +25,7 @@ from science.transport import Chunk
 from scientific.outcomes import (
     Outcome,
     SinkFailure,
+    _persisted,
     check_isolation,
     collect_outcome,
     resolve_probe,
@@ -159,7 +161,7 @@ class _Journal:
             32,
             self.checksum,
         )
-        self.progress: tuple[object, ...] = (None, None, False, False, 1)
+        self.progress: tuple[object, ...] = (None, None, False, False, 1, 1)
         self.event: dict[str, object] = {
             "kind": "measurement",
             "sample_index": "8",
@@ -337,6 +339,8 @@ class CollectorTest(unittest.IsolatedAsyncioTestCase):
                 (entity, correlation_id, scope.tenant),
                 ("subject", "correlation", "river"),
             )
+            if self.result.get("status") == "skipped":
+                raise CausalSkipped("cache-river", "empty_slice")
             self.stages.append("analysis")
             return self.result
 
@@ -359,6 +363,45 @@ class CollectorTest(unittest.IsolatedAsyncioTestCase):
                 check=check,
                 denial=denial,
             )
+
+    async def test_skip_is_localized_without_changing_the_command(self) -> None:
+        self.result = {"status": "skipped"}
+        for age, states, position in [
+            (900000001, 0, "before"),
+            (900000000, 1, "inside"),
+            (0, 1, "inside"),
+            (-1, 0, "after"),
+        ]:
+            self.db.window = (1, age, 900000000, states)
+            with self.assertRaisesRegex(
+                AssertionError, f"skipped.*empty_slice.*{position}"
+            ) as error:
+                await self._collect()
+            self.assertNotIn("cache-river", str(error.exception))
+            self.assertNotIn("subject", str(error.exception))
+            self.assertEqual(self.db.requests[-1][1][:2], ("event1", "event1"))
+        self.db.window = (0, None, 900000000, 0)
+        with self.assertRaisesRegex(AssertionError, "ambiguous"):
+            await self._collect()
+
+    async def test_graph_join_waits_for_complete_sink_count(self) -> None:
+        with patch(
+            "scientific.outcomes.psycopg.AsyncConnection.connect",
+            new=self.db.connect,
+        ):
+            self.db.progress = (None, None, False, False, 0, 0)
+            self.assertIsNone(
+                await _persisted(self.lane, self.chunk, self.db.key)
+            )
+            self.assertEqual(len(self.db.requests), 1)
+            self.db.progress = (None, None, False, False, 0, 1)
+            self.assertIsNotNone(
+                await _persisted(self.lane, self.chunk, self.db.key)
+            )
+            self.assertEqual(len(self.db.requests), 3)
+            self.db.progress = (None, None, False, False, 1, 2)
+            with self.assertRaisesRegex(AssertionError, "sink count"):
+                await _persisted(self.lane, self.chunk, self.db.key)
 
     async def test_authority_and_measurement_scope(self) -> None:
         result = await self._collect()
@@ -674,7 +717,7 @@ class CollectorTest(unittest.IsolatedAsyncioTestCase):
     async def test_other_capture_failure_does_not_decide_new_result(
         self,
     ) -> None:
-        self.db.progress = ("resolve", "stale", False, False, 1)
+        self.db.progress = ("resolve", "stale", False, False, 1, 1)
         self.assertEqual((await self._collect()).rows, 1)
         self.assertFalse(self.probes)
 
@@ -687,6 +730,7 @@ class CollectorTest(unittest.IsolatedAsyncioTestCase):
             failure.model_dump_json(),
             True,
             False,
+            0,
             0,
         )
         with self.assertRaises(AssertionError) as terminal:
@@ -718,13 +762,13 @@ class CollectorTest(unittest.IsolatedAsyncioTestCase):
             ),
             ("{invalid}", True),
         ):
-            self.db.progress = ("resolve", error, matched, False, 0)
+            self.db.progress = ("resolve", error, matched, False, 0, 0)
             with self.assertRaises(AssertionError):
                 await self._collect()
         self.assertEqual(self.probes, [])
 
     async def test_vision_failure_does_not_log_untrusted_details(self) -> None:
-        self.db.progress = ("resolve", "sensitive", True, False, 0)
+        self.db.progress = ("resolve", "sensitive", True, False, 0, 0)
         with self.assertRaisesRegex(
             AssertionError, "resolve failed"
         ) as failure:

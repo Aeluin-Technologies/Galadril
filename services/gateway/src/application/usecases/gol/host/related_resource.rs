@@ -331,18 +331,23 @@ impl GolService {
 
         // Reauthorize retained inputs at the new label with the same fresh
         // actor that owns this effect boundary.
-        self.recheck_dependency_set(
-            DependencyAuthority {
-                actor: batch.actor,
-                calculation: &worker.admission.context,
-                facts: &worker.current_facts(),
-            },
-            &retained,
-            &mut batch.archives,
-            None,
-        )
-        .await?;
-        batch.rechecked = retained;
+        let added = self
+            .recheck_dependency_set(
+                DependencyAuthority {
+                    actor: batch.actor,
+                    calculation: &worker.admission.context,
+                    facts: &worker.current_facts(),
+                },
+                &retained,
+                &mut batch.archives,
+                None,
+            )
+            .await?;
+        batch.rechecked = if added.is_empty() {
+            retained
+        } else {
+            worker.retain_dependencies(added)?.clone()
+        };
         Ok(AttachmentSource {
             dependency,
             mime,

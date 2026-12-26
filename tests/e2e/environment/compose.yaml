@@ -318,6 +318,13 @@ services:
         read_only: true
       - tempo-data:/var/tempo
 
+  gol-evidence-init:
+    image: busybox:1.37.0-musl@sha256:f6a95d611e0a8780fabdb2aec43e31275b2720dfefa3e41b16835bfc42454478
+    command: ["sh", "-ec", "chown 1000:1000 /evidence && chmod 0700 /evidence"]
+    network_mode: none
+    volumes:
+      - gol-evidence:/evidence
+
   otel-log-storage:
     image: busybox:1.37.0-musl@sha256:f6a95d611e0a8780fabdb2aec43e31275b2720dfefa3e41b16835bfc42454478
     command: ["sh", "-ec", "chown 10001:10001 /logs && chmod 0700 /logs"]
@@ -459,6 +466,7 @@ services:
       GOL_ARTIFACT_BUCKET: ontology-artifacts
       GOL_AUTHORITY_CONFIG_PATH: /e2e/gol-authorities.json
       GOL_RUNTIME_CONFIG_PATH: /e2e/gol-runtime.json
+      GOL_EVIDENCE_DIRECTORY: /evidence
       GOL_EFFECT_KEY_PATH: /run/secrets/gol-effect-key
       GALADRIL_PIPELINE_PATH: /e2e/connectors.yaml
       SCRIBE__ENABLED: ${E2E_SCRIBE_ENABLED:-false}
@@ -471,6 +479,7 @@ services:
       OTEL_TRACES_SAMPLER: always_on
       DEPLOYMENT_ENVIRONMENT: test
     volumes: !override
+      - gol-evidence:/evidence
       - inspection-socket:/run/inspection:ro
       - type: volume
         source: e2e-ingestion-secrets
@@ -497,6 +506,7 @@ services:
         target: /e2e
         read_only: true
     depends_on: !override
+      gol-evidence-init: {condition: service_completed_successfully}
       upload-antivirus: {condition: service_healthy}
       api-proxy:
         condition: service_started
@@ -643,6 +653,7 @@ services:
       - 127.0.0.1:15052:50052
 
 volumes:
+  gol-evidence:
   inspection-socket:
   e2e-intake-config:
     external: true

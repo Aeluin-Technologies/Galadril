@@ -144,7 +144,7 @@ async fn metadata_must_succeed_before_the_staged_generation_activates()
             authority,
             registered_external_types()?,
             Arc::new(fixture.clone()),
-        ),
+        )?,
     );
     let draft = registry.save_gol_ontology(SaveGolOntology {
         tenant_id: TENANT,
@@ -228,7 +228,7 @@ async fn document_ingestion_requires_the_exact_approved_source_and_authority()
             authority,
             registered_external_types()?,
             Arc::new(fixture),
-        ),
+        )?,
     );
     let save = |source: String| {
         registry.save_gol_ontology(SaveGolOntology {

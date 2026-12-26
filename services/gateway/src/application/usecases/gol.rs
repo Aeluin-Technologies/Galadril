@@ -8,6 +8,7 @@ pub mod ingestion;
 pub(crate) mod instances;
 mod native_settlement;
 mod receipts;
+pub(crate) use receipts::EvidencePages;
 pub(crate) mod runtime;
 mod snapshot;
 mod spicedb;
@@ -34,7 +35,9 @@ use galadril_ontology::{
     FieldKind, Name, QualifiedName, Reference, SymbolKind, SymbolRef, TypeRef,
 };
 use galadril_registry::deployment_file::DeploymentFile;
-use galadril_registry::gol::{GolAuthorityConfig, registered_json_mappings};
+use galadril_registry::gol::{
+    GolAuthorityConfig, GolCompilerProfile, registered_json_mappings,
+};
 use galadril_registry::grpc::RegistryClient;
 use host::document_delivery::DocumentTransfers;
 pub(crate) use host::document_delivery::{
@@ -55,6 +58,75 @@ use crate::application::ports::control_plane_store::{
 };
 use crate::application::ports::gol_native_settlements::NativeSettlements;
 use crate::application::ports::iam_store::IamStore;
+
+#[cfg(all(test, unix))]
+pub(crate) fn exercise_evidence_restart(
+    reopen: impl Fn() -> Result<Arc<dyn EvidencePages>>,
+) -> Result<()> {
+    use galadril_ontology::{Classification, ModuleVersion, Version};
+    use receipts::{Dependency, LineageOrigin, ReceiptScope, ReceiptSigner};
+
+    let target: Reference =
+        ModuleVersion::new("fixture.lineage".parse()?, Version::new(1, 0, 0))
+            .reference("Record".parse()?)
+            .into();
+    let dependencies = (0..16384_u32)
+        .map(|id| Dependency {
+            ontology: "fixture.lineage".into(),
+            target: host::reference_key(&target),
+            instance_id: format!("input_{id}"),
+            revision: format!("{:x}", Sha256::digest(id.to_be_bytes())),
+            operation: Operation::Read,
+        })
+        .collect();
+    let origin = LineageOrigin {
+        issuer: "gateway".into(),
+        subject_id: "owner".into(),
+        source_object_id: "raw:tenant_a/input".into(),
+        source_revision: "etag".into(),
+        source_marker: [53; 32],
+        pipeline_id: "pipeline".into(),
+        pipeline_revision_id: "published".into(),
+        producer_block: None,
+        pins: BTreeMap::new(),
+        handoff: None,
+    };
+    let scope = ReceiptScope {
+        tenant: "tenant_a",
+        target: &target,
+        instance_id: "study",
+        generation: "abcdef0123456789abcdef0123456789",
+        source_revision: "etag",
+        dependencies: &dependencies,
+        lineage: Some(&origin),
+    };
+    let value = serde_json::json!({"value":1});
+    let flow = Flow::new(Classification::Restricted);
+    let start = std::time::Instant::now();
+    let token = ReceiptSigner::new(&[17; 32])?
+        .with_pages(reopen()?)
+        .batch()
+        .prepare(&scope, &flow, &value)?
+        .publish()?;
+    let issue = start.elapsed();
+    let reader = ReceiptSigner::new(&[17; 32])?.with_pages(reopen()?);
+    let start = std::time::Instant::now();
+    let recovered =
+        reader.verify(&token, scope.tenant, scope.instance_id, &value)?;
+    let replay = start.elapsed();
+    assert!(recovered.dependencies == dependencies && recovered.flow == flow);
+    assert!(
+        reader
+            .verify(&token, "tenant_b", scope.instance_id, &value)
+            .is_err()
+    );
+    eprintln!(
+        "disk obligations={} token={} issue={issue:?} replay={replay:?}",
+        dependencies.len(),
+        token.len()
+    );
+    Ok(())
+}
 
 /// Keeps private worker evidence out of generic graph and search projections.
 pub(super) fn redact_worker_provenance(mut properties: Value) -> Value {
@@ -132,6 +204,7 @@ struct RelatedResourceBinding {
 }
 
 struct Backend {
+    compiler: GolCompilerProfile,
     authority: GolAuthorityConfig,
     profile: RuntimeProfile,
     client: aws_sdk_s3::Client,
@@ -241,6 +314,7 @@ impl GolService {
                     attachment_receiver_key.as_ref(),
                 )?;
                 Some(Backend {
+                    compiler: authority.compiler_profile()?,
                     authority,
                     profile,
                     client,
@@ -318,6 +392,22 @@ impl GolService {
             .get()
             .and_then(|(_, instances)| instances.upgrade())
             .context("Instances unavailable")
+    }
+
+    pub(crate) fn with_evidence_pages(
+        mut self,
+        pages: Option<Arc<dyn EvidencePages>>,
+    ) -> Result<Self> {
+        if let Some(pages) = pages {
+            let backend =
+                self.backend.as_mut().context("Evidence requires GOL")?;
+            let signer = backend
+                .signer
+                .take()
+                .context("Evidence requires a signer")?;
+            backend.signer = Some(signer.with_pages(pages));
+        }
+        Ok(self)
     }
 
     pub(crate) fn with_native_settlements(
@@ -583,15 +673,26 @@ impl Backend {
                 .stores
                 .write()
                 .map_err(|_| anyhow::anyhow!("GOL cache unavailable"))?;
-            ensure!(
-                stores.values().map(BTreeMap::len).sum::<usize>() < 1024,
-                "GOL runtime capacity reached"
-            );
-            stores
-                .entry(tenant.to_owned())
-                .or_default()
-                .insert(ontology.to_owned(), store.clone());
-            store
+            let count = stores.values().map(BTreeMap::len).sum::<usize>();
+            if let Some(existing) =
+                stores.get(tenant).and_then(|items| items.get(ontology))
+            {
+                existing.clone()
+            } else {
+                ensure!(count < 1024, "GOL runtime capacity reached");
+                // Cap retained input bytes for static definitions at 48 MiB
+                // across current pins. Other stores use verified cold reads.
+                let store = if count < 64 {
+                    store.with_definition_cache()
+                } else {
+                    store
+                };
+                stores
+                    .entry(tenant.to_owned())
+                    .or_default()
+                    .insert(ontology.to_owned(), store.clone());
+                store
+            }
         };
         let archive = match generation {
             Some(id) => {
@@ -603,12 +704,7 @@ impl Backend {
         let provenance =
             archive.provenance().context("GOL provenance unavailable")?;
         ensure!(
-            versions.contract == self.authority.revision &&
-                versions.relationship_schema ==
-                    self.authority.relationship_schema &&
-                versions.bridge == self.authority.bridge &&
-                versions.cedar == self.authority.cedar_revision &&
-                versions.ifc == galadril_ontology::Version::new(2, 0, 0) &&
+            self.compiler.accepts(versions) &&
                 versions.ontologies == provenance.modules,
             "GOL authority changed"
         );

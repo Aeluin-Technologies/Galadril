@@ -313,6 +313,7 @@ fn open_fixture_worker(
         now,
     )?;
     let worker = Arc::new(Worker {
+        detached: false,
         ingress_route: None,
         admission: service
             .admissions
@@ -333,7 +334,7 @@ fn open_fixture_worker(
         resume: None,
         sealed: Mutex::new(None),
         expires: now
-            .checked_add(Duration::from_secs(30))
+            .checked_add(Duration::from_secs(60))
             .context("Fixture clock overflow")?,
     });
     service
@@ -423,6 +424,7 @@ async fn service_with_storage(
         workers: Workers::new()?,
         native_settlements: None,
         backend: Some(Backend {
+            compiler: authority.compiler_profile()?,
             provider: super::super::spicedb::SpiceDb::connect(
                 endpoint, "test_key", &authority,
             )
@@ -495,3 +497,4 @@ mod models;
 mod revocation;
 mod source_availability;
 mod transfer;
+mod worker;

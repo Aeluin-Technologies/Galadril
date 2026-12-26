@@ -77,7 +77,7 @@ impl GolPublicationConfig {
     ///
     /// # Errors
     ///
-    /// Returns an error if the artifact bucket name is empty.
+    /// Rejects an empty bucket or an unencodable compiler profile.
     pub fn new(
         client: Client,
         bucket: impl Into<Arc<str>>,
@@ -86,12 +86,12 @@ impl GolPublicationConfig {
         metadata: Arc<dyn MetadataProvisioner>,
     ) -> Result<Self> {
         let artifacts = RustFsGolArtifacts::new(client, bucket)?;
-        Ok(Self::from_ports(
+        Self::from_ports(
             Arc::new(artifacts),
             authority,
             external_types,
             metadata,
-        ))
+        )
     }
 }
 
@@ -145,6 +145,10 @@ impl GolPackageArtifacts for RemoteStore {
 impl GolArtifact for RemoteArchive {
     fn generation(&self) -> Generation {
         self.generation()
+    }
+
+    fn versions(&self) -> &galadril_ontology::authorization::Versions {
+        self.versions()
     }
 
     fn provenance(&self) -> Option<&PublicationProvenance> {

@@ -71,18 +71,19 @@ impl SpiceDb {
     /// New data IDs are scoped to one immutable trusted source. Existing
     /// grants are never touched, so retrying ingestion cannot undo a
     /// revocation.
+    /// Returns whether a write was attempted, including a creation conflict.
     pub async fn ensure_source_instance(
         &self,
         instance: &galadril_ontology::authorization::Instance,
         source: &str,
         original_owner: &str,
         ontology: &str,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let prefix = format!("gol:{:x}:", Sha256::digest(source.as_bytes()));
         let Some(suffix) = instance.id.strip_prefix(&prefix) else {
             // Existing shared identities require their own grants; ingestion
             // cannot assign them a new owner or source.
-            return Ok(());
+            return Ok(false);
         };
         ensure!(
             suffix.len() == 64 &&
@@ -96,7 +97,8 @@ impl SpiceDb {
             ontology,
             InitialGrant::IngestionOwner,
         )
-        .await
+        .await?;
+        Ok(true)
     }
 
     /// The caller has authorized one fresh identity. Never adopt an

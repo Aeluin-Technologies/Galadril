@@ -199,6 +199,9 @@ pub struct GolAuthorityConfig {
     /// Exact external adapter identities independently approved for
     /// deployment.
     pub approved_types: BTreeSet<ExternalTypeId>,
+    /// Version-pinned scalar copies included in the deployment revision.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub copies: Vec<GolFieldCopy>,
     /// Approved receiving destinations and purpose restrictions.
     pub sinks: BTreeMap<QualifiedName, Sink>,
 }
@@ -233,7 +236,88 @@ pub struct GolTargetFloor {
     pub flow: Flow,
 }
 
+/// Deployment representation for the compiler's scalar codecs.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GolEncoding {
+    /// Exact UTF-8 bytes.
+    Utf8,
+    /// Single byte zero or one.
+    Boolean,
+    /// Nominal variant name.
+    Variant,
+}
+
+/// A statically declared internal copy, never an authorization grant.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GolFieldCopy {
+    input: FieldRef,
+    output: FieldRef,
+    destination: QualifiedName,
+    purpose: QualifiedName,
+    encoding: GolEncoding,
+}
+
+/// Expected versions shared by Registry and Gateway at admission.
+#[derive(Clone)]
+pub struct GolCompilerProfile {
+    /// Effective authority digest including the compiler semantics.
+    pub revision: AuthorityRevision,
+    relationship: AuthorityRevision,
+    bridge: AuthorityRevision,
+    cedar: AuthorityRevision,
+}
+
+impl GolCompilerProfile {
+    /// Checks static approvals. Callers must also verify active generation,
+    /// provenance, module identities and live permissions.
+    #[must_use]
+    pub fn accepts(
+        &self,
+        versions: &galadril_ontology::authorization::Versions,
+    ) -> bool {
+        versions.contract == self.revision &&
+            versions.relationship_schema == self.relationship &&
+            versions.bridge == self.bridge &&
+            versions.cedar == self.cedar &&
+            versions.ifc == galadril_ontology::Version::new(2, 0, 0)
+    }
+}
+
 impl GolAuthorityConfig {
+    /// Resolves the approved profile once at service construction.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the configuration cannot be fingerprinted.
+    pub fn compiler_profile(&self) -> Result<GolCompilerProfile> {
+        Ok(GolCompilerProfile {
+            revision: self.compiler_revision()?,
+            relationship: self.relationship_schema.clone(),
+            bridge: self.bridge.clone(),
+            cedar: self.cedar_revision.clone(),
+        })
+    }
+
+    /// Binds the approved configuration to the nominal propagation profile.
+    /// The domain separator prevents a legacy archive from acquiring new
+    /// guarantees merely because Gateway upgraded its reader. The typed
+    /// config uses ordered maps and sets. Sequence order remains significant.
+    ///
+    /// # Errors
+    ///
+    /// Rejects configurations without a deterministic JSON representation.
+    pub fn compiler_revision(&self) -> Result<AuthorityRevision> {
+        let mut digest = Sha256::new();
+        digest.update(b"galadril.gol.nominal-floors.v1\0");
+        digest.update(serde_json::to_vec(self)?);
+        Ok(AuthorityRevision::new(
+            self.revision.version.clone(),
+            digest.finalize().into(),
+        ))
+    }
+
     /// Constructs compiler inputs from explicit authority configuration.
     ///
     /// Every exposed field receives its own route. Authorization always
@@ -263,10 +347,31 @@ impl GolAuthorityConfig {
             "invalid approved GOL resource type"
         );
         let mut result = SecurityEnvironment::new(
-            self.revision.clone(),
+            self.compiler_revision()?,
             self.baseline.clone(),
         );
         result.sinks.clone_from(&self.sinks);
+        for copy in &self.copies {
+            use galadril_ontology::authorization::{
+                CanonicalScalar, FieldCopy,
+            };
+            if project
+                .modules()
+                .contains_key(copy.output.owner.key().ontology())
+            {
+                result.copies.push(FieldCopy {
+                    input: copy.input.clone(),
+                    output: copy.output.clone(),
+                    destination: copy.destination.clone(),
+                    purpose: copy.purpose.clone(),
+                    encoding: match copy.encoding {
+                        GolEncoding::Utf8 => CanonicalScalar::Utf8,
+                        GolEncoding::Boolean => CanonicalScalar::Boolean,
+                        GolEncoding::Variant => CanonicalScalar::Variant,
+                    },
+                });
+            }
+        }
         result.module_floors = self
             .module_floors
             .iter()
