@@ -1,0 +1,19 @@
+# gazelle:ignore
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
+
+py_library(
+    name = "official_adapter",
+    testonly = True,
+    srcs = ["official.py"],
+    imports = ["."],
+    visibility = ["//benchmarks/science/eskg:__subpackages__"],
+    deps = ["//machine-learning/scribe/python/galadril_scribe"],
+)
+
+py_test(
+    name = "test_official",
+    size = "medium",
+    srcs = ["test_official.py"],
+    legacy_create_init = False,
+    deps = [":official_adapter"],
+)
