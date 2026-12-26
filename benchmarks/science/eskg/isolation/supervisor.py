@@ -24,6 +24,10 @@ class IsolationError(RuntimeError):
     """Stop the study without disclosing paths or worker output."""
 
 
+class WorkerRefused(RuntimeError):
+    """Authenticated worker explicitly declined the requested representation."""
+
+
 class Meter(Protocol):
     """Controller-owned ledger spanning all phases, including failed launches."""
 
@@ -85,6 +89,7 @@ def _command(
     rules = [
         "(version 1)",
         "(deny default (with no-log))",
+        "(deny process-info* file-map-executable nvram* (with no-log))",
         '(allow file-read-data (literal "/"))',
         '(allow sysctl-read (sysctl-name "hw.pagesize_compat"))',
         '(allow process-exec (literal (param "EXEC")))',
@@ -103,7 +108,9 @@ def _command(
             '(allow sysctl-read (sysctl-name "kern.ostype") (sysctl-name "kern.osrelease") (sysctl-name "kern.version") (sysctl-name "hw.machine") (sysctl-name "kern.hostname"))'
         )
         rules.append('(allow file-read-data (literal "/dev/urandom"))')
-        rules.append('(allow file-read-metadata (literal (param "SCRATCH")))')
+        rules.append(
+            '(allow file-read-metadata file-read-data (literal (param "SCRATCH")))'
+        )
         rules.append('(allow file-write-data (literal "/dev/null"))')
         _pin(executable, runtime.executable_sha256)
         for i, path in enumerate((*runtime.libraries, *runtime.assets)):
@@ -208,7 +215,12 @@ class Channel:
 
     def seal(self) -> None:
         """Require exactly one document seal before the query."""
-        if self.sealed or self.read_line(6) != b"SEALED":
+        if self.sealed:
+            raise IsolationError("duplicate document seal")
+        response = self.read_line(7)
+        if response == b"REFUSED":
+            raise WorkerRefused
+        if response != b"SEALED":
             raise IsolationError("invalid document seal")
         self.sealed = True
 
@@ -218,7 +230,7 @@ class Channel:
             raise IsolationError("missing document seal")
         self.writer.close()
         response = self.read_line(limit)
-        if self.pending or self._read(1):
+        if response in {b"DENIED", b"SEALED"} or self.pending or self._read(1):
             raise IsolationError("unexpected worker output")
         while not _reap(self.process, self.meter, False):
             time.sleep(min(0.001, self._remaining()))
