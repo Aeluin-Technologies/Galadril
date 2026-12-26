@@ -54,7 +54,10 @@ fn check(catalog: &ExecutableCapabilityCatalog, body: &str) -> Result<()> {
     let binding = releases
         .composition_binding(ID, VERSION)
         .context("unknown binding")?;
-    let plan = Plan::compile(body, None)?;
+    let schema = galadril_ontology::shapes::Schema::compile(
+        r#"module sensor version "1.0.0"; refine Small = i64[0..10];"#,
+    )?;
+    let plan = Plan::compile(body, Some(&schema))?;
     releases.verify_plan(
         binding,
         &plan,

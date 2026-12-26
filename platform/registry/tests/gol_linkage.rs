@@ -7,6 +7,7 @@ use anyhow::{Context, Result, ensure};
 use galadril_ontology::SymbolRef;
 use galadril_registry::capabilities::ExecutableCapabilityCatalog;
 use galadril_registry::domain::{PutPipeline, Registry};
+use galadril_registry::gol::projection::ProjectionApproval;
 use galadril_registry::gol::{GolFile, registered_external_types};
 use galadril_registry::gol_service::{
     GolCompileApproval, GolPublicationConfig, MetadataProvisioner,
@@ -239,7 +240,7 @@ fn pipeline(parent: &str) -> Value {
             "capability_version":VERSION,"ontology_required":true,"params":{"gol_transfer_symbol_key":ANCHOR}
         })
     };
-    json!({"name":"Observe","sources":[{"id":"input"}],"pipeline":[
+    json!({"name":"Observe","sources":[{"id":"input","topic":"raw","schema_path":"raw.avsc","match_pattern":".*"}],"pipeline":[
         action("sample",FIRST,"input"),action("decision", SECOND,parent)
     ]})
 }
@@ -322,9 +323,31 @@ async fn composition_requires_complete_approvals_and_exact_active_effects()
         rustfs::client(&fixture.endpoint),
         catalog(SOURCE, "second")?,
     )?;
-    restarted
+    let runtime = restarted
         .runtime_pipeline(TENANT, "chain", &revision)
         .await?;
+    let profile = serde_json::from_value::<ProjectionApproval>(json!({
+        "schema":r#"module fixture.linkage version "1.0.0"; refine Percent = i64[0..100] @label(Public) @requires(transfer);"#,
+        "input_port":"Percent","read":"Percent","write":"Percent","output_port":"Percent"
+    }))?.compile().context("missing local profile")?;
+    let steps = runtime
+        .definition
+        .get("pipeline")
+        .and_then(Value::as_array)
+        .context("missing active steps")?;
+    assert_eq!(steps.len(), 2);
+    for step in steps {
+        assert_eq!(
+            step.pointer("/capability_binding/projection_version"),
+            Some(&json!(2))
+        );
+        assert_eq!(
+            step.pointer("/capability_binding/gol_projection_sha256")
+                .and_then(Value::as_str),
+            Some(profile.pin())
+        );
+    }
+    assert!(!serde_json::to_string(&runtime.definition)?.contains("Percent"));
     transition(&restarted, FIRST, Revoked).await?;
     assert!(
         restarted

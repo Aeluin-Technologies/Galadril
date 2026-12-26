@@ -243,3 +243,97 @@ fn artifact_digest_preserves_wire_format_and_rejects_noncanonical_values()
 
     Ok(())
 }
+
+#[test]
+fn signed_projection_checks_port_and_action_types_before_each_effect()
+-> Result<(), Box<dyn Error>> {
+    use galadril_registry::gol::projection::ProjectionApproval;
+    let approval = |limit: u8| {
+        serde_json::from_value::<ProjectionApproval>(json!({
+            "schema":format!(r#"module sensor version "1.0.0"; refine Narrow = i64[0..{limit}] @label(Public) @requires(transfer);"#),
+            "input_port":"Narrow","read":"Narrow","write":"Narrow","output_port":"i64"
+        }))
+    };
+    let pin = approval(10)?
+        .compile()
+        .ok_or("missing profile")?
+        .pin()
+        .to_owned();
+    let digest = "a".repeat(64);
+    let publication = |version: u8, pin: Option<&str>| {
+        let mut policy = object(
+            json!({"artifact_sha256":digest,"projection_version":version,"input_path":"data.raw","output_key":"count"}),
+        )?;
+        if let Some(value) = pin {
+            policy.insert("gol_projection_sha256".into(), json!(value));
+        }
+        let wire = serde_json::to_vec(&json!({
+            "sources":[{"id":"source","topic":"raw","schema_path":"raw.avsc"}],
+            "pipeline":[{"step":"count","type":"algorithm","input_from":["source"],
+                "capability_id":"signalprobe.algorithm.count","capability_version":"1.0.0",
+                "capability_binding":policy}]
+        }))?;
+        Ok::<_, Box<dyn Error>>(Publication::from_runtime_definition(
+            crate::publication::PublicationId::new(
+                "tenant",
+                "fixture",
+                "0123456789abcdef0123456789abcdef",
+            )?,
+            &wire,
+        )?)
+    };
+    let selected = publication(2, Some(&pin))?;
+    let step = selected.step("count").ok_or("missing active step")?;
+    let artifact = crate::ArtifactDigest::try_from(digest.clone())?;
+    let compile = |profile| {
+        PluginCapability::compile(&selected, step, &artifact, profile)
+    };
+    assert!(compile(None).is_err());
+    assert!(compile(Some(approval(11)?)).is_err());
+    assert!(publication(2, None).is_err());
+    assert!(publication(1, Some(&pin)).is_err());
+    let legacy = publication(1, None)?;
+    let legacy_step = legacy.step("count").ok_or("missing legacy step")?;
+    assert!(
+        PluginCapability::compile(
+            &legacy,
+            legacy_step,
+            &artifact,
+            Some(approval(10)?)
+        )
+        .is_err()
+    );
+    let capability = compile(Some(approval(10)?))?;
+    assert!(!capability.matches(&legacy, legacy_step));
+    let projection = &capability.projection;
+    let original = object(json!({"data":{"raw":3},"protected":true}))?;
+    assert_eq!(projection.input(&original)?, json!(3));
+    for rejected in [
+        json!(-1),
+        json!(11),
+        json!(1.5),
+        json!("4"),
+        json!(null),
+        json!({"raw":5}),
+    ] {
+        let input = object(json!({"data":{"raw":rejected}}))?;
+        assert!(matches!(
+            projection.input(&input),
+            Err(WorkerServiceError::InvalidResult)
+        ));
+        assert!(matches!(
+            projection
+                .project(&original, object(json!({"proposal":rejected}))?),
+            Err(WorkerServiceError::InvalidResult)
+        ));
+    }
+    let output =
+        projection.project(&original, object(json!({"proposal":10}))?)?;
+    assert_eq!(
+        output,
+        object(
+            json!({"data":{"raw":3},"protected":true,"algorithm_results":{"count":10}})
+        )?
+    );
+    Ok(())
+}

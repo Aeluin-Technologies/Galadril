@@ -290,3 +290,52 @@ fn isolated_plugin_is_bound_to_the_exact_registry_artifact_and_profile()
     assert_eq!(launch.publication_sha256, publication.definition_sha256());
     Ok(())
 }
+
+#[test]
+fn composed_worker_requires_private_deployment_approval_matching_registry()
+-> Result<(), Box<dyn Error + Send + Sync>> {
+    use galadril_registry::gol::projection::ProjectionApproval;
+    use galadril_vision::publication::{Publication, PublicationId};
+
+    const REVISION: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let digest = "a".repeat(64);
+    let approval = json!({
+        "schema":r#"module fixture.linkage version "1.0.0"; refine Percent = i64[0..100] @label(Public) @requires(transfer);"#,
+        "input_port":"Percent","read":"Percent","write":"Percent","output_port":"Percent"
+    });
+    let profile =
+        serde_json::from_value::<ProjectionApproval>(approval.clone())?
+            .compile()
+            .ok_or("missing local profile")?;
+    let publication = Publication::from_runtime_definition(
+        PublicationId::new("tenant", "fixture", REVISION)?,
+        &serde_json::to_vec(&json!({
+            "sources":[{"id":"source","topic":"raw","schema_path":"text.avsc"}],
+            "pipeline":[{"step":"count","type":"algorithm","input_from":["source"],
+                "capability_id":"signalprobe.algorithm.count","capability_version":"7.2.1",
+                "capability_binding":{"artifact_sha256":digest,"projection_version":2,
+                    "input_path":"data.raw","output_key":"count","gol_projection_sha256":profile.pin()}}]
+        }))?,
+    )?;
+    let mut config = json!({
+        "tenant":"tenant","pipeline":"fixture","revision":REVISION,
+        "step":"count","profile":"neutral-worker",
+        "resources":{"cpu_millis":1000,"memory_bytes":1073741824,"gpu_millis":0,"vram_bytes":0},
+        "plugin_artifact":{"permit":"/approved/plugin","artifact_sha256":digest}
+    });
+    assert!(
+        crate::binding(&publication, serde_json::from_value(config.clone())?)
+            .is_err()
+    );
+    config
+        .as_object_mut()
+        .ok_or("config")?
+        .insert("gol_projection".into(), approval);
+    let (binding, _) =
+        crate::binding(&publication, serde_json::from_value(config)?)?;
+    let crate::ConfiguredBinding::Plugin { launch, .. } = binding else {
+        return Err("unbound publication".into());
+    };
+    assert_eq!(launch.publication_sha256, publication.definition_sha256());
+    Ok(())
+}
