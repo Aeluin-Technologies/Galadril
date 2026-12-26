@@ -1,0 +1,4 @@
+exports_files(
+    ["PAIRED_TRIAL.md"],
+    visibility = ["//platform/amarth/tests:__pkg__"],
+)

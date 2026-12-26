@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 from amarth import DowhyEstimator
 from amarth.trials.paired import reproduce, study, verify
+from amarth.trials.plots import pairs
 from amarth.trials.proposal import Proposal
 
 _DATA = Path(__file__).with_name("fixtures") / "yates.oats.txt"
@@ -32,6 +33,19 @@ def _synthetic(effects: tuple[float, ...]) -> bytes:
 
 
 class PairedTest(unittest.TestCase):
+    def test_positions_survive_selection(self) -> None:
+        """Recover original plot addresses in dose order for every comparison."""
+        sample = pairs(_DATA.read_bytes())
+        self.assertEqual(sample[0].label, "B1_GoldenRain")
+        self.assertEqual(
+            sample[0].positions, ((16, 3), (15, 4), (16, 4), (15, 3))
+        )
+        self.assertEqual(
+            {location for pair in sample for location in pair.positions},
+            {(row, col) for row in range(1, 19) for col in range(1, 5)},
+        )
+        self.assertEqual(len(sample), 18)
+
     def test_known_effect(self) -> None:
         """All positive differences yield exactly two extreme sign assignments."""
         data = _synthetic((1, 2, 3, 1, 2, 3))
