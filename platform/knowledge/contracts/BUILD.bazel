@@ -1,0 +1,37 @@
+load("//build/quality:rust.bzl", "engineering_rust_docs")
+load("@crates//:defs.bzl", "all_crate_deps")
+load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
+
+package(default_visibility = [
+    "//platform/amarth:__subpackages__",
+    "//platform/eskg:__subpackages__",
+])
+
+rust_library(
+    name = "contracts",
+    srcs = glob(["src/**/*.rs"]),
+    crate_name = "knowledge_contracts",
+    deps = all_crate_deps(normal = True),
+)
+
+rust_test(
+    name = "contracts_test",
+    srcs = ["fixtures/tests/authority.rs"],
+    deps = [":contracts", ":fixtures"],
+)
+
+rust_test(
+    name = "scalar_test",
+    crate = ":contracts",
+)
+
+rust_library(
+    name = "fixtures",
+    testonly = True,
+    srcs = glob(["fixtures/src/**/*.rs"]),
+    crate_name = "knowledge_contract_fixtures",
+    crate_root = "fixtures/src/lib.rs",
+    deps = [":contracts"],
+)
+
+engineering_rust_docs(["contracts", "fixtures"])

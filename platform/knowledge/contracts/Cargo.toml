@@ -1,0 +1,12 @@
+[package]
+name = "knowledge_contracts"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+galadril-ontology = { workspace = true, features = ["authorization"] }
+
+[lints]
+workspace = true
