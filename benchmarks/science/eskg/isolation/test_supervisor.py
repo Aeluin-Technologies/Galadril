@@ -143,6 +143,7 @@ except PermissionError:
     print('DENIED')
     assert input() == 'document'
     print('SEALED')
+    assert input() == 'query'
     print('0')
 """)
         runner = Sandbox(self.worker, digest(self.worker), python=self.runtime)
@@ -151,6 +152,7 @@ except PermissionError:
         ) as channel:
             channel.send(b"document\n")
             channel.seal()
+            channel.send(b"query\n")
             self.assertEqual(channel.finish(1), b"0")
 
     def test_reject_restarts_and_extra_responses(self) -> None:
@@ -182,6 +184,7 @@ except PermissionError:
             with runner.open(
                 self.source, self.meter, self.meter.deadline
             ) as channel:
+                channel.send(b"document\n")
                 self.meter.deadline = time.monotonic() + 0.05
                 channel.seal()
         self.assertFalse(self.meter.active)
@@ -197,3 +200,57 @@ except PermissionError:
                 channel.send(b"document\n")
                 channel.seal()
         self.assertFalse(self.meter.active)
+
+    def test_preseal_second_write_is_blocked(self) -> None:
+        self.worker.write_text("print('DENIED');input();input()")
+        runner = Sandbox(self.worker, digest(self.worker), python=self.runtime)
+        with runner.open(
+            self.source, self.meter, self.meter.deadline
+        ) as channel:
+            channel.send(b"document\n")
+            with self.assertRaises(IsolationError):
+                channel.send(b"question\n")
+
+    def test_source_identity_and_pin_required(self) -> None:
+        self.worker.write_text("print('DENIED')")
+        original = self.source.parent / "original"
+        os.link(self.source, original)
+        info = original.stat()
+        identity = (info.st_dev, info.st_ino)
+        runner = Sandbox(self.worker, digest(self.worker), python=self.runtime)
+        for expected in (None, (info.st_dev, 0), (0, info.st_ino)):
+            with (
+                self.subTest(expected=expected),
+                self.assertRaises(IsolationError),
+            ):
+                with runner.open(
+                    self.source,
+                    self.meter,
+                    self.meter.deadline,
+                    source_identity=expected,
+                ):
+                    self.fail("admitted stale source")
+        self.worker.write_text("print('DENIED');print('tampered')")
+        with self.assertRaises(IsolationError):
+            with runner.open(
+                self.source,
+                self.meter,
+                self.meter.deadline,
+                source_identity=identity,
+            ):
+                self.fail("admitted tampered code")
+
+
+class Availability(unittest.TestCase):
+    def test_unsupported_platform_or_missing_pin_never_runs(self) -> None:
+        executable = Path(sys.executable).resolve()
+        runner = Sandbox(executable, "0" * 64)
+        meter = Meter(executable.parent)
+        with self.assertRaises(IsolationError):
+            with runner.open(executable, meter, meter.deadline):
+                self.fail("admitted invalid configuration")
+        self.assertFalse(meter.active)
+
+
+if __name__ == "__main__":
+    unittest.main()
