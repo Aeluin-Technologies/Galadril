@@ -1,15 +1,15 @@
 # GOL in Galadril
 
-[The GOL project](https://github.com/Aeluin-Technologies/GOL/blob/daf52f9ac70aa3b8435a0d8acdd14ecfed15e2ea/README.md) maintains the [language specification](https://github.com/Aeluin-Technologies/GOL/blob/daf52f9ac70aa3b8435a0d8acdd14ecfed15e2ea/docs/specification.md),
+[The GOL project](https://github.com/Aeluin-Technologies/GOL/blob/8c67f93b84c01b39234a9c74404ba594eafb9f89/README.md) maintains the [language specification](https://github.com/Aeluin-Technologies/GOL/blob/8c67f93b84c01b39234a9c74404ba594eafb9f89/docs/specification.md),
 compiler, authorization kernel, verified archive reader and projection SDK.
 The historical Rust name `galadril-ontology` remains stable.
-The host pins [signed GOL 0.2.1](https://github.com/Aeluin-Technologies/GOL/tree/v0.2.1).
-[Upstream CI](https://github.com/Aeluin-Technologies/GOL/actions/runs/51865978328)
-verified the same tree as the tag. See [flow proofs](https://github.com/Aeluin-Technologies/GOL/blob/daf52f9ac70aa3b8435a0d8acdd14ecfed15e2ea/docs/proof-model.md)
+The host pins [signed GOL 0.3.0 candidate](https://github.com/Aeluin-Technologies/GOL/tree/8c67f93b84c01b39234a9c74404ba594eafb9f89).
+[Upstream CI](https://github.com/Aeluin-Technologies/GOL/actions/runs/51876107335)
+verified the same tree as the tag. See [flow proofs](https://github.com/Aeluin-Technologies/GOL/blob/8c67f93b84c01b39234a9c74404ba594eafb9f89/docs/proof-model.md)
 and [command recovery](gol-command-invariants.md). The extraction evidence
 below covers the earlier 0.1.1 release.
 
-The 0.2.1 compiler propagates local nominal and owned attribute floors.
+The 0.3.0 compiler retains the 0.2.1 propagation of local nominal and owned attribute floors.
 Follow the [Registry upgrade procedure](gol-runtime-effects.md#registry-upgrade)
 before activating a reader. Gateway shares immutable definition decoders
 for the first 64 tenant and ontology pairs in a process. Each active pin
@@ -19,6 +19,14 @@ in-flight readers of retired pins and the existing range cache. The other
 stores use cold decoding. Every read still verifies the pin and bytes.
 Permissions, computed labels and authorization decisions stay outside this
 cache.
+
+The native [GOLC v2 profiles](https://github.com/Aeluin-Technologies/GOL/blob/8c67f93b84c01b39234a9c74404ba594eafb9f89/docs/knowledge-archive.md)
+bind typed schemas, finite rules and action-level composition plans. Published
+v1 archives retain their interpretation. Recompile sources and rebind deployments
+under the [new authority](gol-runtime-effects.md#registry-upgrade). See the
+[Registry composition checks](../../../platform/registry/KNOWLEDGE.md) and
+[Vision projection boundary](../../../platform/vision/rust/GOL_PROJECTIONS.md).
+A checked proof does not grant authority to read a record or execute an effect.
 
 The upstream v0.2.1 suite verified 34 IFC obligations. Its coverage artifact
 matches all 126 listed files. LCOV SHA-256 is
