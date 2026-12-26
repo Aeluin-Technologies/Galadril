@@ -59,3 +59,24 @@ py_test(
         "//benchmarks/science/causrca",
     ],
 )
+
+py_library(
+    name = "river",
+    testonly = True,
+    srcs = ["river.py"],
+    visibility = ["//visibility:private"],
+    deps = [
+        ":amarth_eval",
+        "//benchmarks/science/river_eval",
+    ],
+)
+
+py_test(
+    name = "river_test",
+    size = "small",
+    srcs = ["river_test.py"],
+    deps = [
+        ":river",
+        "//benchmarks/science/river_eval",
+    ],
+)
