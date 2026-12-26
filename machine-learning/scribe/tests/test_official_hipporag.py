@@ -13,6 +13,7 @@ from galadril_scribe.official_hipporag import (
     OfficialViewCache,
 )
 from galadril_scribe.retrieval import Fact, Passage
+from galadril_scribe.retrieval_contracts import GraphLink, RankPassages
 from hipporag import HippoRAG
 from hipporag.utils.config_utils import BaseConfig
 from hipporag.utils.misc_utils import QuerySolution, extract_entity_nodes
@@ -261,6 +262,98 @@ def test_eskg_extension_preserves_authorized_explicit_links(
                 ),
             ),
         )
+
+
+@pytest.mark.parametrize("difference", ["facts", "event", "entity", "missing"])
+def test_ambiguous_occurrence_is_rejected_before_indexing(
+    tmp_path: Path, difference: str
+) -> None:
+    """Equal bytes cannot transfer a different occurrence's graph influence."""
+    first = corpus()[0]
+    revision = Passage(
+        id="private-revision",
+        text=first.text,
+        facts=() if difference == "facts" else first.facts,
+    )
+    links: tuple[EvidenceLink, ...] = (
+        EvidenceLink(first.id, "private-entity", "private-event"),
+    )
+    if difference != "missing":
+        links += (
+            EvidenceLink(
+                revision.id,
+                "other" if difference == "entity" else "private-entity",
+                "other" if difference == "event" else "private-event",
+            ),
+        )
+    request_links = tuple(
+        GraphLink(
+            passage_id=link.passage_id,
+            entity_id=link.entity_id,
+            event_id=link.event_id,
+        )
+        for link in links
+    )
+    for pair in ((first, revision), (revision, first)):
+        with pytest.raises(
+            ValueError, match="Ambiguous graph occurrence"
+        ) as rejected:
+            RankPassages(
+                query="Alice",
+                strategy="hipporag2",
+                passages=pair,
+                eskg_links=request_links,
+            )
+        assert "private" not in str(rejected.value)
+        assert "Alice" not in str(rejected.value)
+        with pytest.raises(ValueError, match="^Ambiguous graph occurrence$"):
+            OfficialHippoRAG(tmp_path, pair, {}, profile="a" * 64, links=links)
+        assert not list(tmp_path.iterdir())
+        assert (
+            RankPassages(
+                query="Alice", passages=pair, eskg_links=request_links
+            ).passages
+            == pair
+        )
+
+
+def test_equivalent_occurrences_keep_ids_and_scores_under_link_reordering(
+    tmp_path: Path,
+) -> None:
+    """A shared chunk may represent equivalent revisions with separate references."""
+    first = corpus()[0]
+    second = Passage(id="revision", text=first.text, facts=first.facts)
+    passages = (first, second, corpus()[1])
+    links = tuple(
+        EvidenceLink(identifier, "entity", event)
+        for identifier, events in (
+            (first.id, ("a", "b")),
+            (second.id, ("b", "a")),
+        )
+        for event in events
+    )
+    with OfficialHippoRAG(
+        tmp_path,
+        passages,
+        vectors(OfficialHippoRAG.embedding_texts(passages)),
+        profile="a" * 64,
+        links=links,
+    ) as engine:
+        result = engine.retrieve(
+            "Alice", (1.0, 0.0, 0.0, 0.0), recognized=first.facts
+        )
+        assert engine.used_graph
+        assert len(result) == len(passages)
+        scores = dict(result)
+        assert set(scores) == {item.id for item in passages}
+        assert scores[first.id] == scores[second.id]
+        assert engine.identity_link_count == 4
+        engine.delete((first.id,))
+        assert engine.identity_link_count == 2
+        remaining = engine.retrieve(
+            "Alice", (1.0, 0.0, 0.0, 0.0), recognized=first.facts
+        )
+        assert {key for key, _ in remaining} == {second.id, passages[2].id}
 
 
 def test_duplicate_text_retains_distinct_source_ids_and_empty_recognition_is_dense(
