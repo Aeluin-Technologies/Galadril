@@ -26,6 +26,7 @@ class CausalModel:
         *,
         method_name: str,
         method_params: dict[str, object] | None = ...,
+        effect_modifiers: Sequence[str] | None = ...,
         test_significance: bool = ...,
     ) -> object: ...
     def refute_estimate(
