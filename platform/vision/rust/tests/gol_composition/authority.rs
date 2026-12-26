@@ -29,13 +29,26 @@ impl Gateway {
         }
     }
 
-    async fn live(&self) -> Result<(), GolError> {
+    async fn live(&self, body: &Value) -> Result<(), GolError> {
+        let field = |key: &str| {
+            body.get(key)
+                .and_then(Value::as_str)
+                .ok_or(GolError::Denied)
+        };
+        if field("tenantId")? != TENANT ||
+            field("pipelineId")? != "chain" ||
+            field("pipelineRevisionId")? != self.registry.revision
+        {
+            return Err(GolError::Denied);
+        }
         let active = self
             .registry
-            .runtime()
+            .typed_digest(field("blockId")?)
             .await
             .map_err(|_| GolError::Denied)?;
-        if digest(&active) != self.approved {
+        if active != hex::encode(self.approved) ||
+            field("projectionPublicationSha256")? != active
+        {
             return Err(GolError::Denied);
         }
         Ok(())
@@ -49,9 +62,7 @@ impl AuthorizationPort for Gateway {
     ) -> Result<Lease, GolError> {
         let body = serde_json::to_value(evidence)
             .map_err(|_| GolError::Unavailable)?;
-        if body.get("metadataTarget").is_none_or(Value::is_null) {
-            self.live().await?;
-        }
+        self.live(&body).await?;
         reply(
             json!({"tenantId":TENANT,"contextId":"fixture","generationId":self.registry.generation,
             "symbols":[{"key":ANCHOR,"kind":"entity"}]}),
@@ -98,9 +109,9 @@ impl AuthorizationPort for Gateway {
         &self,
         evidence: &LookupBody<'_>,
     ) -> Result<LookupResponse, GolError> {
-        self.live().await?;
         let body = serde_json::to_value(evidence)
             .map_err(|_| GolError::Unavailable)?;
+        self.live(&body).await?;
         let verified = body
             .get("inputDigest")
             .is_some_and(|field| !field.is_null());
@@ -116,8 +127,11 @@ impl AuthorizationPort for Gateway {
 
     async fn restore_checkpoint(
         &self,
-        _: &RestoreBody<'_>,
+        evidence: &RestoreBody<'_>,
     ) -> Result<ResumedAdmission, GolError> {
+        let body = serde_json::to_value(evidence)
+            .map_err(|_| GolError::Unavailable)?;
+        self.live(&body).await?;
         reply(json!({"admission":"0123456789abcdef0123456789abcdef"}))
     }
 

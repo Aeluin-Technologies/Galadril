@@ -422,6 +422,32 @@ impl LinkedPair {
         Ok(response.definition_json)
     }
 
+    /// Return the digest released by the authenticated Gateway RPC.
+    ///
+    /// # Errors
+    ///
+    /// Rejects retired publications, unknown steps and untyped bindings.
+    pub async fn typed_digest(&self, block: &str) -> Result<String> {
+        let grpc = RegistryGrpc::new(Arc::clone(&self.service))
+            .with_gateway_key(&[7; 32])?;
+        let mut query =
+            request(galadril_registry::proto::GetGolBindingRequest {
+                tenant_id: TENANT.into(),
+                pipeline_id: "chain".into(),
+                pipeline_revision_id: self.revision.clone(),
+                block_id: block.into(),
+            })?;
+        query.metadata_mut().insert(
+            galadril_registry::grpc::PROJECTION_PROTOCOL,
+            "2".parse()?,
+        );
+        let active = grpc.get_gol_binding(query).await?.into_inner();
+        ensure!(active.projection_version == Some(2));
+        active
+            .projection_publication_sha256
+            .context("missing typed publication")
+    }
+
     /// Revoke the upstream capability through Registry's real activation CAS.
     ///
     /// # Errors
