@@ -189,13 +189,13 @@ fn validate(request: &Request) -> Result<Vec<Id>, Error> {
     if request.variables.len() > 16 {
         return Err(Error::Incomplete(Cost::default()));
     }
-    if request.protocol.scope() != request.study.scope()
-        || request.output.scope() != request.study.scope()
-        || !request.premises.eligible()
-        || request.variables.iter().any(|v| {
-            v.id().study() != request.study
-                || v.id().tick().is_some()
-                || v.role() != Role::Observed
+    if request.protocol.scope() != request.study.scope() ||
+        request.output.scope() != request.study.scope() ||
+        !request.premises.eligible() ||
+        request.variables.iter().any(|v| {
+            v.id().study() != request.study ||
+                v.id().tick().is_some() ||
+                v.role() != Role::Observed
         })
     {
         return Err(Error::Incompatible);
@@ -211,12 +211,14 @@ fn validate(request: &Request) -> Result<Vec<Id>, Error> {
 }
 
 /// Conservative PC-Stable for at most 16 observed static variables.
-/// The standalone ceiling is 65,536 distinct tests and one million checkpoints.
-/// Search keeps all separators at the first successful depth for each pair.
+/// The standalone ceiling is 65,536 distinct tests and one million
+/// checkpoints. Search keeps all separators at the first successful depth for
+/// each pair.
 pub struct PcStable;
 
 impl<'e> Discover<dyn Evidence + 'e> for PcStable {
     type Candidate = Discovery;
+
     fn discover(
         &self,
         request: &Request,

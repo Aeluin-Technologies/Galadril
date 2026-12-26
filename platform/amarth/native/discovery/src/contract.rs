@@ -52,12 +52,14 @@ pub struct Budget {
     pub steps: usize,
 }
 
-/// The host resolves all handles before use and authorizes private staging separately.
+/// The host resolves all handles before use and authorizes private staging
+/// separately.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Request {
     /// Admitted study and projection.
     pub study: Study,
-    /// Exact method, design, split, sample, mask, evidence, and test settings.
+    /// Exact method, design, split, sample, mask, evidence, and test
+    /// settings.
     pub protocol: Revision,
     /// Reserved candidate generation.
     pub output: Revision,
@@ -117,11 +119,12 @@ pub enum Stop {
     Failed,
 }
 
-/// A bounded, study-specific CI session. Implementations must reject mismatched
-/// protocols and enforce deadlines and cancellation inside blocking operations.
+/// A bounded, study-specific CI session. Implementations must reject
+/// mismatched protocols and enforce deadlines and cancellation inside blocking
+/// operations.
 pub trait Evidence {
-    /// Check the entire request against live authority and current cancellation.
-    /// # Errors
+    /// Check the entire request against live authority and current
+    /// cancellation. # Errors
     /// Return a stop reason before accessing unavailable evidence.
     fn check(&self, request: &Request) -> Result<(), Stop>;
     /// Evaluate one symmetric query with the pinned sample and mask.
@@ -168,7 +171,8 @@ pub enum Classification {
     Ambiguous,
 }
 
-/// Justification for a direction. Other coordinates follow from the oriented pair.
+/// Justification for a direction. Other coordinates follow from the oriented
+/// pair.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum Rule {
     /// Unanimous collider with this other parent.
@@ -211,23 +215,29 @@ impl Discovery {
     pub fn study(&self) -> Study {
         self.graph.study()
     }
+
     /// Reserved output generation.
     pub fn revision(&self) -> Revision {
         self.graph.revision()
     }
+
     /// All input coordinates, including isolates.
     pub fn variables(&self) -> &[Variable] {
         self.graph.variables()
     }
-    /// Proposed marks. A tail pair may still reflect ambiguous triple evidence.
+
+    /// Proposed marks. A tail pair may still reflect ambiguous triple
+    /// evidence.
     pub fn edges(&self) -> &[Edge] {
         self.graph.edges()
     }
+
     /// Check the entire candidate class within the graph validation budget.
-    /// Ambiguous triple evidence leaves the result partial, even when the marks
-    /// alone coincide with a canonical class. No release authority follows.
-    /// # Errors
-    /// Propagates structural failures and exhaustion of the independent class check.
+    /// Ambiguous triple evidence leaves the result partial, even when the
+    /// marks alone coincide with a canonical class. No release authority
+    /// follows. # Errors
+    /// Propagates structural failures and exhaustion of the independent class
+    /// check.
     pub fn checked_class(&self) -> Result<Option<CheckedGraph>, GraphError> {
         if self
             .triples
@@ -238,37 +248,45 @@ impl Discovery {
         }
         self.graph.clone().validate().map(Some)
     }
+
     /// Full tested family. Independent entries are the separator receipts.
     pub fn tests(&self) -> &BTreeMap<Query, Decision> {
         &self.tests
     }
+
     /// Conservative classifications.
     pub fn triples(&self) -> &BTreeMap<Triple, Classification> {
         &self.triples
     }
+
     /// Ordered rule applications.
     pub fn witnesses(&self) -> &[Witness] {
         &self.witnesses
     }
+
     /// Search accounting.
     pub fn cost(&self) -> Cost {
         self.cost
     }
+
     /// Frozen protocol including CI settings.
     pub fn protocol(&self) -> Revision {
         self.protocol
     }
+
     /// Declared premises.
     pub fn premises(&self) -> Premises {
         self.premises
     }
+
     /// Requested ceilings.
     pub fn budget(&self) -> Budget {
         self.budget
     }
 }
 
-/// Native discovery algorithm or isolated adapter behind a shared study boundary.
+/// Native discovery algorithm or isolated adapter behind a shared study
+/// boundary.
 pub trait Discover<Session: ?Sized> {
     /// Method-specific private candidate and receipts.
     type Candidate;

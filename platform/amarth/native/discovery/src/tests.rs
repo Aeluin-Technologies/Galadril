@@ -1,7 +1,9 @@
 //! Analytic d-separation oracles, independent of the discovery implementation.
+use amarth_graph::{
+    Domain, GraphError, Revision, Role, Scope, Study, Variable, VariableId,
+};
+
 use super::*;
-use amarth_graph::{Domain, GraphError, Role, Scope};
-use amarth_graph::{Revision, Study, Variable, VariableId};
 
 type Test = Result<(), Box<dyn std::error::Error>>;
 
@@ -48,6 +50,7 @@ impl Evidence for Oracle {
     fn check(&self, _: &Request) -> Result<(), Stop> {
         Ok(())
     }
+
     fn test(&mut self, query: &Query) -> Result<Decision, Stop> {
         let given: Vec<_> = query.given.iter().map(|id| id.key()).collect();
         Ok(if (self.0)(query.left.key(), query.right.key(), &given) {
@@ -88,8 +91,8 @@ fn collider_and_propagation_survive_every_column_permutation() -> Test {
                     if keys
                         .into_iter()
                         .collect::<std::collections::BTreeSet<_>>()
-                        .len()
-                        == 4
+                        .len() ==
+                        4
                     {
                         assert_eq!(
                             PcStable.discover(
@@ -173,9 +176,9 @@ fn honors_asymmetric_pool_and_rejects_conflicting_heads() -> Test {
         }),
     )?;
     assert_eq!(result.edges().len(), 3);
-    assert!(result.tests().keys().any(|q| q.left.key() == 1
-        && q.right.key() == 3
-        && q.given.iter().map(|id| id.key()).eq([4])));
+    assert!(result.tests().keys().any(|q| q.left.key() == 1 &&
+        q.right.key() == 3 &&
+        q.given.iter().map(|id| id.key()).eq([4])));
     assert_eq!(
         PcStable.discover(
             &request(&[1, 2, 3, 4])?,
@@ -229,6 +232,7 @@ impl Evidence for Interrupt {
             Ok(())
         }
     }
+
     fn test(&mut self, _: &Query) -> Result<Decision, Stop> {
         self.calls += 1;
         if matches!(self.stop, Stop::Denied | Stop::Cancelled) {

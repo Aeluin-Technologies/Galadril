@@ -39,11 +39,11 @@ fn implication(
         }
     }
     for (a, b) in pairs(ids) {
-        if noncollider(triples, a, x, b)
-            && undirected(edges, x, a)
-            && undirected(edges, x, b)
-            && arrow(edges, a, y)
-            && arrow(edges, b, y)
+        if noncollider(triples, a, x, b) &&
+            undirected(edges, x, a) &&
+            undirected(edges, x, b) &&
+            arrow(edges, a, y) &&
+            arrow(edges, b, y)
         {
             return Some(Rule::R3(a, b));
         }
@@ -68,9 +68,9 @@ fn apply(
     }
     for (&(a, m, b), &class) in triples {
         session.step()?;
-        if class != Classification::Collider
-            && arrow(edges, a, m)
-            && arrow(edges, b, m)
+        if class != Classification::Collider &&
+            arrow(edges, a, m) &&
+            arrow(edges, b, m)
         {
             return Err(Error::Conflict);
         }
