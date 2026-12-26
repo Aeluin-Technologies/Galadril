@@ -143,7 +143,7 @@ fn dag_parent_sets_and_overlap_are_checked_separately() -> Check {
     Ok(())
 }
 
-fn responses(
+pub(super) fn responses(
     model: u32,
     noise: u32,
     assigned: Option<(usize, u32)>,

@@ -219,6 +219,30 @@ impl Cancellation for Admission<'_> {
     }
 }
 
+fn required_inputs(
+    graph: &Snapshot,
+    run: &Ref,
+) -> Result<Vec<Influence>, Error> {
+    graph
+        .records()
+        .iter()
+        .map(|row| &row.reference)
+        .chain(graph.selectors())
+        .enumerate()
+        .map(|(ordinal, input)| {
+            Ok(Influence {
+                input: input.clone(),
+                consumer: run.clone(),
+                kind: InfluenceKind::Associative,
+                site: 0,
+                group: 0,
+                occurrence: u32::try_from(ordinal)
+                    .map_err(|_| Error::Budget)?,
+            })
+        })
+        .collect()
+}
+
 impl<'a> Owner for Admission<'a> {
     type Output = Report<'a>;
 
@@ -233,13 +257,17 @@ impl<'a> Owner for Admission<'a> {
                 return Err(Error::Scope);
             }
         }
-        if next.snapshot() != &self.report.source.graph ||
-            !next.runs().iter().eq([self.report.run])
+        let source = self.report.source;
+        if next.snapshot() != &source.graph ||
+            !next.runs().iter().eq([&source.run_id])
         {
             return Err(Error::Scope);
         }
-        let expected: BTreeSet<_> = self.report.influences.iter().collect();
-        if !next.dependencies().inputs(self.report.run).eq(expected) {
+        let required = required_inputs(&source.graph, &source.run_id)?;
+        let expected: BTreeSet<_> = required.iter().collect();
+        if self.report.influences != required ||
+            !next.dependencies().inputs(&source.run_id).eq(expected)
+        {
             return Err(Error::Unavailable);
         }
         Ok(())
@@ -258,8 +286,35 @@ impl<'a> Owner for Admission<'a> {
     }
 
     fn verify(&self, next: &Cut, value: &Self::Output) -> Result<(), Error> {
+        let source = self.report.source;
+        let first = source.graph.frontier() == 1;
+        // Every transition leads to the fixed passage. Restart puts 3/4
+        // on the sole seed, and all remaining mass goes to the fixed row.
+        let ranking = if first {
+            [
+                (&source.moved, 0.75_f64.to_bits()),
+                (&source.fixed, 0.25_f64.to_bits()),
+            ]
+        } else {
+            [
+                (&source.fixed, 1_f64.to_bits()),
+                (&source.moved, 0_f64.to_bits()),
+            ]
+        };
+        let counts = BTreeMap::from([
+            (pin("early")?, u64::from(first)),
+            (pin("late")?, u64::from(!first)),
+            (pin("stable")?, 1),
+        ]);
         if !next.runs().contains(value.run) ||
-            !value.counts.keys().eq(next.snapshot().selectors())
+            !value.counts.keys().eq(next.snapshot().selectors()) ||
+            value.counts != counts ||
+            value.ranked != ranking ||
+            value.influences !=
+                required_inputs(&source.graph, &source.run_id)? ||
+            value.step != u32::from(first) ||
+            value.status != Status::Empirical ||
+            value.residual != Some(0_f64.to_bits())
         {
             return Err(Error::Unavailable);
         }
