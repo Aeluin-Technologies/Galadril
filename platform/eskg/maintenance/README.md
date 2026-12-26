@@ -43,6 +43,9 @@ building a freshly admitted cut. No call grants permission to publish.
    Older spent keys conflict. The host must persist the retry journal across
    reconstruction and reconcile unknown external outcomes before replay.
 
+The optional [grouped support profile](SUPPORTS.md) records its owner
+contract, proof assumptions and paired revision measurements.
+
 ## Cost and limits
 
 D1 compares complete ordered snapshots. D3 validates both endpoints of each
