@@ -51,6 +51,26 @@ impl Subscription {
         })
     }
 
+    /// Pinned definition identity to authenticate during admission.
+    pub fn selector(&self) -> &Ref {
+        &self.selector
+    }
+
+    /// Target partition issuer.
+    pub fn issuer(&self) -> &str {
+        self.issuer.as_str()
+    }
+
+    /// Target structural kind.
+    pub fn kind(&self) -> Kind {
+        self.kind
+    }
+
+    /// Authorized time range. None means the entire partition.
+    pub fn window(&self) -> Option<Extent> {
+        self.window
+    }
+
     fn matches(&self, record: &Record) -> bool {
         self.selector.tenant() == record.reference.tenant()
             && self.kind == record.reference.kind()

@@ -244,3 +244,114 @@ fn absent_colliding_or_foreign_output_rosters_fail_closed() -> Result<(), Error>
     ));
     Ok(())
 }
+
+struct ManifestOwner;
+impl eskg_core::Cancellation for ManifestOwner {
+    fn cancelled(&self) -> bool {
+        false
+    }
+}
+impl Owner for ManifestOwner {
+    type Output = BTreeMap<Ref, BTreeSet<Influence>>;
+    fn readmit(&self, _old: Option<&Cut>, next: &Cut) -> Result<(), Error> {
+        for read in next.dependencies().subscriptions() {
+            if read.issuer() != "installation"
+                || read.kind() != Kind::Observation
+                || read.window() != Some(Extent::period(1, 5)?)
+                || read.selector() != &reference(Kind::Selector, "read")?
+            {
+                return Err(Error::Denied);
+            }
+        }
+        Ok(())
+    }
+    fn evaluate(
+        &self,
+        work: Work<'_, Self::Output>,
+    ) -> Result<Self::Output, Error> {
+        let mut result = work.previous.cloned().unwrap_or_default();
+        for consumer in work.dirty {
+            let inputs: BTreeSet<_> =
+                work.next.dependencies().inputs(consumer).cloned().collect();
+            if inputs.is_empty() {
+                result.remove(consumer);
+            } else {
+                result.insert(consumer.clone(), inputs);
+            }
+        }
+        Ok(result)
+    }
+    fn verify(&self, next: &Cut, value: &Self::Output) -> Result<(), Error> {
+        if value != &next.index.incoming {
+            return Err(Error::Unavailable);
+        }
+        Ok(())
+    }
+}
+
+fn diamond(frontier: u64, arms: u8) -> Result<Cut, Error> {
+    let root = reference(Kind::Observation, "root")?;
+    let sink = reference(Kind::Projection, "result")?;
+    let mut rows = vec![at(&root), at(&sink)];
+    let mut edges = Vec::new();
+    for (flag, key) in [(1, "left"), (2, "right")] {
+        if arms & flag != 0 {
+            let arm = reference(Kind::Assertion, key)?;
+            rows.push(at(&arm));
+            edges.push(premise(&root, &arm));
+            edges.push(Influence {
+                group: u32::from(flag),
+                ..premise(&arm, &sink)
+            });
+        }
+    }
+    admitted(frontier, rows, edges, vec![window("read", 1, 5)?])
+}
+
+#[test]
+fn withdrawal_preserves_only_the_remaining_alternative_after_restart()
+-> Result<(), Error> {
+    let mut maintained = Projection::build(diamond(1, 3)?, &ManifestOwner)?;
+    let sink = reference(Kind::Projection, "result")?;
+    assert_eq!(
+        maintained
+            .output(&ManifestOwner)?
+            .get(&sink)
+            .map(BTreeSet::len),
+        Some(2)
+    );
+    maintained.apply(
+        Key::new("remove-left")?,
+        diamond(2, 2)?,
+        &ManifestOwner,
+    )?;
+    let mut restored = Projection::build(diamond(2, 2)?, &ManifestOwner)?;
+    assert_eq!(
+        maintained.output(&ManifestOwner)?,
+        restored.output(&ManifestOwner)?
+    );
+    let surviving = Influence {
+        group: 2,
+        ..premise(&reference(Kind::Assertion, "right")?, &sink)
+    };
+    assert_eq!(
+        maintained.output(&ManifestOwner)?.get(&sink),
+        Some(&BTreeSet::from([surviving]))
+    );
+    for view in [&mut maintained, &mut restored] {
+        view.apply(Key::new("remove-right")?, diamond(3, 0)?, &ManifestOwner)?;
+        assert!(view.output(&ManifestOwner)?.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn admission_can_reject_a_substituted_predicate_before_work()
+-> Result<(), Error> {
+    let cut = admitted(1, vec![], vec![], vec![window("read", 1, 6)?])?;
+    assert!(matches!(
+        Projection::build(cut, &ManifestOwner),
+        Err(Error::Denied)
+    ));
+    Ok(())
+}

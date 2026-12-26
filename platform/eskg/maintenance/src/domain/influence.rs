@@ -1,5 +1,4 @@
-use super::subscriptions::Scan;
-use super::subscriptions::{Subscription, Subscriptions};
+use super::subscriptions::{Scan, Subscription, Subscriptions};
 use eskg_core::{Cancellation, Error, Influence, InfluenceKind, Record, Ref};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -51,6 +50,11 @@ impl Dependencies {
             index.subscriptions.insert(read)?;
         }
         Ok(index)
+    }
+
+    /// Ordered subscription declarations, including currently empty reads.
+    pub fn subscriptions(&self) -> impl Iterator<Item = &Subscription> {
+        self.subscriptions.reads.values()
     }
 
     /// All influences with group and occurrence multiplicity preserved.
