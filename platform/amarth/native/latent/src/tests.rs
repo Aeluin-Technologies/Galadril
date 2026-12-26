@@ -138,3 +138,66 @@ fn tiny_nonzero_tetrads_still_use_relative_precision() {
         Ok(FactorCheck::TetradViolation)
     );
 }
+
+#[test]
+fn shared_large_offsets_cannot_hide_a_gain_change() -> Result<(), Error> {
+    for large in [1e16, -1e16, f64::MAX] {
+        for delta in [1., f64::from_bits(1)] {
+            let first = [large, 0.];
+            let second = [large, delta];
+            assert_eq!(
+                compare_calibration(first, second, 0.)?,
+                Drift {
+                    gain: true,
+                    offset: false
+                }
+            );
+            assert_eq!(
+                compare_calibration(second, first, 0.)?,
+                Drift {
+                    gain: true,
+                    offset: false
+                }
+            );
+        }
+    }
+    let tiny = f64::from_bits(1);
+    assert!(compare_calibration([1., -tiny], [0., 0.], 0.25)?.gain);
+    assert!(!compare_calibration([1., 0.], [0., 0.], 0.25)?.gain);
+    assert!(compare_calibration([1., 0.], [-tiny, 0.], 0.5)?.offset);
+    Ok(())
+}
+
+#[test]
+fn calibration_matches_integer_contrasts_across_scales() -> Result<(), Error> {
+    let big = 1_i64 << 54;
+    let values = [
+        (-big, -2_f64.powi(54)),
+        (-3, -3.),
+        (-1, -1.),
+        (0, 0.),
+        (1, 1.),
+        (3, 3.),
+        (big, 2_f64.powi(54)),
+    ];
+    for (a, x) in values {
+        for (b, y) in values {
+            for (c, z) in values {
+                for (d, w) in values {
+                    for r in [0_i32, 1, 2] {
+                        let radius = i64::from(r);
+                        let expected = Drift {
+                            offset: (a - c).abs() > 2 * radius,
+                            gain: ((b - a) - (d - c)).abs() > 4 * radius,
+                        };
+                        assert_eq!(
+                            compare_calibration([x, y], [z, w], f64::from(r))?,
+                            expected
+                        );
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}

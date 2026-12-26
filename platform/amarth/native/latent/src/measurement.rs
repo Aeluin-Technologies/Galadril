@@ -152,6 +152,47 @@ pub struct Drift {
     pub gain: bool,
 }
 
+// Grow a nonoverlapping expansion using TwoSum. Each low part stores the
+// exact residual of one rounded addition. The last nonzero component has
+// the sign of the exact sum, even after cancellation at the threshold.
+fn grow<'a>(
+    mut high: f64,
+    parts: impl Iterator<Item = &'a mut f64>,
+) -> Result<f64, Error> {
+    for low in parts {
+        let sum = high + *low;
+        let recovered = sum - high;
+        *low = (high - (sum - recovered)) + (*low - recovered);
+        if !sum.is_finite() || !low.is_finite() {
+            return Err(Error::InvalidNumber);
+        }
+        high = sum;
+    }
+    Ok(high)
+}
+
+fn exceeds<const N: usize>(
+    terms: [f64; N],
+    limit: f64,
+) -> Result<bool, Error> {
+    let mut parts = [0.; N];
+    for (i, term) in terms.into_iter().enumerate() {
+        let high = grow(term, parts.iter_mut().take(i))?;
+        *parts.get_mut(i).ok_or(Error::InvalidNumber)? = high;
+    }
+    let negative = parts
+        .iter()
+        .rev()
+        .copied()
+        .find(|x| *x != 0.)
+        .is_some_and(f64::is_sign_negative);
+    let carry = grow(if negative { limit } else { -limit }, parts.iter_mut())?;
+    Ok(std::iter::once(carry)
+        .chain(parts.into_iter().rev())
+        .find(|x| *x != 0.)
+        .is_some_and(|x| x.is_sign_negative() == negative))
+}
+
 /// Compare two contexts' instrument responses to the same external standards
 /// (zero, unit), with a simultaneous absolute uncertainty radius per response.
 /// A negative screen cannot establish invariance or exclude nonlinear drift.
@@ -162,15 +203,13 @@ pub fn compare_calibration(
     [c, d]: [f64; 2],
     radius: f64,
 ) -> Result<Drift, Error> {
-    let offset = (a - c).abs();
-    let gain = ((b - a) - (d - c)).abs();
     if radius < 0. ||
-        ![offset, gain, 4. * radius].into_iter().all(f64::is_finite)
+        ![a, b, c, d, 4. * radius].into_iter().all(f64::is_finite)
     {
         return Err(Error::InvalidNumber);
     }
     Ok(Drift {
-        offset: offset > 2. * radius,
-        gain: gain > 4. * radius,
+        offset: exceeds([a, -c], 2. * radius)?,
+        gain: exceeds([b, -a, -d, c], 4. * radius)?,
     })
 }
