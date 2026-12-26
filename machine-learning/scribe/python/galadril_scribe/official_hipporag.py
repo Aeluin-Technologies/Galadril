@@ -23,7 +23,7 @@ from hipporag.utils.misc_utils import (
 from numpy.typing import NDArray
 from opentelemetry import trace
 
-from galadril_scribe.retrieval import Fact, Passage
+from galadril_scribe.retrieval import Fact, Passage, validate_graph_occurrences
 
 _tracer = trace.get_tracer("galadril.document_memory.official")
 # Upstream free-form exceptions can contain evidence; our spans report only bounded metadata.
@@ -205,6 +205,7 @@ class OfficialHippoRAG:
             for link in links
         ):
             raise ValueError("ESKG link exceeds evidence scope")
+        validate_graph_occurrences(passages, links)
         required = self.embedding_texts(passages)
         dimensions = {len(vectors.get(text, ())) for text in required}
         if len(dimensions) != 1 or not all(

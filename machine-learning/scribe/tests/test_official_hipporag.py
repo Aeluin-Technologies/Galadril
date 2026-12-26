@@ -275,7 +275,9 @@ def test_ambiguous_occurrence_is_rejected_before_indexing(
         text=first.text,
         facts=() if difference == "facts" else first.facts,
     )
-    links = (EvidenceLink(first.id, "private-entity", "private-event"),)
+    links: tuple[EvidenceLink, ...] = (
+        EvidenceLink(first.id, "private-entity", "private-event"),
+    )
     if difference != "missing":
         links += (
             EvidenceLink(

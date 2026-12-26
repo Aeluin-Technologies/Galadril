@@ -1,6 +1,7 @@
 """Bounded document projections never promote extracted relationships into ESKG facts."""
 
 from dataclasses import dataclass
+from typing import Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, StrictFloat
 
@@ -21,6 +22,44 @@ class Passage(BaseModel):
     )
     visual: bool = False
     facts: tuple[Fact, ...] = Field(default=(), max_length=8)
+
+
+class OccurrenceLink(Protocol):
+    """Authorized endpoints shared by the wire contract and the graph adapter."""
+
+    @property
+    def passage_id(self) -> str: ...
+
+    @property
+    def entity_id(self) -> str: ...
+
+    @property
+    def event_id(self) -> str: ...
+
+
+def validate_graph_occurrences(
+    passages: tuple[Passage, ...], links: tuple[OccurrenceLink, ...]
+) -> None:
+    """Require lossless sharing of a text-keyed chunk inside one authorized view.
+
+    Each passage ID pins a source occurrence. The upstream index shares one
+    chunk and score across equal texts, so its facts and ESKG endpoints must
+    already agree for every occurrence. Keep revision IDs out of encoder input.
+    """
+    endpoints: dict[str, set[tuple[str, str]]] = {}
+    for link in links:
+        endpoints.setdefault(link.passage_id, set()).add(
+            (link.event_id, link.entity_id)
+        )
+
+    originals: dict[str, Passage] = {}
+    for passage in passages:
+        original = originals.setdefault(passage.text, passage)
+        if original.id != passage.id and (
+            endpoints.get(original.id) != endpoints.get(passage.id)
+            or frozenset(original.facts) != frozenset(passage.facts)
+        ):
+            raise ValueError("Ambiguous graph occurrence")
 
 
 @dataclass(frozen=True, slots=True)
