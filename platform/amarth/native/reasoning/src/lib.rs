@@ -13,7 +13,6 @@ mod study;
 mod tests;
 
 pub use diagnostics::{Comparison, Residuals, SignTest, Status, sensitivity};
-
 pub use gain::Gain;
 pub use review::{Alternative, Explanation, Measurement, Review};
 pub use study::{Block, Design, Model, Report, Support, challenge};

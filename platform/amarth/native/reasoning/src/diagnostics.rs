@@ -9,7 +9,8 @@ mod tests;
 pub enum Status {
     /// At least one null rejected. No particular explanation follows.
     Discrepancy,
-    /// No rejection and all tests could reject at their observed untied counts.
+    /// No rejection and all tests could reject at their observed untied
+    /// counts.
     Unresolved,
     /// At least one test cannot reject even for unanimous untied signs.
     Underpowered,
@@ -37,6 +38,8 @@ pub struct SignTest {
     pub negative: u32,
     /// Bonferroni-adjusted fair-sign tail probability.
     pub adjusted_p: f64,
+    /// Whether unanimous untied signs could reject after family correction.
+    pub can_reject: bool,
 }
 
 /// Evidence against sign balance under a frozen null.
@@ -72,10 +75,10 @@ pub fn sensitivity(
 ) -> Result<(f64, f64), Error> {
     let bias = imbalance * contrast;
     let limits = (association - bias, association + bias);
-    if !(0.0..=1.0).contains(&imbalance)
-        || contrast < 0.0
-        || !limits.0.is_finite()
-        || !limits.1.is_finite()
+    if !(0.0..=1.0).contains(&imbalance) ||
+        contrast < 0.0 ||
+        !limits.0.is_finite() ||
+        !limits.1.is_finite()
     {
         return Err(Error::InvalidValue);
     }
@@ -93,12 +96,16 @@ impl Signs {
         self.positive += u32::from(value > 0.0);
         self.negative += u32::from(value < 0.0);
     }
+
     fn finish(self, factor: f64) -> SignTest {
         SignTest {
+            can_reject: sign_probability(self.positive + self.negative, 0) *
+                factor <=
+                0.05,
             positive: self.positive,
             negative: self.negative,
-            adjusted_p: (sign_probability(self.positive, self.negative)
-                * factor)
+            adjusted_p: (sign_probability(self.positive, self.negative) *
+                factor)
                 .min(1.0),
         }
     }
@@ -178,10 +185,7 @@ pub(super) fn compare(
     let tests = [reference.location, challenge.location, shift, magnitude];
     let status = if tests.iter().any(|t| t.adjusted_p <= 0.05) {
         Status::Discrepancy
-    } else if tests
-        .iter()
-        .any(|t| sign_probability(t.positive + t.negative, 0) * factor > 0.05)
-    {
+    } else if tests.iter().any(|t| !t.can_reject) {
         Status::Underpowered
     } else {
         Status::Unresolved
@@ -196,8 +200,8 @@ pub(super) fn compare(
     })
 }
 
-// Reserve one sign test for every unordered fit pair, including nonnested pairs.
-// This upper bound is fixed before any evidence-dependent comparison.
+// Reserve one sign test for every unordered fit pair, including nonnested
+// pairs. This upper bound is fixed before any evidence-dependent comparison.
 fn family_size(models: u32) -> f64 {
     let m = f64::from(models);
     4.0 * m + m * (m - 1.0) / 2.0

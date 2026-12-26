@@ -1,11 +1,13 @@
 //! Paired, independent confirmation blocks for one frozen target.
 
-use crate::{
-    Alternative, Comparison, Error, Gain, Measurement, Review,
-    diagnostics::compare, gain::contrasts, review::review,
-};
-use amarth_graph::{CheckedGraph, Domain, Revision, Role, Scope, VariableId};
 use std::collections::{BTreeMap, BTreeSet};
+
+use amarth_graph::{CheckedGraph, Domain, Revision, Role, Scope, VariableId};
+
+use crate::diagnostics::compare;
+use crate::gain::contrasts;
+use crate::review::review;
+use crate::{Alternative, Comparison, Error, Gain, Measurement, Review};
 
 /// Audited design attestation from the study owner.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -61,7 +63,8 @@ pub struct Design {
     pub challenge: Revision,
     /// Matched design attestation.
     pub support: Support,
-    /// Independently admitted options with prespecified integer acquisition costs.
+    /// Independently admitted options with prespecified integer acquisition
+    /// costs.
     pub measurements: Vec<(Measurement, u32)>,
 }
 
@@ -73,7 +76,8 @@ pub struct Report {
     pub target: VariableId,
     /// Frozen experiment manifest for replay.
     pub manifest: Revision,
-    /// All fitted nulls with signs, localization and family-adjusted evidence.
+    /// All fitted nulls with signs, localization and family-adjusted
+    /// evidence.
     pub evidence: BTreeMap<Revision, Comparison>,
     /// Predictor sets indexed by the same fit pins.
     pub predictors: BTreeMap<Revision, BTreeSet<VariableId>>,
@@ -111,18 +115,18 @@ fn index(
 
 fn check_design(graph: &CheckedGraph, design: &Design) -> Result<(), Error> {
     let scope = graph.study().scope();
-    if design.graph != graph.revision()
-        || [design.reference, design.challenge, design.manifest]
+    if design.graph != graph.revision() ||
+        [design.reference, design.challenge, design.manifest]
             .iter()
             .any(|r| r.scope() != scope)
     {
         return Err(Error::Binding);
     }
     let target = graph.variable(design.target).ok_or(Error::Binding)?;
-    if !matches!(target.role(), Role::Observed | Role::Proxy)
-        || target.domain() != Domain::Real
-        || design.support != Support::Matched
-        || design.reference.key() == design.challenge.key()
+    if !matches!(target.role(), Role::Observed | Role::Proxy) ||
+        target.domain() != Domain::Real ||
+        design.support != Support::Matched ||
+        design.reference.key() == design.challenge.key()
     {
         return Err(Error::Design);
     }
@@ -145,14 +149,14 @@ fn check_model(
     held: &BTreeSet<u64>,
     common: &mut Option<BTreeMap<u64, u64>>,
 ) -> Result<BTreeSet<VariableId>, Error> {
-    if model.target != design.target
-        || model.graph != design.graph
-        || model.fit.scope() != graph.study().scope()
+    if model.target != design.target ||
+        model.graph != design.graph ||
+        model.fit.scope() != graph.study().scope()
     {
         return Err(Error::Binding);
     }
-    if !(1..=65536).contains(&model.training.len())
-        || model.predictors.len() > 128
+    if !(1..=65536).contains(&model.training.len()) ||
+        model.predictors.len() > 128
     {
         return Err(Error::Budget);
     }
@@ -178,9 +182,9 @@ fn check_model(
     let mut predictors = BTreeSet::new();
     for &id in &model.predictors {
         let variable = graph.variable(id).ok_or(Error::Binding)?;
-        if id == design.target
-            || !matches!(variable.role(), Role::Observed | Role::Proxy)
-            || id.tick() > design.target.tick()
+        if id == design.target ||
+            !matches!(variable.role(), Role::Observed | Role::Proxy) ||
+            id.tick() > design.target.tick()
         {
             return Err(Error::Design);
         }
@@ -248,7 +252,7 @@ pub fn challenge(
         design.graph,
         evidence.values().copied(),
         &design.measurements,
-        gains.iter().any(|g| g.supports_review()),
+        &gains,
     );
     if !live() {
         return Err(Error::Cancelled);

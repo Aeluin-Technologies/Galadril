@@ -1,7 +1,8 @@
 //! Competing, falsifiable explanations, never newly inferred graph vertices.
 
-use crate::{Comparison, Status};
 use amarth_graph::Revision;
+
+use crate::{Comparison, Gain, Status};
 
 /// Allowed observational discriminators in the standalone profile.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -19,7 +20,8 @@ pub enum Measurement {
 /// Nonexclusive rivals for a rejected fitted null.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Explanation {
-    /// Differential measurement can shift residuals with unchanged structural law.
+    /// Differential measurement can shift residuals with unchanged structural
+    /// law.
     SensorDrift,
     /// Composition alone can change the error distribution.
     SelectionChange,
@@ -78,7 +80,8 @@ pub enum Review {
     Reconsider {
         /// Immutable challenged revision.
         predecessor: Revision,
-        /// Prefer a direct check on observed predictive gain, then cost and canonical order.
+        /// Prefer a direct check on observed predictive gain, then cost and
+        /// canonical order.
         measurement: Option<Measurement>,
     },
 }
@@ -87,10 +90,13 @@ pub(super) fn review(
     graph: Revision,
     results: impl Iterator<Item = Comparison>,
     allowed: &[(Measurement, u32)],
-    predictive_gain: bool,
+    gains: &[Gain],
 ) -> (Review, &'static [Alternative]) {
+    let predictive_gain = gains.iter().any(|g| g.supports_review());
     let mut status = if predictive_gain {
         Status::Discrepancy
+    } else if gains.iter().any(|g| !g.improvement.can_reject) {
+        Status::Underpowered
     } else {
         Status::Unresolved
     };
@@ -99,8 +105,8 @@ pub(super) fn review(
             status = Status::Discrepancy;
             break;
         }
-        if status == Status::Unresolved
-            && result.status == Status::Underpowered
+        if status == Status::Unresolved &&
+            result.status == Status::Underpowered
         {
             status = Status::Underpowered;
         }
