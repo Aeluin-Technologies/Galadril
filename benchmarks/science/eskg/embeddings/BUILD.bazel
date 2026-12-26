@@ -1,0 +1,21 @@
+# gazelle:ignore
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
+
+py_library(
+    name = "encoder",
+    srcs = ["encoder.py"],
+    imports = [".."],
+    visibility = ["//benchmarks/science/eskg:__subpackages__"],
+    deps = [
+        "//machine-learning/galadril-inference/src/galadril_inference/models/embedding:qwen",
+        "//machine-learning/scribe/python/galadril_scribe",
+        "@pip//llama_cpp_python",
+    ],
+)
+
+py_test(
+    name = "test_encoder",
+    size = "small",
+    srcs = ["test_encoder.py"],
+    deps = [":encoder"],
+)
