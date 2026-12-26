@@ -457,3 +457,78 @@ fn joint_outcomes_retain_canonical_axes_and_ternary_levels() -> Check {
     assert_eq!(identify(&q), Err(Error::Invalid));
     Ok(())
 }
+
+#[test]
+fn irrelevant_fixed_coordinates_pool_by_observed_parent_stratum() -> Check {
+    let [w, x, y] = ids()?;
+    let pin = w.study().revision();
+    for family in [Family::Admg, Family::Dag] {
+        let g = graph(
+            family,
+            &[w, x, y],
+            vec![Edge::directed(w, x, pin)?, Edge::directed(x, y, pin)?],
+        )?;
+        let mut q = question(&g, x, y);
+        q.interventions.insert(x, 0);
+        let proof = identify(&q)?;
+        let Verified::Functional(f) = verify(&q, &proof)? else {
+            return Err("missing chain functional".into());
+        };
+        for (counts, expected) in [
+            ([9, 1, 9, 1, 1, 9, 1, 9], 0.5),
+            ([1, 9, 1, 9, 9, 1, 9, 1], 0.5),
+            ([27, 3, 9, 1, 1, 9, 27, 3], 0.3),
+            ([1, 9, 27, 3, 27, 3, 9, 1], 0.3),
+        ] {
+            let risks = f.estimate(Sample {
+                revision: q.law,
+                axes: &[w, x, y],
+                counts: &counts,
+            })?;
+            let risk = *risks.get(1).ok_or("risk missing")?;
+            assert!(
+                (risk - expected).abs() < 1e-12,
+                "{family:?} expected {expected}, got {risk}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn mixed_district_pools_jointly_without_conditioning_on_responses() -> Check {
+    let [w, x, y] = ids()?;
+    let z = VariableId::new(w.study(), 4)?;
+    let pin = w.study().revision();
+    let g = graph(
+        Family::Admg,
+        &[w, x, y, z],
+        vec![
+            Edge::directed(w, x, pin)?,
+            Edge::directed(x, y, pin)?,
+            Edge::bidirected(y, z, pin)?,
+        ],
+    )?;
+    let mut q = question(&g, x, y);
+    q.interventions.insert(x, 0);
+    q.outcomes.insert(z);
+    let proof = identify(&q)?;
+    let Verified::Functional(f) = verify(&q, &proof)? else {
+        return Err("missing mixed functional".into());
+    };
+    for counts in [
+        [13, 11, 2, 4, 1, 1, 1, 1, 1, 2, 4, 3, 1, 1, 1, 1],
+        [1, 2, 4, 3, 1, 1, 1, 1, 13, 11, 2, 4, 1, 1, 1, 1],
+    ] {
+        let joint = f.estimate(Sample {
+            revision: q.law,
+            axes: &[w, x, y, z],
+            counts: &counts,
+        })?;
+        assert_eq!(joint.len(), 4);
+        for (risk, n) in joint.iter().zip([14, 13, 6, 7]) {
+            assert!((risk - f64::from(n) / 40.0).abs() < 1e-12);
+        }
+    }
+    Ok(())
+}
