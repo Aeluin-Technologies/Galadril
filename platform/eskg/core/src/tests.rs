@@ -281,3 +281,4 @@ fn clock_boundaries_and_forecast() -> Result<(), Error> {
     assert!(row.forecast_eligible(5, 5));
     Ok(())
 }
+mod assertions;

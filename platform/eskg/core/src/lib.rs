@@ -5,10 +5,10 @@
 mod application;
 mod domain;
 
-pub use application::ports::*;
-pub use domain::{identity::*, incidence::*, time::*};
-
 #[cfg(test)]
 mod tests;
-pub use application::snapshot::*;
-pub use domain::revision::*;
+
+pub use application::{bind::*, ports::*, snapshot::*};
+pub use domain::{
+    assertion::*, identity::*, incidence::*, revision::*, time::*,
+};

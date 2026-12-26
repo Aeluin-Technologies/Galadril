@@ -1,3 +1,4 @@
+pub(crate) mod assertion;
 pub(crate) mod identity;
 pub(crate) mod incidence;
 pub(crate) mod lineage;

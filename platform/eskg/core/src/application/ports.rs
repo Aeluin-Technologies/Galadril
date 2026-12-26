@@ -142,3 +142,41 @@ pub fn admit(
         request.selectors,
     )
 }
+
+/// Live binding request supplied by the host.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BindingContext {
+    /// Verified tenant namespace.
+    pub tenant: Key,
+    /// Operation, authorization and dependency manifest handle.
+    pub scope: Key,
+    /// Closed recording position for stable references.
+    pub cut: u64,
+    /// Separately trusted minimum profile.
+    pub minimum_profile: Key,
+}
+
+/// Whole-tuple validation request.
+pub struct TupleRequest<'a> {
+    /// Verified context.
+    pub context: &'a BindingContext,
+    /// Original proposal, including provenance and all competitors.
+    pub claim: &'a crate::Claim,
+}
+
+/// Sole semantic authority for role and literal validation.
+pub trait ValidateTuple {
+    /// Resolve the exact deployed predicate manifest and validate its profile,
+    /// import closure, evidence, approval and capabilities. Check all terms,
+    /// direction, multiplicities, aliases, units and provenance under present
+    /// rights. Resolve at-cut addresses against the complete cut, preserving
+    /// historical references only where the declaration permits them. Return
+    /// one canonical binding per argument in original order.
+    ///
+    /// # Errors
+    /// Refuse unknown or stale pins, incomplete inputs, semantic or access failures.
+    fn validate(
+        &self,
+        request: &TupleRequest<'_>,
+    ) -> Result<Vec<crate::Binding>, Error>;
+}
