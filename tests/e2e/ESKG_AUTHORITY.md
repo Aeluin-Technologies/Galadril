@@ -19,11 +19,14 @@ with the Vision schema and SpiceDB. Use only its disposable endpoints.
    or GraphQL errors, missing revisions or indeterminate permissions.
 4. Report changed response fields by stage. Keep the top-one and cursor
    comparisons blocking even when all larger reads agree.
+5. Return an entity state before the visible events. Revoke only its reader
+   edge and require a restart on the existing cursor. A fresh query must
+   still reach the next event. Restore the grant and replay the cursor.
 
 SQL changes only the synthetic input history. The test qualifies the existing
 Gateway event projection, including its limit and continuation behavior. It
 assumes a cursor remains usable when a pending row loses access and the
-previously returned prefix remains visible. It does not specify how to
-resume when the prefix itself disappears. Correction APIs, USI adapters,
+previously returned prefix remains visible. A withdrawn state in that prefix
+invalidates the continuation. Correction APIs, USI adapters,
 production deployment, timing equivalence and arbitrary histories remain
 outside this test.

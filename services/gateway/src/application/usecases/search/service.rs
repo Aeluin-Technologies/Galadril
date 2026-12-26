@@ -23,7 +23,7 @@ const SEARCH_BATCH: usize = 32;
 const SEARCH_SCAN_LIMIT: usize = 1024;
 
 /// Traversal order is encoded numerically in continuation tokens.
-#[derive(Clone, Copy, Serialize, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "u8", into = "u8")]
 enum SearchPhase {
     States = 0,
@@ -327,10 +327,9 @@ impl SearchService {
         .await
     }
 
-    /// The cursor commits only to the visible prefix of its current phase.
-    /// On resume we replay that prefix with live checks. A change to a
-    /// previously returned row requires a restart instead of silently
-    /// skipping the next authorized row. Hidden rows never enter the digest.
+    /// Replay every previously returned row with live authorization across
+    /// all sources. A change to that visible prefix requires a restart.
+    /// The next row is only a lookahead and may disappear between pages.
     async fn search_window(
         &self,
         tenant: &str,
@@ -375,7 +374,7 @@ impl SearchService {
                     cursor
                         .prefix
                         .as_ref()
-                        .is_none_or(|value| value.len() == 43) &&
+                        .is_some_and(|value| value.len() == 43) &&
                     matches!(cursor.phase, SearchPhase::Embeddings) ==
                         cursor.profile.is_some(),
                 "Invalid search cursor"
@@ -398,6 +397,14 @@ impl SearchService {
         let mut scanned = 0;
         let mut embedding = None;
         let mut pending = cursor.prefix.take();
+        // The continuation names the lookahead source. Starting there would
+        // skip reauthorization of earlier sources. Keep its profile separate
+        // until we reach it, since an earlier source can gain visible rows.
+        let resume_phase = cursor.phase;
+        let pinned_profile = cursor.profile.take();
+        if pending.is_some() {
+            cursor.phase = SearchPhase::States;
+        }
         let mut source_offset = 0u32;
         let after = 'scan: loop {
             let rows: Vec<GlobalSearchHit> = match cursor.phase {
@@ -467,14 +474,13 @@ impl SearchService {
                             .await
                         else {
                             anyhow::ensure!(
-                                cursor.profile.is_none(),
+                                pinned_profile.is_none(),
                                 "Search profile unavailable"
                             );
                             break None;
                         };
                         anyhow::ensure!(
-                            cursor
-                                .profile
+                            pinned_profile
                                 .as_deref()
                                 .is_none_or(|pin| pin == value.profile()),
                             "Search profile changed"
@@ -546,7 +552,7 @@ impl SearchService {
             }
             if exhausted {
                 anyhow::ensure!(
-                    pending.is_none(),
+                    pending.is_none() || cursor.phase != resume_phase,
                     "Search results changed, restart search"
                 );
                 if matches!(window, SearchWindow::Events) {
@@ -556,7 +562,6 @@ impl SearchService {
                     break None;
                 };
                 cursor.phase = next;
-                cursor.prefix = None;
                 source_offset = 0;
             }
         };

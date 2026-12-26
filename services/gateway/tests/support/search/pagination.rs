@@ -264,7 +264,8 @@ async fn search_pages_resume_across_sources_and_reauthorize() -> Result<()> {
             .await
             .is_err()
     );
-    let denied = service(AuthorizationDecision::Deny)
+    let restricted = service(AuthorizationDecision::Deny);
+    let revoked = restricted
         .global_search_page(
             "tenant_a",
             "user_a",
@@ -273,6 +274,10 @@ async fn search_pages_resume_across_sources_and_reauthorize() -> Result<()> {
             1,
             Some(cursor),
         )
+        .await;
+    ensure!(revoked.is_err());
+    let denied = restricted
+        .global_search_page("tenant_a", "user_a", &context, "alpha", 1, None)
         .await?;
     ensure!(denied.items.is_empty());
     ensure!(denied.after.is_none());
