@@ -262,17 +262,28 @@ class EmbeddingConfounderEstimator:
             )
 
         cates = _numerical_result(estimator.effect(effect_modifiers))
+        if (
+            cates.shape not in ((n_samples,), (n_samples, 1))
+            or not np.isfinite(cates).all()
+        ):
+            raise ValueError(
+                "LinearDML requires one finite effect per observation"
+            )
+        cates = cates.ravel()
         modifier_slope: float | None = None
-        if cates.size == len(effect_modifiers):
-            modifier = effect_modifiers.to_numpy(dtype=np.float64).ravel()
-            centered = modifier - modifier.mean()
-            spread = float(centered @ centered)
-            if spread > 0:
-                modifier_slope = float(
-                    centered @ (cates.ravel() - cates.mean()) / spread
-                )
+        modifier = effect_modifiers.to_numpy(dtype=np.float64).ravel()
+        centered = modifier - modifier.mean()
+        spread = float(centered @ centered)
+        if spread > 0:
+            modifier_slope = float(centered @ (cates - cates.mean()) / spread)
         ate = np.mean(cates)
         cate_std = np.std(cates)
+        if (
+            not np.isfinite(ate)
+            or not np.isfinite(cate_std)
+            or (modifier_slope is not None and not np.isfinite(modifier_slope))
+        ):
+            raise ValueError("LinearDML produced a non-finite summary")
         p_value = _inference_p_value(estimator, effect_modifiers)
 
         refutation = RefutationEvidence("data_subset_refuter")

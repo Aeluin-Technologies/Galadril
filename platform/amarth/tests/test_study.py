@@ -165,9 +165,77 @@ def test_no_identification_from_discovery_or_sparse_observations() -> None:
     )
 
 
+_DML_ASSUMPTIONS = [
+    "causal_sufficiency",
+    "independent_errors",
+    "independent_sampling_units",
+    "pre_treatment_modifier",
+    "linear_effect_modification",
+    "overlap",
+]
+
+
+def _conditional_graph() -> dict[str, object]:
+    return {**_graph("adjusted", "zx zy xy"), "assumptions": _DML_ASSUMPTIONS}
+
+
+@pytest.mark.parametrize("missing", _DML_ASSUMPTIONS[2:])
+def test_conditional_effect_requires_a_declared_sampling_design(
+    missing: str,
+) -> None:
+    """Block size one alone makes no assertion about independent assignment."""
+    graph = _conditional_graph()
+    graph["assumptions"] = [
+        name for name in _DML_ASSUMPTIONS if name != missing
+    ]
+    report = investigate(
+        _plan(graphs=[graph], modifier="z"), _window(160, interaction=True)
+    )
+    (decision,) = [
+        row for row in report.records if row.kind == "identification"
+    ]
+    assert (decision.status, decision.detail) == (
+        "abstained",
+        "missing_assumptions",
+    )
+    assert not any(
+        row.kind in ("total", "heterogeneity") for row in report.records
+    )
+
+
+def test_conditional_effect_checks_support_within_replicated_levels() -> None:
+    """A nonlinear deterministic assignment survives a linear rank check."""
+    window = _window(160)
+    samples: list[Observation] = []
+    for i, row in enumerate(window.observations):
+        z = float(i % 5 - 2)
+        x = z**2 - 2
+        samples.append(
+            row.model_copy(
+                update={
+                    "scalar_values": {"z": z, "x": x, "y": (2 + 3 * z) * x + z}
+                }
+            )
+        )
+    report = investigate(
+        _plan(graphs=[_conditional_graph()], modifier="z"),
+        window.model_copy(update={"observations": tuple(samples)}),
+    )
+    (decision,) = [
+        row for row in report.records if row.kind == "identification"
+    ]
+    assert (decision.status, decision.detail) == (
+        "abstained",
+        "outside_modifier_support",
+    )
+    assert not any(
+        row.kind in ("total", "heterogeneity") for row in report.records
+    )
+
+
 def test_effect_modification_uses_cross_fitting() -> None:
     report = investigate(
-        _plan(graphs=[_graph("adjusted", "zx zy xy")], modifier="z"),
+        _plan(graphs=[_conditional_graph()], modifier="z"),
         _window(1800, interaction=True),
     )
     assert _value(report, "heterogeneity") == pytest.approx(3, abs=0.65)
@@ -373,7 +441,7 @@ def test_independent_units_are_paired_within_one_record() -> None:
     )
     keys = [f"u{i}" for i in range(5)]
     options = dict(
-        graphs=[_graph("adjusted", "zx zy xy")],
+        graphs=[_conditional_graph()],
         variables=[{"name": n, "feature": f"sensor.{n}"} for n in "zxy"],
         modifier="z",
     )
@@ -607,6 +675,10 @@ def test_refutation_reports_permuted_contrast_separately() -> None:
 def test_ineligible_design_retains_reason_without_numeric_effect(
     options: dict[str, object], reason: str
 ) -> None:
+    if "modifier" in options:
+        graph = _graph("adjusted", "zx zy xm xy my")
+        graph["assumptions"] = _DML_ASSUMPTIONS
+        options = {**options, "graphs": [graph]}
     report = investigate(_plan(**options), _window(160))
     (finding,) = (r for r in report.records if r.kind == "identification")
     assert finding.status == "abstained" and finding.detail == reason
