@@ -204,6 +204,22 @@ impl Worker {
         Ok(())
     }
 
+    /// Re-read IAM after dependency checks. A changed principal or ceiling
+    /// requires a new admission, even for an otherwise public input.
+    fn check_metadata_actor(&self, current: &Actor) -> Result<()> {
+        let admitted = &self.admission.actor;
+        ensure!(
+            current.tenant == admitted.tenant &&
+                current.issuer == admitted.issuer &&
+                current.subject_type == admitted.subject_type &&
+                current.subject_id == admitted.subject_id &&
+                current.cedar == admitted.cedar &&
+                current.clearance == admitted.clearance,
+            RuntimeError::Denied
+        );
+        Ok(())
+    }
+
     fn check_open_projection(&self, request: &RuntimeRequest) -> Result<()> {
         ensure!(
             self.sealed
@@ -1236,11 +1252,8 @@ impl GolService {
         *phase = "binding";
         let binding = self.open_binding(&worker, &request).await?;
         let opened = self.open_lease(&worker, request, binding, phase).await?;
-        *phase = "dependencies";
-        self.recheck_dependencies(&worker, &mut BTreeMap::new(), None)
-            .await?;
         *phase = "metadata";
-        self.lease_metadata(&worker, opened).await
+        retry_worker_metadata(|| self.lease_metadata(&worker, &opened)).await
     }
 
     async fn open_binding(
@@ -1358,7 +1371,7 @@ impl GolService {
     async fn lease_metadata(
         &self,
         worker: &Worker,
-        opened: OpenedLease,
+        opened: &OpenedLease,
     ) -> Result<RuntimeLease> {
         let OpenedLease {
             tenant_id,
@@ -1368,31 +1381,41 @@ impl GolService {
         } = opened;
         let backend = self.backend()?;
         ensure!(backend.signer.is_some(), "GOL effect signing unavailable");
+        // One open is one relationship decision. Retry the entire projection
+        // on transient failure so no grants or symbols cross revisions.
+        let relationships = backend
+            .provider
+            .read_snapshot(&worker.admission.actor.subject_id)
+            .await
+            .ok_or(RuntimeError::Unavailable)?;
+        self.recheck_dependencies(
+            worker,
+            &mut BTreeMap::new(),
+            Some(&relationships),
+        )
+        .await?;
         let actor = self
-            .actor(&tenant_id, &worker.admission.actor.subject_id)
+            .actor(tenant_id, &worker.admission.actor.subject_id)
             .await?;
+        worker.check_metadata_actor(&actor)?;
         let mut symbols = Vec::new();
         let mut schemas = BTreeMap::new();
-        let mut reader_lease = Arc::clone(&lease);
+        let mut reader_lease = Arc::clone(lease);
         for key in worker_metadata_targets(
             &lease.targets,
             metadata_target.as_deref(),
         )? {
-            let (refreshed, metadata) = retry_worker_metadata(|| {
-                let context_id = context_id.as_str();
-                let actor = &actor;
-                let reader = Arc::clone(&reader_lease);
-                async move {
-                    let reader =
-                        self.refresh_lease(worker, context_id, reader).await?;
-                    let metadata = self
-                        .worker_metadata(worker, actor, &reader.archive, key)
-                        .await?;
-                    Ok((reader, metadata))
-                }
-            })
-            .await?;
-            reader_lease = refreshed;
+            reader_lease =
+                self.refresh_lease(worker, context_id, reader_lease).await?;
+            let metadata = self
+                .worker_metadata(
+                    worker,
+                    &actor,
+                    &reader_lease.archive,
+                    key,
+                    &relationships,
+                )
+                .await?;
             let Some(metadata) = metadata else {
                 if metadata_target.is_some() {
                     return Err(RuntimeError::Denied.into());
@@ -1403,7 +1426,7 @@ impl GolService {
                 schemas.insert(key.clone(), schema);
             }
 
-            worker.retain_metadata(&lease, key, metadata.fields)?;
+            worker.retain_metadata(lease, key, metadata.fields)?;
             symbols.push(metadata.symbol);
         }
         let version = lease
@@ -1421,13 +1444,13 @@ impl GolService {
                 .store(true, Ordering::Release);
         }
         Ok(RuntimeLease {
-            computation_scope: worker.computation_scope(&actor, &lease)?,
-            tenant_id,
+            computation_scope: worker.computation_scope(&actor, lease)?,
+            tenant_id: tenant_id.clone(),
             ontology_id: lease.ontology.clone(),
             ontology_version: version,
             source_revision: lease.source_revision.clone(),
             generation_id: lease.archive.generation().to_string(),
-            context_id,
+            context_id: context_id.clone(),
             symbols,
             schemas,
         })
@@ -1439,6 +1462,7 @@ impl GolService {
         actor: &Actor,
         archive: &RemoteArchive,
         key: &str,
+        relationships: &DecisionProvider<'_>,
     ) -> Result<Option<WorkerMetadata>> {
         let backend = self.backend()?;
         let target = resolve(archive, key)?;
@@ -1454,10 +1478,11 @@ impl GolService {
                 context_flow: &backend.profile.context_floor,
             })
             .await?;
+        let prepared = prepared.at_consistency(&relationships.consistency);
         let projection = prepared.projection(access, BTreeSet::new())?;
         let Some(description) = worker_description(
             archive
-                .describe_checked(&projection, &prepared, &backend.provider)
+                .describe_checked(&projection, &prepared, relationships)
                 .await,
         )?
         else {
@@ -1473,9 +1498,13 @@ impl GolService {
             worker_symbol(description, &projection.root.access.route.target)?;
         let projection =
             prepared.projection(projection.root.access, fields)?;
-        let schema =
-            Self::worker_schema(backend, archive, &projection, &prepared)
-                .await?;
+        let schema = Self::worker_schema(
+            relationships,
+            archive,
+            &projection,
+            &prepared,
+        )
+        .await?;
         Ok(Some(WorkerMetadata {
             symbol,
             schema,
@@ -1484,7 +1513,7 @@ impl GolService {
     }
 
     async fn worker_schema(
-        backend: &super::Backend,
+        relationships: &DecisionProvider<'_>,
         archive: &RemoteArchive,
         projection: &galadril_ontology::export::Projection,
         prepared: &snapshot::Snapshot<'_>,
@@ -1500,7 +1529,7 @@ impl GolService {
                     mappings: &mappings,
                 },
                 prepared,
-                &backend.provider,
+                relationships,
             )
             .await;
         ensure!(archive.is_live(), RemoteError::Expired);
@@ -4039,6 +4068,28 @@ mod tests {
         ));
         assert_eq!(directory.calls.load(Ordering::Relaxed), 0);
 
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn metadata_rejects_a_clearance_change_after_admission() -> Result<()>
+    {
+        let (_, _, worker) =
+            runtime_fixture(Arc::new(IdentityProbe::default()))?;
+        let admitted = &worker.admission.actor;
+        worker.check_metadata_actor(admitted)?;
+        let reduced = Actor {
+            issuer: admitted.issuer.clone(),
+            tenant: admitted.tenant.clone(),
+            subject_type: admitted.subject_type.clone(),
+            subject_id: admitted.subject_id.clone(),
+            cedar: admitted.cedar.clone(),
+            clearance: Clearance::new(Classification::Public),
+        };
+        let denied = worker.check_metadata_actor(&reduced);
+        assert!(denied.is_err_and(
+            |error| worker_runtime_failure(&error) == RuntimeError::Denied
+        ));
         Ok(())
     }
 
