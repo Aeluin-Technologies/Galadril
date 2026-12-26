@@ -120,6 +120,24 @@ rust_test(
     ),
 )
 
+rust_library(
+    name = "gol_linkage_fixture",
+    testonly = True,
+    srcs = [
+        "tests/gol_linkage.rs",
+        "tests/support/memory.rs",
+        "tests/support/rustfs.rs",
+    ],
+    compile_data = ["//infrastructure/gol:configuration"],
+    crate_root = "tests/gol_linkage.rs",
+    proc_macro_deps = all_crate_deps(proc_macro = True),
+    visibility = ["//platform/vision/rust:__pkg__"],
+    deps = [":registry"] + all_crate_deps(
+        normal = True,
+        normal_dev = True,
+    ),
+)
+
 rust_test(
     name = "gol_linkage_test",
     size = "large",

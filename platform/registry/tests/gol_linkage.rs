@@ -7,7 +7,6 @@ use anyhow::{Context, Result, ensure};
 use galadril_ontology::SymbolRef;
 use galadril_registry::capabilities::ExecutableCapabilityCatalog;
 use galadril_registry::domain::{PutPipeline, Registry};
-use galadril_registry::gol::projection::ProjectionApproval;
 use galadril_registry::gol::{GolFile, registered_external_types};
 use galadril_registry::gol_service::{
     GolCompileApproval, GolPublicationConfig, MetadataProvisioner,
@@ -29,9 +28,11 @@ mod memory;
 #[path = "support/rustfs.rs"]
 mod rustfs;
 
-const TENANT: &str = "tenant_a";
+/// Tenant owning the release and its credentials.
+pub const TENANT: &str = "tenant_a";
 const ONTOLOGY: &str = "fixture.linkage";
-const ANCHOR: &str = "fixture.linkage::Sample";
+/// GOL authority required by both executable capabilities.
+pub const ANCHOR: &str = "fixture.linkage::Sample";
 const FIRST: &str = "capture.algorithm.acquire";
 const SECOND: &str = "review.algorithm.inspect";
 const VERSION: &str = "1.0.0";
@@ -104,10 +105,11 @@ fn catalog(source: &str, output: &str) -> Result<ExecutableCapabilityCatalog> {
     }
     let pin = json!({"ontology_id":ONTOLOGY, "source_sha256":format!("{:x}", digest.finalize())});
     let approval = |id: &str, key: &str| {
+        let artifact = if id == FIRST { "a" } else { "b" };
         json!({
             "capability_id":id,"capability_version":VERSION,
             "capability_binding":{
-                "artifact_sha256":"a".repeat(64),"projection_version":1,
+                "artifact_sha256":artifact.repeat(64),"projection_version":1,
                 "input_path":"data.raw","output_key":key
             },
             "composition_binding":pin
@@ -279,50 +281,126 @@ async fn bind(
     Ok(revision)
 }
 
+/// A tenant deployment shared by Registry and the Vision integration suite.
+#[derive(Clone)]
+pub struct LinkedPair {
+    service: Arc<Registry<Store>>,
+    /// The exact active Registry revision.
+    pub revision: String,
+    /// The active RustFS generation of the two contracts.
+    pub generation: String,
+}
+
+/// Own the RustFS process until the consumer has finished all calls.
+pub use rustfs::RustFs as Storage;
+
+impl LinkedPair {
+    /// Publish and restart under the exact deployment catalog.
+    ///
+    /// # Errors
+    ///
+    /// Fails if RustFS, the compiler, the activation CAS or publication fails.
+    pub async fn start() -> Result<(Self, Storage)> {
+        use ExecutableCapabilityState::Active;
+        let fixture = rustfs::start()
+            .await
+            .map_err(|error| anyhow::anyhow!("{error}"))?;
+        let store = Store::default();
+        let service = registry(
+            store.clone(),
+            fixture.client.clone(),
+            catalog(SOURCE, "second")?,
+        )?;
+        assert!(transition(&service, FIRST, Active).await.is_err());
+        let generation = publish(&service, SOURCE, None, None).await?;
+        ensure!(
+            !rustfs::object_keys(&fixture.client)
+                .await
+                .map_err(|error| anyhow::anyhow!("{error}"))?
+                .is_empty()
+        );
+        let mismatched = registry(
+            store.clone(),
+            rustfs::client(&fixture.endpoint),
+            catalog(SOURCE, "other")?,
+        )?;
+        assert!(transition(&mismatched, FIRST, Active).await.is_err());
+        assert!(transition(&service, SECOND, Active).await.is_err());
+        transition(&service, FIRST, Active).await?;
+        transition(&service, SECOND, Active).await?;
+        let invalid = bind(&service, "invalid", "input").await?;
+        assert!(
+            service
+                .publish_pipeline(TENANT, "invalid", &invalid)
+                .await
+                .is_err()
+        );
+        let revision = bind(&service, "chain", "sample").await?;
+        service.publish_pipeline(TENANT, "chain", &revision).await?;
+        let restarted = registry(
+            store,
+            rustfs::client(&fixture.endpoint),
+            catalog(SOURCE, "second")?,
+        )?;
+
+        Ok((
+            Self {
+                service: restarted,
+                revision,
+                generation,
+            },
+            fixture,
+        ))
+    }
+
+    /// Return the exact wire response used by Vision.
+    ///
+    /// # Errors
+    ///
+    /// Rejects stale epochs, missing publications and inactive generations.
+    pub async fn runtime(&self) -> Result<Vec<u8>> {
+        let response = RegistryGrpc::new(Arc::clone(&self.service))
+            .get_runtime_pipeline(tonic::Request::new(
+                galadril_registry::proto::GetRuntimePipelineRequest {
+                    tenant_id: TENANT.into(),
+                    pipeline_id: "chain".into(),
+                    revision_id: self.revision.clone(),
+                },
+            ))
+            .await?
+            .into_inner();
+        ensure!(
+            response.head_revision_id == self.revision &&
+                response.pipeline_id == "chain"
+        );
+        Ok(response.definition_json)
+    }
+
+    /// Revoke the upstream capability through Registry's real activation CAS.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the fixture no longer owns the selected release.
+    pub async fn revoke(&self) -> Result<()> {
+        transition(&self.service, FIRST, ExecutableCapabilityState::Revoked)
+            .await?;
+        Ok(())
+    }
+}
+
 #[tokio::test]
 async fn composition_requires_complete_approvals_and_exact_active_effects()
 -> Result<()> {
     use ExecutableCapabilityState::{Active, Revoked};
-    let fixture = rustfs::start()
-        .await
-        .map_err(|error| anyhow::anyhow!("{error}"))?;
-    let store = Store::default();
-    let service = registry(
-        store.clone(),
-        fixture.client.clone(),
-        catalog(SOURCE, "second")?,
-    )?;
-    assert!(transition(&service, FIRST, Active).await.is_err());
-    let generation = publish(&service, SOURCE, None, None).await?;
-    ensure!(
-        !rustfs::object_keys(&fixture.client)
-            .await
-            .map_err(|error| anyhow::anyhow!("{error}"))?
-            .is_empty()
-    );
-    let mismatched = registry(
-        store.clone(),
-        rustfs::client(&fixture.endpoint),
-        catalog(SOURCE, "other")?,
-    )?;
-    assert!(transition(&mismatched, FIRST, Active).await.is_err());
-    assert!(transition(&service, SECOND, Active).await.is_err());
-    transition(&service, FIRST, Active).await?;
-    transition(&service, SECOND, Active).await?;
-    let invalid = bind(&service, "invalid", "input").await?;
-    assert!(
-        service
-            .publish_pipeline(TENANT, "invalid", &invalid)
-            .await
-            .is_err()
-    );
-    let revision = bind(&service, "chain", "sample").await?;
-    service.publish_pipeline(TENANT, "chain", &revision).await?;
-    let restarted = registry(
-        store,
-        rustfs::client(&fixture.endpoint),
-        catalog(SOURCE, "second")?,
-    )?;
+    use galadril_registry::gol::projection::ProjectionApproval;
+    let (
+        LinkedPair {
+            service: restarted,
+            revision,
+            generation,
+        },
+        storage,
+    ) = LinkedPair::start().await?;
     let runtime = restarted
         .runtime_pipeline(TENANT, "chain", &revision)
         .await?;
@@ -369,6 +447,6 @@ async fn composition_requires_complete_approvals_and_exact_active_effects()
     )
     .await?;
     assert!(resolve(&grpc, FIRST).await?.release.is_none());
-    drop(fixture.container);
+    drop(storage.container);
     Ok(())
 }

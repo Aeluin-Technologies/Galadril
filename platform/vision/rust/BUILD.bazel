@@ -62,6 +62,34 @@ rust_test(
 )
 
 rust_test(
+    name = "gol_composition_test",
+    size = "large",
+    srcs = glob(["tests/gol_composition/*.rs"]),
+    crate_root = "tests/gol_composition/qualification.rs",
+    exec_properties = DOCKER_TEST_EXEC_PROPERTIES,
+    proc_macro_deps = all_crate_deps(proc_macro = True),
+    tags = [
+        "integration",
+        "no-cache",
+        "no-sandbox",
+        "requires-docker",
+    ],
+    deps = [
+        ":vision",
+        "//platform/execution/protocol",
+        "//platform/registry",
+        "//platform/registry:gol_linkage_fixture",
+        "//platform/vision/orchestration",
+        "@crates//:anyhow",
+        "@crates//:tempfile",
+        "@crates//:tokio-stream",
+    ] + all_crate_deps(
+        normal = True,
+        normal_dev = True,
+    ),
+)
+
+rust_test(
     name = "ledger_postgres_test",
     size = "large",
     srcs = ["tests/ledger_postgres.rs"],
