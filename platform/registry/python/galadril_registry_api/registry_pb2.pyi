@@ -506,7 +506,7 @@ class ListGolOntologiesResponse(_message.Message):
     def __init__(self, ontologies: _Optional[_Iterable[_Union[GolSummary, _Mapping]]] = ...) -> None: ...
 
 class GolBinding(_message.Message):
-    __slots__ = ("pipeline_id", "block_id", "ontology_id", "generation", "source_revision", "symbols", "updated_at_ms", "head_revision_id", "resource_resolver")
+    __slots__ = ("pipeline_id", "block_id", "ontology_id", "generation", "source_revision", "symbols", "updated_at_ms", "head_revision_id", "resource_resolver", "projection_version", "projection_publication_sha256")
     PIPELINE_ID_FIELD_NUMBER: _ClassVar[int]
     BLOCK_ID_FIELD_NUMBER: _ClassVar[int]
     ONTOLOGY_ID_FIELD_NUMBER: _ClassVar[int]
@@ -516,6 +516,8 @@ class GolBinding(_message.Message):
     UPDATED_AT_MS_FIELD_NUMBER: _ClassVar[int]
     HEAD_REVISION_ID_FIELD_NUMBER: _ClassVar[int]
     RESOURCE_RESOLVER_FIELD_NUMBER: _ClassVar[int]
+    PROJECTION_VERSION_FIELD_NUMBER: _ClassVar[int]
+    PROJECTION_PUBLICATION_SHA256_FIELD_NUMBER: _ClassVar[int]
     pipeline_id: str
     block_id: str
     ontology_id: str
@@ -525,7 +527,9 @@ class GolBinding(_message.Message):
     updated_at_ms: int
     head_revision_id: str
     resource_resolver: PublishedResourceResolver
-    def __init__(self, pipeline_id: _Optional[str] = ..., block_id: _Optional[str] = ..., ontology_id: _Optional[str] = ..., generation: _Optional[str] = ..., source_revision: _Optional[str] = ..., symbols: _Optional[_Iterable[str]] = ..., updated_at_ms: _Optional[int] = ..., head_revision_id: _Optional[str] = ..., resource_resolver: _Optional[_Union[PublishedResourceResolver, _Mapping]] = ...) -> None: ...
+    projection_version: int
+    projection_publication_sha256: str
+    def __init__(self, pipeline_id: _Optional[str] = ..., block_id: _Optional[str] = ..., ontology_id: _Optional[str] = ..., generation: _Optional[str] = ..., source_revision: _Optional[str] = ..., symbols: _Optional[_Iterable[str]] = ..., updated_at_ms: _Optional[int] = ..., head_revision_id: _Optional[str] = ..., resource_resolver: _Optional[_Union[PublishedResourceResolver, _Mapping]] = ..., projection_version: _Optional[int] = ..., projection_publication_sha256: _Optional[str] = ...) -> None: ...
 
 class PublishedResourceResolver(_message.Message):
     __slots__ = ("tenant_id", "pipeline_id", "pipeline_revision_id", "block_id", "capability_id", "capability_version", "activation_revision", "publication_sha256", "release")

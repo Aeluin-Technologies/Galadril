@@ -27,7 +27,37 @@ pub(crate) struct RuntimeResourceResolver<'a> {
 
 pub(crate) struct RuntimeGolBinding<'a> {
     pub(crate) binding: GolBindingRecord,
+    pub(crate) projection_publication_sha256: Option<String>,
     pub(crate) resource_resolver: Option<RuntimeResourceResolver<'a>>,
+}
+
+/// Match Vision's immutable definition bytes. A flattened nested step
+/// commits to the whole root before resolving its individual origin.
+fn projection_digest(
+    step: &Value,
+    definition: &Value,
+) -> Result<Option<String>> {
+    let Some(binding) = step
+        .get("capability_binding")
+        .filter(|value| !value.is_null())
+    else {
+        return Ok(None);
+    };
+    match (
+        binding.get("projection_version").and_then(Value::as_u64),
+        binding.get("gol_projection_sha256"),
+    ) {
+        (Some(1), None) => Ok(None),
+        (Some(2), Some(Value::String(pin)))
+            if crate::domain::source_schema::valid_sha256(pin) =>
+        {
+            Ok(Some(format!(
+                "{:x}",
+                Sha256::digest(serde_json::to_vec(definition)?)
+            )))
+        },
+        _ => anyhow::bail!("Invalid published projection"),
+    }
 }
 
 impl<S: RevisionStore> Registry<S> {
@@ -361,6 +391,8 @@ impl<S: RevisionStore> Registry<S> {
                 })
             })
             .context("GOL runtime block unavailable")?;
+        let projection_publication_sha256 =
+            projection_digest(step, definition)?;
         let (pipeline, revision, block) = match step.get("origin") {
             None | Some(Value::Null) => (pipeline, revision, block),
             Some(origin) => {
@@ -412,6 +444,7 @@ impl<S: RevisionStore> Registry<S> {
             None
         };
         Ok(RuntimeGolBinding {
+            projection_publication_sha256,
             binding,
             resource_resolver,
         })

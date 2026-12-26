@@ -56,3 +56,26 @@ fn gateway_metadata_preserves_wire_format_and_redacts_debug_output()
     assert!(super::GatewayCredential::from_key(&[0; 31]).is_err());
     Ok(())
 }
+
+#[test]
+fn typed_publication_negotiation_requires_one_exact_version() {
+    use tonic::metadata::MetadataValue;
+
+    use super::{PROJECTION_PROTOCOL, accepts_typed_binding};
+
+    let mut request =
+        tonic::Request::new(crate::proto::GetGolBindingRequest::default());
+    assert!(!accepts_typed_binding(&request));
+    request
+        .metadata_mut()
+        .insert(PROJECTION_PROTOCOL, MetadataValue::from_static("1"));
+    assert!(!accepts_typed_binding(&request));
+    request
+        .metadata_mut()
+        .insert(PROJECTION_PROTOCOL, MetadataValue::from_static("2"));
+    assert!(accepts_typed_binding(&request));
+    request
+        .metadata_mut()
+        .append(PROJECTION_PROTOCOL, MetadataValue::from_static("2"));
+    assert!(!accepts_typed_binding(&request));
+}

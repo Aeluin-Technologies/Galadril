@@ -39,6 +39,18 @@ use crate::domain::gol::{GolDiagnostic, GolFile};
 use crate::domain::state::{AnalyticRecord, GolBindingRecord};
 use crate::proto;
 
+/// GetGolBinding protocol negotiation. A v2 response must never reach an
+/// older Gateway that silently discards unknown protobuf fields.
+pub const PROJECTION_PROTOCOL: &str = "x-galadril-projection-version";
+
+fn accepts_typed_binding(
+    request: &Request<proto::GetGolBindingRequest>,
+) -> bool {
+    let mut versions = request.metadata().get_all(PROJECTION_PROTOCOL).iter();
+    versions.next().and_then(|v| v.to_str().ok()) == Some("2") &&
+        versions.next().is_none()
+}
+
 /// Cloneable generated client used by trusted internal services.
 pub type RegistryClient = proto::registry_client::RegistryClient<
     tonic::service::interceptor::InterceptedService<
@@ -1093,9 +1105,12 @@ where
         let binding = request.binding.ok_or_else(|| {
             Status::invalid_argument("GOL binding is required")
         })?;
-        if binding.resource_resolver.is_some() {
+        if binding.resource_resolver.is_some() ||
+            binding.projection_version.is_some() ||
+            binding.projection_publication_sha256.is_some()
+        {
             return Err(Status::invalid_argument(
-                "Resource resolver approval is a runtime projection",
+                "Binding approvals are runtime projections",
             ));
         }
         let input = GolBindingRecord {
@@ -1155,6 +1170,7 @@ where
         &self,
         request: Request<proto::GetGolBindingRequest>,
     ) -> Result<Response<proto::GolBinding>, Status> {
+        let typed = accepts_typed_binding(&request);
         let request = self.checked_gateway_request(request)?;
         let runtime = self
             .registry
@@ -1168,6 +1184,19 @@ where
             .map_err(domain_status)?;
         let mut response =
             binding_message(runtime.binding, &request.pipeline_revision_id);
+        response.projection_version =
+            Some(match runtime.projection_publication_sha256 {
+                Some(digest) if typed => {
+                    response.projection_publication_sha256 = Some(digest);
+                    2
+                },
+                Some(_) => {
+                    return Err(Status::failed_precondition(
+                        "Typed GOL publication required",
+                    ));
+                },
+                None => 1,
+            });
         if let Some(resolver) = runtime.resource_resolver {
             response.resource_resolver =
                 Some(proto::PublishedResourceResolver {
@@ -1275,6 +1304,8 @@ fn binding_message(
         updated_at_ms: binding.updated_at_ms,
         head_revision_id: revision.into(),
         resource_resolver: None,
+        projection_version: None,
+        projection_publication_sha256: None,
     }
 }
 
