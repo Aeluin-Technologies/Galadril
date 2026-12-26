@@ -1,0 +1,13 @@
+load("@rules_rust//rust:defs.bzl", "rust_test")
+
+rust_test(
+    name = "matched_test",
+    size = "small",
+    srcs = ["tests.rs", "wire.rs", "worker.rs"],
+    crate_root = "worker.rs",
+    edition = "2024",
+    deps = [
+        "//platform/eskg/associative",
+        "//platform/eskg/core",
+    ],
+)
