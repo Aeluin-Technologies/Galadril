@@ -1,5 +1,5 @@
 load("//build/quality:rust.bzl", "engineering_rust_docs")
-load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
 
 rust_library(
     name = "reasoning",
@@ -16,3 +16,14 @@ rust_test(
 )
 
 engineering_rust_docs(["reasoning"])
+
+rust_binary(
+    name = "diagnose",
+    testonly = True,
+    srcs = ["diagnose.rs"],
+    edition = "2024",
+    deps = [
+        ":reasoning",
+        "//platform/amarth/native/graph:graph",
+    ],
+)

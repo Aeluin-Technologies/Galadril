@@ -315,3 +315,33 @@ fn untied_fit_tests_cannot_hide_a_tied_gain_test() -> Test {
     assert_eq!(report.review, Review::Abstain(Status::Underpowered));
     Ok(())
 }
+
+#[test]
+fn ranking_is_blind_to_order_and_abstains_outside_support() -> Test {
+    let s = study(1, 1)?;
+    let row =
+        |id, covered, observed, time| -> Result<StateEvidence, GraphError> {
+            Ok(StateEvidence {
+                variable: VariableId::new(s, id)?,
+                covered,
+                observed,
+                last_change: time,
+            })
+        };
+    let a = row(1, 1, 100, 2)?;
+    let b = row(2, 1, 100, 1)?;
+    let c = row(3, 10, 100, 3)?;
+    let d = row(4, 11, 100, 3)?;
+    let e = row(5, 0, 9, 0)?;
+    assert_eq!(rank_states(s, &[d, e])?, vec![]);
+    let expected = vec![b.variable, a.variable, c.variable];
+    assert_eq!(rank_states(s, &[a, b, c, d, e])?, expected);
+    assert_eq!(rank_states(s, &[e, d, c, b, a])?, expected);
+    assert_eq!(rank_states(s, &[d, d]), Err(Error::Duplicate));
+    assert_eq!(
+        rank_states(s, &[row(1, 11, 10, 1)?]),
+        Err(Error::InvalidValue)
+    );
+    assert_eq!(rank_states(study(2, 1)?, &[a]), Err(Error::Binding));
+    Ok(())
+}
