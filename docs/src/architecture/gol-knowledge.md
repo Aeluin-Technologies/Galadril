@@ -58,7 +58,12 @@ not infer either timestamp from the ledger.
 action plans, checks property writers and versions, and binds executable
 steps to approved publications. [Vision](../../../platform/vision/rust/GOL_PROJECTIONS.md)
 validates actual inputs and proposed outputs against the committed type
-profile. An accepted logical recursion has no authority to schedule
+profile. [Gateway](../../../services/gateway/README.md#typed-gol-worker-admission)
+requires the same active publication digest for a typed lease, checkpoint or
+effect. Roll out Registry, Gateway and Vision in that order. A pre-v2
+Registry must leave the serving pool before typed publications are enabled.
+
+An accepted logical recursion has no authority to schedule
 another action. Mutual plugin references are safe only when the expanded
 operational graph remains acyclic and every installation constraint is
 satisfied. The executable profile supports single-parent algorithms.
@@ -69,9 +74,19 @@ General joins and transformation bridges require further host support.
 Run `//tests/e2e:knowledge_lifecycle_test` in the disposable integration
 stack. It exercises publication, proposal review, contradictory evidence,
 a Gateway restart, recovery, loss of a grant, correction and removal of the
-last supporting premise. The proposal and host adapter run in the test
+last supporting premise. A signed-in Chromium session recovers the
+conflicting conclusion after restart and compares the certificate with
+the one returned through the SDK. The proposal and host adapter run in the test
 process. This scenario does not qualify a distributed Vision deployment.
 The separate `//platform/registry:gol_linkage_test` uses published
-artifacts and a synthetic installation catalog. Retain the exact source
+artifacts and a synthetic installation catalog. It checks version negotiation,
+digest agreement and discovery of unrelated pipelines across revocation.
+The Vision composition test exercises the PostgreSQL ledger with simulated
+admission and algorithm implementations. It distinguishes a control edge
+from consuming the transformed parent value. The manual GitHub Actions
+workload `knowledge` runs all three scenarios and the Python coverage gate
+on Linux through BuildBuddy without reusing test results.
+
+Retain the exact source
 identity and test invocation with each qualification. Do not retain
 session cookies, locators, raw evidence or keys in public diagnostics.
