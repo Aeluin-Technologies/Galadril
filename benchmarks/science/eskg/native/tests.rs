@@ -150,3 +150,28 @@ fn scalar_limit_is_not_a_byte_limit() {
         Err(Error::Budget)
     );
 }
+
+#[test]
+fn refusals_are_terminal_control_frames_after_denial() -> Result<(), Error> {
+    for (wire, frames) in [
+        ("129 0\n", vec!["REFUSED"]),
+        ("1 0\nword\n\n", vec!["SEALED", "REFUSED"]),
+        ("1 0\nword\nother\n", vec!["SEALED", ""]),
+        ("1 0\nword\nword\n", vec!["SEALED", "0"]),
+    ] {
+        let mut lines = Vec::new();
+        serve(wire.as_bytes(), Arm::Bm25, |s| {
+            lines.push(s.to_owned());
+            Ok(())
+        })?;
+        assert_eq!(lines, frames);
+    }
+    let mut sends = 0;
+    let result = serve("1 0\nword\nword\n".as_bytes(), Arm::Bm25, |_| {
+        sends += 1;
+        Err(Error::Unavailable)
+    });
+    assert_eq!(sends, 1);
+    assert_eq!(result, Err(Error::Unavailable));
+    Ok(())
+}

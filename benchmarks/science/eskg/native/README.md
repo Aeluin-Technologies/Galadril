@@ -44,6 +44,12 @@ termination throughout, no CR or trailing fields.
    Reject all partial output. Never reroute a failure to another method.
    An empty authorized universe is handled outside the worker.
 
+After `DENIED`, a terminal `REFUSED` line can replace either `SEALED` or
+the ranking on an input or computation error. Require exit zero and EOF
+for this explicit refusal. Record it separately from an empty ranking.
+A failed isolation probe or output write exits unsuccessfully and must
+invalidate the run. Never infer a refusal from missing output.
+
 ## Limits and meaning
 
 At most 128 units with 16,384 Unicode scalars each and 2,048 scalars per
