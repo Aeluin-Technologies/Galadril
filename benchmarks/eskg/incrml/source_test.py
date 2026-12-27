@@ -106,7 +106,7 @@ class HistoryTest(unittest.TestCase):
         header = b"FID,the_geom,code,timestamp,air_pressure,air_temperature,relative_humidity,precipitation,wind_speed,wind_direction,qc_flags\n"
         row = b"x,point,1,t,12,10,9,7,0,1,ok\n"
         source.project(header + row, a)
-        source.project(header + row, b)
+        source.project(header + row.replace(b"x,", b"other,"), b)
         self.assertEqual(a, b)
         self.assertEqual(len(a), 1)
         for invalid in (

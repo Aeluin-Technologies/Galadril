@@ -48,6 +48,7 @@ class History:
         """Validate all CSV fields. Use NUL framing only after excluding NULs."""
         if b"\x00" in body:
             raise ValueError("Invalid weather framing")
+        fids: set[str] = set()
         with io.TextIOWrapper(
             io.BytesIO(body), encoding="utf-8-sig", newline=""
         ) as stream:
@@ -61,7 +62,14 @@ class History:
                     raise ValueError("Invalid KMI measurement width") from None
                 if not row[2] or not row[3]:
                     raise ValueError("Incomplete KMI measurement")
-                self.add(state, row[0], "\x00".join(row[1:]).encode())
+                if not row[0] or row[0] in fids:
+                    raise ValueError("Invalid or repeated KMI FID")
+                fids.add(row[0])
+                self.add(
+                    state,
+                    row[2] + "\x00" + row[3],
+                    "\x00".join(row[1:]).encode(),
+                )
         if not state:
             raise ValueError("Empty weather release")
 
