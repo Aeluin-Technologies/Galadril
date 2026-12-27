@@ -16,14 +16,14 @@ def verify_residency(state: str, relations: int, pages: int) -> None:
     if relations != 10 or not (
         (state == "cold" and pages == 0) or (state == "warm" and pages > 0)
     ):
-        raise ValueError("Unexpected projection buffer residency")
+        raise ValueError(f"{state} relations={relations} pages={pages}")
 
 
 def _pages(admin: Database, state: str) -> int:
     result = admin.execute("""
         SELECT (SELECT count(*) FROM fixture_files),count(*)
         FROM cache_probe.pg_buffercache b
-        JOIN fixture_files f ON b.relfilenode=pg_relation_filenode(f.oid)
+        JOIN fixture_files f ON b.relfilenode=f.filenode
         WHERE b.reldatabase=(SELECT oid FROM pg_database WHERE datname=current_database())
     """).fetchone()
     if result is None:
@@ -31,7 +31,11 @@ def _pages(admin: Database, state: str) -> int:
     relations, pages = result
     if not isinstance(relations, int) or not isinstance(pages, int):
         raise ValueError("Non-integer buffer count")
-    verify_residency(state, relations, pages)
+    try:
+        verify_residency(state, relations, pages)
+    except ValueError:
+        print("Invalid residency", state, relations, pages, flush=True)
+        raise
     return pages
 
 
@@ -45,9 +49,10 @@ def _prepare(admin: Database) -> None:
         WITH base AS (SELECT oid FROM pg_class WHERE relnamespace='public'::regnamespace
             AND relname IN ('cap_entity','cap_fact','cap_support','cap_change')
             AND relkind='r' AND relowner='galadril_app'::regrole)
-        SELECT oid FROM base UNION ALL
-        SELECT indexrelid FROM pg_index JOIN base ON indrelid=base.oid
+        SELECT oid,pg_relation_filenode(oid) AS filenode FROM base UNION ALL
+        SELECT indexrelid,pg_relation_filenode(indexrelid) FROM pg_index JOIN base ON indrelid=base.oid
     """)
+    admin.execute("ANALYZE fixture_files")
     admin.execute("CHECKPOINT")
 
 
@@ -55,6 +60,10 @@ def _reset(admin: Database) -> None:
     admin.execute("""
         SELECT cache_probe.pg_buffercache_evict_relation(oid::regclass)
         FROM fixture_files
+        WHERE filenode IN (
+           SELECT relfilenode FROM cache_probe.pg_buffercache
+           WHERE reldatabase=(SELECT oid FROM pg_database WHERE datname=current_database())
+        )
     """)
 
 
@@ -124,42 +133,52 @@ def paired(port: int, data: Population, frozen: list[Request]) -> None:
         autocommit=True,
     ) as admin:
         _prepare(admin)
-        for operation, ceiling in TARGET_MS.items():
-            _individual(admin, port, data, frozen, operation, ceiling)
-            clients = 8
-            _reset(admin)
-            for phase, state in enumerate(("cold", "warm"), start=2):
-                name = f"{operation}-{clients}-{state}"
-                before = sample()
-                pages = _pages(admin, state)
-                start = monotonic_ns()
-                rows = _iteration(
-                    port, data, operation, frozen, clients, phase, False
-                )
-                wall = monotonic_ns() - start
-                after = sample()
-                end_pages = _pages(admin, "warm")
-                if sorted(s.index for s in rows) != list(range(len(frozen))):
-                    raise ValueError("Incomplete paired cache pass")
-                latency = percentiles([s.elapsed_ns for s in rows])
-                aggregate = {
-                    "n": len(rows),
-                    "start_pages": pages,
-                    "end_pages": end_pages,
-                    "wall_ns": wall,
-                    "latency_ns": latency,
-                    "ceiling_ms": ceiling,
-                    "observed_over_ceiling": latency["p95"]
-                    > ceiling * 1_000_000,
-                    "slowest": vars(max(rows, key=lambda s: s.elapsed_ns)),
-                }
-                emit(
-                    name,
-                    {
-                        "summary": aggregate,
-                        "before": before,
-                        "after": after,
-                        "samples": [vars(s) for s in rows],
-                    },
-                )
-                print(name, aggregate, flush=True)
+        with admin.transaction():
+            admin.execute("""
+                LOCK TABLE public.cap_entity,public.cap_fact,public.cap_support,public.cap_change
+                IN SHARE UPDATE EXCLUSIVE MODE
+            """)
+            _passes(admin, port, data, frozen)
+
+
+def _passes(
+    admin: Database, port: int, data: Population, frozen: list[Request]
+) -> None:
+    for operation, ceiling in TARGET_MS.items():
+        _individual(admin, port, data, frozen, operation, ceiling)
+        clients = 8
+        _reset(admin)
+        for phase, state in enumerate(("cold", "warm"), start=2):
+            name = f"{operation}-{clients}-{state}"
+            before = sample()
+            pages = _pages(admin, state)
+            start = monotonic_ns()
+            rows = _iteration(
+                port, data, operation, frozen, clients, phase, False
+            )
+            wall = monotonic_ns() - start
+            after = sample()
+            end_pages = _pages(admin, "warm")
+            if sorted(s.index for s in rows) != list(range(len(frozen))):
+                raise ValueError("Incomplete paired cache pass")
+            latency = percentiles([s.elapsed_ns for s in rows])
+            aggregate = {
+                "n": len(rows),
+                "start_pages": pages,
+                "end_pages": end_pages,
+                "wall_ns": wall,
+                "latency_ns": latency,
+                "ceiling_ms": ceiling,
+                "observed_over_ceiling": latency["p95"] > ceiling * 1_000_000,
+                "slowest": vars(max(rows, key=lambda s: s.elapsed_ns)),
+            }
+            emit(
+                name,
+                {
+                    "summary": aggregate,
+                    "before": before,
+                    "after": after,
+                    "samples": [vars(s) for s in rows],
+                },
+            )
+            print(name, aggregate, flush=True)

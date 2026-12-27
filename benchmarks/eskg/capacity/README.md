@@ -292,3 +292,16 @@ changes neither the occurrence-level answer nor the independent 30-second
 statement cap. Do not equate server rows or encoded bytes with logical
 second-hop paths. Comparisons across encodings and worker allocations are
 descriptive only.
+
+The [initial reference-encoded cache run](https://app.buildbuddy.io/invocation/46d93a32-d7d9-4c9d-bd2a-8cdf058dfc5a)
+failed its residency invariant before completing the first 1,000 entity
+pairs. The initial failure report did not distinguish nonzero cold pages,
+zero warm pages or a relation count mismatch. Its values cannot qualify
+the cache experiment. A follow-up isolates the test tables from concurrent
+maintenance with a SHARE UPDATE EXCLUSIVE lock. This permits ordinary
+queries and inserts on the disposable projection. The operator snapshots
+file identities and evicts only fixture relations with resident buffers.
+An independent rescan still requires zero cold pages and positive warm
+residency. A violation reports the state, relation count and page count.
+This intervention controls a possible confounder without establishing the
+cause of the earlier failure.

@@ -26,7 +26,9 @@ class ControlsTest(unittest.TestCase):
             ("warm", 9, 1),
             ("unknown", 10, 1),
         ):
-            with self.assertRaises(ValueError):
+            with self.assertRaisesRegex(
+                ValueError, f"{state} relations={relations} pages={pages}"
+            ):
                 verify_residency(state, relations, pages)
 
     def test_forward_or_foreign_exemplars_fail(self) -> None:
