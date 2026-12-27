@@ -99,3 +99,34 @@ and output digests alone cannot establish official answer equivalence. The
 official two-engine cross-validator, ACID checks, concurrent streams, pricing,
 audit and reference-system scoring are separate requirements. No instrumented
 execution here establishes any of them.
+
+## Independent SF10 answer control
+
+The [pinned catalogue](https://github.com/ldbc/ldbc_snb_bi/blob/47dd38b40844ecdb0e42e5a610c369535304786d/snb-bi-pre-generated-data-sets.md#validation-parameters)
+links to [Umbra validation output](https://datasets.ldbcouncil.org/bi-pre-audit/output-sf10-validation-umbra.tar.zst)
+for SF10. The first remote inventory recorded 333,971 compressed bytes,
+SHA-256 `b491c73deb27c53cb8a98a57c06f3fa7d71a298f1b7a34c5a80d076f7bc93dd6`,
+12 files and 3,660,321 expanded bytes. `reference_inventory_test` is a
+discovery action. It reads metadata from the published answers and separate
+substitution archive. Only the pinned answers feed the comparison.
+
+* `reference_test` exercises ordering, exact integral identity, float
+  tolerance, result shape and parameter validation.
+* `sf10_reference_prepare` verifies the validation archive and checks each
+  archived parameter dictionary against the typed names from the generated
+  SF10 header. The per-variant `aligned_power_inputs` count reports exact
+  string agreement at the same ordinal. Differences limit transfer of the
+  correctness evidence to the generated power workload.
+* `sf10_reference` repeats that preflight, loads the graph, commits the
+  first day and runs 30 cases for each variant with the **archived**
+  parameter values. It compares all ordered rows in the
+  [reference column order](https://github.com/ldbc/ldbc_snb_bi/blob/47dd38b40844ecdb0e42e5a610c369535304786d/common/result_mapping.py).
+  Integral, Boolean and text cells must agree exactly. Floating-point
+  answers use absolute tolerance 0.00001 and zero relative tolerance.
+  Report mismatches by zero-based ordinal. The run fails on any discrepancy.
+
+The comparator is independent of the timed run and does not execute the
+[official validator](https://github.com/ldbc/ldbc_snb_bi/blob/47dd38b40844ecdb0e42e5a610c369535304786d/scripts/cross-validate.py).
+Archive publication does not identify a source revision for the producing
+Umbra run. Record discrepancies even if version drift is suspected. The
+catalogue lists no corresponding SF1 validation archive.
