@@ -82,12 +82,15 @@ fn main() -> Result<()> {
     let count = match population.as_str() {
         "BlueBike" => 1440u64,
         "NMBS" => 7,
+        "KMI" => 144,
+        "VVC" => 28_761,
         _ => anyhow::bail!("unknown population"),
     };
-    let all = args.next().context("missing ALL digest")?;
+    let binding = args.next().context("missing archive or manifest digest")?;
     let changes = args.next().context("missing CHANGE digest")?;
-    ensure!(digest(&all) && digest(&changes) && args.next().is_none());
-    let archive: [u8; 32] = Sha256::digest(format!("{all}{changes}")).into();
+    ensure!(digest(&binding) && digest(&changes) && args.next().is_none());
+    let archive: [u8; 32] =
+        Sha256::digest(format!("{binding}{changes}")).into();
     let mut lines = io::stdin().lock().lines();
     let header = lines.next().context("missing cohort")??;
     let keys = header.split_ascii_whitespace().collect::<Vec<_>>();

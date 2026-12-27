@@ -243,3 +243,24 @@ rust_binary(
         ("nmbs", "NMBS"),
     ]
 ]
+
+[
+    py_test(
+        name = key + "_source_certified",
+        size = "enormous",
+        srcs = ["run.py"],
+        args = [prefix, "source_bridge", "0", "$(rootpath :certify)"],
+        data = [":certify"],
+        exec_properties = PUBLIC_WORKER | {"test.EstimatedComputeUnits": "8"},
+        main = "run.py",
+        tags = ["manual", "benchmark", "requires-network"],
+        deps = [
+            ":baseline",
+            "//benchmarks/eskg:download",
+        ],
+    )
+    for key, prefix in [
+        ("vvc", "VVC"),
+        ("kmi", "KMI"),
+    ]
+]

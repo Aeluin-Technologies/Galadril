@@ -211,7 +211,9 @@ class Profile(Contract):
             raise ValueError("Missing ALL archive pin")
         return self.all_versions
 
-    def read(self, path: Path, count: int, *, project: bool) -> Capture:
+    def read(
+        self, path: Path, count: int, *, project: bool, by_board: bool = False
+    ) -> Capture:
         """Check source identity on both sides and materialize the ALL arm."""
         if self.layout == "KMI":
 
@@ -228,7 +230,7 @@ class Profile(Contract):
                 append_weather if project else None,
             )
         if self.layout == "VVC":
-            boards = Boards()
+            boards = Boards(by_board=by_board)
 
             def append_board(
                 _name: str, body: bytes, state: dict[bytes, bytes]

@@ -12,7 +12,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from eskg.download import fetch
-from eskg.incrml.bridge import transcript
+from eskg.incrml.bridge import latest, transcript
 from eskg.incrml.catalog import SERIES, Artifact, Series
 from eskg.incrml.controls import cases, validate_scenario
 from eskg.incrml.inventory import inspect_archive
@@ -120,15 +120,22 @@ def _from_plan(series: Series, root: Path) -> tuple[Snapshot, ...]:
 
 
 def _from_profile(
-    series: Series, root: Path, profile: Profile, *, source_only: bool
-) -> tuple[tuple[Snapshot, ...], Measurement]:
+    series: Series,
+    root: Path,
+    profile: Profile,
+    *,
+    source_only: bool,
+    by_board: bool = False,
+) -> tuple[tuple[Snapshot, ...], Measurement, str]:
     def load(
         artifact: tuple[str, Artifact], pin: str, *, project: bool
     ) -> tuple[Capture, Measurement]:
         name, metadata = artifact
         path = _acquire(root, name, metadata, pin)
         clock = Clock()
-        captured = profile.read(path, series.count, project=project)
+        captured = profile.read(
+            path, series.count, project=project, by_board=by_board
+        )
         timing = clock.finish(0)
         print(
             json.dumps(
@@ -166,7 +173,7 @@ def _from_profile(
         ),
         flush=True,
     )
-    return baseline.history, projected
+    return baseline.history, projected, hashlib.sha256(canonical).hexdigest()
 
 
 def _charged(base: Measurement, extra: list[Measurement]) -> Measurement:
@@ -218,7 +225,7 @@ def _materialize(
     clock = Clock()
     preparation: Measurement | None = None
     if profile:
-        history, preparation = _from_profile(
+        history, preparation, _ = _from_profile(
             series, root, profile, source_only=source_only
         )
     else:
@@ -264,9 +271,32 @@ def main(prefix: str, action: str, trial: int = 0) -> None:
     if available < (256 << 20) + max(file.size for _, file in series.files()):
         raise RuntimeError("Insufficient worker scratch for IncRML archive")
     with TemporaryDirectory(dir="/tmp") as root:
+        if action == "source_bridge" and prefix in {"VVC", "KMI"}:
+            profile = PROFILES[prefix]
+            history, _, manifest = _from_profile(
+                series,
+                Path(root),
+                profile,
+                source_only=True,
+                by_board=prefix == "VVC",
+            )
+            if prefix == "KMI":
+                history = tuple(
+                    latest(frame)
+                    for frame in _weather(
+                        history, Path(root), series, list[Measurement]()
+                    )
+                )
+            subprocess.run(
+                [sys.argv[4], prefix, manifest, profile.changes],
+                input=transcript(history),
+                timeout=1200,
+                check=True,
+            )
+            return
         if action == "bridge" and prefix in {"NMBS", "BlueBike"}:
             profile = PROFILES[prefix]
-            history, _ = _from_profile(
+            history, _, _ = _from_profile(
                 series, Path(root), profile, source_only=False
             )
             subprocess.run(

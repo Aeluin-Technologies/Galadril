@@ -7,6 +7,32 @@ from eskg.incrml.materialize import Snapshot
 
 
 class BridgeTest(unittest.TestCase):
+    def test_latest_uses_event_time_instead_of_file_order(self) -> None:
+        from eskg.incrml.bridge import latest
+
+        source = Snapshot(
+            7,
+            {
+                b"x\x002023-07-07T04:05:00Z": b"new",
+                b"x\x002023-07-07T04:00:00Z": b"old",
+            },
+        )
+        self.assertEqual(latest(source).records, {b"x": b"new"})
+        with self.assertRaises(ValueError):
+            latest(Snapshot(7, {b"x\x00bad": b"invalid"}))
+
+    def test_board_identity_outlives_message(self) -> None:
+        from eskg.incrml.traffic import Boards
+
+        parser = Boards(by_board=True)
+        first: dict[bytes, bytes] = {}
+        second: dict[bytes, bytes] = {}
+        body = b"<rssverkeersdata><rss_bord><abbameldanaam>x</abbameldanaam><inDienst>1</inDienst><bevestigde_boodschap><laatst_gewijzigd>t</laatst_gewijzigd></bevestigde_boodschap></rss_bord></rssverkeersdata>"
+        parser.project(body, first)
+        parser.project(body.replace(b">t<", b">u<"), second)
+        self.assertEqual(first.keys(), second.keys())
+        self.assertNotEqual(first, second)
+
     def test_select_once_and_track_changes(self) -> None:
         base = {bytes([i]): b"base" for i in range(16)}
         changed = dict(base)
