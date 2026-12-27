@@ -1,0 +1,17 @@
+load("@rules_rust//rust:defs.bzl", "rust_test")
+
+rust_test(
+    name = "producer_test",
+    size = "small",
+    srcs = glob(["*.rs"]),
+    crate_root = "producer_test.rs",
+    edition = "2024",
+    deps = [
+        "//platform/eskg/core",
+        "//platform/eskg/gol",
+        "@crates//:galadril-ontology",
+        "@crates//:ring",
+        "@crates//:serde_json",
+        "@crates//:sha2",
+    ],
+)
