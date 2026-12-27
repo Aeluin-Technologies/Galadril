@@ -31,6 +31,18 @@ impl ExposeSecret<str> for PrivateText {
 pub(crate) struct VaultKey(SecretBox<[u8; 32]>);
 
 impl VaultKey {
+    /// Create a process-local key for short-lived authenticated envelopes.
+    ///
+    /// # Errors
+    /// Rejects an unavailable operating-system random source.
+    pub(crate) fn generate() -> Result<Self> {
+        let mut bytes = SecretBox::new(Box::new([0_u8; 32]));
+        SystemRandom::new()
+            .fill(bytes.expose_secret_mut())
+            .map_err(|_| anyhow::anyhow!("Random source unavailable"))?;
+        Ok(Self(bytes))
+    }
+
     /// Decode directly into the protected, final allocation.
     ///
     /// # Errors

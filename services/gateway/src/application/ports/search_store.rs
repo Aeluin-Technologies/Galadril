@@ -96,14 +96,14 @@ pub trait SearchStore: Send + Sync {
         profile: &EmbeddingProfile,
     ) -> Result<bool>;
 
-    /// Returns bounded candidates; callers must authorize every event before
-    /// use.
+    /// Return the next bounded candidates strictly after the exact position.
+    /// Callers must authorize every event before use.
     async fn evidence_page(
         &self,
         _tenant: &str,
         _filter: &crate::domain::evidence::ValidatedEvidenceFilter,
         _query: Option<&str>,
-        _offset: u32,
+        _after: Option<&crate::domain::evidence::EvidencePosition>,
         _limit: usize,
     ) -> Result<Vec<crate::domain::evidence::EvidenceRow>> {
         anyhow::bail!("Pipeline evidence is unavailable")

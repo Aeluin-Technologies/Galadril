@@ -7,16 +7,18 @@ use std::sync::Weak;
 use anyhow::{Context, Result, ensure};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use super::authorization::{Permission, QueryContext};
+use super::authorization::{Authorization, Permission, QueryContext};
 use super::search::SearchService;
 use crate::application::ports::conversation_agent::{
     ConversationAgent, DocumentOperation,
 };
-use crate::domain::evidence::{EvidenceFilter, EvidencePage, EvidenceRow};
+use crate::domain::evidence::{
+    EvidenceFilter, EvidencePage, EvidencePosition, EvidenceRow,
+};
 
 pub struct EvidenceRequest<'a> {
     pub filter: EvidenceFilter,
@@ -25,11 +27,25 @@ pub struct EvidenceRequest<'a> {
     pub after: Option<&'a str>,
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Cursor {
-    scope: String,
-    offset: u32,
+use super::vault::envelope::{self, VaultKey};
+
+/// Keep hidden scan positions and discarded ranking inputs private. A
+/// restart or replica change invalidates this ephemeral continuation.
+fn cursor_key() -> Result<&'static VaultKey> {
+    static KEY: std::sync::LazyLock<Result<VaultKey>> =
+        std::sync::LazyLock::new(VaultKey::generate);
+    KEY.as_ref()
+        .map_err(|_| anyhow::anyhow!("Evidence cursor unavailable"))
+}
+
+fn open_cursor(scope: &str, value: &str) -> Result<EvidencePosition> {
+    ensure!(value.len() <= 1024, "Invalid evidence cursor");
+    let bytes = envelope::open(
+        &cursor_key()?.expand()?,
+        scope.as_bytes(),
+        URL_SAFE_NO_PAD.decode(value)?,
+    )?;
+    Ok(serde_json::from_slice(&bytes)?)
 }
 
 #[derive(Deserialize)]
@@ -85,6 +101,57 @@ impl Ranking {
     }
 }
 
+/// Every event offered to the ranker can affect another event's score.
+/// Retain the full candidate slice until this check succeeds.
+struct EvidenceAccess<'a> {
+    auth: &'a dyn Authorization,
+    tenant: &'a str,
+    user: &'a str,
+    context: &'a QueryContext,
+    filter: &'a EvidenceFilter,
+}
+
+impl EvidenceAccess<'_> {
+    async fn visible(&self, kind: &str, id: &str) -> Result<bool> {
+        self.auth
+            .is_authorized(
+                self.user,
+                self.tenant,
+                Permission::View,
+                kind,
+                id,
+                Some(self.context),
+            )
+            .await
+    }
+
+    async fn check_selectors(&self) -> Result<()> {
+        for (kind, selector) in [
+            ("pengolo_file", self.filter.document_id.as_deref()),
+            ("ontology", self.filter.ontology_id.as_deref()),
+        ] {
+            if let Some(id) = selector {
+                ensure!(
+                    self.visible(kind, id).await?,
+                    "Evidence selector unavailable"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    async fn recheck(&self, inputs: &[&str]) -> Result<()> {
+        self.check_selectors().await?;
+        for input in inputs {
+            ensure!(
+                self.visible("event", input).await?,
+                "Evidence authorization changed"
+            );
+        }
+        Ok(())
+    }
+}
+
 impl SearchService {
     /// A weak reference avoids the Scribe -> tools -> search ownership cycle.
     pub fn set_evidence_runtime(
@@ -132,83 +199,74 @@ impl SearchService {
                 profile.as_ref().map(|p| p.space_id())
             ))?)
         );
-        let mut offset = match after {
-            None => 0,
-            Some(value) => {
-                ensure!(value.len() <= 1024, "Invalid evidence cursor");
-                let cursor: Cursor =
-                    serde_json::from_slice(&URL_SAFE_NO_PAD.decode(value)?)?;
-                ensure!(
-                    cursor.scope == scope && cursor.offset <= 1_000_000,
-                    "Invalid evidence cursor"
-                );
-                cursor.offset
-            },
+        let resume = after
+            .map(|value| open_cursor(&scope, value))
+            .transpose()
+            .map_err(|_| anyhow::anyhow!("Invalid evidence cursor"))?;
+        let access = EvidenceAccess {
+            auth: self.auth.as_ref(),
+            tenant,
+            user,
+            context,
+            filter: filter.fields(),
         };
-        for (kind, selector) in [
-            ("pengolo_file", filter.fields().document_id.as_deref()),
-            ("ontology", filter.fields().ontology_id.as_deref()),
-        ] {
-            if let Some(id) = selector {
-                ensure!(
-                    self.auth
-                        .is_authorized(
-                            user,
-                            tenant,
-                            Permission::View,
-                            kind,
-                            id,
-                            Some(context)
-                        )
-                        .await?,
-                    "Evidence selector unavailable"
-                );
-            }
+        access.check_selectors().await?;
+        if let Some(position) = &resume {
+            ensure!(
+                access.visible("event", &position.event).await?,
+                "Evidence authorization changed"
+            );
         }
+        let mut scan_after = resume.clone();
         let mut items = Vec::with_capacity(limit);
         let mut scanned = 0usize;
-        let mut exhausted = false;
-        while items.len() < limit && scanned < 256 {
+        let lookahead = 'scan: loop {
+            ensure!(scanned < 256, "Evidence query unavailable");
             let candidates = self
                 .store
-                .evidence_page(tenant, &filter, query, offset, 32)
+                .evidence_page(tenant, &filter, query, scan_after.as_ref(), 32)
                 .await?;
-            if candidates.is_empty() {
-                exhausted = true;
-                break;
-            }
             ensure!(candidates.len() <= 32, "Invalid evidence batch");
             let batch_len = candidates.len();
-            let mut consumed = 0usize;
+            scan_after = candidates.last().map(EvidencePosition::from);
             for row in candidates {
-                offset = offset
-                    .checked_add(1)
-                    .context("Evidence cursor overflow")?;
                 scanned += 1;
-                consumed += 1;
-                if self
-                    .auth
-                    .is_authorized(
-                        user,
-                        tenant,
-                        Permission::View,
-                        "event",
-                        &row.event_id,
-                        Some(context),
-                    )
-                    .await?
-                {
+                if access.visible("event", &row.event_id).await? {
+                    if items.len() == limit {
+                        break 'scan Some(row.event_id);
+                    }
                     items.push(row);
                 }
-                if items.len() == limit || scanned == 256 {
-                    break;
-                }
             }
-            if batch_len < 32 && consumed == batch_len {
-                exhausted = true;
-                break;
+            if batch_len < 32 {
+                break None;
             }
-        }
+        };
+        // Chronological continuation is independent of reranking, removed
+        // candidates, and the number of hidden rows visited in storage.
+        let after = if lookahead.is_some() {
+            let position = EvidencePosition::from(
+                items.last().context("Missing evidence anchor")?,
+            );
+            let payload = secrecy::zeroize::Zeroizing::new(
+                serde_json::to_vec(&position)?,
+            );
+            let encoded = URL_SAFE_NO_PAD.encode(envelope::seal(
+                &cursor_key()?.expand()?,
+                scope.as_bytes(),
+                &payload,
+            )?);
+            ensure!(encoded.len() <= 1024, "Evidence query unavailable");
+            Some(encoded)
+        } else {
+            None
+        };
+        let controls = resume
+            .iter()
+            .map(|pos| pos.event.as_str())
+            .chain(items.iter().map(|row| row.event_id.as_str()))
+            .chain(lookahead.as_deref())
+            .collect::<Vec<_>>();
         let mut engine = "chronology".to_owned();
         let mut warnings = Vec::new();
         if query.is_some() && profile.is_none() {
@@ -217,6 +275,11 @@ impl SearchService {
         if let (Some(query), Some(profile)) = (query, profile.as_ref()) &&
             !items.is_empty()
         {
+            let mut ids = std::collections::BTreeSet::new();
+            ensure!(
+                items.iter().all(|row| ids.insert(row.unit_id.as_str())),
+                "Ambiguous evidence identity"
+            );
             let agent = self
                 .memory
                 .get()
@@ -255,6 +318,11 @@ impl SearchService {
                 "embedding_profile": profile,
                 "min_relevance": 0,
             });
+            access.recheck(&controls).await?;
+            self.approved_for(
+                tenant, user, context, profile,
+                crate::application::ports::embedding_profiles::EmbeddingUse::Document,
+            ).await?;
             let ranked: Ranking = serde_json::from_value(
                 agent
                     .tenant_document_operation(
@@ -264,28 +332,18 @@ impl SearchService {
                     )
                     .await?,
             )?;
+            access.recheck(&controls).await?;
+            self.approved_for(
+                tenant,
+                user,
+                context,
+                profile,
+                crate::application::ports::embedding_profiles::EmbeddingUse::Document,
+            )
+            .await?;
             (engine, warnings) = ranked.apply(&mut items)?;
-
-            // A grant can change while the external ranker is running.
-            let mut current = Vec::with_capacity(items.len());
-            for row in items {
-                if self
-                    .auth
-                    .is_authorized(
-                        user,
-                        tenant,
-                        Permission::View,
-                        "event",
-                        &row.event_id,
-                        Some(context),
-                    )
-                    .await?
-                {
-                    current.push(row);
-                }
-            }
-            self.approved_for(tenant,user,context,profile,crate::application::ports::embedding_profiles::EmbeddingUse::Document).await?;
-            items = current;
+        } else {
+            access.recheck(&controls).await?;
         }
         tracing::debug!(
             event.name = "evidence.query.completed",
@@ -293,14 +351,6 @@ impl SearchService {
             scanned,
             ranked = profile.is_some()
         );
-        let after = if exhausted || offset > 1_000_000 {
-            None
-        } else {
-            Some(
-                URL_SAFE_NO_PAD
-                    .encode(serde_json::to_vec(&Cursor { scope, offset })?),
-            )
-        };
         Ok(EvidencePage {
             items,
             after,
@@ -321,6 +371,7 @@ mod tests {
                 source_id: "mail".into(),
                 event_id: "event".into(),
                 event_time_ms: 1,
+                event_time_us: 1000,
                 unit_id: unit_id.into(),
                 title: String::new(),
                 text: String::new(),

@@ -14,10 +14,22 @@ use crate::application::test_support::{
 };
 use crate::domain::profiled_embedding::ProfiledEmbedding;
 
-struct EntityOnlyAuthorization;
+enum SearchGrants {
+    EntityOnlyAuthorization,
+    HideEvent(&'static str),
+    WithdrawProfile(std::sync::atomic::AtomicBool),
+    OncePerEvent(std::sync::atomic::AtomicBool),
+    RevokeOnRank {
+        final_event_check: std::sync::atomic::AtomicBool,
+        resource: &'static str,
+        ranked: Arc<std::sync::atomic::AtomicBool>,
+    },
+}
+
+use SearchGrants::EntityOnlyAuthorization;
 
 #[async_trait::async_trait]
-impl Authorization for EntityOnlyAuthorization {
+impl Authorization for SearchGrants {
     async fn upsert_relationship(
         &self,
         _resource_type: &str,
@@ -46,10 +58,43 @@ impl Authorization for EntityOnlyAuthorization {
         _tenant_id: &str,
         _permission: Permission,
         resource_type: &str,
-        _resource_id: &str,
+        resource_id: &str,
         _context: Option<&QueryContext>,
     ) -> Result<bool> {
-        Ok(resource_type != "event")
+        Ok(match self {
+            Self::WithdrawProfile(seen) => {
+                if resource_type == "event" {
+                    seen.store(true, std::sync::atomic::Ordering::Release);
+                }
+                resource_type != "tenant" ||
+                    !seen.load(std::sync::atomic::Ordering::Acquire)
+            },
+            Self::EntityOnlyAuthorization => resource_type != "event",
+            Self::HideEvent(id) => {
+                resource_type != "event" || resource_id != *id
+            },
+            Self::OncePerEvent(seen) => {
+                resource_type != "event" ||
+                    !seen.swap(true, std::sync::atomic::Ordering::Relaxed)
+            },
+            Self::RevokeOnRank {
+                resource,
+                ranked,
+                final_event_check,
+            } => {
+                if !ranked.load(std::sync::atomic::Ordering::Acquire) {
+                    return Ok(true);
+                }
+                if resource_type == "event" {
+                    final_event_check
+                        .store(true, std::sync::atomic::Ordering::Release);
+                }
+                *resource != resource_id ||
+                    (resource_type == "tenant" &&
+                        !final_event_check
+                            .load(std::sync::atomic::Ordering::Acquire))
+            },
+        })
     }
 
     async fn invalidate_tenant_cache(&self, _tenant_id: &str) {}
@@ -123,26 +168,45 @@ impl SearchStore for MemorySearch {
     async fn evidence_page(
         &self,
         tenant: &str,
-        _: &crate::domain::evidence::ValidatedEvidenceFilter,
-        _: Option<&str>,
-        offset: u32,
+        filter: &crate::domain::evidence::ValidatedEvidenceFilter,
+        query: Option<&str>,
+        after: Option<&crate::domain::evidence::EvidencePosition>,
         _: usize,
     ) -> Result<Vec<crate::domain::evidence::EvidenceRow>> {
         ensure!(tenant == "tenant_a");
-        Ok(if offset == 0 {
-            vec![crate::domain::evidence::EvidenceRow {
+        Ok({
+            let first = crate::domain::evidence::EvidenceRow {
                 source_id: "mail-1".into(),
                 event_id: "event-1".into(),
                 event_time_ms: 2,
+                event_time_us: 2000,
                 unit_id: "a".repeat(64),
                 title: "Correspondence".into(),
                 text: "Authorized evidence".into(),
                 metadata: serde_json::json!({}),
                 facts: vec![],
                 score: 0.,
-            }]
-        } else {
-            vec![]
+            };
+            let rows = if query == Some("joint") ||
+                filter.fields().correlation_id.as_deref() == Some("pair")
+            {
+                let other = crate::domain::evidence::EvidenceRow {
+                    event_id: "event-2".into(),
+                    unit_id: "b".repeat(64),
+                    ..first.clone()
+                };
+                vec![first, other]
+            } else {
+                vec![first]
+            };
+            rows.into_iter()
+                .filter(|row| {
+                    after.is_none_or(|anchor| {
+                        (&row.event_id, &row.unit_id) >
+                            (&anchor.event, &anchor.unit)
+                    })
+                })
+                .collect()
         })
     }
 

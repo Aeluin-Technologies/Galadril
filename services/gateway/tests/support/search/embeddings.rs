@@ -188,7 +188,8 @@ async fn incompatible_space_or_modality_never_starts_inference() -> Result<()>
 async fn evidence_graph_is_bound_to_the_live_text_pair() -> Result<()> {
     use crate::application::usecases::evidence::EvidenceRequest;
     let context = QueryContext::default();
-    for remaining in [0, 1, 2] {
+    // Selection, external transfer and release each require a live profile.
+    for remaining in [0, 1, 2, 3] {
         let mut search = service(AuthorizationDecision::Allow);
         search.profiles = Arc::new(ExpiringProfiles(
             remaining.into(),
@@ -217,7 +218,7 @@ async fn evidence_graph_is_bound_to_the_live_text_pair() -> Result<()> {
             .await;
         match remaining {
             0 => ensure!(result?.engine == "chronology"),
-            1 => {
+            1 | 2 => {
                 ensure!(result.is_err_and(
                     |e| e.to_string() == "Embedding approval changed"
                 ))
