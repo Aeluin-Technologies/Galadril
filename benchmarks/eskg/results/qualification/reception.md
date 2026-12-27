@@ -2,7 +2,7 @@
 
 This review covers the private core, the bounded incremental engine and
 the qualification harness. The next integration phase owns live consumer
-wiring and service rollout. No test fixture, draft PR or measurement grants
+wiring and service rollout. No test fixture, pull request or measurement grants
 deployment authority.
 
 | Change | Base | Responsibility |
@@ -17,6 +17,23 @@ tree after any change of base. Read the [initial controls](../1caa47625/README.m
 [experiment ledger](README.md), [post-review evidence](review.md) and
 [capacity report](capacity.md) separately from GitHub workflow status.
 The version of a measurement is the full SHA inside its evidence file.
+
+## Qualification outcome
+
+The [development ledger](README.md) contains 47 BuildBuddy invocations
+and 480 uncached remote test attempts across multiple revisions. Of these,
+449 passed and 31 failed. Repeated controls count again, so these totals
+are an inventory and cannot be interpreted as a success rate. The initial
+34 pre-engine tests and GitHub workflow jobs are recorded separately.
+
+| Workload | Observed outcome | Limit for acceptance |
+| --- | --- | --- |
+| [Madrid](review.md#madrid) | All 28 scale 100 CSV changes and nine additional base distributions completed. All 840 scale 10 segment pairs agreed. | Native SQL and two mixed profiles differed from CSV on returned values. Scale 10 deletions at nominal 25% missed the cost target. |
+| [IncRML](review.md#incrml) | Selected projections completed for BlueBike, NMBS, KMI and VVC. | Two ALL source comparisons failed. The KMI cohort missed its minimum. BlueBike and NMBS missed several time, CPU or storage objectives. |
+| [SNB Interactive](review.md#snb-interactive) | SF1 covered 29 operation types with 91.9% punctual starts. | SF1 missed 95%. SF10 exceeded both validation generation limits. |
+| [SNB BI](review.md#snb-business-intelligence) | SF10 matched 840 archived day-one answers and reached the duration target in a separate run. | SF1 exhausted its input early. No audited score. |
+| [Graphalytics and TGB](review.md#graph-and-temporal-reference-controls) | Larger graph references and returned temporal heads agreed with their oracles. | Graph traversal and historical playback provide separate evidence. Neither measures predictive quality. |
+| [Capacity](capacity.md) | Three projections completed all 24 latency cells within p95 limits. | The latest cache protocol timed out after 20 cells. Two-hop outliers and the resource envelope remain open. |
 
 ## Acceptance matrix
 
