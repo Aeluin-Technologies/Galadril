@@ -198,3 +198,34 @@ Logical storage counts journal bytes alone. Process counters in the broadest
 scope also include temporary carrier writes. Timing sums exclude independent
 post-publication equality checks, harness startup and report construction.
 Synthetic controls reuse a prepared baseline and report publication only.
+
+## Online choice for complete releases
+
+`adaptive.bin` always appends a first complete image. At a later release
+the adapter may inspect only its prior committed snapshot and the new
+complete snapshot. It compares current membership independently of both
+raw controls and the explicit change oracle. The selector minimizes logical
+frame bytes. Time and physical I/O may increase, especially when it both
+detects a large change and publishes an image. Report these costs even
+when the frame is smaller. This rule must never infer a complete deletion
+from an empty partial feed.
+
+Each frame starts with the version in four bytes and an eight-byte
+unsigned count. The high bit of the count marks an image. Record fields
+use one byte for absence, or five bytes plus the present payload. The
+selector sums these exact widths. A complete image encodes every present
+key with an absent predecessor. On equal sizes a subsequent delta wins.
+A complete withdrawal needs just an image header and no per-key detection.
+A repeated empty version uses a zero-length edit list. Neither case
+truncates previous history.
+
+`adaptive` includes the independently measured selection cost, encoding,
+flush and fsync. `adaptive_select_wall_ns` and `adaptive_select_cpu_ns`
+are nested within it. `adaptive_restore` measures a separate reader
+advancing through the retained file one frame at a time. Images reset
+the recovered state and deltas validate predecessors. Check equality at
+every prefix and require the precise encoded length of the smaller raw
+alternative after publication. This oracle check cannot affect selection.
+The restoration measurement is sequential replay with warm caches.
+Crash recovery, corruption resistance and random-access lookup remain
+outside the evidence.

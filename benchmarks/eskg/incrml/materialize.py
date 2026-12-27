@@ -2,12 +2,14 @@
 
 import hashlib
 import os
+import time
 from collections.abc import Mapping, Sequence
 from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO
 
+from eskg.incrml.adaptive import IMAGE, Adaptive, choose, restore
 from eskg.incrml.measure import Clock, Measurement
 from eskg.incrml.replay import Change, apply_changes, compare, ordered
 
@@ -31,6 +33,7 @@ class Result:
     implicit: Measurement
     oracle_generation: Measurement
     explicit: Measurement
+    adaptive: Adaptive
 
 
 def match_sources(
@@ -49,9 +52,18 @@ def _frame(value: bytes | None) -> bytes:
     return b"\1" + len(value).to_bytes(4, "big") + value
 
 
-def _publish(output: BinaryIO, version: int, changes: Sequence[Change]) -> int:
+def _publish(
+    output: BinaryIO,
+    version: int,
+    changes: Sequence[Change],
+    *,
+    image: bool = False,
+) -> int:
     offset = output.tell()
-    output.write(version.to_bytes(4, "big") + len(changes).to_bytes(8, "big"))
+    output.write(
+        version.to_bytes(4, "big")
+        + (len(changes) | (IMAGE if image else 0)).to_bytes(8, "big")
+    )
     for event in changes:
         output.write(
             _frame(event.key) + _frame(event.before) + _frame(event.after)
@@ -103,7 +115,33 @@ def replay(history: tuple[Snapshot, ...], root: Path) -> tuple[Result, ...]:
             stack.enter_context((root / name).open("xb"))
             for name in ("full.bin", "implicit.bin", "explicit.bin")
         )
+        journal = stack.enter_context((root / "adaptive.bin").open("xb"))
+        reader = stack.enter_context((root / "adaptive.bin").open("rb"))
+        recovered: dict[bytes, bytes] = {}
+        retained: Mapping[bytes, bytes] | None = None
         for row in history:
+            clock = Clock()
+            start = time.monotonic_ns()
+            cpu = time.process_time_ns()
+            decision = choose(retained, row.records)
+            select_cpu = time.process_time_ns() - cpu
+            select_wall = time.monotonic_ns() - start
+            size = _publish(
+                journal, row.version, decision.edits, image=decision.image
+            )
+            retained = row.records
+            publish = clock.finish(size)
+            image = decision.image
+            del decision
+            clock = Clock()
+            recovered = restore(reader, row.version, recovered)
+            recovery = clock.finish(0)
+            if recovered != row.records or reader.tell() != journal.tell():
+                raise ValueError("Adaptive journal restore diverged")
+            adaptive = Adaptive(
+                image, select_wall, select_cpu, publish, recovery
+            )
+
             snapshot, full_cost = _reference(row, full)
             clock = Clock()
             detected = compare(inferred, row.records)
@@ -123,6 +161,8 @@ def replay(history: tuple[Snapshot, ...], root: Path) -> tuple[Result, ...]:
 
             if (
                 inferred != row.records
+                or adaptive.publish.written
+                != min(full_cost.written, implicit_cost.written)
                 or applied != row.records
                 or oracle != detected
             ):
@@ -138,6 +178,7 @@ def replay(history: tuple[Snapshot, ...], root: Path) -> tuple[Result, ...]:
                     implicit_cost,
                     generation_cost,
                     explicit_cost,
+                    adaptive,
                 )
             )
             prior = row.records

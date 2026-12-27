@@ -33,6 +33,15 @@ def _cost(samples: tuple[Measurement, ...]) -> dict[str, int | None]:
 def _phase(rows: tuple[Result, ...]) -> dict[str, object]:
     return {
         "count": len(rows),
+        "adaptive_images": sum(row.adaptive.image for row in rows),
+        "adaptive_select_wall_ns": sum(
+            row.adaptive.select_wall_ns for row in rows
+        ),
+        "adaptive_select_cpu_ns": sum(
+            row.adaptive.select_cpu_ns for row in rows
+        ),
+        "adaptive": _cost(tuple(row.adaptive.publish for row in rows)),
+        "adaptive_restore": _cost(tuple(row.adaptive.restore for row in rows)),
         "created": sum(row.changes[0] for row in rows),
         "updated": sum(row.changes[1] for row in rows),
         "deleted": sum(row.changes[2] for row in rows),
@@ -99,6 +108,7 @@ def inclusive(
     """Charge a measured shared stage once to each alternative history."""
     return {
         "full": _cost((shared, *(row.full for row in rows))),
+        "adaptive": _cost((shared, *(row.adaptive.publish for row in rows))),
         "implicit": _cost((shared, *(row.implicit for row in rows))),
         "explicit_including_generation": _cost(
             (

@@ -21,6 +21,44 @@ class MaterializeTest(unittest.TestCase):
             Snapshot(3, {b"a": b"blue", b"c": b"new"}),
         )
 
+    def test_adaptive_restores_every_retained_prefix(self) -> None:
+        from eskg.incrml.adaptive import restore
+
+        history = (*self.history, Snapshot(4, {}), Snapshot(5, {b"x": b"v"}))
+        with TemporaryDirectory() as root:
+            results = replay(history, Path(root))
+            path = Path(root) / "adaptive.bin"
+            self.assertEqual(
+                [row.adaptive.image for row in results],
+                [True, True, False, True, False],
+            )
+            with path.open("rb") as stream:
+                state: dict[bytes, bytes] = {}
+                for expected, row in zip(history, results, strict=True):
+                    state = restore(stream, expected.version, state)
+                    self.assertEqual(expected.records, state)
+                    self.assertEqual(
+                        row.adaptive.publish.written,
+                        min(row.full.written, row.implicit.written),
+                    )
+                self.assertEqual(stream.read(), b"")
+            self.assertEqual(results[3].adaptive.publish.written, 12)
+            with path.open("rb") as stream, self.assertRaises(ValueError):
+                restore(stream, 999, {})
+
+    def test_corrupt_adaptive_prefix(self) -> None:
+        from io import BytesIO
+        from eskg.incrml.adaptive import restore
+
+        for blob in (
+            b"",
+            bytes(11),
+            bytes(4) + bytes([255]) * 8,
+            bytes(11) + b"\1\2",
+        ):
+            with self.assertRaises(ValueError):
+                restore(BytesIO(blob), 0, {})
+
     def test_complete_replay(self) -> None:
         with TemporaryDirectory() as root:
             result = replay(self.history, Path(root))
