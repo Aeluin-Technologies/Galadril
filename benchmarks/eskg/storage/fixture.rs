@@ -143,7 +143,10 @@ pub async fn metadata(conn: &mut PgConnection) -> Result<Value> {
 /// # Errors
 /// Fails if serialization or output storage is unavailable.
 pub fn report(mut evidence: Value) -> Result<()> {
-    evidence["image"] = Value::from(IMAGE);
+    let fields = evidence.as_object_mut().ok_or_else(|| {
+        anyhow::anyhow!("storage diagnostics must be an object")
+    })?;
+    fields.insert("image".to_owned(), Value::from(IMAGE));
     let directory = PathBuf::from(env::var("TEST_UNDECLARED_OUTPUTS_DIR")?);
     fs::write(
         directory.join("storage.json"),
