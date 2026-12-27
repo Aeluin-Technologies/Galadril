@@ -1,4 +1,5 @@
 # gazelle:ignore
+load("@rules_rust//rust:defs.bzl", "rust_binary")
 load("@rules_python//python:defs.bzl", "py_library", "py_test")
 load("//benchmarks/eskg:worker.bzl", "PUBLIC_WORKER")
 
@@ -200,3 +201,45 @@ py_test(
     srcs = ["ranges_test.py"],
     deps = [":baseline", "@pip//httpx"],
 )
+
+py_test(
+    name = "bridge_test",
+    size = "small",
+    srcs = ["bridge_test.py"],
+    deps = [":baseline"],
+)
+
+rust_binary(
+    name = "certify",
+    testonly = True,
+    srcs = ["certify.rs"],
+    edition = "2024",
+    deps = [
+        "//platform/eskg/core",
+        "//platform/eskg/gol",
+        "@crates//:anyhow",
+        "@crates//:galadril-ontology",
+        "@crates//:sha2",
+    ],
+)
+
+[
+    py_test(
+        name = key + "_certified",
+        size = "enormous",
+        srcs = ["run.py"],
+        args = [prefix, "bridge", "0", "$(rootpath :certify)"],
+        data = [":certify"],
+        exec_properties = PUBLIC_WORKER,
+        main = "run.py",
+        tags = ["manual", "benchmark", "requires-network"],
+        deps = [
+            ":baseline",
+            "//benchmarks/eskg:download",
+        ],
+    )
+    for key, prefix in [
+        ("bluebike", "BlueBike"),
+        ("nmbs", "NMBS"),
+    ]
+]

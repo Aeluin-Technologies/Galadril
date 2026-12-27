@@ -274,3 +274,38 @@ requests abort the acquisition. Each retry
 starts at the same offset and rewrites the entire span. Other failures
 and response validation errors fail immediately. The digest check still
 covers the complete assembled archive.
+
+## Certified cohort control
+
+Run `:bridge_test`, `:bluebike_certified` and `:nmbs_certified` on
+BuildBuddy. The latter two first require the same paired source admission
+as the corresponding raw replay. Sort first-release projected keys by
+SHA-256 of `incrml-gol-v1`, one NUL byte and the encoded key. Assign the
+first 16 to fixed slots A through P. The Rust executable receives their
+digests and the per-release projected value digests or explicit absence.
+No later key may enter the cohort. Python independently computes presence
+and difference masks directly from the original projected bytes.
+
+For each selected key, a present original value supports Matches. A present
+different value explicitly refutes Matches. Omission supplies neither sign.
+Two positive and explicitly refuted rules propagate these signs to Original.
+A change between two different non-original values can preserve both atom
+sets while changing the evidence. The issuer binds the key and value digests
+to source, activity, observation, assertion and justification references.
+The test-only pin commits the selection, both compressed archive digests,
+the revision and the projected frame. This reuses the benchmark tenant
+only within one fresh installation per run.
+
+At every position compare certified atoms to the independent masks,
+support sets and canonical manifest, output, postings and certificate to
+a fresh rebuild with proof order reversed. Compare adjacent set differences,
+require the revision strategy for every successor, check each cited source's
+consequences and recover the state from the certificate. Report the number
+of checked occurrences, revisions and transitions with logical changes,
+and a cumulative commitment digest.
+
+This control covers the first 16 selected keys only. It excludes later
+arrivals, all other initial keys, unprojected attributes and source-native
+RDF semantics. It checks component evaluation and provenance under fixture
+pins. It does not validate production admission, bitemporal journal history,
+authorization, activation, distributed durability or end-to-end performance.

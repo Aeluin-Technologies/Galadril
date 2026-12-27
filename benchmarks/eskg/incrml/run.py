@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import shutil
+import subprocess
 import sys
 from collections.abc import Iterator
 from itertools import chain
@@ -11,6 +12,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from eskg.download import fetch
+from eskg.incrml.bridge import transcript
 from eskg.incrml.catalog import SERIES, Artifact, Series
 from eskg.incrml.controls import cases, validate_scenario
 from eskg.incrml.inventory import inspect_archive
@@ -262,6 +264,18 @@ def main(prefix: str, action: str, trial: int = 0) -> None:
     if available < (256 << 20) + max(file.size for _, file in series.files()):
         raise RuntimeError("Insufficient worker scratch for IncRML archive")
     with TemporaryDirectory(dir="/tmp") as root:
+        if action == "bridge" and prefix in {"NMBS", "BlueBike"}:
+            profile = PROFILES[prefix]
+            history, _ = _from_profile(
+                series, Path(root), profile, source_only=False
+            )
+            subprocess.run(
+                [sys.argv[4], prefix, profile.require_all(), profile.changes],
+                input=transcript(history),
+                timeout=1200,
+                check=True,
+            )
+            return
         if action == "keys" and prefix == "KMI":
             name, metadata = series.files()[1]
             diagnostics(
