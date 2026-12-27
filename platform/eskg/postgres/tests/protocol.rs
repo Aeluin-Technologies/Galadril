@@ -124,6 +124,10 @@ async fn non_owner_custody_and_epoch_rotation() -> Result<()> {
     let limited: bool = sqlx::query_scalar(
         "SELECT relowner <> current_user::regrole AND
            NOT has_column_privilege(current_user,'eskg.frontier','epoch','UPDATE')
+           AND NOT has_column_privilege(current_user,'eskg.frontier','epoch','INSERT')
+           AND NOT has_column_privilege(current_user,'eskg.frontier','position','INSERT')
+           AND NOT has_column_privilege(current_user,'eskg.frontier','anchor','INSERT')
+           AND NOT has_column_privilege(current_user,'eskg.frontier','known_at','INSERT')
          FROM pg_class WHERE oid='eskg.frontier'::regclass"
     ).fetch_one(&mut conn).await?;
     ensure!(limited);

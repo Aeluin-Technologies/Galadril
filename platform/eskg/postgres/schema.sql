@@ -97,7 +97,10 @@ BEGIN
 END
 $policies$;
 REVOKE ALL ON ALL TABLES IN SCHEMA eskg FROM PUBLIC;
-GRANT SELECT, INSERT ON ALL TABLES IN SCHEMA eskg TO galadril_app;
+GRANT SELECT ON ALL TABLES IN SCHEMA eskg TO galadril_app;
+GRANT INSERT ON eskg.journal, eskg.pending, eskg.result, eskg.posting,
+    eskg.outbox, eskg.activation TO galadril_app;
+GRANT INSERT (tenant,domain_key) ON eskg.frontier TO galadril_app;
 GRANT UPDATE (position,anchor,known_at) ON eskg.frontier TO galadril_app;
 GRANT DELETE ON eskg.pending TO galadril_app;
 COMMIT;
