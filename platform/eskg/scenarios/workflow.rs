@@ -171,11 +171,13 @@ pub(super) fn run(
         Err(Error::InvalidTuple)
     );
     let rivals = first.linkage("compare", [5500, 4500])?;
-    assert!(first.amarth(
-        &[positive_report, opposing_report.clone()],
-        Some(rivals),
-        false
-    )?);
+    let initial_links = first
+        .amarth(
+            &[positive_report, opposing_report.clone()],
+            Some(rivals),
+            false,
+        )?
+        .ok_or(Error::InvalidLineage)?;
     if shape == Shape::Roles {
         first.relation()?;
     }
@@ -190,6 +192,7 @@ pub(super) fn run(
         );
     }
     let mut proofs = graph::exercise(shape)?;
+    graph::check_premises(&proofs, &initial_links, 1)?;
     let mut journal = initial(&proofs)?;
     let topology = format!("{proofs:?}");
     let previous = item(Kind::DerivedKnowledge, 9, 1)?;
@@ -251,8 +254,8 @@ pub(super) fn run(
     }
     let expected =
         !matches!(change, Change::Oppose | Change::Withdraw | Change::Expire);
-    let conflict =
-        next.amarth(&reports, candidates, change == Change::Rule)?;
+    let links = next.amarth(&reports, candidates, change == Change::Rule)?;
+    let conflict = links.is_some();
     assert_eq!(conflict, expected);
     let batch = update(change, observed, end, conflict)?;
     let causes = batch
@@ -260,6 +263,9 @@ pub(super) fn run(
         .map(|entry| entry.reference().clone())
         .collect::<Vec<_>>();
     graph::extend(&mut proofs, change, conflict)?;
+    if let Some(premises) = links {
+        graph::check_premises(&proofs, &premises, 2)?;
+    }
     let index = eskg_core::Provenance::new("tenant", proofs, 1024)?;
     let normalized = format!(
         "{topology}/{batch:?}/{proposal}/{deployment}/{model_version}/{known}/{positive}"
@@ -273,7 +279,7 @@ pub(super) fn run(
         Err(Error::Unavailable)
     );
     journal.publish(current, known)?;
-    crate::read::verify(&journal, &index, shape, expected, &causes)?;
+    crate::read::verify(&journal, &index, shape, change, expected, &causes)?;
     for instant in [2, 4, 5, 6, 8] {
         for cut in [prior, current] {
             assert_eq!(selection(&journal, &previous, cut, instant)?, None);
@@ -338,4 +344,28 @@ pub(super) fn run(
         assert_eq!(selection(&journal, &obs, current, end)?, None);
     }
     Ok(normalized)
+}
+
+#[test]
+fn opposing_capture_denial_blocks_an_empty_answer() -> Result<()> {
+    let shape = Shape::Chain;
+    let mut proofs = graph::exercise(shape)?;
+    let mut journal = initial(&proofs)?;
+    let batch = update(Change::Oppose, 4, 10, false)?;
+    let causes = batch
+        .iter()
+        .map(|entry| entry.reference().clone())
+        .collect::<Vec<_>>();
+    graph::extend(&mut proofs, Change::Oppose, false)?;
+    let index = eskg_core::Provenance::new("tenant", proofs, 1024)?;
+    let cut = journal.record(15, batch)?;
+    journal.publish(cut, 20)?;
+    crate::read::verify(
+        &journal,
+        &index,
+        shape,
+        Change::Oppose,
+        false,
+        &causes,
+    )
 }

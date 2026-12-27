@@ -188,7 +188,18 @@ impl Host for Session<'_> {
             "occurrence" => ("Event", Kind::Event, 14, 1),
             "conclusion" => ("Assertion", Kind::Assertion, 17, self.cut),
             "derivation" => ("Activity", Kind::Activity, 18, self.cut),
-            "premises" => ("Evidence", Kind::Evidence, 16, self.cut),
+            "premises" if link.instance_id == id(32)? => {
+                ("Evidence", Kind::Evidence, 32, self.cut)
+            },
+            "premises" if link.instance_id == id(33)? => {
+                let revision =
+                    if self.deployment == 2 || self.model_version == 2 {
+                        self.cut
+                    } else {
+                        1
+                    };
+                ("Evidence", Kind::Evidence, 33, revision)
+            },
             _ => return Err(Error::InvalidTuple),
         };
         let mut pin = manifest.pin.clone();
@@ -451,7 +462,7 @@ impl Session<'_> {
         records: &[Report],
         candidates: Option<[u8; 32]>,
         revised: bool,
-    ) -> Result<bool> {
+    ) -> Result<Option<Vec<Ref>>> {
         self.replay(records)?;
         let facts: std::collections::BTreeSet<_> = records
             .iter()
@@ -492,30 +503,53 @@ impl Session<'_> {
             .map_err(|_| Error::Unavailable)?;
         let model = deduction::verify(&snapshot, &raw)
             .map_err(|_| Error::InvalidTuple)?;
-        let pin = Pin::new(
-            self.model.pin().0,
-            witness.finalize().into(),
-            seed(self.case, self.model_version + 2)?,
-        )
-        .map_err(|_| Error::Scope)?;
+        let inputs: [u8; 32] = witness.finalize().into();
+        let collection = seed(self.case, 0)?;
+        let archive = self.model.pin().0;
+        let pin =
+            Pin::new(collection, archive, inputs).map_err(|_| Error::Scope)?;
+        assert_eq!(pin.archive(), &self.model.pin().0);
+        assert_eq!(pin.collection(), &seed(self.case, 0)?);
+        assert_eq!(pin.inputs(), &inputs);
         let proof = certification::encode(pin, &model)
             .map_err(|_| Error::InvalidTuple)?;
         let signature = Publisher::Amarth.sign(self.case, self.cut, &proof)?;
         Publisher::Amarth.verify(self.case, self.cut, &proof, &signature)?;
         let replay = certification::verify(pin, &snapshot, &proof)
             .map_err(|_| Error::InvalidTuple)?;
+        let swapped =
+            Pin::new(archive, inputs, collection).map_err(|_| Error::Scope)?;
+        assert!(certification::verify(swapped, &snapshot, &proof).is_err());
         assert!(certification::verify(pin, &snapshot, &[]).is_err());
         let target = program
             .atom("Disagreement", &["Endpoint"], Polarity::Support)
             .map_err(|_| Error::InvalidTuple)?;
         if !replay.contains(target) {
-            return Ok(false);
+            return Ok(None);
         }
-        self.ingest(Publisher::Amarth,&item(Kind::DerivedKnowledge,9,self.cut)?,"DerivedKnowledge",json!({
-            "fields":{"conclusion":id(17)?,"derivation":id(18)?,"premises":[id(16)?],
+        let admitted = self.ingest(Publisher::Amarth,&item(Kind::DerivedKnowledge,9,self.cut)?,"DerivedKnowledge",json!({
+            "fields":{"conclusion":id(17)?,"derivation":id(18)?,"premises":[id(32)?,id(33)?],
             "ruleRevision":if revised {"v2"} else {"v1"},"supportManifest":format!("{:x}",Sha256::digest(&proof))}
         }))?;
-        Ok(true)
+        let contrary = if self.deployment == 2 || self.model_version == 2 {
+            self.cut
+        } else {
+            1
+        };
+        let premises = admitted
+            .links
+            .iter()
+            .filter(|target| target.kind() == Kind::Evidence)
+            .cloned()
+            .collect::<Vec<_>>();
+        assert_eq!(
+            premises,
+            vec![
+                item(Kind::Evidence, 32, self.cut)?,
+                item(Kind::Evidence, 33, contrary)?,
+            ]
+        );
+        Ok(Some(premises))
     }
 }
 

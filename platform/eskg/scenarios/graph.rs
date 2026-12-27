@@ -337,3 +337,62 @@ pub(super) fn extend(
     }
     Ok(())
 }
+
+/// Check every GOL evidence citation against its own producer occurrence.
+/// Repeated uses of the same claim in a proof remain distinct inputs, while
+/// the two cited reports each have one evidence identity.
+pub(super) fn check_premises(
+    proofs: &[Justification],
+    links: &[Ref],
+    cut: u64,
+) -> Result<()> {
+    use std::collections::BTreeSet;
+
+    let output = item(Kind::DerivedKnowledge, 9, cut)?;
+    let result = proofs
+        .iter()
+        .find(|p| p.output() == &output)
+        .ok_or(Error::InvalidLineage)?;
+    let required = result
+        .inputs()
+        .iter()
+        .filter(|input| input.role() == Role::Premise)
+        .map(Dependency::reference)
+        .collect::<BTreeSet<_>>();
+    let mut cited = BTreeSet::new();
+    for link in links {
+        let evidence = proofs
+            .iter()
+            .find(|p| p.id() == link)
+            .ok_or(Error::InvalidLineage)?;
+        if evidence.id() == result.id() || !cited.insert(evidence.output()) {
+            return Err(Error::InvalidLineage);
+        }
+    }
+    if required.is_empty() || cited != required {
+        return Err(Error::InvalidLineage);
+    }
+    Ok(())
+}
+
+#[test]
+fn self_citations_and_stale_cross_generation_links_are_rejected() -> Result<()>
+{
+    let mut proofs = exercise(Shape::Duplicate)?;
+    extend(&mut proofs, Change::Model, true)?;
+    let left = item(Kind::Evidence, 32, 2)?;
+    let right = item(Kind::Evidence, 33, 2)?;
+    check_premises(&proofs, &[left.clone(), right.clone()], 2)?;
+    for invalid in [
+        vec![item(Kind::Evidence, 16, 2)?],
+        vec![left.clone(), item(Kind::Evidence, 33, 1)?],
+        vec![item(Kind::Evidence, 32, 1)?, right],
+        vec![left.clone(), left],
+    ] {
+        assert_eq!(
+            check_premises(&proofs, &invalid, 2),
+            Err(Error::InvalidLineage)
+        );
+    }
+    Ok(())
+}
