@@ -145,6 +145,7 @@ py_test(
             ":partition",
             ":maintenance",
             ":trials",
+            ":sql_audit",
             ":mongo",
             ":generated",
             ":materialize",
@@ -156,6 +157,8 @@ py_test(
     for name, scale, scope, profile in [
         ("raw_replay", 0, "all", "csv"),
         ("scale_1_replay", 1, "all", "csv"),
+        ("scale_1_sql_audit", 1, "sql_audit", "sql"),
+        ("scale_10_sql_audit", 10, "sql_audit", "sql"),
 
         ("scale_1_maintenance", 1, "maintenance", "csv"),
         ("scale_1_maintenance_partitioned", 1, "paired", "csv"),
@@ -329,3 +332,17 @@ py_test(
     )
     for scale in [1, 10, 100]
 ]
+
+py_library(
+    name = "sql_audit",
+    srcs = ["sql_audit.py"],
+    imports = ["../.."],
+    deps = [":materialize"],
+)
+
+py_test(
+    name = "sql_audit_test",
+    size = "small",
+    srcs = ["sql_audit_test.py"],
+    deps = [":materialize", ":sql_audit"],
+)

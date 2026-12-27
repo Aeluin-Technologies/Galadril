@@ -4,6 +4,7 @@ import json
 import os
 import resource
 import sys
+from collections import Counter
 from datetime import date, timedelta
 from hashlib import sha256
 from pathlib import Path
@@ -39,6 +40,7 @@ from eskg.gtfs.source import (
     inspect_archive,
     inventory,
 )
+from eskg.gtfs.sql_audit import audit_table
 from eskg.gtfs.successor import expand
 from eskg.gtfs.trials import trials
 
@@ -391,6 +393,40 @@ def run(root: Path, scale: int, scope: str, profile: str) -> None:
     archive.unlink()
     if scale == 100 or scope == "partitioned" or "-" in scope:
         _partitioned(root, scale, scope, members, profile)
+        return
+    if scope == "sql_audit":
+        path = root / "madrid.tar"
+        generate(path, scale, Product.DISTRIBUTION, profile="sql")
+        imported, hashes = distribution(path, scale, "sql")
+        reference_rows = csv_reference(path)
+        library = engine(root)
+        baseline_rules = _compile(root, members, library, "csv")
+        for fmt in ("sql", "json", "xml"):
+            if Counter(_compile(root, members, library, fmt)) != Counter(
+                baseline_rules
+            ):
+                raise ValueError(f"{fmt} mapping rules differ")
+        _facts(
+            "sql_sources",
+            scale=scale,
+            image=IMAGE,
+            files=hashes,
+            matched_rules=len(baseline_rules),
+        )
+        for name, imported_rows in imported.items():
+            counts = audit_table(name, reference_rows[name], imported_rows)
+            mapping = [
+                (r.reference, r.predicate, r.datatype)
+                for r in baseline_rules
+                if r.table == name and r.reference in counts
+            ]
+            _facts(
+                "sql_values",
+                table=name,
+                rows=len(imported_rows),
+                differences=counts,
+                mapping=mapping,
+            )
         return
     tables = _inputs(root, members, scale, profile)
     library = engine(root)
