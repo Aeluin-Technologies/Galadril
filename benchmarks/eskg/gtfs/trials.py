@@ -2,7 +2,6 @@
 
 import json
 import resource
-from dataclasses import replace
 from hashlib import sha256
 from pathlib import Path
 from statistics import median
@@ -17,11 +16,13 @@ from eskg.gtfs.scenarios import (
     Feed,
     Fixture,
     Operation,
+    apply_delivery,
+    delivery,
     edits,
-    reconcile,
+    verify_delivery,
 )
 from eskg.gtfs.seed import Tables, fixture
-from eskg.gtfs.successor import expand
+from eskg.gtfs.successor import expand_state
 
 
 def order(scale: int, feed: Feed, op: Operation, rate: int) -> tuple[bool, ...]:
@@ -79,13 +80,14 @@ def measure(
     first: Snapshot | None,
 ) -> tuple[Snapshot, dict[str, int]]:
     """Charge the same feed reconciliation and expansion to both segment paths."""
+    data = delivery(change, feed)
     counters = _writes()
     blocks = resource.getrusage(resource.RUSAGE_SELF).ru_oublock
     start = perf_counter_ns()
     cpu = process_time_ns()
-    observed = reconcile(base, change, feed)
+    observed = apply_delivery(base, data)
     admission = perf_counter_ns() - start
-    successor = expand(tables, replace(change, after=observed))
+    successor = expand_state(tables, observed.final)
     # Avoid identity shortcuts for shared unchanged row dictionaries.
     for name in ("SHAPES", "STOPS", "AGENCY", "FEED_INFO"):
         successor[name] = [row.copy() for row in successor[name]]
@@ -110,6 +112,7 @@ def measure(
     for key, value in _writes().items():
         if key in counters and value >= counters[key]:
             metrics[key] = value - counters[key]
+    verify_delivery(base, change, feed, observed)
     return result, metrics
 
 
@@ -161,6 +164,7 @@ def trials(
         nominal = edits(base, op, rate).selected
         metadata = {
             "protocol": "gtfs-segments-v2",
+            "replay_check": "separate-two-cut",
             "scale": scale,
             "feed": feed,
             "operation": op,

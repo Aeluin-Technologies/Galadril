@@ -26,6 +26,11 @@ class JournalTest(unittest.TestCase):
             change = edits(base, op, 100)
             run_case(PROGRAM, tables, base, change, Feed.EXPLICIT)
         for feed in Feed:
+            result = run_case(
+                PROGRAM, tables, base, edits(base, Operation.DELETE, 100), feed
+            )
+            self.assertEqual(result["replay_check"], "separate-two-cut")
+            self.assertEqual(result["retire"], 4099)
             run_case(
                 PROGRAM, tables, base, edits(base, Operation.MODIFY, 0), feed
             )

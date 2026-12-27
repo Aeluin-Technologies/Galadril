@@ -209,6 +209,17 @@ connection. Both renderers must agree on each rule before the same
 cross-profile comparisons. A successful execution alone does not
 establish cross-profile equality.
 
+Run `:sql_audit_test`, then `:scale_{1,10}_sql_audit` for a source-level
+diagnostic independent of query execution. Compare the compiled rule
+multisets for CSV, SQL, XML and JSON. Pair the SQL import with the same
+CSV export on exact keys for SHAPES, STOPS and STOP_TIMES. Reject missing
+or duplicate keys and differences beyond the six DECIMAL(18,15) columns.
+Check complete row multisets for all other tables. Each `sql_values`
+record distinguishes changes in spelling at equal decimal value, rounding
+to 15 fractional digits, saturation and other differences. Binary64 changes
+are an overlapping diagnostic count. Preserve all original RDF terms
+and result commitments, even where numbers compare equal.
+
 Each `rotation_N` uses the table order and offset in `profiles()`. For
 the two MongoDB slots it reads the composer's JSON transport with the JSON
 mapping. These auxiliary four-format rotations do not implement xR2RML,
@@ -389,6 +400,17 @@ dirty rules. The full side rewrites every segment regardless of dirtiness.
 Both write to fresh directories with identical file and directory flushes.
 Check every output byte before accepting the pair.
 
+The `replay_check=separate-two-cut` cohort prepares each receipt before
+timing. The explicit path receives only signed events. The implicit path
+reads its complete snapshot. The partial path applies positive upserts,
+retains immutable rows before the checkpoint, then reconciles against
+the complete snapshot. After timing, check the retained rows against the
+successor plus original rows whose keys are absent in the successor.
+Check the final projection independently for all feeds. This catches
+premature deletions and omitted upserts even when a checkpoint repairs
+the result. Keep earlier runs without this marker separate because they
+included reference checks in admission.
+
 `wall_ns` and `cpu_ns` span projection reconciliation through the segment
 manifest return. `admission_ns` measures projection replay and validation.
 `expansion_ns` includes dependent rows and copies. `segments_ns` and
@@ -449,6 +471,10 @@ Journal initialization, successor recording and successor publication
 timers enclose only the indicated Rust calls. Subprocess time includes
 those calls, input parsing, diff construction, the payload map, reads,
 serialization and transfer. Projection and oracle timings are separate.
+In the `separate-two-cut` cohort, the adapter checks replay observations
+after projection timing and before launching the driver. Only the final
+projection reaches the Journal. The intermediate check covers source
+reconciliation and does not constitute a third published history.
 Do not add nested times. These runs exercise private in-memory row
 history. They do not establish persistent recovery, authorized service
 publication, RDF equivalence or end-to-end update performance.

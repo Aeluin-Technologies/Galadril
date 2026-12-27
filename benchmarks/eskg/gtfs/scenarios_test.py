@@ -11,11 +11,16 @@ from eskg.gtfs.scenarios import (
     Feed,
     Fixture,
     Operation,
+    PartialInput,
+    SignedInput,
+    apply_delivery,
+    delivery,
     edits,
     matrix,
     profiles,
     reconcile,
     select,
+    verify_delivery,
 )
 
 
@@ -98,6 +103,42 @@ class MadridTest(unittest.TestCase):
         case = edits(base, Operation.DELETE, 100)
         self.assertEqual(case.partial(base), base)
         self.assertEqual(reconcile(base, case, Feed.PARTIAL), case.after)
+
+    def test_signed_receipt_has_no_expected_snapshot(self) -> None:
+        base = _shared(9)
+        case = edits(base, Operation.DELETE, 100)
+        receipt = delivery(case, Feed.EXPLICIT)
+        self.assertEqual(receipt, SignedInput(case.events))
+        self.assertFalse(hasattr(receipt, "after"))
+        observed = apply_delivery(base, receipt)
+        verify_delivery(base, case, Feed.EXPLICIT, observed)
+
+    def test_partial_early_deletion_is_rejected_even_with_correct_final(
+        self,
+    ) -> None:
+        base = _shared(9)
+        case = edits(base, Operation.DELETE, 100)
+        receipt = delivery(case, Feed.PARTIAL)
+        self.assertEqual(receipt, PartialInput((), case.after))
+        result = apply_delivery(base, receipt)
+        self.assertEqual(result.intermediate, base.rows())
+        self.assertEqual(result.final.rows(), case.after.rows())
+        for wrong in (None, case.after.rows()):
+            with self.assertRaises(ValueError):
+                verify_delivery(
+                    base,
+                    case,
+                    Feed.PARTIAL,
+                    replace(result, intermediate=wrong),
+                )
+
+    def test_partial_missing_upsert_cannot_hide_behind_checkpoint(self) -> None:
+        base = _shared(9)
+        case = edits(base, Operation.CREATE, 100)
+        result = apply_delivery(base, PartialInput((), case.after))
+        self.assertEqual(result.final.rows(), case.after.rows())
+        with self.assertRaises(ValueError):
+            verify_delivery(base, case, Feed.PARTIAL, result)
 
     def test_invalid_inputs_and_bad_evidence(self) -> None:
         base = _shared(3)

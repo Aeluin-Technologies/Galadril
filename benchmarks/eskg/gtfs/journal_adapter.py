@@ -2,14 +2,21 @@
 
 import json
 import subprocess
-from dataclasses import replace
 from hashlib import sha256
 from pathlib import Path
 from time import perf_counter_ns
 
-from eskg.gtfs.scenarios import TABLES, Change, Feed, Fixture, reconcile
+from eskg.gtfs.scenarios import (
+    TABLES,
+    Change,
+    Feed,
+    Fixture,
+    apply_delivery,
+    delivery,
+    verify_delivery,
+)
 from eskg.gtfs.seed import Record, Tables, required
-from eskg.gtfs.successor import expand
+from eskg.gtfs.successor import expand_state
 
 _FIELDS: dict[str, tuple[str, ...]] = {
     "ROUTES": ("route_id",),
@@ -84,15 +91,17 @@ def run_case(
     program: Path, tables: Tables, base: Fixture, change: Change, feed: Feed
 ) -> dict[str, int | str]:
     """Independently replay one input contract from an unmodified starting point."""
+    data = delivery(change, feed)
     start = perf_counter_ns()
-    observed = reconcile(base, change, feed)
+    observed = apply_delivery(base, data)
     source: Tables = {
         table: tables[table] if table in _FIELDS else [] for table in TABLES
     }
-    updated = expand(source, replace(change, after=observed))
+    updated = expand_state(source, observed.final)
     before = _project(source)
     after = _project(updated)
     preparation = perf_counter_ns() - start
+    verify_delivery(base, change, feed, observed)
     request = b"".join(
         f"{phase}\t{key}\t".encode() + body + b"\n"
         for phase, rows in enumerate((before, after))
@@ -128,6 +137,7 @@ def run_case(
         raise ValueError("Journal recorded incorrect batch count")
     return {
         "feed": feed.value,
+        "replay_check": "separate-two-cut",
         "before": len(reference),
         "after": len(successor),
         "insert": inserts,

@@ -1,6 +1,6 @@
 """Expand the frozen edit projection into complete dependent source rows."""
 
-from eskg.gtfs.scenarios import Change
+from eskg.gtfs.scenarios import Change, Fixture
 from eskg.gtfs.seed import Record, Tables, fixture, required
 
 _CLONE = "eskg-copy:"
@@ -37,7 +37,11 @@ def _shapes(tables: Tables) -> set[str]:
 
 def expand(base: Tables, change: Change) -> Tables:
     """Copy dependent rows and retire only newly unreferenced stops and shapes."""
-    target = change.after
+    return expand_state(base, change.after)
+
+
+def expand_state(base: Tables, target: Fixture) -> Tables:
+    """Expand only the projection obtained from a delivered input."""
     target.validate()
     routes = set(target.routes)
     calendars = dict(target.calendar)
@@ -72,7 +76,7 @@ def expand(base: Tables, change: Change) -> Tables:
     result["STOPS"] = [
         row for row in base["STOPS"] if required(row, "stop_id") not in retired
     ]
-    if fixture(result).rows() != change.after.rows():
+    if fixture(result).rows() != target.rows():
         raise ValueError(
             "Full successor differs from expected route projection"
         )
