@@ -51,9 +51,9 @@ dependencies = [
 
 [[package]]
 name = "columnar_derive"
-version = "0.2.7"
+version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "635661bf70de82842abe4f95d038532221e051867ee9a10b82604a3595bcf87c"
+checksum = "087b1ac5c4ecad28348b6a9957e3dbd44ac7d041d267370acfdbbfa66b514c7d"
 dependencies = [
  "proc-macro2",
  "quote",

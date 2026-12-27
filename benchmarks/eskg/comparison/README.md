@@ -93,6 +93,8 @@ threshold or qualification of a production backend.
 
 The [standalone manifest](differential/Cargo.toml) and [lock](differential/Cargo.lock)
 scope Differential Dataflow 0.13.7 and Timely 0.19.0 to this experiment.
+The lock pins the contemporary `columnar_derive` 0.2.2 for `columnar` 0.3.0.
+With 0.2.7 the generated Timely code references unavailable container methods.
 The test copies just four source and manifest files to a disposable
 Linux amd64 Rust 1.94.0 slim Bookworm container pinned by digest in
 [differential.py](differential.py). Only `cargo fetch --locked` uses
