@@ -1,0 +1,85 @@
+# gazelle:ignore
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
+load("//benchmarks/eskg:worker.bzl", "PUBLIC_WORKER")
+
+py_library(
+    name = "baseline",
+    testonly = True,
+    srcs = glob(["*.py"], exclude = ["*_test.py", "run.py"]),
+    imports = ["../.."],
+    deps = ["@pip//pydantic"],
+)
+
+py_test(
+    name = "baseline_test",
+    size = "small",
+    srcs = ["baseline_test.py"],
+    deps = [":baseline"],
+)
+
+[
+    py_test(
+        name = key + "_inventory",
+        size = "enormous",
+        srcs = ["run.py"],
+        args = [prefix, "inventory"],
+        exec_properties = PUBLIC_WORKER,
+        main = "run.py",
+        tags = ["manual", "benchmark", "requires-network"],
+        deps = [
+            ":baseline",
+            "//benchmarks/eskg:download",
+        ],
+    )
+    for key, prefix in [
+        ("bluebike", "BlueBike"),
+        ("gtfs", "GTFS-Scale-1"),
+        ("nmbs", "NMBS"),
+        ("vvc", "VVC"),
+        ("kmi", "KMI"),
+    ]
+]
+
+py_test(
+    name = "materialize_test",
+    size = "small",
+    srcs = ["materialize_test.py"],
+    deps = [":baseline"],
+)
+
+py_test(
+    name = "source_test",
+    size = "small",
+    srcs = ["source_test.py"],
+    deps = [":baseline"],
+)
+
+py_test(
+    name = "controls_test",
+    size = "small",
+    srcs = ["controls_test.py"],
+    deps = [":baseline"],
+)
+
+[
+    py_test(
+        name = key + "_replay",
+        size = "enormous",
+        srcs = ["run.py"],
+        args = [prefix, "replay"],
+        data = glob([prefix + ".plan.json"], allow_empty = True),
+        exec_properties = PUBLIC_WORKER,
+        main = "run.py",
+        tags = ["manual", "benchmark", "requires-network"],
+        deps = [
+            ":baseline",
+            "//benchmarks/eskg:download",
+        ],
+    )
+    for key, prefix in [
+        ("bluebike", "BlueBike"),
+        ("nmbs", "NMBS"),
+        ("vvc", "VVC"),
+        ("kmi", "KMI"),
+    ]
+]

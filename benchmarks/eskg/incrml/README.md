@@ -1,0 +1,126 @@
+# IncRML version replay
+
+The public release is [Van Assche et al., IncRML 1.0.0](https://zenodo.org/records/10171157)
+under CC BY 4.0 as declared in its [catalogue](https://zenodo.org/api/records/10171157).
+Keep the authors' attribution and upstream source conditions. This harness
+projects the supplied sources into keyed observations for a separate control.
+It never executes code, mappings, commands or tools found in archives. Do not
+redistribute inputs or treat the release license as permission for another use.
+
+## Worker procedure
+
+Run on BuildBuddy Linux x86-64 only from a clean, recorded Git revision.
+Use the same flags for each target and retain invocation, action IDs, actual
+executor identity, image digest, CPU, memory, filesystem and I/O evidence.
+Use a fresh worker for independent timings. Explicit target names are required
+for the external-data actions.
+
+```sh
+bazel test --config=ci --config=release --config=ci-benchmark \
+  --nocache_test_results --spawn_strategy=remote --strategy=TestRunner=remote \
+  --noremote_local_fallback --test_output=all \
+  //benchmarks/eskg/incrml:baseline_test \
+  //benchmarks/eskg/incrml:source_test \
+  //benchmarks/eskg/incrml:controls_test \
+  //benchmarks/eskg/incrml:materialize_test
+```
+
+Replace the labels with one of `//benchmarks/eskg/incrml:bluebike_inventory`,
+`:nmbs_inventory`, `:vvc_inventory` or `:kmi_inventory` for catalogue capture.
+`:gtfs_inventory` inspects the Madrid scale-1 ALL release separately.
+Confirm access rights, licensing and worker budget in advance. For each
+archive retain the published size and MD5, measured SHA-256 and structural
+inventory. Verify the SHA-256 independently before pinning for replay.
+Any network denial, malformed member, truncated release or missing digest
+makes that capture unavailable. Never substitute generated samples.
+
+| Population | Releases | Change semantics to preserve |
+| --- | ---: | --- |
+| BlueBike | 1,440 | Latest station state. Detect available-bike changes and missing stations. |
+| NMBS | 7 | Latest GTFS tables. Composite record keys, modifications and withdrawals by comparison. |
+| VVC | 28,760 | New message instances. An out-of-service board signals deletion. |
+| KMI | 144 | Historical sensor measurements identified at creation. No inferred deletion from missing history. |
+
+[The paper, §6.1.3](https://www.semantic-web-journal.net/system/files/swj3674.pdf#page=17)
+describes the source semantics. Keep the 30,351 releases in four independent
+series. The first is the base in each series and the other 30,347 positions
+are updates, including genuine repeats. Report base, updates and total
+separately. Never identify the authors' CHANGE archive with a raw change log.
+
+## Bind a source projection
+
+The worker writes a JSONL inventory per archive under
+`TEST_UNDECLARED_OUTPUTS_DIR`. Each row contains the member path, size and
+SHA-256 of its full uncompressed content. Use only a successful capture.
+Cross-check those identities and the authors' source schedules against both
+archives before approving any plan. Physical TAR order and modification times
+cannot establish a publication sequence. Check that the selected records
+represent complete, scope-matched snapshots. A reused body at a later instant
+must occupy its own position in the schedule. Different archive paths are
+allowed when the selected source bytes match exactly.
+
+The replay targets `:bluebike_replay`, `:nmbs_replay`, `:vvc_replay` and
+`:kmi_replay` consume a reviewed `<prefix>.plan.json` in this package, using the
+case in the table. The strict input model is in [source.py](source.py).
+
+* Set `record` to 10171157 and `prefix` to the selected population.
+* List the complete projection in `tables`. Each entry has a unique `name`,
+  a `kind` of `csv` or `json`, ordered `keys` for identity and ordered `values`
+  for observed fields. CSV uses a header and optional `delimiter` of comma,
+  semicolon or tab. JSON uses a `collection` array of property names leading to
+  the row array. Dotted selectors descend through JSON objects to scalars.
+* Supply `all_versions` and `changes`, each with the compressed archive
+  `sha256` and chronological `members`. For every position, list one member
+  per table in the same table order on both sides. Supply `member`, its
+  uncompressed `sha256`, integer `version` starting at zero or one,
+  `instant_us` in UTC microseconds and `table`. Instants increase strictly
+  across positions and match within each position.
+
+Both histories are validated and projected in memory before timing. Each
+selected member is limited to 128 MiB and each history to five million rows
+across releases. The parser accepts complete CSV or JSON snapshots only.
+If an archive uses XML, nested archives, sparse events, different framing or
+larger sources, that arm stays unavailable until a reviewed adapter can
+preserve its semantics and fit the worker's resource envelope. In particular,
+a VVC board's explicit withdrawal requires source evidence. The operation
+class checks alone cannot validate that signal.
+
+## Read the evidence
+
+Each replay writes separate JSONL files for the natural series and 28
+synthetic controls. The latter rank copied first-release keys by SHA-256 of
+length-prefixed seed `incrml-projection-v1`, population, operation and key,
+breaking ties by key. Select 0, 1, 5, 25, 50, 75 or 100% of rows rounded to
+nearest with ties up. Insert clones a value under a fresh identity, modify
+tags the old value, delete drops the key and mixed cycles through those
+operations in order. Rates apply to projected records. Fewer than three edits
+give partial mixed coverage. Each release row reports the changed and prior
+counts. Additions can make the ratio exceed one. It is undefined on an empty
+prior state.
+
+The three journals store complete source projections, inferred deltas and
+explicit deltas derived independently from adjacent projections. Each release
+flushes and synchronizes its journal, including no-op versions. The runner
+checks both reconstructed states and exact edit sets against the full source.
+Retain the per-position evidence and final initial, update and combined
+summaries. The generation cost of explicit edits appears separately and in
+the inclusive total. Logical bytes count cumulative framed journal data.
+Linux process I/O deltas include writeback accounting and write calls, with
+unknown counters recorded as null. Peak RSS is cumulative across the process.
+Preparation is timed separately. Prefix comparison occurs outside arm timers.
+
+These single-pass controls qualify only keyed source processing. They cannot
+establish engine speedups, isolated arm memory use, device writes, database
+durability, authorization, semantic equivalence of RDF datasets or native
+change detection. Scored paired trials, original IncRML mapping and LDES
+execution, the authors' tool and JAR, and the five-pass replication remain
+separate requirements under the
+[benchmark protocol](../../../docs/src/architecture/eskg-research/benchmarks.md).
+
+## Availability
+
+The BuildBuddy inventory attempts on BlueBike and Madrid scale 1 returned
+HTTP 403 on both official Zenodo file endpoints. No public archive was
+validated, so reviewed plans are absent. Replay refuses to start without
+them. The four real series and all source-derived timing results remain
+unavailable. The offline unit tests use generated fixtures only.
