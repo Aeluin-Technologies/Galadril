@@ -8,7 +8,7 @@ import re
 import subprocess
 import sys
 import time
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from ipaddress import IPv4Address
 from pathlib import Path
@@ -121,7 +121,7 @@ def docker(*args: str) -> str:
 
 
 @contextmanager
-def isolated() -> Iterator[httpx.Client]:
+def isolated() -> Generator[httpx.Client]:
     """Start only the pinned release with no external route or host mount."""
     network = "comparison-" + uuid4().hex
     docker("network", "create", "--internal", network)

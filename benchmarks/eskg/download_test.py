@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 import httpx
 
-from eskg.download import _client, fetch
+from eskg.download import fetch, publisher_client
 
 URL = "https://zenodo.org/records/10171157/files/example"
 BODY = b"example"
@@ -16,7 +16,7 @@ BODY = b"example"
 
 class DownloadTest(unittest.TestCase):
     def test_publisher_can_identify_the_benchmark_client(self) -> None:
-        with _client() as client:
+        with publisher_client() as client:
             self.assertTrue(
                 client.headers["User-Agent"].startswith("Galadril-ESKG/")
             )
@@ -25,7 +25,7 @@ class DownloadTest(unittest.TestCase):
         with (
             TemporaryDirectory() as directory,
             patch(
-                "eskg.download._client",
+                "eskg.download.publisher_client",
                 return_value=httpx.Client(
                     transport=httpx.MockTransport(
                         lambda _: httpx.Response(200, content=BODY)
@@ -50,7 +50,7 @@ class DownloadTest(unittest.TestCase):
         with (
             TemporaryDirectory() as directory,
             patch(
-                "eskg.download._client",
+                "eskg.download.publisher_client",
                 side_effect=lambda: httpx.Client(
                     transport=httpx.MockTransport(
                         lambda _: httpx.Response(200, content=BODY)
@@ -92,7 +92,7 @@ class DownloadTest(unittest.TestCase):
         with (
             TemporaryDirectory() as directory,
             patch(
-                "eskg.download._client",
+                "eskg.download.publisher_client",
                 side_effect=lambda: httpx.Client(
                     transport=httpx.MockTransport(redirect)
                 ),

@@ -22,7 +22,8 @@ _HOSTS = frozenset(
 )
 
 
-def _client() -> httpx.Client:
+def publisher_client() -> httpx.Client:
+    """Create a bounded client that identifies the study to its publishers."""
     return httpx.Client(
         trust_env=False,
         timeout=httpx.Timeout(90, connect=15),
@@ -56,7 +57,7 @@ def fetch(
         raise ValueError("Invalid acquisition limit")
     address = httpx.URL(url)
     try:
-        with _client() as client:
+        with publisher_client() as client:
             for _ in range(4):
                 if (
                     address.scheme != "https"

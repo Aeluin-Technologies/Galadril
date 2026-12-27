@@ -5,7 +5,7 @@ import io
 import os
 import subprocess
 import sys
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -23,7 +23,7 @@ def docker(*args: str) -> None:
 
 
 @contextmanager
-def worker(manifest: Path) -> Iterator[str]:
+def worker(manifest: Path) -> Generator[str]:
     """Fetch checksummed crates, disconnect, then compile and test offline."""
     container = subprocess.run(
         [

@@ -29,7 +29,7 @@ _SEEDS = 10_000
 def summarize(stream: TextIO) -> dict[str, dict[str, float]]:
     """Check exact denominator before aggregating paired per-operation costs."""
     rows = csv.reader(stream, strict=True)
-    if next(rows, []) != [
+    if next(rows, None) != [
         "seed",
         "operation",
         "reference_verify_ns",
