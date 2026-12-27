@@ -59,6 +59,37 @@ pub fn options(host: &str, port: u16) -> PgConnectOptions {
         .database("galadril_dev")
 }
 
+/// Force-stop only the disposable test container and wait for WAL recovery.
+///
+/// # Errors
+/// Rejects graceful exits, missing port bindings and unavailable roles.
+pub async fn crash_and_reopen(
+    container: &ContainerAsync<GenericImage>,
+) -> Result<PgConnectOptions> {
+    use std::time::Duration;
+
+    container.stop_with_timeout(Some(0)).await?;
+    ensure!(container.exit_code().await? == Some(137));
+    container.start().await?;
+    let host = container.get_host().await?.to_string();
+    let port = container.get_host_port_ipv4(5432).await?;
+    let next = options(&host, port);
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            if let Ok(mut conn) = connect(&next).await {
+                let ready: bool = sqlx::query_scalar(
+                    "SELECT NOT pg_is_in_recovery() AND current_setting('fsync')='on'
+                     AND current_setting('synchronous_commit')='on'"
+                ).fetch_one(&mut conn).await?;
+                ensure!(ready);
+                return Ok::<(), anyhow::Error>(());
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }).await??;
+    Ok(next)
+}
+
 /// Connect under the restricted application role.
 ///
 /// # Errors
