@@ -1,7 +1,7 @@
 """Lossless lexical adapters and explicit publisher format coverage."""
 
 import unittest
-from eskg.gtfs.distribution import decode, differences
+from eskg.gtfs.distribution import checked_rows, decode, differences
 from eskg.gtfs.generated import layout
 from eskg.gtfs.scenarios import TABLES, profiles
 from eskg.gtfs.seed import Record
@@ -31,6 +31,13 @@ class DistributionTest(unittest.TestCase):
         converted: list[Record] = [{"id": "2", "x": "4.00"}, {"id": "1", "x": "3"}]
         self.assertEqual(differences(original, original[::-1]), {})
         self.assertEqual(differences(original, converted), {"x": 1})
+
+    def test_file_equivalence_consumes_each_reference_row_once(self) -> None:
+        expected: list[Record] = [{"id": "1"}, {"id": "2"}]
+        self.assertEqual(checked_rows("T", iter(expected), expected), expected)
+        for bad in (expected[:1], expected[::-1], expected + expected):
+            with self.assertRaises(ValueError):
+                checked_rows("T", iter(expected), bad)
 
     def test_refuse_changed_columns_and_bad_shapes(self) -> None:
         for fmt, raw in (

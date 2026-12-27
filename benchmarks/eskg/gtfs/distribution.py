@@ -119,18 +119,8 @@ def distribution(path: Path, scale: int, profile: str) -> tuple[Tables, dict[str
                 names.remove(name)
                 content = _read(archive, name)
                 digests[name] = hashlib.sha256(content).hexdigest()
-                for row in decode(fmt, content, headers):
-                    if fmt != "sql":
-                        original = next(reference, None)
-                        if original is None:
-                            raise ValueError(f"{table} {fmt} has extra rows")
-                        if row != original:
-                            changed = [key for key in headers if row[key] != original[key]]
-                            raise ValueError(f"{table} {fmt} differs at row {len(records) + 1} fields {changed}")
-                    records.append(row)
-            if fmt != "sql" and next(reference, None) is not None:
-                raise ValueError("Truncated conversion")
-            tables[table] = records
+                records.extend(decode(fmt, content, headers))
+            tables[table] = records if fmt == "sql" else checked_rows(table, reference, records)
         if names:
             raise ValueError("Unexpected distribution files")
     verify_identity(scale, {table: digests[table + ".csv"] for table in assignment})
@@ -160,3 +150,12 @@ def csv_reference(path: Path) -> Tables:
             headers = tuple(next(csv.reader([raw.partition(b"\n")[0].decode("utf-8-sig")])))
             reference[name] = list(decode("csv", raw, headers))
     return reference
+
+
+def checked_rows(table: str, reference: Iterator[Record], records: list[Record]) -> list[Record]:
+    """Accept converted files only after checking every ordered field and row."""
+    for index, (original, row) in enumerate(zip(reference, records, strict=True), start=1):
+        if row != original:
+            changed = [key for key in original if row.get(key) != original[key]]
+            raise ValueError(f"{table} differs at row {index} fields {changed}")
+    return records

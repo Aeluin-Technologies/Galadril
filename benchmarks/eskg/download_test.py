@@ -21,6 +21,30 @@ class DownloadTest(unittest.TestCase):
                 client.headers["User-Agent"].startswith("Galadril-ESKG/")
             )
 
+    def test_pinned_mongo_archive_requires_the_exact_publisher(self) -> None:
+        with (
+            TemporaryDirectory() as directory,
+            patch(
+                "eskg.download._client",
+                return_value=httpx.Client(
+                    transport=httpx.MockTransport(
+                        lambda _: httpx.Response(200, content=BODY)
+                    )
+                ),
+            ),
+        ):
+            target = Path(directory) / "mongo"
+            digest = hashlib.sha256(BODY).hexdigest()
+            self.assertEqual(
+                fetch(
+                    "https://fastdl.mongodb.org/linux/archive.tgz",
+                    target,
+                    max_bytes=7,
+                    sha256=digest,
+                ),
+                digest,
+            )
+
     def test_exact_capture_and_rejection(self) -> None:
         digest = hashlib.sha256(BODY).hexdigest()
         with (
@@ -80,6 +104,7 @@ class DownloadTest(unittest.TestCase):
                 "https://zenodo.org:8080/a",
                 "https://user@zenodo.org/a",
                 "https://zenodo.org.invalid/a",
+                "https://fastdl.mongodb.org.invalid/a",
                 URL,
             ):
                 with self.assertRaises(ValueError):

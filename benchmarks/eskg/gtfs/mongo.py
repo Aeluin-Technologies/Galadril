@@ -11,13 +11,14 @@ from typing import BinaryIO
 
 from pydantic import TypeAdapter
 
+from eskg.download import fetch
+from eskg.gtfs.generated import IMAGE
 from eskg.gtfs.scenarios import TABLES, profiles
 from eskg.gtfs.seed import Record, Tables
 
-MONGO_IMAGE = (
-    "docker.io/library/mongo@sha256:"
-    "4ec86590eb438d37ab62fb09fffd7de4b98b4c78a80aafb2e7838c15e3b871ba"
-)
+MONGO_IMAGE = IMAGE
+MONGO_URL = "https://fastdl.mongodb.org/linux/mongodb-linux-x86_64-3.6.7.tgz"
+MONGO_SHA = "590fb74dc25963136f6120c156b7b6ca31b4c3a082d02ab3056823a7e2d5af38"
 _DOCUMENT = TypeAdapter(dict[str, str | None | dict[str, str]])
 _KEYS = dict(zip(TABLES, (
     "agency_id", "service_id", "service_id", "feed_publisher_name", "trip_id",
@@ -26,11 +27,14 @@ _KEYS = dict(zip(TABLES, (
 _READ = r"""
 set -euo pipefail
 cd /tmp
+tar --no-same-owner --no-same-permissions -xf -
+tar --no-same-owner --no-same-permissions -xzf mongo.tgz --strip-components=2 \
+    mongodb-linux-x86_64-3.6.7/bin/{mongod,mongoimport,mongoexport}
+export PATH=/tmp:/usr/bin:/bin
 mongod --version | grep -Fx 'db version v3.6.7' >&2
 mkdir db
 mongod --bind_ip 127.0.0.1 --dbpath /tmp/db --logpath /tmp/server.log \
     --wiredTigerCacheSizeGB 0.25 --fork >&2
-tar --no-same-owner --no-same-permissions -xf -
 for pair in "$@"; do
     name=${pair%:*}
     key=${pair#*:}
@@ -94,7 +98,11 @@ def read_documents(path: Path, tables: Tables, profile: str, mapping: bytes) -> 
             raise ValueError("MongoDB filter differs from xR2RML")
     request = path.with_suffix(".request")
     response = path.with_suffix(".response")
+    package = path.with_suffix(".tgz")
+    fetch(MONGO_URL, package, max_bytes=128 << 20, sha256=MONGO_SHA)
     with TarFile.open(path, "r:") as source, TarFile.open(request, "w") as archive:
+        archive.add(package, arcname="mongo.tgz", recursive=False)
+        package.unlink()
         for member in source:
             for name in names:
                 if not re.fullmatch(f"artifacts/{name}-[0-9][0-9]\\.json", member.name):

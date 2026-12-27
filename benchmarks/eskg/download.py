@@ -10,6 +10,7 @@ _HOSTS = frozenset(
     {
         "codeload.github.com",
         "datasets.ldbcouncil.org",
+        "fastdl.mongodb.org",
         "files.pythonhosted.org",
         "github.com",
         "object-arbutus.alliancecan.ca",
