@@ -67,23 +67,18 @@ async fn footprint(
         .bind(command.scope.tenant.as_str())
         .bind(command.scope.domain.as_str())
         .execute(&mut *tx).await?;
-    let counts = sqlx::query_scalar(
-        "SELECT ARRAY[
+    let query = "SELECT ARRAY[
            (SELECT count(*) FROM eskg.frontier),
            (SELECT count(*) FROM eskg.journal),
            (SELECT count(*) FROM eskg.pending),
            (SELECT count(*) FROM eskg.result),
            (SELECT count(*) FROM eskg.posting),
            (SELECT count(*) FROM eskg.outbox),
-           (SELECT count(*) FROM eskg.activation)]",
-    )
-    .fetch_one(&mut *tx)
-    .await?;
+           (SELECT count(*) FROM eskg.activation)]";
+    let counts = sqlx::query_scalar(query).fetch_one(&mut *tx).await?;
     tx.commit().await?;
-    let leaked: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT FROM eskg.frontier) OR EXISTS(SELECT FROM eskg.journal)"
-    ).fetch_one(conn).await?;
-    ensure!(!leaked);
+    let unscoped: Vec<i64> = sqlx::query_scalar(query).fetch_one(conn).await?;
+    ensure!(unscoped == [0; 7]);
     Ok(counts)
 }
 
@@ -131,8 +126,8 @@ async fn ten_tenants_revoke_both_rights_at_every_checkpoint() -> Result<()> {
     let mut conn = connect(&options).await?;
     let host = Host::open();
     let mut history = Vec::new();
-    for tenant in 0..10 {
-        let first = command(tenant)?;
+    for seed in 0..20 {
+        let first = command(seed)?;
         withdraw(
             &mut conn,
             &first,
@@ -159,7 +154,7 @@ async fn ten_tenants_revoke_both_rights_at_every_checkpoint() -> Result<()> {
         let State::Active(ref receipt) = active else {
             anyhow::bail!("missing publication")
         };
-        let mut next = command(tenant + 10)?;
+        let mut next = command(seed + 20)?;
         next.scope.domain = first.scope.domain.clone();
         next.request = eskg_core::Key::new("second")
             .map_err(|_| anyhow::anyhow!("invalid key"))?;
@@ -181,11 +176,12 @@ async fn ten_tenants_revoke_both_rights_at_every_checkpoint() -> Result<()> {
         history.push((first, active));
     }
     for (first, original) in history {
+        ensure!(footprint(&mut conn, &first).await? == [1, 2, 0, 2, 4, 2, 2]);
         ensure!(
             submit(&mut conn, &host, &first, Action::Read).await? == original
         );
     }
-    let result = json!({"control":"rights_withdrawal","tenants":10,"withdrawals":340,"denied_retries":340});
+    let result = json!({"control":"rights_withdrawal","tenants":10,"domains_per_tenant":2,"withdrawals":680,"denied_retries":680});
     println!("{result}");
     Ok(())
 }
