@@ -1,0 +1,29 @@
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_test")
+load("//benchmarks/eskg:worker.bzl", "LINUX_IMAGE")
+
+package(default_visibility = ["//visibility:private"])
+
+rust_binary(
+    name = "baseline",
+    testonly = True,
+    srcs = [
+        "main.rs",
+        "records.rs",
+        "security.rs",
+        "tests.rs",
+    ],
+    compile_data = ["clocks.gol"],
+    crate_root = "main.rs",
+    edition = "2024",
+    deps = [
+        "@crates//:galadril-ontology",
+        "@crates//:serde_json",
+    ],
+)
+
+rust_test(
+    name = "baseline_test",
+    size = "small",
+    crate = ":baseline",
+    exec_properties = {"test.container-image": LINUX_IMAGE},
+)

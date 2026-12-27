@@ -1,0 +1,15 @@
+ontology fixture.clocks version "1.0.0" {
+    entity Timing {
+        key revision: u32;
+        field startMicros: i64;
+        field endMicros: i64;
+        field observedMicros: i64;
+        field producedMicros: i64;
+        field recordedMicros: i64;
+        field knownMicros: i64;
+    }
+    invariant AdmissibleTiming on Timing {
+        revision > 0 && startMicros < endMicros &&
+        producedMicros <= recordedMicros && recordedMicros <= knownMicros
+    }
+}
