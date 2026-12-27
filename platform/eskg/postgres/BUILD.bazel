@@ -61,6 +61,7 @@ rust_binary(
     )
     for name, extra_sources, tools in [
         ("protocol", [], []),
+        ("revocation", [], []),
         ("maintenance", [], []),
         ("deaths", ["tests/interrupt.rs"], [":writer"]),
     ]
