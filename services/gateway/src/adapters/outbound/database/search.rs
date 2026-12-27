@@ -111,6 +111,13 @@ impl PgSearchStore {
             })
             .collect::<Result<Vec<_>, _>>()?;
         let mut tx = self.database.tenant(tenant).await?;
+        // Bound server work even if the request future is cancelled. Preserve
+        // any tighter limit assigned by the operator to this database role.
+        sqlx::query(
+            "SELECT set_config('statement_timeout',
+                least(coalesce(nullif(setting::bigint,0),15000),15000)::text,true)
+             FROM pg_settings WHERE name='statement_timeout' AND unit='ms'"
+        ).fetch_one(&mut *tx).await?;
         let rows=sqlx::query(r#"
             WITH candidates AS MATERIALIZED (
             SELECT COALESCE(p.source_id,e.properties->>'record_id',e.event_id) AS source_id,

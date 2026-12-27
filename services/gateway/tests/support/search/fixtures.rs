@@ -255,6 +255,11 @@ impl SearchStore for MemorySearch {
         query: Option<&str>,
         selected: &[crate::domain::evidence::EvidencePosition],
     ) -> Result<Vec<crate::domain::evidence::EvidenceRow>> {
+        ensure!(
+            filter.fields().correlation_id.as_deref() !=
+                Some("withdraw-before-read"),
+            "Revoked selection reached payload storage"
+        );
         if selected.is_empty() {
             return Ok(Vec::new());
         }

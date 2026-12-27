@@ -405,7 +405,7 @@ async fn evidence_scan_revocation_stops_chronology_and_transfer() -> Result<()>
                         until_ms: 1000,
                         originator: None,
                         participant: None,
-                        correlation_id: None,
+                        correlation_id: Some("withdraw-before-read".into()),
                         document_id: None,
                         ontology_id: None,
                     },

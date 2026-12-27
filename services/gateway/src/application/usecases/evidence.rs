@@ -277,8 +277,10 @@ impl SearchService {
                 "Evidence authorization changed"
             );
         }
-        let (selected, lookahead) = tokio::time::timeout(
-            std::time::Duration::from_secs(15),
+        let deadline =
+            tokio::time::Instant::now() + std::time::Duration::from_secs(15);
+        let (selected, lookahead) = tokio::time::timeout_at(
+            deadline,
             access.select(
                 self.store.as_ref(),
                 &filter,
@@ -289,12 +291,25 @@ impl SearchService {
         )
         .await
         .context("Evidence query unavailable")??;
-        let mut items = self
-            .store
-            .evidence_rows(tenant, &filter, query, &selected)
-            .await?;
+        let controls = resume
+            .iter()
+            .chain(&selected)
+            .map(|pos| pos.event.as_str())
+            .chain(lookahead.as_deref())
+            .collect::<Vec<_>>();
+        let mut items = tokio::time::timeout_at(deadline, async {
+            access.recheck(&controls).await?;
+            self.store
+                .evidence_rows(tenant, &filter, query, &selected)
+                .await
+        })
+        .await
+        .context("Evidence query unavailable")??;
         ensure!(
-            items.iter().map(EvidencePosition::scan_past).eq(selected),
+            items.len() == selected.len() &&
+                items.iter().zip(&selected).all(|(item, key)| {
+                    &EvidencePosition::scan_past(item) == key
+                }),
             "Evidence query unavailable"
         );
         // Chronological continuation is independent of reranking, removed
@@ -319,12 +334,6 @@ impl SearchService {
         } else {
             None
         };
-        let controls = resume
-            .iter()
-            .map(|pos| pos.event.as_str())
-            .chain(items.iter().map(|row| row.event_id.as_str()))
-            .chain(lookahead.as_deref())
-            .collect::<Vec<_>>();
         let mut engine = "chronology".to_owned();
         let mut warnings = Vec::new();
         if query.is_some() && profile.is_none() {
