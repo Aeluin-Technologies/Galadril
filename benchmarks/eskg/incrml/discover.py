@@ -2,23 +2,27 @@
 
 import hashlib
 import json
+import sys
 
 import httpx
 
 from eskg.incrml.catalog import SERIES
-from eskg.incrml.prefix import LIMIT, preview
+from eskg.incrml.prefix import LIMIT, layout, preview
 
 
 def discover() -> None:
     """Require a matching publisher range and never feed it into a replay."""
-    name, file = next(item for item in SERIES if item.prefix == "KMI").files()[
-        1
+    audit = len(sys.argv) > 1
+    prefix = sys.argv[1] if audit else "KMI"
+    name, file = next(item for item in SERIES if item.prefix == prefix).files()[
+        0 if audit else 1
     ]
+    limit = 1 << 20 if audit else LIMIT
     url = f"https://zenodo.org/records/10171157/files/{name}?download=1"
     headers = {
         "Accept-Encoding": "identity",
         "User-Agent": "Galadril-ESKG/1.0 (+https://github.com/Aeluin-Technologies)",
-        "Range": f"bytes=0-{LIMIT - 1}",
+        "Range": f"bytes=0-{limit - 1}",
     }
     with httpx.stream(
         "GET",
@@ -31,7 +35,7 @@ def discover() -> None:
         if (
             response.status_code != 206
             or response.headers.get("content-range")
-            != f"bytes 0-{LIMIT - 1}/{file.size}"
+            != f"bytes 0-{limit - 1}/{file.size}"
             or response.headers.get("content-encoding", "identity")
             != "identity"
         ):
@@ -40,17 +44,19 @@ def discover() -> None:
             )
         body = bytearray()
         for chunk in response.iter_raw(chunk_size=65536):
-            if len(body) + len(chunk) > LIMIT:
+            if len(body) + len(chunk) > limit:
                 raise ValueError("Oversized prefix")
             body.extend(chunk)
-    if len(body) != LIMIT:
+    if len(body) != limit:
         raise ValueError("Truncated prefix")
     print(
         json.dumps(
             {
                 "discovery_only": True,
                 "range_sha256": hashlib.sha256(body).hexdigest(),
-                "schema": preview(bytes(body)),
+                "schema": layout(bytes(body))
+                if audit
+                else preview(bytes(body)),
             }
         )
     )

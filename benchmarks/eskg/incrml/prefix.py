@@ -28,3 +28,21 @@ def preview(prefix: bytes) -> list[str]:
             if member.size > len(body) - member.offset_data:
                 break
     raise ValueError("First source is outside the bounded archive prefix")
+
+
+def layout(prefix: bytes) -> list[str]:
+    """Report only early archive member names, including the first large payload."""
+    decoder = lzma.LZMADecompressor(format=lzma.FORMAT_XZ, memlimit=192 << 20)
+    body = decoder.decompress(prefix, max_length=16 << 20)
+    names: list[str] = []
+    with tarfile.open(fileobj=io.BytesIO(body), mode="r|") as archive:
+        for member in regular_files(archive):
+            if re.fullmatch(r"[a-zA-Z0-9_./:+ -]{1,200}", member.name):
+                names.append(member.name)
+            if len(
+                names
+            ) >= 16 or member.offset_data + member.size + 1024 > len(body):
+                break
+    if not names:
+        raise ValueError("No complete public archive header")
+    return names

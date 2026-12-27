@@ -264,3 +264,20 @@ rust_binary(
         ("kmi", "KMI"),
     ]
 ]
+
+[
+    py_test(
+        name = key + "_all_prefix",
+        size = "large",
+        srcs = ["discover.py"],
+        args = [prefix],
+        exec_properties = PUBLIC_WORKER,
+        main = "discover.py",
+        tags = ["manual", "benchmark", "requires-network"],
+        deps = [":baseline", "@pip//httpx"],
+    )
+    for key, prefix in [
+        ("vvc", "VVC"),
+        ("kmi", "KMI"),
+    ]
+]

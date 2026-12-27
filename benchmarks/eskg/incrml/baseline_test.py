@@ -58,6 +58,17 @@ class BaselineTest(unittest.TestCase):
                 [i for start, end in parts for i in range(start, end)],
             )
 
+    def test_discover_alias_before_large_result(self) -> None:
+        from eskg.incrml.prefix import layout
+
+        with io.BytesIO() as data:
+            with tarfile.open(fileobj=data, mode="w:xz") as archive:
+                member = tarfile.TarInfo("alternate-root/results/output.zip")
+                member.size = 7
+                archive.addfile(member, io.BytesIO(b"private"))
+            result = layout(data.getvalue())
+            self.assertEqual(result, ["alternate-root/results/output.zip"])
+
     def test_release(self) -> None:
         selected = [s for s in SERIES if not s.prefix.startswith("GTFS")]
         self.assertEqual(len(selected), 4)
