@@ -159,3 +159,104 @@ updates took 1,320.459 ms adaptive against 1,271.656 ms implicit. This
 rule optimizes retained bytes. It does not consistently minimize latency.
 Differential Dataflow also matched all 80,000 signed frames after pinning
 the derive. Check its matched counts separately from the other engines.
+
+The source timers in these early runs charged an extra reference encoding
+and digest to full reconstruction. The treatment order was also fixed.
+Keep the observations as development diagnostics only. Starting with
+675fcf8d7, the reference digest is computed outside all publication timers.
+Each repeated replay uses a different rotation of a seeded permutation per
+release. Report incomplete sets of rotations explicitly.
+
+The [balanced optimized runs](https://app.buildbuddy.io/invocation/37d335f7-8f32-4622-a773-f8e40d6d2158)
+passed [12 targets](balanced.jsonl) including four rotations on each series.
+The following medians cover natural updates after initialization. The last
+column includes acquisition, verification and publication in each phase.
+
+| Population | Full s | Implicit s | Explicit incl. generation s | Adaptive s | Inclusive full / implicit s |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| BlueBike | 1.831 | 1.293 | 1.239 | 1.251 | 24.503 / 23.998 |
+| NMBS | 0.505 | 0.721 | 0.604 | 0.833 | 171.136 / 171.385 |
+
+For each controlled operation take the median of four paired full / treatment
+cost ratios, then report the minimum and maximum across the four operations.
+The 0% row measures CPU, the others measure elapsed time. Values below 1
+favor reconstruction. A 25% overhead cap requires a ratio of at least 0.8.
+
+| Rate | BlueBike implicit | BlueBike adaptive | NMBS implicit | NMBS adaptive |
+| --- | ---: | ---: | ---: | ---: |
+| 0% | 1.588–2.465 | 1.604–2.050 | 2.662–4.841 | 2.592–4.822 |
+| 1% | 1.320–2.017 | 1.275–1.905 | 2.482–3.553 | 2.558–3.523 |
+| 5% | 1.087–1.442 | 1.215–1.460 | 2.357–3.209 | 2.367–3.692 |
+| 25% | 0.870–1.145 | 0.969–1.145 | 1.220–2.771 | 1.119–2.810 |
+| 50% | 0.980–1.067 | 0.949–1.056 | 0.500–2.420 | 0.545–2.710 |
+| 75% | 0.961–1.080 | 0.907–1.039 | 0.244–1.266 | 0.306–1.803 |
+| 100% | 0.656–1.393 | 0.903–1.346 | 0.017–1.661 | 0.486–1.886 |
+
+Neither series meets all thresholds. BlueBike's natural journal retained
+61,952 logical bytes against 4,919,497 for images. NMBS used 34,825,626
+implicit or 30,079,810 adaptive against 30,079,810 full. No twofold
+retention gain there. A size-only rule misses the cost of discovering
+changes. Evaluate an authenticated unchanged manifest before decoding and
+calibrate on held-out change shapes including complete deletions. The
+smallest cells and four repeats cannot establish deployment thresholds.
+
+## Large input checks and Madrid variants
+
+The [inventory run](https://app.buildbuddy.io/invocation/9dd178c4-dba2-433a-bee9-dbca50bc79f8)
+established [the full archive pins](release-check.jsonl) for KMI and VVC.
+Six MongoDB targets in that invocation failed before query evaluation.
+The [subsequent Madrid run](https://app.buildbuddy.io/invocation/960864ff-315c-47f2-8c1e-817f35fe5042)
+passed [23 targets](madrid-rows.jsonl), including MongoDB and five
+heterogeneous rotations at scales 1 and 10. Each of the 28 changes at
+scale 10 ran all 30 queries in addition to the base case. The scale 100
+partitioned base returned 40,343,604 bindings, took 1,889.372 process CPU
+seconds and reached 7,168,296 KiB peak RSS. The materialization occupied
+7,228,928,338 logical bytes. This is a count over query bags with multiplicity.
+
+Every scale 10 base distribution reported 4,032,273 bindings and identical
+per-query counts. MongoDB, XML, JSON and rotations 0, 1 and 4 matched the
+CSV digest. SQL and rotations 2 and 3 each produced a distinct digest.
+At scale 1, rotation 3 had the SQL digest and the other four matched CSV.
+Equal cardinalities do not establish equal RDF terms. Resolve the differences
+at the native lexical and mapping boundaries before claiming interchangeability.
+
+The [partitioned maintenance trial](https://app.buildbuddy.io/invocation/d2f12671-752e-43e1-953f-1a16f56348ca)
+at scale 100 selected 25 keys for 5% modification. It rewrote 13 of 86
+segments, 3,492,000 logical bytes, in 148.153 ms against 334.258 s for the
+complete image. This [single pair](weather.jsonl) excludes source
+reconciliation and index costs. The scale 1 cell selected no keys.
+The same invocation rejected weather replay at the observation budget.
+An independent [three-member diagnostic](https://app.buildbuddy.io/invocation/f263912a-b128-4836-bfbf-b68198d9a640)
+found [zero adjacent file identifier overlap](kmi-keys.jsonl) despite
+591,532 and 591,558 common station-time measurements. Keep FIDs as source
+metadata and validate station-time uniqueness before replay.
+The [traffic attempt](https://app.buildbuddy.io/invocation/a8446ff2-dfe4-4374-984b-3398ebbd1aee)
+stopped at a [range request](traffic-verified.jsonl) with HTTP 500.
+It provides no completed replay measurement.
+
+## Social Network Benchmark
+
+The [first paired-scale invocation](https://app.buildbuddy.io/invocation/975d2ee1-5186-42d6-aa4f-10fc1dc02c74)
+passed [four of six targets](frozen-snb.jsonl). Interactive SF1 covered
+all 29 operation types with 20,014 measured requests, 1,621 late starts
+and 91.9% punctuality. The 95% timing gate failed. The SF10 validation
+parameter generator exceeded 1,200 seconds. Its workload did not complete.
+The BI SF1 power control completed. SF10 refused a nonfunctional Comment
+projection. Retain the failed result separately from corrected runs. See
+the [Interactive](../../snb/interactive/README.md) and
+[BI](../../snb/bi/README.md) protocols for departures from audited runs.
+
+## Gateway evidence
+
+The [initial anchor checks](https://app.buildbuddy.io/invocation/6a6d0b46-89f5-4160-8f3e-99b5633a1580)
+passed [two targets](evidence-anchor.jsonl) with `--test_arg=evidence`.
+This covered 4 integration tests and 37 filtered tests. Review found
+that a discarded row at a private batch boundary was subject to the same
+content check as an authorized client continuation. Wide fallback identifiers
+could exceed the envelope limit. These cases are outside this run.
+
+[The corrected scan](https://app.buildbuddy.io/invocation/5112c6aa-1b8e-4f11-b810-50f027d1c221)
+passed [both filtered targets](evidence-resume.jsonl) with 4 integration
+tests and 38 matching Gateway tests. Only the authenticated continuation
+can require a content match. The internal batch key cannot serialize.
+The 256-row saturation guard still fails closed and can affect availability.

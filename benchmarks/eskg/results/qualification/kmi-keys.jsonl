@@ -1,0 +1,4 @@
+{"exit":0,"invocation":"f263912a-b128-4836-bfbf-b68198d9a640","sha":"731c664ae56d46b2ea4a77cac4e853812e3c5566","targets":[{"attempt":1,"cached":false,"duration_ms":258310,"label":"//benchmarks/eskg/incrml:kmi_keys","status":"PASSED","strategy":"remote"},{"attempt":1,"cached":false,"duration_ms":557,"label":"//benchmarks/eskg/incrml:source_test","status":"PASSED","strategy":"remote"}]}
+{"data":{"changed_measurements":0,"fid_overlap":0,"fids":591532,"measurement_overlap":0,"measurements":591532,"rows":591532},"label":"//benchmarks/eskg/incrml:kmi_keys"}
+{"data":{"changed_measurements":0,"fid_overlap":0,"fids":591558,"measurement_overlap":591532,"measurements":591558,"rows":591558},"label":"//benchmarks/eskg/incrml:kmi_keys"}
+{"data":{"changed_measurements":0,"fid_overlap":0,"fids":591568,"measurement_overlap":591558,"measurements":591568,"rows":591568},"label":"//benchmarks/eskg/incrml:kmi_keys"}
