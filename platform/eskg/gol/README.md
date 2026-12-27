@@ -54,9 +54,11 @@ requires a new review of that boundary and authorized full metadata access.
   availability. Sequence, withdrawal and assessment remain the responsibility
   of the standard GOL history over a complete admitted partition.
 
-The adapter does not implement a production authorization provider, temporal
-publication, proof checking, materialization, inference, instance migration,
-or a transactional writer. The host must enforce predecessor rules, key
+The [maintenance library](MAINTENANCE.md) uses GOL for bounded inference,
+revision and proof verification. The [private writer](../postgres/README.md)
+handles transactional publication. See the [future consumer contracts](../../../docs/src/architecture/eskg-research/consumers.md)
+for the remaining owner obligations. Production authorization, instance
+migration and external delivery remain separate. The host must enforce predecessor rules, key
 uniqueness, exact references and current rights atomically at each effect.
 No core tuple validator is fabricated from local checks.
 

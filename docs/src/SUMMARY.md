@@ -81,6 +81,7 @@
     - [Storage comparison](architecture/eskg-research/persistence.md)
     - [Benchmark matrix](architecture/eskg-research/benchmarks.md)
     - [Specification reviews](architecture/eskg-research/reviews.md)
+    - [Future consumer contracts](architecture/eskg-research/consumers.md)
   - [Published ingestion contracts](architecture/ingestion_contracts.md)
   - [File admission and recovery](architecture/secure_uploads.md)
   - [Intake Service](architecture/intake_service.md)
