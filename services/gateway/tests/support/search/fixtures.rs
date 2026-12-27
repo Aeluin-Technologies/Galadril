@@ -137,41 +137,15 @@ impl EntityStateStore for MemoryStates {
 
 struct MemorySearch;
 
-#[async_trait::async_trait]
-impl SearchStore for MemorySearch {
-    async fn partition_candidates(
-        &self,
-        tenant: &str,
-        pipeline: &str,
-        step: &str,
-        limit: u8,
-    ) -> Result<Vec<(String, Value)>> {
-        ensure!(tenant == "tenant_a" && limit == 32);
-        Ok(vec![(
-            "event-1".to_owned(),
-            serde_json::json!({
-                "gol_value":{"pipeline_id":pipeline,"step_id":step,"partition_report":"{}"},
-                "gol_symbol_key":"test::Report","gol_receipt":"invalid"
-            }),
-        )])
-    }
-
-    async fn has_embeddings(
-        &self,
-        tenant: &str,
-        _: Option<&str>,
-        _: &EmbeddingProfile,
-    ) -> Result<bool> {
-        Ok(tenant == "tenant_a")
-    }
-
-    async fn evidence_page(
+impl MemorySearch {
+    async fn fetch_evidence(
         &self,
         tenant: &str,
         filter: &crate::domain::evidence::ValidatedEvidenceFilter,
         query: Option<&str>,
         after: Option<&crate::domain::evidence::EvidencePosition>,
-        _: usize,
+        limit: usize,
+        selected: Option<&[crate::domain::evidence::EvidencePosition]>,
     ) -> Result<Vec<crate::domain::evidence::EvidenceRow>> {
         ensure!(tenant == "tenant_a");
         Ok({
@@ -222,8 +196,78 @@ impl SearchStore for MemorySearch {
                             (&anchor.event, &anchor.unit)
                     })
                 })
+                .filter(|row| selected.is_none_or(|keys| keys.contains(&crate::domain::evidence::EvidencePosition::scan_past(row))))
+                .take(limit)
                 .collect()
         })
+    }
+}
+
+#[async_trait::async_trait]
+impl SearchStore for MemorySearch {
+    async fn partition_candidates(
+        &self,
+        tenant: &str,
+        pipeline: &str,
+        step: &str,
+        limit: u8,
+    ) -> Result<Vec<(String, Value)>> {
+        ensure!(tenant == "tenant_a" && limit == 32);
+        Ok(vec![(
+            "event-1".to_owned(),
+            serde_json::json!({
+                "gol_value":{"pipeline_id":pipeline,"step_id":step,"partition_report":"{}"},
+                "gol_symbol_key":"test::Report","gol_receipt":"invalid"
+            }),
+        )])
+    }
+
+    async fn has_embeddings(
+        &self,
+        tenant: &str,
+        _: Option<&str>,
+        _: &EmbeddingProfile,
+    ) -> Result<bool> {
+        Ok(tenant == "tenant_a")
+    }
+
+    async fn evidence_keys(
+        &self,
+        tenant: &str,
+        filter: &crate::domain::evidence::ValidatedEvidenceFilter,
+        query: Option<&str>,
+        after: Option<&crate::domain::evidence::EvidencePosition>,
+        limit: usize,
+    ) -> Result<Vec<crate::domain::evidence::EvidencePosition>> {
+        let probes = self
+            .fetch_evidence(tenant, filter, query, after, limit, None)
+            .await?;
+        Ok(probes
+            .iter()
+            .map(crate::domain::evidence::EvidencePosition::scan_past)
+            .collect())
+    }
+
+    async fn evidence_rows(
+        &self,
+        tenant: &str,
+        filter: &crate::domain::evidence::ValidatedEvidenceFilter,
+        query: Option<&str>,
+        selected: &[crate::domain::evidence::EvidencePosition],
+    ) -> Result<Vec<crate::domain::evidence::EvidenceRow>> {
+        if selected.is_empty() {
+            return Ok(Vec::new());
+        }
+        anyhow::ensure!(selected.len() <= 50, "Invalid evidence selection");
+        self.fetch_evidence(
+            tenant,
+            filter,
+            query,
+            None,
+            selected.len(),
+            Some(selected),
+        )
+        .await
     }
 
     async fn search_events(

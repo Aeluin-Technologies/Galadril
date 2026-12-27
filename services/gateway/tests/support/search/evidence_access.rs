@@ -182,8 +182,15 @@ async fn exercise(
     let mut tx = database.tenant(tenant).await?;
     sqlx::query("INSERT INTO eskg_events SELECT $1,'hidden-'||i,'mail',to_timestamp(2),
            jsonb_build_object('source_metadata',jsonb_build_object('title','restricted'))
-           FROM generate_series(1,33) AS i")
-        .bind(tenant).execute(&mut *tx).await?;
+           FROM generate_series(1,$2) AS i")
+        .bind(tenant).bind(if tenant == "tenant0" { 257_i32 } else { 33 })
+        .execute(&mut *tx).await?;
+    let distinct_tenants: i64 = sqlx::query_scalar(
+        "SELECT count(DISTINCT tenant_id) FROM eskg_events",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    ensure!(distinct_tenants == 1);
     tx.commit().await?;
     let after = search
         .evidence(tenant, "alice", &context, request(None))
@@ -250,6 +257,15 @@ async fn evidence_obeys_live_spicedb_and_cedar_in_ten_tenants() -> Result<()> {
     .await?;
     let mut tx = database.tenant("tenant0").await?;
     sqlx::query("CREATE TABLE eskg_events(tenant_id text,event_id text,event_type text,event_time timestamptz,properties jsonb)").execute(&mut *tx).await?;
+    sqlx::raw_sql(
+        "ALTER TABLE eskg_events ENABLE ROW LEVEL SECURITY;
+         ALTER TABLE eskg_events FORCE ROW LEVEL SECURITY;
+         CREATE POLICY event_tenant ON eskg_events
+         USING (tenant_id=current_setting('app.tenant_id',true))
+         WITH CHECK (tenant_id=current_setting('app.tenant_id',true));",
+    )
+    .execute(&mut *tx)
+    .await?;
     tx.commit().await?;
     let spice = GenericImage::new("authzed/spicedb", "v1.56.2")
         .with_exposed_port(50051.tcp())

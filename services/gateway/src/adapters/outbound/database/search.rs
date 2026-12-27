@@ -83,6 +83,152 @@ impl PgSearchStore {
             .clamp(1, HARD_LIMIT)
     }
 
+    async fn fetch_evidence(
+        &self,
+        tenant: &str,
+        filter: &crate::domain::evidence::ValidatedEvidenceFilter,
+        query: Option<&str>,
+        after: Option<&crate::domain::evidence::EvidencePosition>,
+        limit: usize,
+        selected: Option<&[crate::domain::evidence::EvidencePosition]>,
+    ) -> Result<Vec<crate::domain::evidence::EvidenceRow>> {
+        let filter = filter.fields();
+        let anchor = after.filter(|p| p.requires_anchor());
+        let resume_time = after
+            .map(|p| {
+                sqlx::types::time::OffsetDateTime::from_unix_timestamp_nanos(
+                    i128::from(p.micros) * 1000,
+                )
+            })
+            .transpose()?;
+        let keys = selected.unwrap_or_default();
+        let stamps = keys
+            .iter()
+            .map(|key| {
+                sqlx::types::time::OffsetDateTime::from_unix_timestamp_nanos(
+                    i128::from(key.micros) * 1000,
+                )
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut tx = self.database.tenant(tenant).await?;
+        let rows=sqlx::query(r#"
+            WITH candidates AS MATERIALIZED (
+            SELECT COALESCE(p.source_id,e.properties->>'record_id',e.event_id) AS source_id,
+                   e.event_id,e.event_time,COALESCE(p.unit_id,e.event_id) AS unit_id,
+                   public_source.metadata,
+                   COALESCE(p.text,'') AS text,COALESCE(p.facts,'[]'::jsonb) AS facts
+            FROM eskg_events e
+            LEFT JOIN LATERAL (
+                SELECT source_id,unit_id,text,metadata,facts FROM pipeline_evidence pe
+                WHERE pe.tenant_id=e.tenant_id AND pe.event_id=e.event_id AND pe.event_time=e.event_time
+                ORDER BY unit_id,source_id
+                LIMIT CASE WHEN $9::text IS NULL THEN 1 ELSE 128 END
+            ) p ON TRUE
+            CROSS JOIN LATERAL (
+                SELECT COALESCE(p.metadata,e.properties->'source_metadata') AS descriptors
+            ) raw
+            CROSS JOIN LATERAL (
+                SELECT COALESCE(jsonb_object_agg(key,value),'{}'::jsonb) AS metadata
+                FROM jsonb_each(CASE WHEN jsonb_typeof(raw.descriptors)='object'
+                    THEN raw.descriptors ELSE '{}'::jsonb END)
+                WHERE CASE
+                    WHEN key='participants' AND jsonb_typeof(value)='array'
+                        THEN jsonb_array_length(value)<=100 AND NOT EXISTS (
+                            SELECT 1 FROM jsonb_array_elements(value) AS member(item)
+                            WHERE jsonb_typeof(item)<>'string' OR length(item#>>'{}')>320
+                        )
+                    WHEN key IN ('source_kind','name','filename','mime')
+                        THEN jsonb_typeof(value)='string' AND octet_length(value#>>'{}')<=32768
+                    ELSE key IN ('title','originator','correlation_id','occurred_at')
+                         AND jsonb_typeof(value)='string' AND length(value#>>'{}')<=1024
+                END
+            ) public_source
+            WHERE e.tenant_id=$1 AND e.event_time>=to_timestamp($2::double precision/1000)
+              AND e.event_time<to_timestamp($3::double precision/1000)
+              AND ($4::text IS NULL OR lower(public_source.metadata->>'originator')=$4)
+              AND ($5::text IS NULL OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(COALESCE(public_source.metadata->'participants','[]'::jsonb)) address WHERE lower(address)=$5))
+              AND ($6::text IS NULL OR public_source.metadata->>'correlation_id'=$6)
+              AND ($7::text IS NULL OR EXISTS (SELECT 1 FROM jsonb_array_elements(
+                    CASE WHEN jsonb_typeof(e.properties->'document_evidence')='array'
+                         THEN e.properties->'document_evidence' ELSE '[]'::jsonb END
+                  ) doc WHERE doc->>'source_id'=$7))
+              AND ($8::text IS NULL OR e.properties->>'ontology_id'=$8)
+              AND ($9::text IS NULL OR (p.unit_id IS NOT NULL AND (search_text_matches(p.text,$9) OR search_text_matches(public_source.metadata::text,$9))))
+              AND ($11::text IS NULL OR
+                  (e.event_time,e.event_id,COALESCE(p.unit_id,e.event_id),COALESCE(p.source_id,e.properties->>'record_id',e.event_id)) >=
+                  ($13::timestamptz,$11,$12::text,$14::text))
+              AND ($11::text IS NULL OR $15::boolean OR
+                  (e.event_time,e.event_id,COALESCE(p.unit_id,e.event_id),COALESCE(p.source_id,e.properties->>'record_id',e.event_id)) <>
+                  ($13::timestamptz,$11,$12::text,$14::text))
+              AND ($16::text[] IS NULL OR
+                  (e.event_id,e.event_time,COALESCE(p.unit_id,e.event_id),COALESCE(p.source_id,e.properties->>'record_id',e.event_id))
+                  IN (SELECT * FROM unnest($16::text[], $17::timestamptz[], $18::text[], $19::text[])))
+            ORDER BY e.event_time,e.event_id,COALESCE(p.unit_id,e.event_id),COALESCE(p.source_id,e.properties->>'record_id',e.event_id)
+            LIMIT $10
+            ), projection AS (
+                SELECT *, ($16 IS NOT NULL OR ($15 AND (event_time,event_id,unit_id,source_id) =
+                    ($13,$11,$12,$14))) AS disclose
+                FROM candidates
+            )
+            SELECT event_id,event_time,unit_id,source_id,
+                   CASE WHEN disclose THEN metadata ELSE '{}'::jsonb END AS metadata,
+                   CASE WHEN disclose THEN text ELSE '' END AS text,
+                   CASE WHEN disclose THEN facts ELSE '[]'::jsonb END AS facts
+            FROM projection ORDER BY event_time,event_id,unit_id,source_id
+        "#).bind(tenant).bind(filter.from_ms).bind(filter.until_ms).bind(&filter.originator).bind(&filter.participant).bind(&filter.correlation_id).bind(&filter.document_id).bind(&filter.ontology_id).bind(query).bind(Self::clamp_limit(limit) + i64::from(anchor.is_some()))
+            .bind(after.map(|p| p.event.as_str()))
+            .bind(after.map(|p| p.unit.as_str()))
+            .bind(resume_time)
+            .bind(after.map(|p| p.source.as_str()))
+            .bind(anchor.is_some())
+            .bind(selected.map(|rows| rows.iter().map(|key| key.event.as_str()).collect::<Vec<_>>()))
+            .bind(stamps)
+            .bind(keys.iter().map(|key| key.unit.as_str()).collect::<Vec<_>>())
+            .bind(keys.iter().map(|key| key.source.as_str()).collect::<Vec<_>>())
+            .fetch_all(&mut *tx).await.context("Evidence candidates unavailable")?;
+        let mut results = Vec::with_capacity(rows.len());
+        for row in rows {
+            let metadata: Value = row.try_get("metadata")?;
+            results.push(crate::domain::evidence::EvidenceRow {
+                source_id: row.try_get("source_id")?,
+                event_time_us: i64::try_from(
+                    row.try_get::<sqlx::types::time::OffsetDateTime, _>(
+                        "event_time",
+                    )?
+                    .unix_timestamp_nanos() /
+                        1000,
+                )?,
+                event_id: row.try_get("event_id")?,
+                event_time_ms: Self::to_ms(row.try_get("event_time")?),
+                unit_id: row.try_get("unit_id")?,
+                title: metadata
+                    .get("title")
+                    .or_else(|| metadata.get("name"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("Document")
+                    .into(),
+                text: row.try_get("text")?,
+                metadata,
+                facts: serde_json::from_value(row.try_get("facts")?)?,
+                score: 0.,
+            });
+        }
+        if let Some(position) = anchor {
+            let anchor =
+                results.first().context("Evidence query unavailable")?;
+            anyhow::ensure!(
+                &crate::domain::evidence::EvidencePosition::try_from(anchor)? ==
+                    position,
+                "Evidence query unavailable"
+            );
+            let _anchor = results.remove(0);
+        }
+        tx.commit()
+            .await
+            .context("Evidence transaction unavailable")?;
+        Ok(results)
+    }
+
     /// Converts PostgreSQL timestamps to Unix milliseconds.
     fn to_ms(dt: sqlx::types::time::OffsetDateTime) -> i64 {
         dt.unix_timestamp() * 1000 + (dt.nanosecond() as i64 / 1_000_000)
@@ -222,122 +368,43 @@ impl SearchStore for PgSearchStore {
         Ok(available)
     }
 
-    async fn evidence_page(
+    async fn evidence_keys(
         &self,
         tenant: &str,
         filter: &crate::domain::evidence::ValidatedEvidenceFilter,
         query: Option<&str>,
         after: Option<&crate::domain::evidence::EvidencePosition>,
         limit: usize,
+    ) -> Result<Vec<crate::domain::evidence::EvidencePosition>> {
+        let probes = self
+            .fetch_evidence(tenant, filter, query, after, limit, None)
+            .await?;
+        Ok(probes
+            .iter()
+            .map(crate::domain::evidence::EvidencePosition::scan_past)
+            .collect())
+    }
+
+    async fn evidence_rows(
+        &self,
+        tenant: &str,
+        filter: &crate::domain::evidence::ValidatedEvidenceFilter,
+        query: Option<&str>,
+        selected: &[crate::domain::evidence::EvidencePosition],
     ) -> Result<Vec<crate::domain::evidence::EvidenceRow>> {
-        let filter = filter.fields();
-        let anchor = after.filter(|p| p.requires_anchor());
-        let resume_time = after
-            .map(|p| {
-                sqlx::types::time::OffsetDateTime::from_unix_timestamp_nanos(
-                    i128::from(p.micros) * 1000,
-                )
-            })
-            .transpose()?;
-        let mut tx = self.database.tenant(tenant).await?;
-        let rows=sqlx::query(r#"
-            SELECT COALESCE(p.source_id,e.properties->>'record_id',e.event_id) AS source_id,
-                   e.event_id,e.event_time,COALESCE(p.unit_id,e.event_id) AS unit_id,
-                   public_source.metadata,
-                   COALESCE(p.text,'') AS text,COALESCE(p.facts,'[]'::jsonb) AS facts
-            FROM eskg_events e
-            LEFT JOIN LATERAL (
-                SELECT source_id,unit_id,text,metadata,facts FROM pipeline_evidence pe
-                WHERE pe.tenant_id=e.tenant_id AND pe.event_id=e.event_id AND pe.event_time=e.event_time
-                ORDER BY unit_id,source_id
-                LIMIT CASE WHEN $9::text IS NULL THEN 1 ELSE 128 END
-            ) p ON TRUE
-            CROSS JOIN LATERAL (
-                SELECT COALESCE(p.metadata,e.properties->'source_metadata') AS descriptors
-            ) raw
-            CROSS JOIN LATERAL (
-                SELECT COALESCE(jsonb_object_agg(key,value),'{}'::jsonb) AS metadata
-                FROM jsonb_each(CASE WHEN jsonb_typeof(raw.descriptors)='object'
-                    THEN raw.descriptors ELSE '{}'::jsonb END)
-                WHERE CASE
-                    WHEN key='participants' AND jsonb_typeof(value)='array'
-                        THEN jsonb_array_length(value)<=100 AND NOT EXISTS (
-                            SELECT 1 FROM jsonb_array_elements(value) AS member(item)
-                            WHERE jsonb_typeof(item)<>'string' OR length(item#>>'{}')>320
-                        )
-                    WHEN key IN ('source_kind','name','filename','mime')
-                        THEN jsonb_typeof(value)='string' AND octet_length(value#>>'{}')<=32768
-                    ELSE key IN ('title','originator','correlation_id','occurred_at')
-                         AND jsonb_typeof(value)='string' AND length(value#>>'{}')<=1024
-                END
-            ) public_source
-            WHERE e.tenant_id=$1 AND e.event_time>=to_timestamp($2::double precision/1000)
-              AND e.event_time<to_timestamp($3::double precision/1000)
-              AND ($4::text IS NULL OR lower(public_source.metadata->>'originator')=$4)
-              AND ($5::text IS NULL OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(COALESCE(public_source.metadata->'participants','[]'::jsonb)) address WHERE lower(address)=$5))
-              AND ($6::text IS NULL OR public_source.metadata->>'correlation_id'=$6)
-              AND ($7::text IS NULL OR EXISTS (SELECT 1 FROM jsonb_array_elements(
-                    CASE WHEN jsonb_typeof(e.properties->'document_evidence')='array'
-                         THEN e.properties->'document_evidence' ELSE '[]'::jsonb END
-                  ) doc WHERE doc->>'source_id'=$7))
-              AND ($8::text IS NULL OR e.properties->>'ontology_id'=$8)
-              AND ($9::text IS NULL OR (p.unit_id IS NOT NULL AND (search_text_matches(p.text,$9) OR search_text_matches(public_source.metadata::text,$9))))
-              AND ($11::text IS NULL OR
-                  (e.event_time,e.event_id,COALESCE(p.unit_id,e.event_id),COALESCE(p.source_id,e.properties->>'record_id',e.event_id)) >=
-                  ($13::timestamptz,$11,$12::text,$14::text))
-              AND ($11::text IS NULL OR $15::boolean OR
-                  (e.event_time,e.event_id,COALESCE(p.unit_id,e.event_id),COALESCE(p.source_id,e.properties->>'record_id',e.event_id)) <>
-                  ($13::timestamptz,$11,$12::text,$14::text))
-            ORDER BY e.event_time,e.event_id,COALESCE(p.unit_id,e.event_id),COALESCE(p.source_id,e.properties->>'record_id',e.event_id)
-            LIMIT $10
-        "#).bind(tenant).bind(filter.from_ms).bind(filter.until_ms).bind(&filter.originator).bind(&filter.participant).bind(&filter.correlation_id).bind(&filter.document_id).bind(&filter.ontology_id).bind(query).bind(Self::clamp_limit(limit) + i64::from(anchor.is_some()))
-            .bind(after.map(|p| p.event.as_str()))
-            .bind(after.map(|p| p.unit.as_str()))
-            .bind(resume_time)
-            .bind(after.map(|p| p.source.as_str()))
-            .bind(anchor.is_some())
-            .fetch_all(&mut *tx).await.context("Evidence candidates unavailable")?;
-        let mut results = Vec::with_capacity(rows.len());
-        for row in rows {
-            let metadata: Value = row.try_get("metadata")?;
-            results.push(crate::domain::evidence::EvidenceRow {
-                source_id: row.try_get("source_id")?,
-                event_time_us: i64::try_from(
-                    row.try_get::<sqlx::types::time::OffsetDateTime, _>(
-                        "event_time",
-                    )?
-                    .unix_timestamp_nanos() /
-                        1000,
-                )?,
-                event_id: row.try_get("event_id")?,
-                event_time_ms: Self::to_ms(row.try_get("event_time")?),
-                unit_id: row.try_get("unit_id")?,
-                title: metadata
-                    .get("title")
-                    .or_else(|| metadata.get("name"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("Document")
-                    .into(),
-                text: row.try_get("text")?,
-                metadata,
-                facts: serde_json::from_value(row.try_get("facts")?)?,
-                score: 0.,
-            });
+        if selected.is_empty() {
+            return Ok(Vec::new());
         }
-        if let Some(position) = anchor {
-            let anchor =
-                results.first().context("Evidence query unavailable")?;
-            anyhow::ensure!(
-                &crate::domain::evidence::EvidencePosition::try_from(anchor)? ==
-                    position,
-                "Evidence query unavailable"
-            );
-            let _anchor = results.remove(0);
-        }
-        tx.commit()
-            .await
-            .context("Evidence transaction unavailable")?;
-        Ok(results)
+        anyhow::ensure!(selected.len() <= 50, "Invalid evidence selection");
+        self.fetch_evidence(
+            tenant,
+            filter,
+            query,
+            None,
+            selected.len(),
+            Some(selected),
+        )
+        .await
     }
 
     /// Searches tenant events with parameterized structured constraints.

@@ -18,6 +18,7 @@ use crate::application::ports::conversation_agent::{
 };
 use crate::domain::evidence::{
     EvidenceFilter, EvidencePage, EvidencePosition, EvidenceRow,
+    ValidatedEvidenceFilter,
 };
 
 pub struct EvidenceRequest<'a> {
@@ -144,6 +145,50 @@ impl EvidenceAccess<'_> {
         Ok(())
     }
 
+    /// Probe private keys under a finite deadline. Only authorized positions
+    /// consume the page budget. No transaction spans a policy RPC.
+    async fn select(
+        &self,
+        store: &dyn crate::application::ports::search_store::SearchStore,
+        filter: &ValidatedEvidenceFilter,
+        query: Option<&str>,
+        resume: Option<&EvidencePosition>,
+        limit: usize,
+    ) -> Result<(Vec<EvidencePosition>, Option<String>)> {
+        let mut cursor = resume.cloned();
+        let mut selected = Vec::with_capacity(limit);
+        loop {
+            let keys = store
+                .evidence_keys(self.tenant, filter, query, cursor.as_ref(), 32)
+                .await?;
+            ensure!(keys.len() <= 32, "Invalid evidence batch");
+            let more = keys.len() == 32;
+            if more {
+                ensure!(
+                    keys.last() != cursor.as_ref(),
+                    "Evidence query unavailable"
+                );
+                cursor = keys.last().cloned();
+            }
+            for key in keys {
+                ensure!(
+                    !key.requires_anchor(),
+                    "Invalid private evidence key"
+                );
+                if self.visible("event", &key.event).await? {
+                    if selected.len() == limit {
+                        return Ok((selected, Some(key.event)));
+                    }
+                    selected.push(key);
+                }
+            }
+            if !more {
+                return Ok((selected, None));
+            }
+            tokio::task::yield_now().await;
+        }
+    }
+
     async fn recheck(&self, inputs: &[&str]) -> Result<()> {
         self.check_selectors().await?;
         for input in inputs {
@@ -232,31 +277,26 @@ impl SearchService {
                 "Evidence authorization changed"
             );
         }
-        let mut scan_after = resume.clone();
-        let mut items = Vec::with_capacity(limit);
-        let mut scanned = 0usize;
-        let lookahead = 'scan: loop {
-            ensure!(scanned < 256, "Evidence query unavailable");
-            let candidates = self
-                .store
-                .evidence_page(tenant, &filter, query, scan_after.as_ref(), 32)
-                .await?;
-            ensure!(candidates.len() <= 32, "Invalid evidence batch");
-            let batch_len = candidates.len();
-            scan_after = candidates.last().map(EvidencePosition::scan_past);
-            for row in candidates {
-                scanned += 1;
-                if access.visible("event", &row.event_id).await? {
-                    if items.len() == limit {
-                        break 'scan Some(row.event_id);
-                    }
-                    items.push(row);
-                }
-            }
-            if batch_len < 32 {
-                break None;
-            }
-        };
+        let (selected, lookahead) = tokio::time::timeout(
+            std::time::Duration::from_secs(15),
+            access.select(
+                self.store.as_ref(),
+                &filter,
+                query,
+                resume.as_ref(),
+                limit,
+            ),
+        )
+        .await
+        .context("Evidence query unavailable")??;
+        let mut items = self
+            .store
+            .evidence_rows(tenant, &filter, query, &selected)
+            .await?;
+        ensure!(
+            items.iter().map(EvidencePosition::scan_past).eq(selected),
+            "Evidence query unavailable"
+        );
         // Chronological continuation is independent of reranking, removed
         // candidates, and the number of hidden rows visited in storage.
         let after = if lookahead.is_some() {
