@@ -1,0 +1,39 @@
+load("@rules_python//python:defs.bzl", "py_binary")
+load("@rules_rust//rust:defs.bzl", "rust_test")
+load("//benchmarks/eskg:worker.bzl", "LINUX_IMAGE")
+load("//build:testing.bzl", "DOCKER_TEST_EXEC_PROPERTIES")
+
+py_binary(
+    name = "provision",
+    testonly = True,
+    srcs = ["provision.py"],
+    legacy_create_init = False,
+    deps = [
+        "//platform/vision/src/galadril_vision/common",
+        "//platform/vision/src/galadril_vision/connectors/postgres",
+    ],
+)
+
+rust_test(
+    name = "storage_baseline_test",
+    size = "large",
+    srcs = glob(["*.rs"]),
+    crate_root = "baseline.rs",
+    data = [":provision"],
+    edition = "2024",
+    exec_properties = dict(DOCKER_TEST_EXEC_PROPERTIES, **{"test.container-image": LINUX_IMAGE}),
+    tags = [
+        "integration",
+        "no-cache",
+        "no-sandbox",
+        "requires-docker",
+    ],
+    deps = [
+        "@crates//:anyhow",
+        "@crates//:serde_json",
+        "@crates//:sha2",
+        "@crates//:sqlx",
+        "@crates//:testcontainers-modules",
+        "@crates//:tokio",
+    ],
+)
