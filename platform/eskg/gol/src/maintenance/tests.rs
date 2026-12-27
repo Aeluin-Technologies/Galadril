@@ -180,8 +180,7 @@ fn old_addresses_cannot_resurface_after_an_empty_cut() -> Result<(), Error> {
     first.check_history(&journal, 7)?;
     let old = item(Kind::Assertion, "1")?;
     let retired = Ref::new("tenant", "issuer", Kind::Assertion, "1", "2")?;
-    journal
-        .record(4, vec![Entry::plain(Edit::retire(old.clone(), retired))?])?;
+    journal.record(4, vec![Entry::plain(Edit::retire(old, retired))?])?;
     journal.publish(2, 5)?;
     let empty = inputs(&p, 2, &[])?;
     empty.check_history(&journal, 7)?;
@@ -194,5 +193,46 @@ fn old_addresses_cannot_resurface_after_an_empty_cut() -> Result<(), Error> {
     let reused = inputs(&p, 3, &[("1", "A", "C")])?;
     assert_eq!(reused.check_history(&journal, 7), Err(Error::Conflict));
     first.check_history(&journal, 7)?;
+    Ok(())
+}
+
+#[test]
+fn replacing_a_recursive_program_retires_the_complete_old_namespace()
+-> Result<(), Error> {
+    let path = program()?;
+    let direct = Program::compile(
+        "domain Node = A | B | C;
+        input Edge(Node, Node);
+        output Reach(Node, Node);
+        rule direct: Reach(?x, ?y) :- Edge(?x, ?y);",
+    )
+    .map_err(|_| Error::InvalidTuple)?;
+    let edges = [("1", "A", "B"), ("2", "B", "C")];
+    let initial = State::rebuild(&path, inputs(&path, 1, &edges)?)?;
+    let goal = |p: &Program| {
+        p.atom("Reach", &["A", "C"], Polarity::Support)
+            .map_err(|_| Error::InvalidTuple)
+    };
+    assert!(initial.model().contains(goal(&path)?));
+    let cut = inputs(&direct, 2, &edges)?;
+    let update = initial.advance(&direct, cut.clone())?;
+    let reference = State::rebuild(&direct, cut.clone())?;
+    assert_eq!(update.strategy, Strategy::Rebind);
+    assert!(update.obligations_changed);
+    assert_eq!(&update.removed, initial.model().atoms());
+    assert_eq!(update.invalidated, update.removed);
+    assert_eq!(&update.inserted, reference.model().atoms());
+    assert_eq!(update.refreshed, update.inserted);
+    assert!(!update.next.model().contains(goal(&direct)?));
+    assert_eq!(update.next.certificate(), reference.certificate());
+    assert_eq!(update.next.postings(), reference.postings());
+    assert!(State::recover(&direct, cut, initial.certificate()).is_err());
+    let mut alternate = inputs(&direct, 3, &edges)?;
+    alternate.pin =
+        Pin::new([2; 32], [5; 32], [4; 32]).map_err(|_| Error::Scope)?;
+    let rebound = update.next.advance(&direct, alternate)?;
+    assert_eq!(rebound.strategy, Strategy::Rebind);
+    assert_eq!(rebound.invalidated, update.inserted);
+    assert_ne!(rebound.next.certificate(), reference.certificate());
     Ok(())
 }
