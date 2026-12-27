@@ -270,3 +270,25 @@ all result transfer, validation and cardinality collection. Retain the same
 across versions before interpreting timing. Physical network bytes, client
 memory and SQL plans differ. The fresh-client, warm pooled and controlled
 eviction conditions remain separate.
+
+The [first grouped run](https://app.buildbuddy.io/invocation/35f2a7e9-9b79-4cbf-a1fd-05cfbec27b2f)
+at `0ed493260` timed out at 30.170 seconds on request 21 during the fresh
+single-client pass. The representative hub plan showed 406,107 inner
+aggregate executions for 406,107 first hops. This plan establishes repeated
+execution for the measured hub only. It cannot establish the exact cancelled
+plan or a general benefit from grouped encoding.
+
+Starting at `f4c1945ad`, each request computes the earliest outgoing ordinal
+per intermediate destination. It returns a first ordinal and a reference
+to that exemplar for every first hop. Only the exemplar carries the full
+ordered pair list. An empty list has no payload. The client rejects
+non-monotone first ordinals and unresolved backward references, expands
+the references in first-hop order and applies the same byte-for-byte oracle
+to every resulting group. The payload budget is 160,000,000 bytes per
+request before expansion because each of at most ten million second edges
+can occur under only one distinct intermediate source. The reference map
+and first-hop arrays require additional memory. This physical encoding
+changes neither the occurrence-level answer nor the independent 30-second
+statement cap. Do not equate server rows or encoded bytes with logical
+second-hop paths. Comparisons across encodings and worker allocations are
+descriptive only.
