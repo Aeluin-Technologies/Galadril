@@ -53,6 +53,8 @@ fn pending_correction_has_no_retroactive_operational_effect()
     assert_eq!(previously.recorded_at(), 5);
     assert_eq!(previously.observed_at(), ObservationTime::At(-8));
     assert_eq!(previously.known_at(), 7);
+    assert!(!previously.forecast_eligible(6));
+    assert!(previously.forecast_eligible(7));
     assert!(
         journal
             .select(first.stable(), two, TimeFilter::At(1))?
@@ -62,6 +64,8 @@ fn pending_correction_has_no_retroactive_operational_effect()
         .select(first.stable(), two, TimeFilter::At(2))?
         .ok_or(Error::Unavailable)?;
     assert_eq!(latest.head().edit().reference(), &correction);
+    assert!(!latest.forecast_eligible(9));
+    assert!(latest.forecast_eligible(10));
     Ok(())
 }
 

@@ -118,6 +118,13 @@ impl<'a> PublishedRow<'a> {
     pub fn known_at(&self) -> i64 {
         self.at
     }
+
+    /// Require both service clocks at or before the forecast origin.
+    /// Select at the origin's pinned publication cut before checking this
+    /// condition. This check alone does not establish that the row was head.
+    pub fn forecast_eligible(&self, origin: i64) -> bool {
+        self.recorded_at() <= origin && self.known_at() <= origin
+    }
 }
 
 #[derive(Default, Debug)]

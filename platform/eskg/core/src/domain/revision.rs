@@ -93,7 +93,9 @@ impl RevisionHead {
 
     /// Require both an authenticated recording timestamp and known
     /// availability no later than the forecast origin. The caller also
-    /// pins the cut at origin.
+    /// pins the cut at origin. Only applies to embedded availability.
+    /// For journal publications use
+    /// [`crate::PublishedRow::forecast_eligible`].
     pub fn forecast_eligible(&self, recorded: i64, origin: i64) -> bool {
         self.edit.extent.is_some() &&
             recorded <= origin &&
