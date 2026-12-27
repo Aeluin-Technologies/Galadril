@@ -118,13 +118,13 @@ fn check_witnesses(
             },
         )?;
         let answer = reviewed.value();
-        if stages != [Stage::Read, Stage::Release]
-            || reviewed.obligations() != &obligations
-            || reviewed.label().classification != Classification::Restricted
-            || answer.status() != status
-            || answer.supports() != positive
-            || answer.refutations() != negative
-            || answer.hypotheses() != candidates
+        if stages != [Stage::Read, Stage::Release] ||
+            reviewed.obligations() != &obligations ||
+            reviewed.label().classification != Classification::Restricted ||
+            answer.status() != status ||
+            answer.supports() != positive ||
+            answer.refutations() != negative ||
+            answer.hypotheses() != candidates
         {
             return Err(
                 "history assessment or decision dependencies changed".into()
@@ -176,8 +176,8 @@ fn check_denials(
             .assess(&blocked, &mut context, final_cut, ValidAt(1), |_, _| {
                 Some(partition)
             })
-            .is_ok()
-            || context.current_label().is_ok()
+            .is_ok() ||
+            context.current_label().is_ok()
         {
             return Err("sink did not retain retired restrictions".into());
         }

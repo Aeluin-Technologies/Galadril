@@ -2,7 +2,9 @@
 
 use galadril_ontology::archive::{ArchivePin, ArchiveReader};
 use galadril_ontology::instance;
-use galadril_ontology::knowledge::{ObservationRecord, Revision};
+use galadril_ontology::knowledge::{
+    Cut, Gate, ObservationRecord, Partition, RecordedAt, Revision, ValidAt,
+};
 use galadril_ontology::validation::Contract;
 use serde_json::json;
 
@@ -13,9 +15,6 @@ use super::security::{computation, dependency, manifest, route};
 use super::{
     Classification, Flow, Result, closed_profile, compile_archive,
     compile_standard, operations, run_baseline, standard_project,
-};
-use galadril_ontology::knowledge::{
-    Cut, Gate, Partition, RecordedAt, ValidAt,
 };
 
 #[test]

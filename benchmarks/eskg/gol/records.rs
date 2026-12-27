@@ -87,9 +87,9 @@ pub(super) fn check_clocks() -> Result<()> {
     instance::validate(&clock_body(PRODUCED - 1)?, &schema, &contract)?;
     let observation = ObservationRecord::decode(&observation_body()?)?;
     let (validity, produced, recorded) = observation.timing();
-    if validity.bounds() != (ValidAt(i64::MIN), ValidAt(i64::MAX))
-        || produced != ProducedAt(PRODUCED)
-        || recorded != RecordedAt(RECORDED)
+    if validity.bounds() != (ValidAt(i64::MIN), ValidAt(i64::MAX)) ||
+        produced != ProducedAt(PRODUCED) ||
+        recorded != RecordedAt(RECORDED)
     {
         return Err("operational timestamps changed".into());
     }
