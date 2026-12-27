@@ -74,8 +74,16 @@ timing any replay. The evidence includes a canonical manifest digest.
   stops and service calendars under table-qualified primary keys. It excludes
   stop times, overrides, transfers, exceptions, translations and agency rows.
 
-The compact profile reader admits up to 20 million projected rows across all
-releases. The alternative generic plan reader supports independently enumerated
+* VVC selects the confirmed publication timestamp on each in-service board.
+  The XML control requires a fixed board roster and explicit service flags.
+  The projection observes publication identity and service, omitting message text.
+* KMI expects immutable observation IDs. Only the SHA-256 digest of the
+  canonical observation properties is journaled alongside each ID. Missing
+  historical measurements invalidate a full-history projection.
+
+The compact profile reader caps projected rows across releases at 20 million
+for BlueBike and NMBS and 100 million for KMI and VVC. It accepts up to
+256 MiB per weather source and 128 MiB for other members. The alternative generic plan reader supports independently enumerated
 member rosters in `<prefix>.plan.json`. Its contract is in [source.py](source.py).
 
 * Set `record` to 10171157 and `prefix` to the selected population.
@@ -147,6 +155,13 @@ the first 32 MiB over HTTPS. It requires the exact published total size in
 the range response. A large results file before the first source can make
 the prefix insufficient. No range observation can qualify an archive.
 
+The large carriers over 256 MiB use four parallel HTTPS requests over
+disjoint 128 MiB spans. The client checks status, byte range and length
+on every reply, then verifies the complete file before publication.
+`:vvc_all_inventory` and `:kmi_all_inventory` compute the ALL file digest
+for independent review after verifying the published size and MD5.
+They perform no semantic validation on the archive contents.
+
 The distinct `:vvc_source_replay` and `:kmi_source_replay` targets admit
 only the independently pinned complete CHANGE carrier. They apply the
 same three journal controls over its original source files and report
@@ -168,3 +183,18 @@ only the natural projections in that run, including the initial load.
 The NMBS delta journal **grew** versus complete snapshots. A changed record
 retains its previous and new value in the delta journal. This result rules
 out assuming a storage improvement for all observed histories.
+
+## Timing scopes for actual editions
+
+Each natural history reports three additive scopes. `combined` measures
+every publication from already projected records, including the initial
+load. `project_and_publish` also charges decompression, validation and
+projection of the source carrier. `acquire_verify_and_publish` adds the
+entire admission stage to publication instead, including downloads, transport
+checks, projection, scheduled source checks and the second carrier when
+paired. These two broader scopes each charge common work exactly once.
+They include independent explicit-edit generation in the explicit path.
+Logical storage counts journal bytes alone. Process counters in the broadest
+scope also include temporary carrier writes. Timing sums exclude independent
+post-publication equality checks, harness startup and report construction.
+Synthetic controls reuse a prepared baseline and report publication only.

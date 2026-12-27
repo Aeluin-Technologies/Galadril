@@ -13,7 +13,7 @@ from eskg.incrml.catalog import SERIES, Artifact, Series
 from eskg.incrml.controls import cases, validate_scenario
 from eskg.incrml.inventory import inspect_archive
 from eskg.incrml.materialize import Snapshot, match_sources, replay
-from eskg.incrml.measure import Clock
+from eskg.incrml.measure import Clock, Measurement
 from eskg.incrml.probe import probe
 from eskg.incrml.ranges import acquire
 from eskg.incrml.release import PROFILES, Capture, Profile
@@ -111,10 +111,10 @@ def _from_plan(series: Series, root: Path) -> tuple[Snapshot, ...]:
 
 def _from_profile(
     series: Series, root: Path, profile: Profile, *, source_only: bool
-) -> tuple[Snapshot, ...]:
+) -> tuple[tuple[Snapshot, ...], Measurement]:
     def load(
         artifact: tuple[str, Artifact], pin: str, *, project: bool
-    ) -> Capture:
+    ) -> tuple[Capture, Measurement]:
         name, metadata = artifact
         path = _acquire(root, name, metadata, pin)
         clock = Clock()
@@ -131,14 +131,14 @@ def _from_profile(
             flush=True,
         )
         path.unlink()
-        return captured
+        return captured, timing
 
     first, second = series.files()
     if source_only:
-        baseline = load(second, profile.changes, project=True)
+        baseline, projected = load(second, profile.changes, project=True)
     else:
-        baseline = load(first, profile.require_all(), project=True)
-        paired = load(second, profile.changes, project=False)
+        baseline, projected = load(first, profile.require_all(), project=True)
+        paired, _ = load(second, profile.changes, project=False)
         if baseline.manifest != paired.manifest:
             raise ValueError(
                 "Selected source bytes or timestamps disagree across archive pair"
@@ -156,23 +156,33 @@ def _from_profile(
         ),
         flush=True,
     )
-    return baseline.history
+    return baseline.history, projected
 
 
 def _materialize(series: Series, root: Path, *, source_only: bool) -> None:
     profile = PROFILES.get(series.prefix)
     if source_only and profile is None:
         raise ValueError("Source replay requires a pinned profile")
-    history = (
-        _from_profile(series, root, profile, source_only=source_only)
-        if profile
-        else _from_plan(series, root)
-    )
+    clock = Clock()
+    preparation: Measurement | None = None
+    if profile:
+        history, preparation = _from_profile(
+            series, root, profile, source_only=source_only
+        )
+    else:
+        history = _from_plan(series, root)
     validate_scenario(series, history)
+    admission = clock.finish(0)
     output = Path(os.environ["TEST_UNDECLARED_OUTPUTS_DIR"])
     label = series.prefix + ("-source" if source_only else "")
     name = f"{label}-natural"
-    record(output / f"{name}.jsonl", name, replay(history, root))
+    record(
+        output / f"{name}.jsonl",
+        name,
+        replay(history, root),
+        preparation=preparation,
+        admission=admission,
+    )
     for control in cases(history[0], series.prefix):
         name = f"{label}-controlled-{control.kind}-{control.rate}"
         with TemporaryDirectory(dir=root) as child:

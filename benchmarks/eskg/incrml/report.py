@@ -52,7 +52,14 @@ def _phase(rows: tuple[Result, ...]) -> dict[str, object]:
     }
 
 
-def record(path: Path, label: str, rows: tuple[Result, ...]) -> None:
+def record(
+    path: Path,
+    label: str,
+    rows: tuple[Result, ...],
+    *,
+    preparation: Measurement | None = None,
+    admission: Measurement | None = None,
+) -> None:
     """Retain every prefix, initial load and updates separately in JSONL."""
     if len(rows) < 2:
         raise ValueError("No updates to compare")
@@ -72,11 +79,35 @@ def record(path: Path, label: str, rows: tuple[Result, ...]) -> None:
             }
             output.write(json.dumps(entry, sort_keys=True) + "\n")
             prior = current
-        summary = {
+        summary: dict[str, object] = {
             "control": label,
             "initial": _phase(rows[:1]),
             "updates": _phase(rows[1:]),
             "combined": _phase(rows),
         }
+        if preparation is not None:
+            summary["project_and_publish"] = inclusive(rows, preparation)
+        if admission is not None:
+            summary["acquire_verify_and_publish"] = inclusive(rows, admission)
         output.write(json.dumps(summary, sort_keys=True) + "\n")
     print(json.dumps(summary, sort_keys=True), flush=True)
+
+
+def inclusive(
+    rows: tuple[Result, ...], shared: Measurement
+) -> dict[str, dict[str, int | None]]:
+    """Charge a measured shared stage once to each alternative history."""
+    return {
+        "full": _cost((shared, *(row.full for row in rows))),
+        "implicit": _cost((shared, *(row.implicit for row in rows))),
+        "explicit_including_generation": _cost(
+            (
+                shared,
+                *(
+                    item
+                    for row in rows
+                    for item in (row.oracle_generation, row.explicit)
+                ),
+            )
+        ),
+    }

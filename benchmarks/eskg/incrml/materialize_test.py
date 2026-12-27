@@ -7,7 +7,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from eskg.incrml.materialize import Snapshot, match_sources, replay
-from eskg.incrml.report import record
+from eskg.incrml.measure import Measurement
+from eskg.incrml.report import inclusive, record
 
 
 class MaterializeTest(unittest.TestCase):
@@ -59,6 +60,30 @@ class MaterializeTest(unittest.TestCase):
             self.assertIn('"changed_records": 0', identical)
             self.assertIn('"explicit_including_generation"', summary)
             self.assertNotIn("blue", summary)
+
+    def test_setup_and_generation_charged_once(self) -> None:
+        with TemporaryDirectory() as root:
+            result = replay(self.history, Path(root))
+        setup = Measurement(11, 7, 9, 13, None, 3)
+        cost = inclusive(result, setup)
+        explicit = cost["explicit_including_generation"]
+        self.assertEqual(
+            explicit["wall_ns"],
+            11
+            + sum(
+                row.explicit.wall_ns + row.oracle_generation.wall_ns
+                for row in result
+            ),
+        )
+        self.assertEqual(
+            cost["implicit"]["cpu_ns"],
+            7 + sum(row.implicit.cpu_ns for row in result),
+        )
+        self.assertIsNone(cost["full"]["process_write_bytes"])
+        self.assertEqual(
+            cost["full"]["logical_bytes"],
+            13 + sum(row.full.written for row in result),
+        )
 
     def test_no_overwrite_on_rerun(self) -> None:
         with TemporaryDirectory() as root:
