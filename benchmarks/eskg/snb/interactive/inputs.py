@@ -1,5 +1,6 @@
 """Public release coordinates for Interactive v1 qualification."""
 
+import re
 from dataclasses import dataclass
 from math import ceil
 
@@ -234,3 +235,27 @@ def workload(lines: list[str], minimum: int) -> Summary:
         sorted((COMPLEX | SHORT | UPDATES) - durations.keys()),
         20 * sum(delay >= 1000 for delay in delays) <= len(delays),
     )
+
+
+def phase_budget(scale: int, phase: str, coverage: bool) -> int:
+    """Bound each subprocess independently of the workload's requested count."""
+    if phase == "benchmark":
+        return 5400 if coverage else 1200
+    return 3600 if scale == 10 else 1200
+
+
+def failure_summary(output: str) -> tuple[str, list[str]]:
+    """Only emit predefined failure classes and known operation identifiers."""
+    names = COMPLEX | SHORT | UPDATES
+    recent = [
+        token for token in re.findall(r"\bLdbc\w+\b", output) if token in names
+    ][-6:]
+    for marker, category in (
+        ("No space left on device", "scratch_exhausted"),
+        ("OutOfMemoryError", "heap_exhausted"),
+        ("Validation Result: FAIL", "validation_failure"),
+        ("PSQLException", "postgres_failure"),
+    ):
+        if marker in output:
+            return category, recent
+    return "driver_failure", recent

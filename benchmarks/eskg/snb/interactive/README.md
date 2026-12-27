@@ -5,7 +5,7 @@ These private controls run the [LDBC driver](https://github.com/ldbc/ldbc_snb_in
 ```sh
 bazel test --config=ci --config=ci-benchmark --nocache_test_results \
   --spawn_strategy=remote --strategy=TestRunner=remote --noremote_local_fallback \
-  --test_timeout=10800 --test_output=all \
+  --test_timeout=18000 --test_output=all \
   //benchmarks/eskg/snb/interactive:inputs_test \
   //benchmarks/eskg/snb/interactive:compile_and_start \
   //benchmarks/eskg/snb/interactive:development_sf1 \
@@ -31,3 +31,9 @@ Read `starts_within_target` separately. It requires at least 95% of observed sta
 The initial SF1 development run observed 255 operations across 26 types. Queries 6 and 9 and the person insert were absent. Seventeen starts were at least one second late, with a maximum delay of 4,945 ms. Only 93.3% met the timing threshold over the 5,210 ms observed window. Keep this failure separate from the longer diagnostic.
 
 The first SF10 development run loaded the initial snapshot and constraints on 30 GB scratch. PostgreSQL then exhausted temporary file space while generating validation parameters, with 8.96 GB free before that phase. No SF10 validation or timing claim follows from that run. SF10 targets subsequently request 90 GB for temporary query data.
+
+### Frozen run at `0551481cc`
+
+SF1 passed validation and exercised all 29 types over 20,014 measured operations, including 1,626 complex reads, 14,004 short reads and 4,384 updates. The mix included three new people and 76 friendships. PostgreSQL recorded 5,354 inserted rows including warm-up. Timing still failed. There were 1,621 late starts, with 91.9% on time and a maximum delay of 255,672 ms over a 275,813 ms window.
+
+SF10 loaded constraints with 69.86 GB free, then exceeded the 1,200-second subprocess limit during validation parameter generation. No validated SF10 measurement resulted. A separate retry configuration allows 3,600 seconds each for generation and validation on SF10 and raises per-operation PostgreSQL `work_mem` from 32 to 128 MB on that scale. The coverage measurement budget remains 5,400 seconds. These are execution limits, independent of the timing criterion.

@@ -8,6 +8,8 @@ from eskg.snb.interactive.inputs import (
     UPDATES,
     PINS,
     artifacts,
+    failure_summary,
+    phase_budget,
     workload,
 )
 
@@ -38,6 +40,22 @@ class InputsTest(unittest.TestCase):
         sparse = workload([header, *rows[:-1]], 28)
         self.assertEqual(sparse.missing_types, [operations[-1]])
         self.assertTrue(sparse.starts_within_target)
+
+    def test_extra_validation_time_is_scoped_to_sf10(self) -> None:
+        for phase in ("create-validation-parameters", "validate"):
+            self.assertEqual(phase_budget(10, phase, False), 3600)
+            self.assertEqual(phase_budget(1, phase, True), 1200)
+        self.assertEqual(phase_budget(10, "benchmark", False), 1200)
+        self.assertEqual(phase_budget(1, "benchmark", True), 5400)
+
+    def test_logs_remain_private(self) -> None:
+        text = "ERROR: private-123 LdbcQuery1 LdbcQuery123 LdbcUpdate1AddPersonFake Exception: No space left on device"
+        self.assertEqual(
+            failure_summary(text), ("scratch_exhausted", ["LdbcQuery1"])
+        )
+        self.assertEqual(
+            failure_summary("ERROR: private-123"), ("driver_failure", [])
+        )
 
     def test_driver_evidence(self) -> None:
         header = "operation_type|scheduled_start_time|actual_start_time|execution_duration_MILLISECONDS|result_code|original_start_time"

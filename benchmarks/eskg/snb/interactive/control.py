@@ -19,7 +19,7 @@ from eskg.snb.interactive.database import (
     reload_database,
 )
 from eskg.snb.interactive.dataset import materialize
-from eskg.snb.interactive.inputs import workload
+from eskg.snb.interactive.inputs import failure_summary, phase_budget, workload
 from eskg.snb.interactive.provision import install
 from eskg.snb.manifest import scratch
 
@@ -62,27 +62,31 @@ results_dir={root}/results
     config.write_text(properties)
     started = monotonic()
     log = root / "driver.log"
-    with log.open("wb") as stream:
-        completed = subprocess.run(
-            [
-                jdk / "bin/java",
-                "-Xmx2g",
-                "-Duser.timezone=UTC",
-                "-cp",
-                f"{root}/classes:{root}/jars/*",
-                "org.ldbcouncil.snb.driver.Client",
-                "-P",
-                config,
-            ],
-            cwd=postgres,
-            env={"HOME": str(root), "PATH": os.defpath},
-            timeout=5400
-            if profile == Profile.COVERAGE and phase == "benchmark"
-            else 1200,
-            stdout=stream,
-            stderr=subprocess.STDOUT,
-        )
-    config.unlink()
+    budget = phase_budget(scale, phase, profile == Profile.COVERAGE)
+    try:
+        with log.open("wb") as stream:
+            completed = subprocess.run(
+                [
+                    jdk / "bin/java",
+                    "-Xmx2g",
+                    "-Duser.timezone=UTC",
+                    "-cp",
+                    f"{root}/classes:{root}/jars/*",
+                    "org.ldbcouncil.snb.driver.Client",
+                    "-P",
+                    config,
+                ],
+                cwd=postgres,
+                env={"HOME": str(root), "PATH": os.defpath},
+                timeout=budget,
+                stdout=stream,
+                stderr=subprocess.STDOUT,
+            )
+        returncode = completed.returncode
+    except subprocess.TimeoutExpired:
+        returncode = None
+    finally:
+        config.unlink()
     with log.open("rb") as stream:
         stream.seek(max(log.stat().st_size - 65536, 0))
         output = (
@@ -95,33 +99,30 @@ results_dir={root}/results
             {
                 "phase": phase,
                 "sf": scale,
-                "returncode": completed.returncode,
+                "returncode": returncode,
+                "timeout_s": budget,
+                "timed_out": returncode is None,
+                "free": shutil.disk_usage(root).free,
                 "elapsed_s": round(monotonic() - started, 2),
             }
         ),
         flush=True,
     )
-    if completed.returncode or (
+    if returncode != 0 or (
         phase == "validate" and "Validation Result: PASS" not in output
     ):
-        operations = re.findall(
-            r"\bLdbc(?:ShortQuery|Query|Update)[0-9]+[a-zA-Z]*\b", output
-        )
+        category, operations = failure_summary(output)
         print(
             json.dumps(
                 {
-                    "recent_operation_names": operations[-6:],
-                    "diagnostics": [
-                        line[:300]
-                        for line in output.splitlines()
-                        if re.search(
-                            r"Exception|Error|ERROR|FAIL|Caused by", line
-                        )
-                    ][:15],
+                    "recent_operation_names": operations,
+                    "category": "timeout" if returncode is None else category,
                 }
             ),
             flush=True,
         )
+        if returncode is None:
+            raise TimeoutError(f"{phase} timed out after {budget}s")
         raise ValueError(f"{phase} failed or missing positive validation")
     if phase == "create-validation-parameters":
         payload = (postgres / "validation_params.csv").read_bytes()
@@ -187,7 +188,7 @@ def main(scale: int, profile: Profile) -> None:
     ) as folder:
         root = Path(folder)
         jdk = install(root)
-        with cluster(root) as password:
+        with cluster(root, scale) as password:
             if scale:
                 exercise(root, jdk, scale, password, profile)
 

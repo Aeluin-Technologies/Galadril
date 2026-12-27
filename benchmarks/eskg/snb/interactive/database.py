@@ -19,7 +19,7 @@ from eskg.snb.interactive.dataset import materialize
 
 
 @contextmanager
-def cluster(root: Path) -> Iterator[str]:
+def cluster(root: Path, scale: int) -> Iterator[str]:
     """Start an unprivileged cluster with a run-specific ephemeral login."""
     tools = root / "pg/bin"
     storage = root / "cluster"
@@ -75,7 +75,7 @@ def cluster(root: Path) -> Iterator[str]:
         "postgres.log",
         "-w",
         "-o",
-        f"-h 127.0.0.1 -k {storage} -c shared_buffers=512MB -c maintenance_work_mem=256MB -c work_mem=32MB -c timezone=UTC",
+        f"-h 127.0.0.1 -k {storage} -c shared_buffers=512MB -c maintenance_work_mem=256MB -c work_mem={128 if scale == 10 else 32}MB -c timezone=UTC",
         "start",
     )
     try:
