@@ -50,6 +50,14 @@ baseline. Calibration checks both branches against exact materializations
 on the same inputs. Its in-sample decision counts do not estimate speedup
 on previously unseen changes.
 
+[Final component run](https://app.buildbuddy.io/invocation/bb0f9e1d-560b-4671-9efe-cb129a57f4b8)
+on 684887131 passed [all nine optimized targets](proof-verified.jsonl).
+The additions reject oversized calibration inputs before cloning, check
+the host environment key and both control pins, bind explanations to the
+requested commitment and preserve each base fact's issuer list. The
+[engineering build](https://app.buildbuddy.io/invocation/3c99733a-95e3-4da9-9976-37a19f1ab9e0)
+checked 13 Rust targets. These are scoped checks.
+
 [Public controls](https://app.buildbuddy.io/invocation/4fe94e11-eb81-4449-af78-a9f6bd2d49d7)
 passed 16 of 17 tests. See [observations](frozen-reference.jsonl).
 PostgreSQL 18.7 and Soufflé 2.5 agreed with 80,000 signed closure frames.
@@ -85,6 +93,16 @@ index 21 with one client. The high-degree case has 46,592,694 paths.
 Keep the 30-second limit. Grouping by first ordinal can reduce transfer
 overhead if the complete ordered second-hop sequence is still checked.
 The failed run does not establish a p95, even for operations that completed.
+
+The [optimized journal replay](https://app.buildbuddy.io/invocation/bdc2072d-11d9-4484-a04d-19141d5492aa)
+passed [four targets](journal.jsonl). Each event entered the Rust ESKG
+journal in independent 4,096-ordinal partitions. Five historical cuts for
+1,024 selected keys per dataset matched the raw source oracle. The verifier
+checked 267,788 visible POLECAT occurrences in total across these cuts
+and 3,399,268 GitHub occurrences. The child process completed in 2.527
+and 25.489 seconds respectively, including streaming and result transfer.
+Its peak RSS includes the inherited process high-water mark. No global
+cross-partition activation or simultaneous residency was measured.
 
 ## Madrid and IncRML
 
@@ -126,3 +144,18 @@ at 0% wrote fewer logical bytes but missed the fivefold CPU reduction.
 NMBS retained more logical delta bytes than full images. Evaluate replacing
 an expensive delta with a new checkpoint while retaining the entire prior
 history. Single pairs cannot establish a stable speedup.
+
+## Adaptive follow-up
+
+[The optimized suite](https://app.buildbuddy.io/invocation/db51ff8f-224b-4c21-bca9-ddd991306d10)
+passed [42 targets](matrix.jsonl) on ce8de597f. In this run the fourth
+publication arm chose an image or edits from encoded sizes and retained
+the original prefix. NMBS complete deletion took 0.703 ms adaptive,
+0.780 ms full and 70.741 ms implicit. The adaptive path wrote 12 bytes.
+On the natural NMBS updates the adaptive path took 683.548 ms against
+435.215 ms full and 546.734 ms implicit. Both adaptive and full retained
+30,079,810 logical bytes including the initial state. BlueBike natural
+updates took 1,320.459 ms adaptive against 1,271.656 ms implicit. This
+rule optimizes retained bytes. It does not consistently minimize latency.
+Differential Dataflow also matched all 80,000 signed frames after pinning
+the derive. Check its matched counts separately from the other engines.
