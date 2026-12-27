@@ -7,7 +7,7 @@ py_library(
     testonly = True,
     srcs = glob(["*.py"], exclude = ["*_test.py", "discover.py", "run.py"]),
     imports = ["../.."],
-    deps = ["@pip//pydantic"],
+    deps = ["@pip//httpx", "@pip//pydantic"],
 )
 
 py_test(
@@ -136,3 +136,23 @@ py_test(
         "@pip//httpx",
     ],
 )
+
+[
+    py_test(
+        name = key + "_all_inventory",
+        size = "enormous",
+        srcs = ["run.py"],
+        args = [prefix, "all_inventory"],
+        exec_properties = PUBLIC_WORKER,
+        main = "run.py",
+        tags = ["manual", "benchmark", "requires-network"],
+        deps = [
+            ":baseline",
+            "//benchmarks/eskg:download",
+        ],
+    )
+    for key, prefix in [
+        ("vvc", "VVC"),
+        ("kmi", "KMI"),
+    ]
+]

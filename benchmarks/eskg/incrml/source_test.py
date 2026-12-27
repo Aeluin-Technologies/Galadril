@@ -97,6 +97,24 @@ class BoardsTest(unittest.TestCase):
 class HistoryTest(unittest.TestCase):
     """A missing weather measurement never implies a historical deletion."""
 
+    def test_weather_reordered_properties(self) -> None:
+        from eskg.incrml.weather import History
+
+        source = History()
+        a: dict[bytes, bytes] = {}
+        b: dict[bytes, bytes] = {}
+        source.project(
+            b'{"features":[{"id":"abc","properties":{"a":1,"b":2}}]}', a
+        )
+        source.project(
+            b'{"features":[{"id":"abc","properties":{"b":2,"a":1}}]}', b
+        )
+        self.assertEqual(a, b)
+        with self.assertRaises(ValueError):
+            source.project(
+                b'{"features":[{"id":"abc","properties":{"b":3,"a":1}}]}', {}
+            )
+
     def test_require_immutable_observations(self) -> None:
         from eskg.incrml.weather import History
 

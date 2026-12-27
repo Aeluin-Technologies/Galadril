@@ -48,6 +48,16 @@ class BaselineTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 preview(data.getvalue())
 
+    def test_nonoverlapping_ranges(self) -> None:
+        from eskg.incrml.ranges import intervals
+
+        for size in range(1, 150):
+            parts = intervals(size, 17)
+            self.assertEqual(
+                list(range(size)),
+                [i for start, end in parts for i in range(start, end)],
+            )
+
     def test_release(self) -> None:
         selected = [s for s in SERIES if not s.prefix.startswith("GTFS")]
         self.assertEqual(len(selected), 4)

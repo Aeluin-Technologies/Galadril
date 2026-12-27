@@ -1,6 +1,22 @@
 """Intern repeated immutable KMI observation identities across full histories."""
 
 import hashlib
+import json
+from typing import TypedDict
+
+from pydantic import JsonValue, TypeAdapter, ValidationError
+
+
+class _Feature(TypedDict):
+    id: str
+    properties: dict[str, JsonValue]
+
+
+class _Collection(TypedDict):
+    features: list[_Feature]
+
+
+_COLLECTION = TypeAdapter(_Collection)
 
 
 class History:
@@ -24,3 +40,20 @@ class History:
         if digest != value or key in state:
             raise ValueError("Changed or duplicated KMI observation")
         state[key] = value
+
+    def project(self, body: bytes, state: dict[bytes, bytes]) -> None:
+        """Hash complete feature properties under the original observation key."""
+        try:
+            batch = _COLLECTION.validate_json(body, strict=True)
+        except ValidationError:
+            raise ValueError("Invalid KMI measurement collection") from None
+        if not 0 < len(batch["features"]) <= 500_000:
+            raise ValueError("Unexpected feature count")
+        for record in batch["features"]:
+            value = json.dumps(
+                record["properties"],
+                sort_keys=True,
+                allow_nan=False,
+                separators=(",", ":"),
+            ).encode()
+            self.add(state, record["id"], value)

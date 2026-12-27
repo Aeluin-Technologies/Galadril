@@ -15,6 +15,7 @@ from eskg.incrml.inventory import regular_files
 from eskg.incrml.materialize import Snapshot
 from eskg.incrml.source import Contract, Digest, Table, project_table
 from eskg.incrml.traffic import Boards
+from eskg.incrml.weather import History
 
 
 class _ManifestRecord(BaseModel):
@@ -91,7 +92,13 @@ def capture(
     mappings: set[str] = set()
     signatures: dict[tuple[str, str], str] = {}
     states: dict[str, dict[bytes, bytes]] = {}
-    remaining = 100_000_000 if tables == frozenset({"boards"}) else 20_000_000
+    weather = tables == frozenset({"observations"})
+    maximum = (256 if weather else 128) << 20
+    remaining = (
+        100_000_000
+        if weather or tables == frozenset({"boards"})
+        else 20_000_000
+    )
     with (
         lzma.LZMAFile(path, "rb") as decoded,
         tarfile.open(fileobj=decoded, mode="r|", bufsize=65536) as archive,
@@ -121,7 +128,7 @@ def capture(
             if (
                 pair in signatures
                 or table not in tables
-                or member.size > 128 << 20
+                or member.size > maximum
             ):
                 raise ValueError("Unexpected source member")
             reader = archive.extractfile(member)
@@ -181,6 +188,15 @@ def traffic(name: str) -> tuple[str, str] | None:
     return (stamp, "boards") if table else (stamp, "")
 
 
+def observations(name: str) -> tuple[str, str] | None:
+    """Select the original weather captures and exclude generated N-Triples."""
+    pair = traffic(name)
+    if pair is None:
+        return None
+    stamp, table = pair
+    return (stamp, "observations") if table else (stamp, "")
+
+
 class Profile(Contract):
     """Fixed archive digests and audited selection of complete source tables."""
 
@@ -197,6 +213,21 @@ class Profile(Contract):
 
     def read(self, path: Path, count: int, *, project: bool) -> Capture:
         """Check source identity on both sides and materialize the ALL arm."""
+        if self.layout == "KMI":
+            history = History()
+
+            def append_weather(
+                _name: str, body: bytes, state: dict[bytes, bytes]
+            ) -> None:
+                history.project(body, state)
+
+            return capture(
+                path,
+                count,
+                frozenset({"observations"}),
+                observations,
+                append_weather if project else None,
+            )
         if self.layout == "VVC":
             boards = Boards()
 
@@ -229,6 +260,10 @@ class Profile(Contract):
 
 
 PROFILES: dict[str, Profile] = {
+    "KMI": Profile(
+        layout="KMI",
+        changes="a59a9c94d28bc12d1a2e3c29e53fe7535eaddfb9e92875265b6980fbac256076",
+    ),
     "VVC": Profile(
         layout="VVC",
         changes="cb5e04ac22c6e010dce2fa0d40c09fb9b03092b869d57041e795b043bfd07fa8",

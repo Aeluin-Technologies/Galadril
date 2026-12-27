@@ -15,6 +15,7 @@ from eskg.incrml.inventory import inspect_archive
 from eskg.incrml.materialize import Snapshot, match_sources, replay
 from eskg.incrml.measure import Clock
 from eskg.incrml.probe import probe
+from eskg.incrml.ranges import acquire
 from eskg.incrml.release import PROFILES, Capture, Profile
 from eskg.incrml.report import record
 from eskg.incrml.source import Archive, Plan, extract
@@ -24,13 +25,17 @@ def _acquire(
     root: Path, name: str, metadata: Artifact, pin: str | None
 ) -> Path:
     path = root / name
-    digest = fetch(
-        f"https://zenodo.org/records/10171157/files/{name}?download=1",
-        path,
-        size=metadata.size,
-        md5=metadata.md5,
-        max_bytes=metadata.size,
-        sha256=pin,
+    digest = (
+        acquire(path, metadata, pin)
+        if metadata.size > (256 << 20)
+        else fetch(
+            f"https://zenodo.org/records/10171157/files/{name}?download=1",
+            path,
+            size=metadata.size,
+            md5=metadata.md5,
+            max_bytes=metadata.size,
+            sha256=pin,
+        )
     )
     print(json.dumps({"archive": name, "sha256": digest}), flush=True)
     return path
@@ -182,6 +187,10 @@ def main(prefix: str, action: str) -> None:
     if available < (256 << 20) + max(file.size for _, file in series.files()):
         raise RuntimeError("Insufficient worker scratch for IncRML archive")
     with TemporaryDirectory(dir="/tmp") as root:
+        if action == "all_inventory":
+            name, metadata = series.files()[0]
+            _acquire(Path(root), name, metadata, None)
+            return
         if action == "inventory":
             _inventory(series, Path(root))
         elif action == "probe":
