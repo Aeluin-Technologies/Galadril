@@ -78,11 +78,11 @@ timing any replay. The evidence includes a canonical manifest digest.
   The XML control requires a fixed board roster and explicit service flags.
   The projection observes publication identity and service, omitting message text.
 * KMI expects immutable observation IDs. Only the SHA-256 digest of the
-  NUL-delimited ten non-FID fields is journaled alongside each FID. Missing
+  NUL-delimited ten non-FID fields is journaled alongside each station and timestamp pair. Missing
   historical measurements invalidate a full-history projection.
 
 The compact profile reader caps projected rows across releases at 20 million
-for BlueBike and NMBS and 100 million for VVC. KMI accepts up to 288 million rows across 144 releases. It accepts up to
+for BlueBike and NMBS and 100 million for VVC. KMI admits up to two million distinct station and timestamp pairs. It accepts up to
 256 MiB per weather source and 128 MiB for other members. The alternative generic plan reader supports independently enumerated
 member rosters in `<prefix>.plan.json`. Its contract is in [source.py](source.py).
 
@@ -121,7 +121,7 @@ give partial mixed coverage. Each release row reports the changed and prior
 counts. Additions can make the ratio exceed one. It is undefined on an empty
 prior state.
 
-The three journals store complete source projections, inferred deltas and
+The three fixed-policy journals store complete source projections, inferred deltas and
 explicit deltas derived independently from adjacent projections. Each release
 flushes and synchronizes its journal, including no-op versions. The runner
 checks both reconstructed states and exact edit sets against the full source.
@@ -229,3 +229,40 @@ alternative after publication. This oracle check cannot affect selection.
 The restoration measurement is sequential replay with warm caches.
 Crash recovery, corruption resistance and random-access lookup remain
 outside the evidence.
+
+## Paired timing protocol
+
+The initial BlueBike and NMBS timings included hashing the reference
+snapshot inside the full arm. Discard those timings for comparisons.
+The revised run computes the common snapshot commitment once outside
+all publication timers. Each report row records its publication order.
+
+For every population, run `<key>_replay`, `<key>_repeat_1`,
+`<key>_repeat_2` and `<key>_repeat_3` on separate fresh workers with
+the same images and flags. These four passes begin with the same
+deterministic permutation for each version, ranking arm names by SHA-256
+of UTF-8 `incrml-v1/{version}/{name}`. Rotate that permutation by the
+trial number, starting at zero. Each method occupies every rank once.
+Keep per-trial observations paired and retain any failed or incomplete
+runs. These are balanced timing controls. The paper's separate five-pass
+replication still requires its original environment.
+
+## Weather identity and staging
+
+[The worker diagnostic](https://app.buildbuddy.io/invocation/f263912a-b128-4836-bfbf-b68198d9a640)
+found 591,532, 591,558 and 591,568 rows in its three complete physical
+samples. Adjacent samples shared no FIDs. Every station and timestamp
+pair from the smaller sample occurred unchanged in the next. The
+diagnostic sampled TAR order and makes no chronological claim.
+The KMI projection therefore checks FID uniqueness within a release,
+then keys by `(code, timestamp)` and compares the SHA-256 of all ten
+non-FID CSV fields in source order. NUL separates fields and is forbidden
+inside them. Reject conflicting identities, duplicate observations and
+unexplained disappearance. Preserve source-member digests, including FIDs.
+
+The named chronology can differ from TAR order. Stage compressed CSV bodies
+in temporary storage by content digest, verifying each digest again on
+read. Replay one complete current projection at a time in manifest order.
+Charge staging and chronological decoding to both inclusive timing scopes.
+Only the initial projection for controls, the active states, the bounded
+interned observation index and aggregate measurements survive each step.

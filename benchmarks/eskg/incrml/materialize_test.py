@@ -74,6 +74,19 @@ class MaterializeTest(unittest.TestCase):
             self.assertEqual(len(result), 3)
             self.assertEqual(result[1].snapshot, result[2].snapshot)
 
+    def test_balanced_publication_orders(self) -> None:
+        from eskg.incrml.materialize import schedule
+
+        for position in range(24):
+            trials = [schedule(position, trial) for trial in range(4)]
+            self.assertEqual(trials[0], schedule(position, 0))
+            for slot in zip(*trials, strict=True):
+                self.assertEqual(
+                    set(slot), {"adaptive", "implicit", "explicit", "full"}
+                )
+        with self.assertRaises(ValueError):
+            schedule(1, 4)
+
     def test_complete_replay(self) -> None:
         with TemporaryDirectory() as root:
             result = replay(self.history, Path(root))

@@ -207,7 +207,9 @@ def _weather(
         yield current
 
 
-def _materialize(series: Series, root: Path, *, source_only: bool) -> None:
+def _materialize(
+    series: Series, root: Path, *, source_only: bool, trial: int
+) -> None:
     profile = PROFILES.get(series.prefix)
     if source_only and profile is None:
         raise ValueError("Source replay requires a pinned profile")
@@ -231,12 +233,14 @@ def _materialize(series: Series, root: Path, *, source_only: bool) -> None:
         projection: list[Measurement] = []
         cursor = _weather(history, root, series, projection)
         base = next(cursor)
-        results = replay_stream(chain((base,), cursor), root, series.count)
+        results = replay_stream(
+            chain((base,), cursor), root, series.count, trial
+        )
         preparation = _charged(preparation, projection)
         admission = _charged(admission, projection)
     else:
         base = history[0]
-        results = replay(history, root)
+        results = replay(history, root, trial)
     record(
         output / f"{name}.jsonl",
         name,
@@ -247,11 +251,11 @@ def _materialize(series: Series, root: Path, *, source_only: bool) -> None:
     for control in cases(base, series.prefix):
         name = f"{label}-controlled-{control.kind}-{control.rate}"
         with TemporaryDirectory(dir=root) as child:
-            rows = replay((base, control.after), Path(child))
+            rows = replay((base, control.after), Path(child), trial)
             record(output / f"{name}.jsonl", name, rows)
 
 
-def main(prefix: str, action: str) -> None:
+def main(prefix: str, action: str, trial: int = 0) -> None:
     """Only permit fixed-series inventory or a preapproved replay plan."""
     series = next(s for s in SERIES if s.prefix == prefix)
     available = shutil.disk_usage("/tmp").free
@@ -274,10 +278,16 @@ def main(prefix: str, action: str) -> None:
             name, metadata = series.files()[1]
             probe(_acquire(Path(root), name, metadata, None))
         elif action in {"replay", "source"} and not prefix.startswith("GTFS"):
-            _materialize(series, Path(root), source_only=action == "source")
+            print(
+                json.dumps({"trial": trial, "order_seed": "incrml-v1"}),
+                flush=True,
+            )
+            _materialize(
+                series, Path(root), source_only=action == "source", trial=trial
+            )
         else:
             raise ValueError("Unknown IncRML action")
 
 
 if __name__ == "__main__":
-    main(sys.argv[1], sys.argv[2])
+    main(sys.argv[1], sys.argv[2], int(sys.argv[3]) if len(sys.argv) > 3 else 0)

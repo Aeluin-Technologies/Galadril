@@ -260,6 +260,7 @@ class Profile(Contract):
 
 PROFILES: dict[str, Profile] = {
     "KMI": Profile(
+        all_versions="e61ad5617e7269360524e007e4ab21fcde09fa733a4adecb5502490d85b45d9a",
         layout="KMI",
         changes="a59a9c94d28bc12d1a2e3c29e53fe7535eaddfb9e92875265b6980fbac256076",
     ),

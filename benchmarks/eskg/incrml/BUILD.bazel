@@ -170,3 +170,26 @@ py_test(
         "//benchmarks/eskg:download",
     ],
 )
+
+[
+    py_test(
+        name = key + "_repeat_" + str(trial),
+        size = "enormous",
+        srcs = ["run.py"],
+        args = [prefix, "replay", str(trial)],
+        exec_properties = PUBLIC_WORKER | {"test.EstimatedComputeUnits": "12" if key == "kmi" else "6"},
+        main = "run.py",
+        tags = ["manual", "benchmark", "requires-network"],
+        deps = [
+            ":baseline",
+            "//benchmarks/eskg:download",
+        ],
+    )
+    for key, prefix in [
+        ("vvc", "VVC"),
+        ("kmi", "KMI"),
+        ("bluebike", "BlueBike"),
+        ("nmbs", "NMBS"),
+    ]
+    for trial in range(1, 4)
+]

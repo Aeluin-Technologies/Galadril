@@ -34,6 +34,7 @@ class Result:
     oracle_generation: Measurement
     explicit: Measurement
     adaptive: Adaptive
+    publication_order: tuple[str, ...]
 
 
 def match_sources(
@@ -85,20 +86,57 @@ def _oracle(
     return tuple(sorted(edits, key=lambda e: e.key))
 
 
-def _reference(row: Snapshot, output: BinaryIO) -> tuple[str, Measurement]:
-    clock = Clock()
+def schedule(version: int, trial: int) -> tuple[str, ...]:
+    """Rotate a seeded per-position random order to balance four trial slots."""
+    if trial not in range(4):
+        raise ValueError("Invalid trial")
+    methods = ("adaptive", "full", "explicit", "implicit")
+    ranked = sorted(
+        methods,
+        key=lambda name: hashlib.sha256(
+            f"incrml-v1/{version}/{name}".encode()
+        ).digest(),
+    )
+    return tuple(ranked[trial:] + ranked[:trial])
+
+
+def _commitment(row: Snapshot) -> str:
     digest = hashlib.sha256()
-    full: list[Change] = []
     for key, value in sorted(row.records.items()):
         if not key:
             raise ValueError("Empty observation identifier")
         digest.update(_frame(key) + _frame(value))
-        full.append(Change(key, None, value))
-    size = _publish(output, row.version, full)
-    return digest.hexdigest(), clock.finish(size)
+    return digest.hexdigest()
 
 
-def replay(history: tuple[Snapshot, ...], root: Path) -> tuple[Result, ...]:
+def _adaptive(
+    retained: Mapping[bytes, bytes] | None,
+    row: Snapshot,
+    journal: BinaryIO,
+    reader: BinaryIO,
+    recovered: dict[bytes, bytes],
+) -> tuple[Adaptive, dict[bytes, bytes]]:
+    clock = Clock()
+    start = time.monotonic_ns()
+    cpu = time.process_time_ns()
+    decision = choose(retained, row.records)
+    select_cpu = time.process_time_ns() - cpu
+    select_wall = time.monotonic_ns() - start
+    size = _publish(journal, row.version, decision.edits, image=decision.image)
+    publish = clock.finish(size)
+    clock = Clock()
+    recovered = restore(reader, row.version, recovered)
+    recovery = clock.finish(0)
+    if recovered != row.records or reader.tell() != journal.tell():
+        raise ValueError("Adaptive journal restore diverged")
+    return Adaptive(
+        decision.image, select_wall, select_cpu, publish, recovery
+    ), recovered
+
+
+def replay(
+    history: tuple[Snapshot, ...], root: Path, trial: int = 0
+) -> tuple[Result, ...]:
     """Materialize every prefix, preserving equal releases and all tombstones.
 
     Explicit inputs are generated separately from adjacent reference states.
@@ -106,11 +144,11 @@ def replay(history: tuple[Snapshot, ...], root: Path) -> tuple[Result, ...]:
     The input adapter must first check the expected release count and provenance.
     """
     ordered([row.version for row in history], len(history))
-    return replay_stream(history, root, len(history))
+    return replay_stream(history, root, len(history), trial)
 
 
 def replay_stream(
-    history: Iterable[Snapshot], root: Path, count: int
+    history: Iterable[Snapshot], root: Path, count: int, trial: int = 0
 ) -> tuple[Result, ...]:
     """Consume only one new publication at a time after admitting its schedule."""
     first: int | None = None
@@ -136,45 +174,52 @@ def replay_stream(
                 or row.version != first + len(results)
             ):
                 raise ValueError("Invalid streamed release position")
-            clock = Clock()
-            start = time.monotonic_ns()
-            cpu = time.process_time_ns()
-            decision = choose(retained, row.records)
-            select_cpu = time.process_time_ns() - cpu
-            select_wall = time.monotonic_ns() - start
-            size = _publish(
-                journal, row.version, decision.edits, image=decision.image
-            )
-            retained = row.records
-            publish = clock.finish(size)
-            image = decision.image
-            del decision
-            clock = Clock()
-            recovered = restore(reader, row.version, recovered)
-            recovery = clock.finish(0)
-            if recovered != row.records or reader.tell() != journal.tell():
-                raise ValueError("Adaptive journal restore diverged")
-            adaptive = Adaptive(
-                image, select_wall, select_cpu, publish, recovery
-            )
-
-            snapshot, full_cost = _reference(row, full)
-            clock = Clock()
-            detected = compare(inferred, row.records)
-            apply_changes(inferred, detected)
-            implicit_cost = clock.finish(
-                _publish(implicit, row.version, detected)
-            )
-
-            clock = Clock()
-            oracle = _oracle(prior, row.records)
-            generation_cost = clock.finish(0)
-            clock = Clock()
-            apply_changes(applied, oracle)
-            explicit_cost = clock.finish(
-                _publish(explicit, row.version, oracle)
-            )
-
+            order = schedule(row.version, trial)
+            adaptive = None
+            costs: dict[str, Measurement] = {}
+            detected: tuple[Change, ...] = ()
+            oracle: tuple[Change, ...] = ()
+            for method in order:
+                if method == "adaptive":
+                    adaptive, recovered = _adaptive(
+                        retained, row, journal, reader, recovered
+                    )
+                    retained = row.records
+                elif method == "full":
+                    clock = Clock()
+                    image = tuple(
+                        Change(k, None, v)
+                        for k, v in sorted(row.records.items())
+                    )
+                    costs["full"] = clock.finish(
+                        _publish(full, row.version, image)
+                    )
+                    del image
+                elif method == "implicit":
+                    clock = Clock()
+                    detected = compare(inferred, row.records)
+                    apply_changes(inferred, detected)
+                    costs["implicit"] = clock.finish(
+                        _publish(implicit, row.version, detected)
+                    )
+                elif method == "explicit":
+                    clock = Clock()
+                    oracle = _oracle(prior, row.records)
+                    costs["generation"] = clock.finish(0)
+                    clock = Clock()
+                    apply_changes(applied, oracle)
+                    costs["explicit"] = clock.finish(
+                        _publish(explicit, row.version, oracle)
+                    )
+                else:
+                    raise ValueError("Invalid publication method")
+            snapshot = _commitment(row)
+            full_cost = costs["full"]
+            implicit_cost = costs["implicit"]
+            generation_cost = costs["generation"]
+            explicit_cost = costs["explicit"]
+            if adaptive is None:
+                raise ValueError("Incomplete publication order")
             if (
                 inferred != row.records
                 or adaptive.publish.written
@@ -195,6 +240,7 @@ def replay_stream(
                     generation_cost,
                     explicit_cost,
                     adaptive,
+                    order,
                 )
             )
             prior = row.records

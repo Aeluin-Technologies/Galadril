@@ -83,6 +83,7 @@ def record(
                 "current_records": current,
                 "changes_per_prior_record": changed / prior if prior else None,
                 "position": row.version,
+                "publication_order": row.publication_order,
                 "snapshot_sha256": row.snapshot,
                 **_phase((row,)),
             }
