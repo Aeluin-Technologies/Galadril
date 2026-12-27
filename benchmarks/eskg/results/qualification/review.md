@@ -194,7 +194,34 @@ trials do not measure SPARQL index updates or certified publication.
 
 The [first six scale 100 cells](https://app.buildbuddy.io/invocation/dd052470-3b35-4cf1-a907-557b335f5ee5)
 passed [as recorded](hundred-first.jsonl). These included JSON, rotation
-4, 1% creation, 100% deletion, 25% mixed edits and 5% modification.
+4, 1% creation, 100% deletion, 25% mixed edits and 5% modification. The
+[remaining scale 100 cells](https://app.buildbuddy.io/invocation/03d98183-90b7-4e2d-b736-3fbef9fb58e5)
+passed [31 of 31 targets](hundred.jsonl). Both optimized runs used
+46ca52791. These 37 targets plus the [earlier CSV base](madrid-rows.jsonl)
+at 5f346576f give 38 separate graph evaluations. Each checked 86 mapping
+rules and ran 12 simple and 18 complex SELECTs, for 1,140 evaluations.
+Across the 37 new targets, process CPU ranged from 48.707 to 5,968.206 s,
+peak RSS from 1,208,360 to 7,440,756 KiB and materialized size from
+160,360,699 to 7,879,142,470 bytes. Keep worker elapsed time and process
+CPU separate.
+
+The 28 CSV successors covered creation, modification, deletion and mixed
+edits at seven rates. Each exercised all three delivery checks. The rates
+were exact on 500 calendar keys or 1,300 route keys. All four unchanged
+graphs matched both the CSV rule commitment and its answer digest. The
+six nonzero modification graphs changed the rule commitment but kept
+the same answer digest. Query answers alone cannot check those edits.
+Full creation returned 68,549,634 bindings and full deletion 300,297.
+These are complete recomputations with separate delivery checks. They
+do not establish incremental speed, or cross every distribution with
+every edit.
+
+All ten base profiles returned 40,343,604 bindings each, with identical
+per-query counts. JSON, XML, controlled MongoDB and live rotations 0, 1
+and 4 matched the CSV answer digest. SQL and live rotations 2 and 3
+each returned a different digest. Retain all four distinct sets of
+answers as separate commitments. Mapping order can affect the aggregate
+rule commitment. The source-level audit below covers smaller scales only.
 
 The [source audit](https://app.buildbuddy.io/invocation/e228e540-9065-4763-a9fd-efef9feff05d)
 found the same 86 mapping rules, source keys and row multiplicities.
