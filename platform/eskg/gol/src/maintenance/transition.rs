@@ -5,13 +5,15 @@ use galadril_ontology::deduction::Atom;
 use galadril_ontology::rules::Program;
 
 use super::state::{LIMIT, Mode};
-use super::{Cut, State};
+use super::{Calibration, Cut, State};
 
 /// Actual computation performed within one already isolated component.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Strategy {
     /// GOL's checked revision of an adjacent program snapshot.
     Revise,
+    /// Full evaluation in the same dictionary after paired calibration.
+    MeasuredRebuild,
     /// Full certification of this component following a definition change.
     Rebind,
 }
@@ -81,7 +83,7 @@ impl State {
         ))
     }
 
-    fn validate_successor(&self, new: &Cut) -> Result<(), Error> {
+    pub(super) fn validate_successor(&self, new: &Cut) -> Result<(), Error> {
         let old = &self.cut;
         if old.tenant != new.tenant ||
             old.domain != new.domain ||
@@ -169,6 +171,32 @@ impl State {
         program: &Program,
         cut: Cut,
     ) -> Result<Delta, Error> {
+        self.transition(program, cut, false)
+    }
+
+    /// Apply a private calibration from this isolated workload. A profile
+    /// mismatch selects ordinary revision. A definition change always
+    /// rebuilds the namespace. Never retry a rejected operation on another
+    /// path.
+    ///
+    /// # Errors
+    /// Refuses the same invalid updates as [Self::advance].
+    pub fn adapt(
+        &self,
+        program: &Program,
+        cut: Cut,
+        costs: &Calibration,
+    ) -> Result<Delta, Error> {
+        let rebuild = costs.prefers_rebuild(self, &cut);
+        self.transition(program, cut, rebuild)
+    }
+
+    pub(super) fn transition(
+        &self,
+        program: &Program,
+        cut: Cut,
+        rebuild: bool,
+    ) -> Result<Delta, Error> {
         self.validate_successor(&cut)?;
         let same = program.digest().map_err(|_| Error::Scope)? ==
             *self.model.scope().program();
@@ -193,7 +221,12 @@ impl State {
                 removed: old.clone(),
             });
         }
-        let next = Self::evaluate(program, cut, Mode::Revise(&self.model))?;
+        let (mode, strategy) = if rebuild {
+            (Mode::Rebuild, Strategy::MeasuredRebuild)
+        } else {
+            (Mode::Revise(&self.model), Strategy::Revise)
+        };
+        let next = Self::evaluate(program, cut, mode)?;
         let new = next.model.atoms();
         let obligations_changed =
             self.cut.pin.inputs() != next.cut.pin.inputs();
@@ -208,7 +241,7 @@ impl State {
             )
         };
         Ok(Delta {
-            strategy: Strategy::Revise,
+            strategy,
             obligations_changed,
             inserted: new.difference(old).copied().collect(),
             removed: old.difference(new).copied().collect(),

@@ -66,6 +66,56 @@ fn inputs(
 }
 
 #[test]
+fn measured_component_rebuild_preserves_all_deltas_and_refuses_bad_inputs()
+-> Result<(), Error> {
+    use std::time::Duration;
+
+    use super::cost::{Calibration, Order};
+
+    let p = program()?;
+    let prior = inputs(&p, 1, &[("1", "A", "B"), ("2", "B", "C")])?;
+    let state = State::rebuild(&p, prior)?;
+    let next = inputs(&p, 2, &[("1", "A", "B"), ("3", "C", "B")])?;
+    let expected = state.advance(&p, next.clone())?;
+    let mut profile = Calibration::new(&state, &next)?;
+    let fast = Duration::from_micros(1);
+    let slow = Duration::from_micros(10);
+    for order in [Order::ReviseFirst, Order::RebuildFirst] {
+        assert_eq!(
+            state.adapt(&p, next.clone(), &profile)?.strategy,
+            Strategy::Revise
+        );
+        for _ in 0..3 {
+            profile.observe(order, slow, fast)?;
+        }
+    }
+    let chosen = state.adapt(&p, next.clone(), &profile)?;
+    assert_eq!(chosen.strategy, Strategy::MeasuredRebuild);
+    assert_eq!(chosen.next.output(), expected.next.output());
+    assert_eq!(chosen.next.certificate(), expected.next.certificate());
+    assert_eq!(chosen.next.postings(), expected.next.postings());
+    assert_eq!(chosen.invalidated, expected.invalidated);
+    assert_eq!(chosen.refreshed, expected.refreshed);
+    assert_eq!(chosen.inserted, expected.inserted);
+    assert_eq!(chosen.removed, expected.removed);
+
+    let other = inputs(&p, 2, &[])?;
+    assert_eq!(state.adapt(&p, other, &profile)?.strategy, Strategy::Revise);
+    let forged = inputs(&p, 2, &[("1", "B", "A"), ("3", "C", "B")])?;
+    assert!(state.adapt(&p, forged, &profile).is_err());
+    let mut changed = next.clone();
+    changed.pin =
+        Pin::new([2; 32], [9; 32], [4; 32]).map_err(|_| Error::Scope)?;
+    assert_eq!(
+        state.adapt(&p, changed, &profile)?.strategy,
+        Strategy::Rebind
+    );
+    profile.observe(Order::ReviseFirst, fast, slow)?;
+    assert_eq!(state.adapt(&p, next, &profile)?.strategy, Strategy::Revise);
+    Ok(())
+}
+
+#[test]
 fn trace_keeps_every_grounding_across_cycles_and_coincident_evidence()
 -> Result<(), Error> {
     let p = program()?;

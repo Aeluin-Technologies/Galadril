@@ -54,3 +54,29 @@ per framed manifest, GOL's own ground limits and 1,024 persisted postings.
 The [reference and replay tests](../../../benchmarks/eskg/reasoning/README.md)
 exercise these contracts on small finite graphs. They establish no
 large-scale certified reasoning or production revocation guarantee.
+
+## Measured choice within one dictionary
+
+[Calibration](src/maintenance/cost.rs) times two complete private transitions
+on the same admitted input. It checks all four delta sets, the obligation
+flag, canonical proof, input, output and reverse postings. Reject any
+disagreement. Validation, index preparation, verified inference, framing and
+delta computation are inside each timer. Input cloning, policy, source
+acquisition, publication and timing analysis are separate costs.
+
+Keep the normal revision path unless every pair favors a fresh computation
+across at least three observations of each order with equal counts. This
+conservative rule guards against a single favorable run. It provides no
+statistical guarantee. Both choices use the same successor checks, retain
+the dictionary and compute exact deltas. A changed definition still retires
+the entire namespace. No failure can trigger an alternate solver.
+
+Restrict reuse to the measured host configuration, authorized population and
+policy epoch. ESKG additionally checks tenant, domain, collection, archive,
+program, control change, old and new occurrence and proof counts, retained
+claims and prior grounding count. Similar counts need not imply similar
+topology. Discard stale profiles, especially after revocation. Never expose
+the observations, chosen path or private timings. Calibrating on every live
+edit would be more expensive than either path. The synthetic exercise in
+[history.rs](../../../benchmarks/eskg/reasoning/history.rs) verifies decisions
+and equivalent answers. Its samples do not set a production threshold.
