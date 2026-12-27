@@ -10,7 +10,7 @@ use eskg_postgres::{
     Action, Authority, Command, Guard, PgJournal, Refused, Rights, Stage,
     State, transact,
 };
-use eskg_storage_fixture::{connect, report, start};
+use eskg_storage_fixture::{connect, start};
 use serde_json::json;
 use sqlx::{Connection, PgConnection};
 use support::{Host, command, proposal, submit};
@@ -185,9 +185,9 @@ async fn ten_tenants_revoke_both_rights_at_every_checkpoint() -> Result<()> {
             submit(&mut conn, &host, &first, Action::Read).await? == original
         );
     }
-    report(
-        json!({"control":"rights_withdrawal","tenants":10,"withdrawals":340,"denied_retries":340}),
-    )
+    let result = json!({"control":"rights_withdrawal","tenants":10,"withdrawals":340,"denied_retries":340});
+    println!("{result}");
+    Ok(())
 }
 
 #[tokio::test]
@@ -246,7 +246,7 @@ async fn rotation_wins_against_an_already_admitted_activation() -> Result<()> {
             footprint(&mut conn, &request).await? == [1, 1, 1, 0, 0, 0, 0]
         );
     }
-    report(
-        json!({"control":"epoch_rotation","tenants":10,"blocked_activations":10}),
-    )
+    let result = json!({"control":"epoch_rotation","tenants":10,"blocked_activations":10});
+    println!("{result}");
+    Ok(())
 }
