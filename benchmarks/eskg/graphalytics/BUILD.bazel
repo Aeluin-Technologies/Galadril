@@ -119,6 +119,6 @@ py_test(
         ("fixtures", ["test-sssp-directed", "test-sssp-undirected"], "1"),
         ("kgs", ["kgs"], "2"),
         ("datagen", ["datagen-7_5-fb"], "3"),
-        ("graph500", ["graph500-23"], "6"),
+        ("graph500", ["graph500-23"], "10"),
     ]
 ]

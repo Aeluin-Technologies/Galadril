@@ -45,10 +45,12 @@ The bounded worker profile covers at most 10 million vertices and 150 million
 edges. These checks do not qualify a GraphBLAS or ESKG implementation.
 
 The additional sparse PageRank, local clustering and label propagation
-controls are bounded to four million vertices and 35 million input edges.
+controls are bounded to four million vertices and 35 million input edges,
+with one additional profile for the exact pinned undirected graph500-23 shape.
 They use the unweighted topology, including explicit zero-weight edges.
-On graph500-23 these three references receive domain and coverage checks
-only. Verify the per-algorithm evidence field before counting a match.
+The [first graph500 replay](https://app.buildbuddy.io/invocation/4fe94e11-eb81-4449-af78-a9f6bd2d49d7)
+checked only reference shape and coverage for these three algorithms.
+Verify the per-algorithm evidence field before counting a match.
 
 To validate independent output, invoke the private `:compare` executable on a
 worker with the algorithm name, approved vertex file, matching official

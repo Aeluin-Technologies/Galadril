@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 import numpy as np
-from eskg.graphalytics.analytics import analyze
+from eskg.graphalytics.analytics import analyze, within_limits
 from eskg.graphalytics.worker import Profile, run
 from scipy.sparse import csr_matrix
 
@@ -91,6 +91,13 @@ class AnalyticsTest(unittest.TestCase):
                     np.testing.assert_array_equal(
                         matrix.indptr, original.indptr
                     )
+
+    def test_large_profile_is_exact_and_undirected(self) -> None:
+        self.assertTrue(within_limits(4_610_222, 129_333_677, False))
+        self.assertFalse(within_limits(4_610_222, 129_333_677, True))
+        self.assertFalse(within_limits(4_610_222, 129_333_678, False))
+        self.assertFalse(within_limits(4_610_223, 129_333_677, False))
+        self.assertFalse(within_limits(4_000_000, 35_000_001, False))
 
     def test_round_trip_checks_publisher_values(self) -> None:
         with TemporaryDirectory() as work:

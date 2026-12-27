@@ -122,46 +122,44 @@ def run(profile: Profile, folder: Path) -> None:
             "mixed_orientation": int(mixed_orientation),
             "shared_load_ns": load_ns,
             "reference_read_ns": reference_ns,
-            "evidence": "reference-domain-and-coverage-only",
         }
         traversal = algorithm in {"bfs", "sssp", "wcc"}
-        if traversal or profile.graph != "graph500-23":
-            if algorithm == "pr":
-                report.update(iterations=ITERATIONS, damping=str(DAMPING))
-            elif algorithm == "cdlp":
-                report["max_iterations"] = ITERATIONS
-            with TemporaryDirectory() as work:
-                output = Path(work) / "candidate"
-                before = perf_counter_ns()
-                values = (
-                    solve(graph, algorithm, profile.directed, root)
-                    if traversal
-                    else analyze(graph, algorithm, profile.directed, vertices)
-                )
-                computed = perf_counter_ns()
-                csv.write_csv(
-                    pa.table({"vertex": vertices, "value": values}),
-                    str(output),
-                    write_options=csv.WriteOptions(
-                        include_header=False, delimiter=" "
-                    ),
-                )
-                written = perf_counter_ns()
-                verify(
-                    algorithm, expected, results(output, algorithm, vertices)
-                )
-                validated = perf_counter_ns()
-                report.update(
-                    {
-                        "evidence": "supplemental-scipy-all-vertices",
-                        "algorithm_ns": computed - before,
-                        "output_ns": written - computed,
-                        "validation_ns": validated - written,
-                        "isolated_load_plus_compute_and_output_ns": load_ns
-                        + written
-                        - before,
-                    }
-                )
+        if algorithm == "pr":
+            report.update(iterations=ITERATIONS, damping=str(DAMPING))
+        elif algorithm == "cdlp":
+            report["max_iterations"] = ITERATIONS
+        with TemporaryDirectory() as work:
+            output = Path(work) / "candidate"
+            before = perf_counter_ns()
+            values = (
+                solve(graph, algorithm, profile.directed, root)
+                if traversal
+                else analyze(graph, algorithm, profile.directed, vertices)
+            )
+            computed = perf_counter_ns()
+            csv.write_csv(
+                pa.table({"vertex": vertices, "value": values}),
+                str(output),
+                write_options=csv.WriteOptions(
+                    include_header=False, delimiter=" "
+                ),
+            )
+            written = perf_counter_ns()
+            verify(
+                algorithm, expected, results(output, algorithm, vertices)
+            )
+            validated = perf_counter_ns()
+            report.update(
+                {
+                    "evidence": "supplemental-scipy-all-vertices",
+                    "algorithm_ns": computed - before,
+                    "output_ns": written - computed,
+                    "validation_ns": validated - written,
+                    "isolated_load_plus_compute_and_output_ns": load_ns
+                    + written
+                    - before,
+                }
+            )
         print(json.dumps(report, sort_keys=True), flush=True)
     print(
         json.dumps(
