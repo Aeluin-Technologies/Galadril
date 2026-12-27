@@ -19,7 +19,7 @@ TABLES = (
     "STOP_TIMES",
     "TRIPS",
 )
-RATES = (0, 1, 5, 25, 50, 75, 100)
+RATES: tuple[int, ...] = (0, 1, 5, 25, 50, 75, 100)
 
 
 class Operation(StrEnum):
@@ -276,6 +276,6 @@ def reconcile(base: Fixture, case: Change, feed: Feed) -> Fixture:
             if current.get(key) != value:
                 current[key] = value
         state = set(current.values())
-    if state != expected:
+    if frozenset(state) != expected:
         raise ValueError("Replayed changes diverged from complete GTFS state")
     return Fixture.from_rows(frozenset(state))

@@ -43,7 +43,8 @@ def rebuild(
 
 def _iri(pattern: str, row: Bindings) -> str | None:
     arguments: dict[str, str] = {}
-    for key in re.findall(r"{([^}]+)}", pattern):
+    for match in re.finditer(r"{([^}]+)}", pattern):
+        key = match.group(1)
         raw = row[key]
         if raw is None:
             return None
@@ -90,17 +91,23 @@ def _join(data: Data, rule: Rule, parent: Rule) -> Iterator[str]:
         database.executemany(
             "INSERT OR IGNORE INTO parents VALUES (?,?)", parents
         )
-        cursor: Iterator[tuple[object, ...]] = database.execute(
+        cursor = database.execute(
             "SELECT c.s, p.o FROM children c JOIN parents p ON c.k=p.k"
         )
-        for record in cursor:
-            if (
-                len(record) != 2
-                or not isinstance(record[0], str)
-                or not isinstance(record[1], str)
-            ):
-                raise ValueError("Invalid SQLite bindings")
-            yield f"{record[0]} {rule.predicate} {record[1]} ."
+        yield from _join_lines(cursor, rule.predicate)
+
+
+def _join_lines(
+    cursor: Iterator[tuple[object, ...]], predicate: str
+) -> Iterator[str]:
+    for record in cursor:
+        if (
+            len(record) != 2
+            or not isinstance(record[0], str)
+            or not isinstance(record[1], str)
+        ):
+            raise ValueError("Invalid SQLite bindings")
+        yield f"{record[0]} {predicate} {record[1]} ."
 
 
 def _alternate(data: Data, rule: Rule, parent: Rule | None) -> Iterator[str]:

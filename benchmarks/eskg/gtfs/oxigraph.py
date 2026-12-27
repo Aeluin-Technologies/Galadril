@@ -163,6 +163,18 @@ class Answer:
     initial_ns: int | None
     wall_ns: int
 
+    def fields(self) -> dict[str, object]:
+        """Expose the exact typed query evidence fields for JSON output."""
+        return {
+            "query_sha256": self.query_sha256,
+            "variables": self.variables,
+            "rows": self.rows,
+            "bag_sha256": self.bag_sha256,
+            "ordered_sha256": self.ordered_sha256,
+            "initial_ns": self.initial_ns,
+            "wall_ns": self.wall_ns,
+        }
+
 
 def execute(store: Store, query: str, scratch: Path | None = None) -> Answer:
     """Measure until complete client enumeration, retaining unbound columns."""

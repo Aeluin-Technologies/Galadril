@@ -50,7 +50,8 @@ class Rule:
 
 def _template(pattern: str, row: Bindings) -> str | None:
     result = pattern
-    for field in re.findall(r"\{(\w+)\}", pattern):
+    for match in re.finditer(r"\{(\w+)\}", pattern):
+        field = match.group(1)
         value = row[field]
         if value is None:
             return None

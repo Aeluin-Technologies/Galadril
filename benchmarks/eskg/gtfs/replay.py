@@ -4,7 +4,6 @@ import json
 import os
 import resource
 import sys
-from dataclasses import asdict
 from datetime import date, timedelta
 from hashlib import sha256
 from pathlib import Path
@@ -184,7 +183,9 @@ def _measure(
                 )
             handle.write(
                 (
-                    json.dumps({"name": name, **asdict(answer)}, sort_keys=True)
+                    json.dumps(
+                        {"name": name, **answer.fields()}, sort_keys=True
+                    )
                     + "\n"
                 ).encode()
             )

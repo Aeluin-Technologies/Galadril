@@ -58,7 +58,7 @@ class PartitionTest(unittest.TestCase):
                         parts.add({"shape_id": key, "seq": seq})
                         if key != "2":
                             full["SHAPES"].append({"shape_id": key, "seq": seq})
-                compact = {
+                compact: Tables = {
                     **full,
                     "SHAPES": [
                         {"shape_id": str(i)} for i in range(11) if i != 2

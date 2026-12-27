@@ -11,7 +11,7 @@ from eskg.gtfs.scenarios import TABLES, Change, Feed, Fixture, reconcile
 from eskg.gtfs.seed import Record, Tables, required
 from eskg.gtfs.successor import expand
 
-_FIELDS = {
+_FIELDS: dict[str, tuple[str, ...]] = {
     "ROUTES": ("route_id",),
     "CALENDAR": ("service_id", "monday"),
     "TRIPS": ("trip_id", "route_id", "service_id"),

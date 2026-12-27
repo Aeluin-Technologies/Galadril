@@ -147,7 +147,7 @@ def inspect_csv(
                     handle, encoding="utf-8-sig", newline=""
                 ) as stream:
                     reader = csv.reader(stream, strict=True)
-                    headers = next(reader, [])
+                    headers = next(reader, None)
                     if (
                         not headers
                         or len(headers) != len(set(headers))

@@ -114,9 +114,9 @@ def checked_graph(
                 raise ValueError("Unpartitioned parent key")
             if rule.table == "SHAPES" and rule.child != "shape_id":
                 raise ValueError("Unpartitioned child key")
-            if rule.table != "SHAPES" and re.findall(
-                r"{([^}]+)}", target.subject
-            ) != ["shape_id"]:
+            if rule.table != "SHAPES" and [
+                m.group(1) for m in re.finditer(r"{([^}]+)}", target.subject)
+            ] != ["shape_id"]:
                 raise ValueError("Non-key shape reference")
         if rule.table == "SHAPES":
             runs[i] = []

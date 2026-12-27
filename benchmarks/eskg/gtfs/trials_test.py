@@ -13,7 +13,7 @@ from eskg.gtfs.trials import measure, order, treatment
 
 class TrialsTest(unittest.TestCase):
     def test_strictly_balanced_reproducible_orders(self) -> None:
-        schedules = set()
+        schedules: set[tuple[bool, ...]] = set()
         for scale in (1, 10):
             for feed in Feed:
                 for op in Operation:

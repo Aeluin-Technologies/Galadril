@@ -5,10 +5,9 @@ import json
 import re
 import subprocess
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 from tarfile import TarFile, TarInfo
-from typing import BinaryIO
 
 from eskg.download import fetch
 from eskg.gtfs.generated import IMAGE
@@ -21,7 +20,7 @@ MONGO_IMAGE = IMAGE
 MONGO_URL = "https://fastdl.mongodb.org/linux/mongodb-linux-x86_64-3.6.7.tgz"
 MONGO_SHA = "590fb74dc25963136f6120c156b7b6ca31b4c3a082d02ab3056823a7e2d5af38"
 _DOCUMENT = TypeAdapter(dict[str, str | None | dict[str, str]])
-_KEYS = dict(
+_KEYS: dict[str, str] = dict(
     zip(
         TABLES,
         (
@@ -83,7 +82,7 @@ def _identity(row: Record) -> bytes:
     ).digest()
 
 
-def collection(stream: BinaryIO, expected: list[Record]) -> list[Record]:
+def collection(stream: Iterable[bytes], expected: list[Record]) -> list[Record]:
     """Check all lexical field values and duplicates independent of server order."""
     remaining = Counter(_identity(row) for row in expected)
     records: list[Record] = []
@@ -98,7 +97,7 @@ def collection(stream: BinaryIO, expected: list[Record]) -> list[Record]:
     return records
 
 
-def _documents(stream: BinaryIO) -> Iterator[Record]:
+def _documents(stream: Iterable[bytes]) -> Iterator[Record]:
     for line in stream:
         document = _DOCUMENT.validate_json(line, strict=True)
         oid = document.pop("_id", None)

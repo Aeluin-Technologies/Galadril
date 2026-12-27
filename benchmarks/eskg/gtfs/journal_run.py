@@ -14,7 +14,7 @@ from eskg.gtfs.generated import (
 )
 from eskg.gtfs.journal_adapter import run_case
 from eskg.gtfs.scenarios import RATES, Feed, Operation, edits
-from eskg.gtfs.seed import fixture
+from eskg.gtfs.seed import Tables, fixture
 
 
 def main(program: Path, scale: int) -> None:
@@ -25,7 +25,7 @@ def main(program: Path, scale: int) -> None:
         scan = inspect_csv(source, retain=True, shape_sink=lambda _row: None)
         verify_identity(scale, scan.identities)
         verify_counts(scale, scan.counts)
-    tables = {
+    tables: Tables = {
         name: scan.tables[name] for name in ("ROUTES", "CALENDAR", "TRIPS")
     }
     print(

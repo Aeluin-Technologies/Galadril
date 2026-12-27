@@ -102,7 +102,7 @@ def _validate(archive: TarFile, product: Product) -> None:
 
     projection: dict[str, str] = {}
     if product == Product.MIXED:
-        layout = dict(zip(TABLES, profiles()[-1], strict=True))
+        layout: dict[str, str] = dict(zip(TABLES, profiles()[-1], strict=True))
         projection = {
             name.removesuffix(".csv"): layout[name.removesuffix(".csv")]
             for name in _CSV
