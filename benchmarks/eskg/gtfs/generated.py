@@ -53,7 +53,7 @@ def generate(path: Path, scale: int, product: Product = Product.CSV, *, profile:
         raise RuntimeError("Insufficient GTFS scratch")
     suffix = "tar -cf - -- *.csv"
     if product == Product.DISTRIBUTION:
-        suffix = _distribution(scale, profile)
+        suffix = distribution_script(scale, profile)
     elif product != Product.CSV:
         if scale != 100:
             raise ValueError("Transport projection requires scale 100")
@@ -207,7 +207,11 @@ def layout(profile: str) -> dict[str, str]:
     raise ValueError("Unknown format profile")
 
 
-def _distribution(scale: int, profile: str) -> str:
+def distribution_script(scale: int, profile: str) -> str:
+    """Fill a fixed publisher conversion script only with validated assignments."""
+    if scale not in (1, 10, 100):
+        raise ValueError("Unexpected distribution scale")
+    hashes = {1: SCALE_ONE, 10: SCALE_10, 100: SCALE_100}[scale]
     check = "\n".join(f"{digest}  {name}.csv" for name, digest in hashes.items())
     assignment = " ".join(f"{name}:{fmt}" for name, fmt in layout(profile).items())
     template = Path(__file__).with_name("distribution.sh").read_text()

@@ -292,3 +292,47 @@ changed rule indices, changed SELECT bags and changed SELECT counts.
 Column deficits measure lexical frequencies only and cannot locate row
 permutations. The second graph is a diagnostic control outside the SQL
 sample. No answer is normalized to make these comparisons pass.
+
+## Scale-100 multi-source actions
+
+Start with `:scale_1_partitioned_live_4` to exercise the partitioned
+MongoDB adapter. Then request one of
+`:scale_100_rdf_{json,xml,sql,mongo,live_0,live_1,live_2,live_3,live_4}`.
+The `rdf_` prefix distinguishes full materialization from the four-table
+base transport projection. The 100x generator can use three-digit chunk
+indices. Each converted member has a 1 GiB limit and the archive permits
+400 members. The complete input CSV and one converted member can be in
+memory during decoding. The decoder sends shape records directly into
+partitions. For live SHAPES, compare independent partitions of JSON and
+returned MongoDB documents as multisets before using the latter. Keep
+the MongoDB mapping deviation described above.
+
+For any single base profile, pass one optional Bazel test argument such as
+`--test_arg=modify-5`. Allowed values combine one of create, modify, delete,
+mixed with one of 0, 1, 5, 25, 50, 75, 100 separated by a hyphen. This
+schedules one full verification and query pass per changed graph. It edits
+the decoded source rows after reading the original distribution. It does
+not measure issuing updates to a database service or regenerating files
+in a different source encoding.
+
+## Paired segment maintenance
+
+Run `:maintenance_test`, then `:scale_1_maintenance` or
+`:scale_10_maintenance`. Retain one immutable sorted N-Triples file per
+rule for the base. For each of 28 successors the candidate compares all
+source tables and replaces every file whose rule reads a changed child
+or parent. It reuses the other base files by reference. The full peer
+replaces every file. Both use the same renderer, compression policy
+(uncompressed), file and directory fsyncs, retained base and in-memory
+manifest. Compare all bytes including retained segments after each pair.
+Delete successor files between pairs. Alternate measurement order.
+
+Each measured region includes the new manifest, segment generation and
+flushes. The candidate pays snapshot change detection. Exclude generation
+of the successor, feed reconciliation, correctness reads and cleanup.
+Report process CPU time, elapsed time, logical segment bytes, number of
+segment files written and Linux process output blocks separately. These
+blocks are kernel accounting, not device telemetry. Empty segments count
+as files. This is a one-pass maintenance diagnostic without durable
+manifest recovery, cumulative history retention or SPARQL index updates.
+Do not score these samples as the repeated study or production runtime.

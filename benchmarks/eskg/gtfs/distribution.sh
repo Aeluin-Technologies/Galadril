@@ -3,6 +3,8 @@ sha256sum -c - >&2 <<'HASHES'
 @FROZEN@
 HASHES
 mkdir artifacts
+width=2
+if [ "$2" = 100 ]; then width=3; fi
 assignments=(@ASSIGNMENT@)
 if [[ " ${assignments[*]} " == *":sql "* ]]; then
     git -C /repository/gtfs-bench diff --exit-code --quiet HEAD -- utils/mysql5.sql
@@ -26,8 +28,8 @@ for pair in "${assignments[@]}"; do
         json|xml) ;;
         *) exit 2 ;;
     esac
-    tail -n +2 "$name.csv" | split -l 20000 -a 3 -d - "$name-"
-    for part in "$name"-???; do
+    tail -n +2 "$name.csv" | split -l 20000 -a "$width" -d - "$name-"
+    for part in "$name"-[0-9]*; do
         { head -n 1 "$name.csv"; cat "$part"; } > chunk.tmp
         mv chunk.tmp chunk.csv
         if [ "$fmt" = json ]; then

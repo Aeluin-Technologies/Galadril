@@ -160,6 +160,7 @@ py_test(
         ("scale_1_partitioned", 1, "partitioned", "csv"),
         ("scale_10_partitioned", 10, "partitioned", "csv"),
         ("scale_100_base", 100, "partitioned", "csv"),
+        ("scale_1_partitioned_live_4", 1, "partitioned", "live_4"),
         ("scale_10_memory", 10, "memory", "csv"),
         ("scale_10_create", 10, "create", "csv"),
         ("scale_10_modify", 10, "modify", "csv"),
@@ -174,6 +175,9 @@ py_test(
         for scale in [10, 100]
         for operation in ["create", "modify", "delete", "mixed"]
         for rate in [0, 1, 5, 25, 50, 75, 100]
+    ] + [
+        ("scale_100_rdf_" + profile, 100, "partitioned", profile)
+        for profile in ["json", "sql", "xml", "mongo", "live_0", "live_1", "live_2", "live_3", "live_4"]
     ]
 ]
 
@@ -224,7 +228,7 @@ py_library(
     testonly = True,
     srcs = ["mongo.py"],
     imports = ["../.."],
-    deps = [":generated", ":materialize", ":scenarios", "//benchmarks/eskg:download", "@pip//pydantic"],
+    deps = [":partition", ":generated", ":materialize", ":scenarios", "//benchmarks/eskg:download", "@pip//pydantic"],
 )
 
 py_test(

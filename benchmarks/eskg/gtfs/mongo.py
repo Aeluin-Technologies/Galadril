@@ -5,6 +5,7 @@ import json
 import re
 import subprocess
 from collections import Counter
+from collections.abc import Iterator
 from pathlib import Path
 from tarfile import TarFile, TarInfo
 from typing import BinaryIO
@@ -13,6 +14,7 @@ from pydantic import TypeAdapter
 
 from eskg.download import fetch
 from eskg.gtfs.generated import IMAGE
+from eskg.gtfs.partition import ShapeFiles
 from eskg.gtfs.scenarios import TABLES, profiles
 from eskg.gtfs.seed import Record, Tables
 
@@ -38,7 +40,7 @@ mongod --bind_ip 127.0.0.1 --dbpath /tmp/db --logpath /tmp/server.log \
 for pair in "$@"; do
     name=${pair%:*}
     key=${pair#*:}
-    for file in "$name"-??.json; do
+    for file in "$name"-[0-9]*.json; do
         mongoimport --db madrid --collection "$name" --jsonArray --stopOnError --file "$file" >&2
     done
     mongoexport --db madrid --collection "$name" --query "{\"$key\":{\"\$exists\":true}}" \
@@ -66,6 +68,18 @@ def collection(stream: BinaryIO, expected: list[Record]) -> list[Record]:
     """Check all lexical field values and duplicates independent of server order."""
     remaining = Counter(_identity(row) for row in expected)
     records: list[Record] = []
+    for row in _documents(stream):
+        digest = _identity(row)
+        if not remaining[digest]:
+            raise ValueError("Unexpected MongoDB row")
+        remaining[digest] -= 1
+        records.append(row)
+    if len(records) != len(expected):
+        raise ValueError("Incomplete MongoDB result")
+    return records
+
+
+def _documents(stream: BinaryIO) -> Iterator[Record]:
     for line in stream:
         document = _DOCUMENT.validate_json(line, strict=True)
         oid = document.pop("_id", None)
@@ -77,17 +91,10 @@ def collection(stream: BinaryIO, expected: list[Record]) -> list[Record]:
             if isinstance(value, dict):
                 raise ValueError("Unexpected nested document")
             row[key] = value or None
-        digest = _identity(row)
-        if not remaining[digest]:
-            raise ValueError("Unexpected MongoDB row")
-        remaining[digest] -= 1
-        records.append(row)
-    if len(records) != len(expected):
-        raise ValueError("Incomplete MongoDB result")
-    return records
+        yield row
 
 
-def read_documents(path: Path, tables: Tables, profile: str, mapping: bytes) -> None:
+def read_documents(path: Path, tables: Tables, profile: str, mapping: bytes, *, shapes: tuple[ShapeFiles, ShapeFiles] | None = None) -> None:
     """Replace only selected JSON transports with checked MongoDB query results."""
     names = selected(profile)
     if not names:
@@ -105,7 +112,7 @@ def read_documents(path: Path, tables: Tables, profile: str, mapping: bytes) -> 
         package.unlink()
         for member in source:
             for name in names:
-                if not re.fullmatch(f"artifacts/{name}-[0-9][0-9]\\.json", member.name):
+                if not re.fullmatch(f"artifacts/{name}-[0-9][0-9][0-9]?\\.json", member.name):
                     continue
                 handle = source.extractfile(member)
                 if handle is None or not member.isfile() or not 0 < member.size <= 16 << 20:
@@ -126,14 +133,27 @@ def read_documents(path: Path, tables: Tables, profile: str, mapping: bytes) -> 
     with TarFile.open(response, "r:") as archive:
         for member in archive:
             if (member.name not in pending or not member.isfile() or member.issparse()
-                    or not 0 < member.size <= 512 << 20):
+                    or not 0 < member.size <= 2 << 30):
                 raise ValueError("Unexpected MongoDB response")
             name = pending.pop(member.name)
             handle = archive.extractfile(member)
             if handle is None:
                 raise ValueError("Missing MongoDB collection")
             with handle:
-                tables[name] = collection(handle, tables[name])
+                if name == "SHAPES" and shapes is not None:
+                    reference, returned = shapes
+                    with returned:
+                        for row in _documents(handle):
+                            returned.add(row)
+                    if returned.ids != reference.ids or returned.sizes != reference.sizes:
+                        raise ValueError("MongoDB shape membership changed")
+                    for index in range(len(reference.paths)):
+                        left = Counter(_identity(row) for row in reference.rows(index, reference.ids))
+                        right = Counter(_identity(row) for row in returned.rows(index, returned.ids))
+                        if left != right:
+                            raise ValueError("MongoDB shape values changed")
+                else:
+                    tables[name] = collection(handle, tables[name])
     if pending:
         raise ValueError("Incomplete MongoDB response")
     request.unlink()

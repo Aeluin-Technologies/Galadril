@@ -174,8 +174,9 @@ def checked_rows(table: str, reference: Iterator[Record], records: list[Record])
 
 def _converted(archive: TarFile, table: str, fmt: str, headers: tuple[str, ...],
                names: set[str], digests: dict[str, str]) -> Iterator[Record]:
+    width = 2 if f"artifacts/{table}-00.{fmt}" in names else 3
     for part in range(400):
-        suffix = f"{part:02}" if fmt == "sql" else f"{part:03}"
+        suffix = str(part).zfill(width)
         name = f"artifacts/{table}-{suffix}.{fmt}"
         if name not in names:
             break

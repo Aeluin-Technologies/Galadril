@@ -7,6 +7,7 @@ from tarfile import TarFile, TarInfo
 from tempfile import TemporaryDirectory
 
 from eskg.gtfs.generated import SCALE_ONE, generated_csv, inspect_csv, verify_counts, verify_identity
+from eskg.gtfs.generated import SCALE_10, SCALE_100, distribution_script
 from eskg.gtfs.scenarios import TABLES
 
 
@@ -19,6 +20,17 @@ def _write(path: Path, names: tuple[str, ...], content: bytes) -> None:
 
 
 class GeneratedTest(unittest.TestCase):
+    def test_frozen_hashes_and_safe_assignments_in_each_scale(self) -> None:
+        for scale, hashes in ((1, SCALE_ONE), (10, SCALE_10), (100, SCALE_100)):
+            for profile in ("rotation_0", "xml", "sql", "json"):
+                script = distribution_script(scale, profile)
+                for name, digest in hashes.items():
+                    self.assertIn(f"{digest}  {name}.csv", script)
+                self.assertNotIn("@FROZEN@", script)
+                self.assertNotIn("@ASSIGNMENT@", script)
+        with self.assertRaises(ValueError):
+            distribution_script(100, "bad-profile")
+
     def test_mismatched_scale_rejected(self) -> None:
         with self.assertRaises(ValueError):
             verify_counts(1, dict.fromkeys(TABLES, 1))

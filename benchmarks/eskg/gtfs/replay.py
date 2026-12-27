@@ -161,16 +161,32 @@ def _trial(root: Path, maps: tuple[Rule, ...], tables: Tables) -> None:
                        candidate_first=candidate_first, candidate=counters(candidate), full=counters(full))
 
 
-def _partitioned(root: Path, scale: int, scope: str, members: dict[str, bytes]) -> None:
+def _partitioned(root: Path, scale: int, scope: str, members: dict[str, bytes], profile: str) -> None:
     source = root / "madrid.tar"
-    generate(source, scale)
-    with ShapeFiles(root) as parts:
-        snapshot = inspect_csv(source, retain=True, shape_sink=parts.add)
-    verify_counts(scale, snapshot.counts)
-    verify_identity(scale, snapshot.identities)
+    if profile == "csv":
+        generate(source, scale)
+        with ShapeFiles(root) as parts:
+            scan = inspect_csv(source, retain=True, shape_sink=parts.add)
+        verify_counts(scale, scan.counts)
+        verify_identity(scale, scan.identities)
+        tables, digests = scan.tables, scan.identities
+    else:
+        transport = "json" if profile == "mongo" else profile.replace("live_", "rotation_")
+        generate(source, scale, Product.DISTRIBUTION, profile=transport)
+        with ShapeFiles(root) as parts:
+            tables, digests = distribution(source, scale, transport, shape_sink=parts.add)
+        mongo = selected(profile)
+        if mongo:
+            _facts("mongodb", image=MONGO_IMAGE, archive=MONGO_SHA, collections=mongo, profile=profile)
+            directory = root / "documents"
+            directory.mkdir()
+            returned = ShapeFiles(directory)
+            read_documents(source, tables, profile, members["mappings/gtfs.xr2rml.ttl"], shapes=(parts, returned))
+            if "SHAPES" in mongo:
+                parts.cleanup()
+                parts = returned
     source.unlink()
-    _facts("generation", image=IMAGE, files=snapshot.identities, buckets=parts.sizes)
-    tables = snapshot.tables
+    _facts("generation", image=IMAGE, files=digests, buckets=parts.sizes, distribution=profile)
     tables["SHAPES"] = [{"shape_id": key} for key in sorted(parts.ids)]
     queries = _queries(members, tables)
     base = fixture(tables)
@@ -185,7 +201,7 @@ def _partitioned(root: Path, scale: int, scope: str, members: dict[str, bytes]) 
         tables = expand(tables, case)
         _facts("edit", case=scope, selected=case.selected, degenerate=case.degenerate)
     library = engine(root)
-    maps = _compile(root, members, library, "csv")
+    maps = _compile(root, members, library, profile)
     start = perf_counter_ns()
     with (root / "facts.nt").open("xb") as stream:
         checked = checked_graph(tables, maps, parts, stream)
@@ -210,7 +226,7 @@ def run(root: Path, scale: int, scope: str, profile: str) -> None:
     members = inspect_archive(archive, inventory())
     archive.unlink()
     if scale == 100 or scope == "partitioned" or "-" in scope:
-        _partitioned(root, scale, scope, members)
+        _partitioned(root, scale, scope, members, profile)
         return
     tables = _inputs(root, members, scale, profile)
     library = engine(root)
@@ -265,5 +281,12 @@ def run(root: Path, scale: int, scope: str, profile: str) -> None:
 
 
 if __name__ == "__main__":
+    scale, scope, profile = int(sys.argv[1]), sys.argv[2], sys.argv[3]
+    if len(sys.argv) != 4:
+        allowed = {f"{op.value}-{rate}" for op in Operation for rate in RATES}
+        if (len(sys.argv) != 5 or scale not in (1, 10, 100)
+                or scope not in ("base", "partitioned") or sys.argv[4] not in allowed):
+            raise ValueError("Expected one frozen operation-rate on a base profile")
+        scope = sys.argv[4]
     with TemporaryDirectory(dir="/tmp") as work:
-        run(Path(work), int(sys.argv[1]), sys.argv[2], sys.argv[3])
+        run(Path(work), scale, scope, profile)
