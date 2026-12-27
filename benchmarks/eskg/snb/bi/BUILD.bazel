@@ -36,3 +36,16 @@ py_test(
     for mode in ["prepare", "projection", "sample", "power", "throughput"]
     for scale in ["1", "10"]
 ]
+
+py_test(
+    name = "reference_inventory_test",
+    size = "medium",
+    srcs = ["reference_inventory_test.py"],
+    exec_properties = PUBLIC_WORKER,
+    tags = ["manual", "requires-network", "benchmark"],
+    deps = [
+        "//benchmarks/eskg:download",
+        "//benchmarks/eskg/snb:manifest",
+        "@pip//pyarrow",
+    ],
+)
