@@ -5,7 +5,7 @@ load("//benchmarks/eskg:worker.bzl", "PUBLIC_WORKER")
 py_library(
     name = "control",
     testonly = True,
-    srcs = glob(["*.py"], exclude = ["*_test.py", "run.py"]),
+    srcs = glob(["*.py"], exclude = ["*_test.py", "run.py", "reference.py", "validate.py"]),
     imports = ["../../.."],
     deps = [
         "//benchmarks/eskg:download",
@@ -49,3 +49,39 @@ py_test(
         "@pip//pyarrow",
     ],
 )
+
+py_library(
+    name = "reference",
+    testonly = True,
+    srcs = ["reference.py"],
+    imports = ["../../.."],
+    deps = [
+        ":control",
+        "//benchmarks/eskg:download",
+        "//benchmarks/eskg/snb:manifest",
+        "@pip//duckdb",
+        "@pip//pyarrow",
+        "@pip//pydantic",
+    ],
+)
+
+py_test(
+    name = "reference_test",
+    size = "small",
+    srcs = ["reference_test.py"],
+    deps = [":reference"],
+)
+
+[
+    py_test(
+        name = "sf10_" + mode,
+        size = "enormous",
+        srcs = ["validate.py"],
+        args = [mode],
+        main = "validate.py",
+        exec_properties = PUBLIC_WORKER | {"test.EstimatedComputeUnits": "8"},
+        tags = ["manual", "requires-network", "benchmark"],
+        deps = [":control", ":reference"],
+    )
+    for mode in ["reference_prepare", "reference"]
+]
