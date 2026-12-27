@@ -1,5 +1,6 @@
 load("@rules_python//python:defs.bzl", "py_library", "py_test")
 load("//benchmarks/eskg:worker.bzl", "PUBLIC_WORKER")
+load("//build:testing.bzl", "DOCKER_TEST_EXEC_PROPERTIES")
 
 py_library(
     name = "scenarios",
@@ -79,4 +80,143 @@ py_test(
     size = "small",
     srcs = ["successor_test.py"],
     deps = [":materialize", ":scenarios"],
+)
+
+py_library(
+    name = "generated",
+    srcs = ["generated.py"],
+    data = ["distribution.sh", "transport.sh"],
+    imports = ["../.."],
+    deps = [":materialize", ":scenarios", ":source"],
+)
+
+py_test(
+    name = "generated_test",
+    size = "small",
+    srcs = ["generated_test.py"],
+    deps = [":generated", ":scenarios"],
+)
+
+[
+    py_test(
+        name = "generate_%d" % scale,
+        size = "enormous",
+        srcs = ["generate_scale.py"],
+        args = [str(scale)],
+        exec_properties = DOCKER_TEST_EXEC_PROPERTIES | PUBLIC_WORKER,
+        main = "generate_scale.py",
+        tags = ["manual", "benchmark", "requires-network", "requires-docker", "no-sandbox"],
+        deps = [":generated", ":source"],
+    )
+    for scale in [1, 10, 100]
+]
+
+py_library(
+    name = "control",
+    srcs = ["control.py"],
+    imports = ["../.."],
+    deps = [":materialize"],
+)
+
+py_test(
+    name = "control_test",
+    size = "small",
+    srcs = ["control_test.py"],
+    deps = [":control", ":materialize"],
+)
+
+[
+    py_test(
+        name = name,
+        size = "enormous",
+        srcs = [
+            "inventory.py",
+            "oxigraph.py",
+            "replay.py",
+        ],
+        args = [str(scale), scope, profile],
+        exec_properties = (DOCKER_TEST_EXEC_PROPERTIES | PUBLIC_WORKER if scale else PUBLIC_WORKER) | ({"test.EstimatedComputeUnits": "6"} if scale == 10 else {}),
+        main = "replay.py",
+        tags = ["manual", "benchmark", "requires-network"] + (["requires-docker", "no-sandbox"] if scale else []),
+        deps = [
+            ":control",
+            ":distribution",
+            ":mongo",
+            ":generated",
+            ":materialize",
+            ":scenarios",
+            ":source",
+            "//benchmarks/eskg:download",
+        ],
+    )
+    for name, scale, scope, profile in [
+        ("raw_replay", 0, "all", "csv"),
+        ("scale_1_replay", 1, "all", "csv"),
+        ("scale_10_base", 10, "base", "csv"),
+        ("scale_10_memory", 10, "memory", "csv"),
+        ("scale_10_create", 10, "create", "csv"),
+        ("scale_10_modify", 10, "modify", "csv"),
+        ("scale_10_delete", 10, "delete", "csv"),
+        ("scale_10_mixed", 10, "mixed", "csv"),
+    ] + [
+        ("scale_%d_%s" % (scale, profile), scale, "base", profile)
+        for scale in [1, 10]
+        for profile in ["mongo", "live_0", "live_1", "live_2", "live_3", "live_4", "json", "xml", "sql", "rotation_0", "rotation_1", "rotation_2", "rotation_3", "rotation_4"]
+    ]
+]
+
+py_library(
+    name = "formats",
+    srcs = ["formats.py"],
+    imports = ["../.."],
+    deps = ["@pip//pydantic"],
+)
+
+py_test(
+    name = "formats_test",
+    size = "small",
+    srcs = ["formats_test.py"],
+    deps = [":formats"],
+)
+
+[
+    py_test(
+        name = "scale_100_" + scope,
+        size = "enormous",
+        srcs = ["transport.py"],
+        args = [scope],
+        exec_properties = DOCKER_TEST_EXEC_PROPERTIES | PUBLIC_WORKER,
+        main = "transport.py",
+        tags = ["manual", "benchmark", "requires-network", "requires-docker", "no-sandbox"],
+        deps = [":formats", ":generated", ":scenarios", ":source"],
+    )
+    for scope in ["sql", "mixed"]
+]
+
+py_library(
+    name = "distribution",
+    srcs = ["distribution.py"],
+    imports = ["../.."],
+    deps = [":generated", ":materialize", "@pip//pydantic"],
+)
+
+py_test(
+    name = "distribution_test",
+    size = "small",
+    srcs = ["distribution_test.py"],
+    deps = [":distribution", ":generated", ":materialize", ":scenarios"],
+)
+
+py_library(
+    name = "mongo",
+    srcs = ["mongo.py"],
+    imports = ["../.."],
+    deps = [":materialize", ":scenarios", "@pip//pydantic"],
+)
+
+py_test(
+    name = "mongo_test",
+    size = "small",
+    srcs = ["mongo_test.py"],
+    deps = [":materialize", ":mongo"],
 )

@@ -1,13 +1,25 @@
 """Controls for the read-only raw GTFS seed and mapping projection."""
 
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from eskg.gtfs.materialize import Data, Rule, triples
-from eskg.gtfs.queries import bind, result_hash
+from eskg.gtfs.queries import SolutionBag, bind, result_hash
 from eskg.gtfs.seed import parse_rows
 
 
 class SeedTest(unittest.TestCase):
+    def test_spilled_result_preserves_unbound_values_and_duplicates(self) -> None:
+        rows = [b"[null]", b"[1]", b"[]", b"[1]"] * 10
+        with TemporaryDirectory() as work:
+            with SolutionBag(Path(work), limit=17) as bag:
+                for row in rows:
+                    bag.add(row)
+                self.assertEqual(bag.digest(), result_hash(rows))
+                self.assertEqual(bag.count, 40)
+            self.assertEqual(list(Path(work).iterdir()), [])
+
     def test_query_parameters_and_bags(self) -> None:
         self.assertIn(
             '"2019-01-15"^^xsd:date',

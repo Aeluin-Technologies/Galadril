@@ -13,7 +13,7 @@ from zipfile import ZipFile
 
 from eskg.gtfs.inventory import wheel
 from eskg.gtfs.materialize import Rule
-from eskg.gtfs.queries import result_hash
+from eskg.gtfs.queries import SolutionBag
 
 
 class Term(Protocol):
@@ -37,17 +37,21 @@ class Store(Protocol):
 
     def load(self, *, path: str) -> None: ...
 
+    def bulk_load(self, *, path: str) -> None: ...
+
     def query(self, query: str) -> Solutions: ...
 
     def __len__(self) -> int: ...
 
 
 @runtime_checkable
-class _Library(Protocol):
-    def Store(self) -> Store: ...
+class Library(Protocol):
+    """Native store factory authenticated by the pinned wheel adapter."""
+
+    def Store(self, path: str | None = None) -> Store: ...
 
 
-def engine(root: Path) -> _Library:
+def engine(root: Path) -> Library:
     """Load only the pinned native extension, explicitly excluding wheel scripts."""
     if sys.version_info[:2] != (3, 13) or "pyoxigraph" in sys.modules:
         raise RuntimeError("Unexpected Python environment")
@@ -66,7 +70,7 @@ def engine(root: Path) -> _Library:
         library = importlib.import_module("pyoxigraph")
     finally:
         sys.path.pop(0)
-    if library.__file__ != str(extension) or not isinstance(library, _Library):
+    if library.__file__ != str(extension) or not isinstance(library, Library):
         raise RuntimeError("Unexpected Oxigraph module")
     return library
 
@@ -95,11 +99,12 @@ ORDER BY ?map ?p ?target
 """
 
 
-def rules(store: Store, path: Path) -> tuple[Rule, ...]:
+def rules(store: Store, path: Path, *, relational: bool = False) -> tuple[Rule, ...]:
     """Compile the pinned mapping using a separate, read-only RDF store."""
     store.load(path=str(path))
     compiled: list[Rule] = []
-    for row in store.query(_RULES):
+    query = _RULES.replace("rml:source ?src", "rml:query ?src") if relational else _RULES
+    for row in store.query(query):
         (
             mid,
             src,
@@ -118,7 +123,7 @@ def rules(store: Store, path: Path) -> tuple[Rule, ...]:
             raise ValueError("Incomplete RML mapping")
         compiled.append(
             Rule(
-                table=Path(src.value).stem,
+                table=src.value.removeprefix("SELECT * FROM ") if relational else Path(src.value).stem,
                 subject=subject.value,
                 predicate=str(predicate),
                 reference=ref.value if ref else "",
@@ -151,30 +156,28 @@ class Answer:
     wall_ns: int
 
 
-def execute(store: Store, query: str) -> Answer:
+def execute(store: Store, query: str, scratch: Path | None = None) -> Answer:
     """Measure until complete client enumeration, retaining unbound columns."""
-    rows: list[bytes] = []
     initial: int | None = None
     order = sha256()
     start = perf_counter_ns()
     result = store.query(query)
     names = tuple(term.value for term in result.variables)
-    for row in result:
-        if initial is None:
-            initial = perf_counter_ns() - start
-        if len(rows) >= 2_000_000:
-            raise ValueError("Solution materialization budget exhausted")
-        terms = [None if term is None else str(term) for term in row]
-        encoded = json.dumps(terms, separators=(",", ":")).encode()
-        rows.append(encoded)
-        order.update(encoded + b"\n")
-    elapsed = perf_counter_ns() - start
-    return Answer(
-        sha256(query.encode()).hexdigest(),
-        names,
-        len(rows),
-        result_hash(rows),
-        order.hexdigest(),
-        initial,
-        elapsed,
-    )
+    with SolutionBag(scratch) as bag:
+        for row in result:
+            if initial is None:
+                initial = perf_counter_ns() - start
+            terms = [None if term is None else str(term) for term in row]
+            encoded = json.dumps(terms, separators=(",", ":")).encode()
+            bag.add(encoded)
+            order.update(encoded + b"\n")
+        elapsed = perf_counter_ns() - start
+        return Answer(
+            sha256(query.encode()).hexdigest(),
+            names,
+            bag.count,
+            bag.digest(),
+            order.hexdigest(),
+            initial,
+            elapsed,
+        )
