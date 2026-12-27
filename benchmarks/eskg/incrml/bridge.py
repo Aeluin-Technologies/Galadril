@@ -43,6 +43,7 @@ def transcript(history: tuple[Snapshot, ...]) -> bytes:
 def latest(frame: Snapshot) -> Snapshot:
     """Choose one current measurement per station without observing future frames."""
     selected: dict[bytes, tuple[datetime, bytes]] = {}
+    tied: set[bytes] = set()
     for key, value in frame.records.items():
         station, _, time = key.partition(b"\x00")
         try:
@@ -52,8 +53,11 @@ def latest(frame: Snapshot) -> Snapshot:
         before = selected.get(station)
         if before is None or stamp > before[0]:
             selected[station] = (stamp, value)
+            tied.discard(station)
         elif stamp == before[0]:
-            raise ValueError("Ambiguous latest reading")
+            tied.add(station)
+    if tied:
+        raise ValueError("Ambiguous latest reading")
     return Snapshot(
         frame.version, {station: pair[1] for station, pair in selected.items()}
     )

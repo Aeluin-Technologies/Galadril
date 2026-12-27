@@ -21,6 +21,21 @@ class BridgeTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             latest(Snapshot(7, {b"x\x00bad": b"invalid"}))
 
+    def test_only_a_tie_at_the_final_maximum_is_ambiguous(self) -> None:
+        from eskg.incrml.bridge import latest
+
+        tied = {
+            b"x\x002023-07-07T04:00Z": b"one",
+            b"x\x002023-07-07T04:00:00Z": b"two",
+        }
+        later = {b"x\x002023-07-07T05:00Z": b"three"}
+        for records in (tied | later, later | tied):
+            self.assertEqual(
+                latest(Snapshot(7, records)).records, {b"x": b"three"}
+            )
+        with self.assertRaises(ValueError):
+            latest(Snapshot(7, tied))
+
     def test_board_identity_outlives_message(self) -> None:
         from eskg.incrml.traffic import Boards
 
