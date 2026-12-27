@@ -1,6 +1,6 @@
 # gazelle:ignore
 load("@rules_python//python:defs.bzl", "py_library", "py_test")
-load("@rules_rust//rust:defs.bzl", "rust_binary")
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_test")
 load("//benchmarks/eskg:worker.bzl", "PUBLIC_WORKER")
 
 py_library(
@@ -100,6 +100,18 @@ rust_binary(
     name = "journal",
     testonly = True,
     srcs = ["journal.rs"],
+    edition = "2024",
+    deps = [
+        "//platform/eskg/core",
+        "@crates//:anyhow",
+    ],
+)
+
+rust_test(
+    name = "journal_identity_test",
+    size = "small",
+    srcs = ["journal.rs"],
+    crate_root = "journal.rs",
     edition = "2024",
     deps = [
         "//platform/eskg/core",

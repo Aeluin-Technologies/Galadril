@@ -91,14 +91,39 @@ fn publish(
 }
 
 struct Line {
-    event: Event,
     pin: Ref,
+    from: i64,
+    successor: Option<(i64, Ref)>,
+}
+
+#[derive(Default)]
+struct Ledger {
+    lines: Vec<Line>,
+    payloads: BTreeMap<Ref, Event>,
+}
+
+impl Ledger {
+    fn add(
+        &mut self,
+        event: Event,
+        pin: Ref,
+        from: i64,
+        successor: Option<(i64, Ref)>,
+    ) -> Result<()> {
+        ensure!(self.payloads.insert(pin.clone(), event).is_none());
+        self.lines.push(Line {
+            pin,
+            from,
+            successor,
+        });
+        Ok(())
+    }
 }
 
 fn revise(
     journal: &mut Journal,
     changed: &[(Event, u64)],
-    lines: &mut Vec<Line>,
+    ledger: &mut Ledger,
 ) -> Result<()> {
     if changed.is_empty() {
         return Ok(());
@@ -111,10 +136,7 @@ fn revise(
         let new = Event { ordinal, ..event };
         let added = new.pin("input", "1")?;
         insert.push(new.entry(None, added.clone())?);
-        lines.push(Line {
-            event: new,
-            pin: added,
-        });
+        ledger.add(new, added, 8, None)?;
         let old = event.pin("input", "1")?;
         retire.push(checked(Entry::plain(Edit::retire(
             old,
@@ -122,16 +144,19 @@ fn revise(
         )))?);
         let fresh = event.pin("restored", "1")?;
         restore.push(event.entry(None, fresh.clone())?);
-        lines.push(Line {
-            event,
-            pin: fresh.clone(),
-        });
+        let corrected = event.pin("restored", "2")?;
+        ledger.add(event, fresh.clone(), 16, Some((20, corrected.clone())))?;
         let backdated = Event {
             at: event.at - 1,
             ..event
         };
-        correct
-            .push(backdated.entry(Some(fresh), event.pin("restored", "2")?)?);
+        ensure!(
+            ledger
+                .payloads
+                .insert(corrected.clone(), backdated)
+                .is_none()
+        );
+        correct.push(backdated.entry(Some(fresh), corrected)?);
     }
     for (tick, batch) in
         [(8, insert), (12, retire), (16, restore), (20, correct)]
@@ -143,26 +168,59 @@ fn revise(
 
 fn export(
     journal: &Journal,
-    lines: &[Line],
+    ledger: &Ledger,
     out: &mut impl Write,
 ) -> Result<()> {
     let filter =
         TimeFilter::Overlap(checked(Period::new(i64::MIN, i64::MAX))?);
     for tick in CUTS {
         let cut = journal.known_by(tick);
-        for line in lines {
-            let Some(row) =
-                checked(journal.select(line.pin.stable(), cut, filter))?
-            else {
+        for line in &ledger.lines {
+            let mut expected =
+                (tick >= line.from).then_some((line.from, &line.pin));
+            if let Some((from, pin)) = &line.successor &&
+                tick >= *from
+            {
+                expected = Some((*from, pin));
+            }
+            let stable = line.pin.stable();
+            let audit = checked(journal.audit(stable, cut))?;
+            let selected = checked(journal.select(stable, cut, filter))?;
+            let Some((from, reference)) = expected else {
+                ensure!(audit.is_none() && selected.is_none());
                 continue;
             };
+            let audit =
+                audit.ok_or_else(|| anyhow::anyhow!("missing revision"))?;
+            ensure!(
+                audit.head().edit().reference() == reference &&
+                    audit.known_at() == Some(from) &&
+                    audit.recorded_at() == from - 1
+            );
+            if from == 12 {
+                ensure!(
+                    selected.is_none() &&
+                        audit.head().edit().extent().is_none()
+                );
+                continue;
+            }
+            let row = selected
+                .ok_or_else(|| anyhow::anyhow!("missing observation"))?;
+            let actual = row.head().edit().reference();
+            ensure!(
+                actual == reference &&
+                    row.known_at() == from &&
+                    row.recorded_at() == from - 1
+            );
+            let event = ledger
+                .payloads
+                .get(actual)
+                .ok_or_else(|| anyhow::anyhow!("missing payload"))?;
             let Some(Extent::Point(at)) = row.head().edit().extent() else {
                 bail!("unexpected interval")
             };
-            ensure!(
-                row.known_at() <= tick && row.recorded_at() < row.known_at()
-            );
-            line.event.emit(out, tick, at)?;
+            ensure!(micros(event.at)? == at);
+            event.emit(out, tick, at)?;
         }
     }
     Ok(())
@@ -186,7 +244,7 @@ fn main() -> Result<()> {
     let mut first = 1;
     while first <= count {
         let mut entries = Vec::new();
-        let mut lines = Vec::new();
+        let mut ledger = Ledger::default();
         let mut changed = Vec::new();
         let mut journal =
             checked(Journal::new("fixture", &format!("block-{first}")))?;
@@ -199,18 +257,54 @@ fn main() -> Result<()> {
             if let Some(&rank) = keys.get(&event.source) {
                 matched += 1;
                 ensure!(matched <= 1_000_000);
-                lines.push(Line { event, pin });
-                if seen.insert(event.source) && rank < affected {
+                let successor = if seen.insert(event.source) && rank < affected
+                {
                     changed.push((event, count + rank + 1));
-                }
+                    Some((12, event.pin("input", "2")?))
+                } else {
+                    None
+                };
+                ledger.add(event, pin, 5, successor)?;
             }
         }
         publish(&mut journal, entries, 5)?;
-        revise(&mut journal, &changed, &mut lines)?;
-        export(&journal, &lines, &mut out)?;
+        revise(&mut journal, &changed, &mut ledger)?;
+        export(&journal, &ledger, &mut out)?;
         first = end;
     }
     ensure!(seen.len() == keys.len() && input.read(&mut [0])? == 0);
     out.flush()?;
+    Ok(())
+}
+
+#[test]
+fn same_instant_substitution_is_rejected() -> Result<()> {
+    let event = Event {
+        at: 11,
+        ordinal: 1,
+        source: 2,
+        target: 3,
+        relation: 4,
+    };
+    let mut journal = checked(Journal::new("fixture", "block"))?;
+    let pin = event.pin("input", "1")?;
+    let substituted = event.pin("input", "other")?;
+    publish(
+        &mut journal,
+        vec![event.entry(None, substituted.clone())?],
+        5,
+    )?;
+    let mut ledger = Ledger::default();
+    ledger.add(event, pin, 5, None)?;
+    ledger.payloads.insert(
+        substituted,
+        Event {
+            target: 999,
+            ..event
+        },
+    );
+    let mut output = Vec::new();
+    ensure!(export(&journal, &ledger, &mut output).is_err());
+    ensure!(output.is_empty());
     Ok(())
 }
