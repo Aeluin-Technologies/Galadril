@@ -139,9 +139,30 @@ pub(super) async fn stalled(
     let mut writer = Writer::staged(options.get_port(), seed).await?;
     writer.allow_commit(observer, &c, seed / 10).await?;
     let mut tx = observer.begin().await?;
-    ensure!(counts(&mut tx, &c).await? == durable(seed / 10));
+    check_durable(&mut tx, &c, seed / 10).await?;
     tx.commit().await?;
     Ok(writer)
+}
+
+async fn check_durable(
+    conn: &mut PgConnection,
+    c: &Command,
+    cut: u8,
+) -> Result<()> {
+    ensure!(counts(conn, c).await? == durable(cut));
+    let positions: Vec<(i64, i64, bool, bool)> = sqlx::query_as(
+        "SELECT position,epoch,known_at IS NOT NULL,
+                anchor<>decode(repeat('00',32),'hex') FROM eskg.frontier",
+    )
+    .fetch_all(conn)
+    .await?;
+    let expected = match cut {
+        0..=2 => None,
+        3..=7 => Some((0, 1, false, false)),
+        _ => Some((1, 1, true, true)),
+    };
+    ensure!(positions == expected.as_slice());
+    Ok(())
 }
 
 pub(super) async fn verify_recovery(
@@ -151,7 +172,7 @@ pub(super) async fn verify_recovery(
 ) -> Result<()> {
     let c = command(seed)?;
     let mut tx = observer.begin().await?;
-    ensure!(counts(&mut tx, &c).await? == durable(seed / 10));
+    check_durable(&mut tx, &c, seed / 10).await?;
     tx.commit().await?;
     let (a, b, d) = tokio::try_join!(
         connect(options),
@@ -162,7 +183,7 @@ pub(super) async fn verify_recovery(
         tokio::try_join!(reconcile(a, &c), reconcile(b, &c), changed(d, &c))?;
     ensure!(left == right && matches!(left, State::Active(_)));
     let mut after = observer.begin().await?;
-    ensure!(counts(&mut after, &c).await? == durable(9));
+    check_durable(&mut after, &c, 9).await?;
     after.commit().await?;
     ensure!(submit(observer, &Host::open(), &c, Action::Read).await? == left);
     Ok(())
