@@ -528,6 +528,9 @@ impl SearchStore for PgSearchStore {
 }
 
 #[cfg(test)]
+#[path = "../../../../tests/support/search/evidence_access.rs"]
+mod evidence_access;
+#[cfg(test)]
 #[path = "../../../../tests/support/search/event_storage.rs"]
 mod event_storage;
 #[cfg(test)]
