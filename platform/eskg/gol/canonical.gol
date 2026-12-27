@@ -1,0 +1,128 @@
+ontology eskg.canonical version "1.0.0" {
+    import gol.evidence version "1.0.0" as evidence;
+
+    entity Entity {
+        key objectId: String;
+        field identityKind: String;
+    }
+    invariant Identified on Entity { identityKind != "" }
+
+    entity Source {
+        key objectId: String;
+        field origin: String;
+        field material: String;
+    }
+    invariant Attributed on Source { origin != "" && material != "" }
+
+    entity Agent {
+        key objectId: String;
+        field principal: String;
+    }
+    invariant NamedAgent on Agent { principal != "" }
+
+    entity Activity {
+        key objectId: String;
+        field responsible: Ref<Agent>;
+        field procedure: String;
+        field inputManifest: String;
+        field commandId: String;
+    }
+    invariant Reproducible on Activity {
+        procedure != "" && inputManifest != "" && commandId != ""
+    }
+
+    entity Observation {
+        key objectId: String;
+        field origin: Ref<Source>;
+        field capture: Ref<Activity>;
+        field subject: Ref<Entity>;
+        field payload: String;
+        field observedMicros: i64;
+        field producedMicros: i64;
+        field recordedMicros: i64;
+        field knownMicros: i64;
+    }
+    invariant Captured on Observation {
+        payload != "" && producedMicros <= recordedMicros && recordedMicros <= knownMicros
+    }
+
+    entity Event {
+        key objectId: String;
+        field eventKind: String;
+        field startMicros: i64;
+        field endMicros: i64;
+        field participants: List<Ref<Entity>>;
+    }
+    invariant Occurred on Event { eventKind != "" && startMicros < endMicros }
+
+    // One concrete predicate profile. Currency and price qualify this entire occurrence.
+    relation Relation {
+        key objectId: String;
+        role buyer: Entity [1..1];
+        role seller: Entity [1..32];
+        role target: Entity [1..1];
+        role occurrence: Event [1..1];
+        field priceMinor: u64;
+        field currency: String;
+    }
+    invariant Qualified on Relation { currency != "" }
+
+    entity Assertion {
+        key objectId: String;
+        field statementId: u64;
+        field proposition: String;
+        field attitude: evidence.Attitude;
+        field startMicros: i64;
+        field endMicros: i64;
+    }
+    invariant Stated on Assertion {
+        statementId > 0 && proposition != "" && startMicros < endMicros
+    }
+
+    entity Evidence {
+        key objectId: String;
+        field claim: Ref<Assertion>;
+        field observation: Ref<Observation>;
+        field justification: String;
+        field supports: bool;
+    }
+    invariant Justified on Evidence { justification != "" }
+
+    entity Hypothesis {
+        key objectId: String;
+        field statementId: u64;
+        field proposition: String;
+        field protocol: String;
+        field candidates: String;
+        field startMicros: i64;
+        field endMicros: i64;
+    }
+    invariant Proposed on Hypothesis {
+        statementId > 0 && proposition != "" && protocol != "" && candidates != "" && startMicros < endMicros
+    }
+
+    entity DerivedKnowledge {
+        key objectId: String;
+        field conclusion: Ref<Assertion>;
+        field derivation: Ref<Activity>;
+        field premises: List<Ref<Evidence>>;
+        field ruleRevision: String;
+        field supportManifest: String;
+    }
+    invariant Traceable on DerivedKnowledge {
+        ruleRevision != "" && supportManifest != ""
+    }
+
+    entity Revision {
+        key objectId: String;
+        field predecessor: Option<Ref<Revision>>;
+        field activity: Ref<Activity>;
+        field changeManifest: String;
+        field recordedMicros: i64;
+        field knownMicros: i64;
+        field reason: String;
+    }
+    invariant Published on Revision {
+        changeManifest != "" && recordedMicros <= knownMicros && reason != ""
+    }
+}
