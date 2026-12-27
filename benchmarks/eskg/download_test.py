@@ -8,13 +8,19 @@ from unittest.mock import patch
 
 import httpx
 
-from eskg.download import fetch
+from eskg.download import _client, fetch
 
 URL = "https://zenodo.org/records/10171157/files/example"
 BODY = b"example"
 
 
 class DownloadTest(unittest.TestCase):
+    def test_publisher_can_identify_the_benchmark_client(self) -> None:
+        with _client() as client:
+            self.assertTrue(
+                client.headers["User-Agent"].startswith("Galadril-ESKG/")
+            )
+
     def test_exact_capture_and_rejection(self) -> None:
         digest = hashlib.sha256(BODY).hexdigest()
         with (

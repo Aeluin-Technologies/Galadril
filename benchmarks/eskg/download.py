@@ -14,6 +14,8 @@ _HOSTS = frozenset(
         "github.com",
         "object-arbutus.alliancecan.ca",
         "raw.githubusercontent.com",
+        "release-assets.githubusercontent.com",
+        "repo.maven.apache.org",
         "zenodo.org",
     }
 )
@@ -23,7 +25,10 @@ def _client() -> httpx.Client:
     return httpx.Client(
         trust_env=False,
         timeout=httpx.Timeout(90, connect=15),
-        headers={"Accept-Encoding": "identity"},
+        headers={
+            "Accept-Encoding": "identity",
+            "User-Agent": "Galadril-ESKG/1.0 (+https://github.com/Aeluin-Technologies)",
+        },
     )
 
 
