@@ -172,6 +172,47 @@ fn exercise(program: &Program, seed: u32) -> Result<()> {
 }
 
 #[test]
+fn paired_dispatch_is_checked_against_fresh_materialization() -> Result<()> {
+    use eskg_gol::maintenance::{Calibration, Order};
+
+    let program = Program::compile(PATHS)?;
+    let ab = edge(&program, "A", "B")?;
+    let bd = edge(&program, "B", "D")?;
+    let retained = [ab, bd];
+    let mut rebuilt = 0;
+    for seed in 0..64 {
+        let mut facts = population(&program, seed)?;
+        facts.push(ab);
+        let initial = checked(cut(3, &facts, &retained))?;
+        let state = checked(State::rebuild(&program, initial))?;
+        ensure!(facts.pop() == Some(ab));
+        facts.push(bd);
+        let next = checked(cut(4, &facts, &retained))?;
+        let mut profile = checked(Calibration::new(&state, &next))?;
+        let mut unanimous = true;
+        for pair in 0..6 {
+            let order = if (pair + seed).is_multiple_of(2) {
+                Order::ReviseFirst
+            } else {
+                Order::RebuildFirst
+            };
+            let sample =
+                checked(profile.measure(&state, &program, &next, order))?;
+            unanimous &= sample.rebuild < sample.revision;
+        }
+        let selected = checked(state.adapt(&program, next.clone(), &profile))?;
+        let cold = checked(State::rebuild(&program, next))?;
+        ensure!((selected.strategy == Strategy::MeasuredRebuild) == unanimous);
+        ensure!(cold.output() == selected.next.output());
+        ensure!(cold.certificate() == selected.next.certificate());
+        ensure!(cold.postings() == selected.next.postings());
+        rebuilt += usize::from(unanimous);
+    }
+    eprintln!("correction calibration: {rebuilt}/64 unanimous cold choices");
+    Ok(())
+}
+
+#[test]
 fn ten_thousand_component_replays() -> Result<()> {
     let program = Program::compile(PATHS)?;
     for seed in 0..HISTORIES {
