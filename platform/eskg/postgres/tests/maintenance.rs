@@ -211,6 +211,9 @@ async fn verified_closure_round_trip() -> Result<()> {
         Action::Record,
     )
     .await?;
+    let State::Recorded(_) = scheduled else {
+        anyhow::bail!("withdrawal must first be durably pending")
+    };
     let delta = recovered
         .advance(&program, empty.clone())
         .map_err(|_| Refused)?;
@@ -236,7 +239,8 @@ async fn verified_closure_round_trip() -> Result<()> {
     let State::Active(ref second) = published else {
         anyhow::bail!("missing withdrawal")
     };
-    ensure!(second.result.produced_at > scheduled.recorded_at());
+    ensure!(second.result.produced_at == produced_at);
+    ensure!(second.result.produced_at >= scheduled.recorded_at());
     ensure!(second.head.position == 2 && second.result.postings.is_empty());
     let replayed =
         Verified::recover(&program, empty, second.result.proof.bytes())
