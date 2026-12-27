@@ -10,6 +10,7 @@ py_library(
     name = "controls",
     testonly = True,
     srcs = [
+        "cache.py",
         "corpus.py",
         "measurements.py",
         "projection.py",
@@ -73,7 +74,7 @@ py_binary(
             "@crates//:tokio",
         ],
     )
-    for mode, properties, extra_tags in [
+    for population, properties, extra_tags in [
         ("smoke", {}, []),
         ("github", {
             "test.EstimatedCPU": "8",
@@ -81,4 +82,5 @@ py_binary(
             "test.network": "external",
         }, ["requires-network"]),
     ]
+    for mode in [population, population + "_cache"]
 ]

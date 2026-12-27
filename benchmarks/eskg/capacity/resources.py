@@ -34,6 +34,8 @@ def sample() -> dict[str, object]:
         "client_cpu_ns": process_time_ns(),
         "client_maxrss_kib": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
         "affinity_cpus": len(os.sched_getaffinity(0)),
+        "vm_cpu_ticks": (_read(Path("/proc/stat")) or "").splitlines()[:1],
+        "ticks_per_second": os.sysconf("SC_CLK_TCK"),
         "kernel": os.uname().release,
         "cpu_model": next(
             (
@@ -50,6 +52,17 @@ def sample() -> dict[str, object]:
         ],
         "client_io": _read(Path("/proc/self/io")),
         "scratch_free": shutil.disk_usage(os.environ["TEST_TMPDIR"]).free,
+        "visible_cgroup_v1": {
+            name: _read(root / name)
+            for name in (
+                "memory/memory.limit_in_bytes",
+                "memory/memory.max_usage_in_bytes",
+                "memory/memory.usage_in_bytes",
+                "cpu/cpu.cfs_quota_us",
+                "cpu/cpu.cfs_period_us",
+                "cpuacct/cpuacct.usage",
+            )
+        },
         "visible_cgroup": {
             name: _read(root / name)
             for name in (

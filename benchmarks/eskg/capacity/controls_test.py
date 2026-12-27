@@ -3,12 +3,25 @@
 import unittest
 
 import numpy as np
+from eskg.capacity.cache import verify_residency
 from eskg.capacity.corpus import Population, fixture
 from eskg.capacity.queries import Request, check_paths, expected, requests
 from eskg.capacity.resources import percentiles
 
 
 class ControlsTest(unittest.TestCase):
+    def test_cold_and_warm_require_measured_cache_state(self) -> None:
+        verify_residency("cold", 10, 0)
+        verify_residency("warm", 10, 1)
+        for state, relations, pages in (
+            ("cold", 10, 1),
+            ("warm", 10, 0),
+            ("warm", 9, 1),
+            ("unknown", 10, 1),
+        ):
+            with self.assertRaises(ValueError):
+                verify_residency(state, relations, pages)
+
     def test_population_and_corrupt_counts(self) -> None:
         data = fixture()
         data.check(10_000, 1_000)

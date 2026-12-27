@@ -5,6 +5,7 @@ import traceback
 from pathlib import Path
 from time import monotonic_ns
 
+from eskg.capacity.cache import paired
 from eskg.capacity.corpus import DIGEST, acquire, fixture, github
 from eskg.capacity.measurements import measure, plans
 from eskg.capacity.projection import ancestry, change, connection, load, verify
@@ -14,9 +15,9 @@ from eskg.capacity.resources import emit, sample
 
 def run(mode: str, port: int) -> None:
     """Fail on any incorrect count, plan, comparison or durable effect."""
-    if mode not in ("github", "smoke"):
+    if mode not in ("github", "smoke", "github_cache", "smoke_cache"):
         raise ValueError("Unknown population")
-    full = mode == "github"
+    full = mode.removesuffix("_cache") == "github"
     count = 1000 if full else 8
     resources = {"start": sample()}
     print("Worker resources", resources["start"], flush=True)
@@ -52,7 +53,9 @@ def run(mode: str, port: int) -> None:
             "after": second,
             "resources": resources,
             "envelope_confirmed": False,
-            "cold_database": "unavailable",
+            "cold_database": "see verified per-pass residency"
+            if mode.endswith("_cache")
+            else "unavailable",
         }
         emit("ingestion", ingestion)
         print(
@@ -68,6 +71,15 @@ def run(mode: str, port: int) -> None:
         frozen = requests(data, count)
         _ = data.outgoing, data.incoming
         emit("plans", plans(conn, frozen))
+    if mode.endswith("_cache"):
+        paired(port, data, frozen)
+        with connection(port) as conn:
+            if conn.execute(
+                "SELECT count(*) FROM cap_change WHERE version=3 AND corrected"
+            ).fetchone() != (4 * count,):
+                raise ValueError("Incomplete paired revisions")
+        emit("cache-finished", sample())
+        return
     evidence = measure(port, data, frozen)
     with connection(port) as conn:
         if conn.execute(
@@ -96,6 +108,7 @@ if __name__ == "__main__":
             in {
                 "measurements.py",
                 "client.py",
+                "cache.py",
                 "corpus.py",
                 "projection.py",
                 "queries.py",

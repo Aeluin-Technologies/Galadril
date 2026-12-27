@@ -187,3 +187,55 @@ compares this traversal with a separate nested-loop source replay across
 empty, repeated and truncated intervals. Each phase reports its largest
 response and slowest sample. A failing query logs its anonymous position,
 pass, stratum, elapsed time and error class before failing the test.
+
+## Supplemental PostgreSQL buffer experiments
+
+Run the additional targets independently of the original connection and
+throughput controls. Each test starts a new Firecracker action, disposable
+database and private projection. The GitHub population, loading procedure,
+two full exports, oracle, hard limits, request sequence and ceilings above
+are unchanged.
+
+```sh
+bazel test --config=ci --config=release --config=ci-benchmark \
+  --nocache_test_results --spawn_strategy=remote --strategy=TestRunner=remote \
+  --noremote_local_fallback //benchmarks/eskg/capacity:{controls_test,smoke_cache_test,github_cache_test}
+```
+
+A separate operator connection to the disposable loopback fixture installs
+[PostgreSQL 18 pg_buffercache](https://www.postgresql.org/docs/18/pgbuffercache.html)
+and checkpoints the instance. It enumerates the four application-owned
+projection tables and six indexes. Before a cold measurement it calls
+`pg_buffercache_evict_relation` for each one. An independent scan of
+`pg_buffercache` for the database and these files must find zero buffers.
+A warm measurement requires positive residency after the preceding query
+or batch. Any missing relation, unknown state or incomplete eviction fails
+the run. Only restricted application sessions execute measured operations.
+
+* For one client, reset before **each request**. Measure the cold request,
+  check residency and immediately repeat it warm. Reuse the connection.
+  Time only the complete operation and oracle. The private file includes
+  all warm start page counts. There are 1,000 pairs per operation at scale.
+* For eight clients, reset before **each operation's entire first pass**.
+  Measure the same request schedule as a second pass without eviction.
+  These are cold-start and warm throughput passes. A later request within
+  the first pass may already benefit from cached pages.
+* Use four disjoint sets of previously unchanged occurrences for corrections.
+  Confirm the read-back and 4,000 new rows at scale. The warm correction
+  has a different key. Positive residency does not imply a hit on every
+  requested page. Queries exceeding buffer capacity may reread pages.
+
+Each private report contains anonymous counts, latencies, observed residency
+and resource snapshots. Single-client snapshots bracket all pairs including
+eviction and checking. Eight-client snapshots bracket each pass. The first
+CPU line of Linux `/proc/stat` records aggregate guest ticks at
+`ticks_per_second`. Report deltas for user, nice, system, idle, I/O wait,
+IRQ, soft IRQ and steal. Guest columns overlap user time. VM memory and
+available memory are snapshots. Client high-water RSS is process-wide.
+Cgroup v1 and v2 root limits, peaks and CPU counters remain unknown where
+unavailable. The observed VM includes database work and executor overhead.
+Scheduling hints do not enforce a joint 8-vCPU, 32-GiB limit.
+
+The cold state pertains only to PostgreSQL shared buffers. Kernel, device
+and hypervisor caches are uncontrolled. The fixed cold-then-warm order is
+a storage diagnostic and supplies no randomized comparative estimate.
