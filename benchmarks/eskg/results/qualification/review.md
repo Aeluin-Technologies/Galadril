@@ -105,6 +105,13 @@ required documentation of the test oracle's assertions.
 The [rerun](https://app.buildbuddy.io/invocation/b75b6ab4-3591-48dd-8d51-0519d921d0a9)
 passed the three affected Rust targets on 79a02dd3e.
 
+The [next CI run](https://github.com/Aeluin-Technologies/Galadril/actions/runs/52126493027)
+reported a manifest inheritance failure for the detached Differential
+Dataflow workspace. Its Cargo manifest now inherits the pinned workspace
+lint settings and retains the stricter unsafe-code prohibition. The
+[remote rerun](https://app.buildbuddy.io/invocation/a8cd95c0-d94d-4392-b99b-8ded1596d3a7)
+passed the [isolated comparison](policy-fix.jsonl) at e1045e0c9.
+
 ## Graph and temporal reference controls
 
 The [larger reference run](https://app.buildbuddy.io/invocation/0435b177-488c-4d03-80c8-1a4bb7275229)
@@ -161,6 +168,17 @@ The [first six scale 100 cells](https://app.buildbuddy.io/invocation/dd052470-3b
 passed [as recorded](hundred-first.jsonl). These included JSON, rotation
 4, 1% creation, 100% deletion, 25% mixed edits and 5% modification.
 
+The [source audit](https://app.buildbuddy.io/invocation/e228e540-9065-4763-a9fd-efef9feff05d)
+found the same 86 mapping rules, source keys and row multiplicities.
+The [per-column counts](source-proofs.jsonl) distinguish MySQL
+`DECIMAL(18,15)` saturation from differences in spelling. Of six mapped
+columns across SHAPES, STOPS and STOP_TIMES, 173,341 values saturated
+at scale 1 and 1,797,873 at scale 10. Another 7,167 and 7,207 differences
+respectively were lexical only. Of the saturated values, 173,337 and
+1,797,866 also differed as binary64. These are overlapping counts.
+Preserve the distinct native commitments. Wider numeric storage would
+need a separately declared profile with the original retained as control.
+
 ## IncRML
 
 The [certified cohort run](https://app.buildbuddy.io/invocation/4e45ecf8-e44d-4334-9061-0cfa798b1136)
@@ -203,3 +221,45 @@ found [metrics at the beginning of both ALL archives](archive-probe.jsonl).
 This alone proves nothing about the remaining members. Do not equate the
 projected source replay with independent reproduction of the published
 RML engine or with a comparison of both complete carriers.
+
+The [weather follow-up](https://app.buildbuddy.io/invocation/835d47cb-f6a7-46b7-b0ab-b575c4b31576)
+passed [four out of five targets](weather-replay.jsonl). KMI ALL also
+had zero matched source or mapping positions in the expected directory.
+
+The same [source audit](source-proofs.jsonl) verified a fixed 16-board
+cohort from 1,563 first-edition boards on VVC CHANGE. The GOL comparison
+covered all 28,761 editions, 460,176 checked occurrences, 28,760 revisions
+and seven transitions changing logical membership. The complementary KMI
+cohort **failed** after verifying all 144 source files. The first release
+had fewer than 16 distinct station keys under the latest-per-station
+projection. Keep that threshold and the failed attempt. A future study
+could predeclare a smaller cohort or a different key. The 144-release
+weather source comparison remains separate from GOL certification.
+
+## SNB business intelligence
+
+The [power run](https://app.buildbuddy.io/invocation/a952e25d-8216-4fd8-b312-5cb120a13600)
+completed SF1 and SF10 in an invocation with other failures.
+See the [executed targets](partition.jsonl). It includes two failed
+source replays, and other Madrid targets failed analysis before execution
+due to a test-only dependency. The later Madrid run is reported separately.
+The [extended run](https://app.buildbuddy.io/invocation/ae64aad2-ce96-49cd-80cf-d764d1d0c9fa)
+passed [five targets out of six](answer-check.jsonl). The separate
+reference control matched all 840 ordered SF10 answers with the published
+Umbra parameters on day one. Only 445 of the generated parameter rows
+matched the archived input at the same ordinal. Do not assign those
+answer checks to other inputs or later days.
+
+| Scale | Throughput days | Throughput s | Reads including power | Insert rows | Delete requests | Duration gate |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| SF1 | 32 | 816.665 | 27,720 | 2,495,466 | 35,904 | Failed, input exhausted |
+| SF10 | 17 | 3,753.835 | 15,120 | 11,035,370 | 145,037 | Passed |
+
+Both counts include one additional power batch for edits and reads. Delete
+requests precede cascade expansion. Each batch executed 28 variants with
+30 parameters each. There were zero read errors. SF10 had reached
+3,518.677 s after 16 throughput days and crossed the 3,605 s target on
+the next day. SF1 exhausted its entire archive before the target.
+These sequential DuckDB controls include capture and integrity checks.
+They establish neither an audited throughput score nor concurrent ACID
+behavior. See the [BI workload and differences](../../snb/bi/README.md).

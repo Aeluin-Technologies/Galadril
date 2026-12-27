@@ -1,0 +1,17 @@
+{"exit":0,"invocation":"a8cd95c0-d94d-4392-b99b-8ded1596d3a7","sha":"e1045e0c9841dc3de2528f8bb746fd521d4b3c0d","targets":[{"attempt":1,"cached":false,"duration_ms":70645,"label":"//benchmarks/eskg/comparison:differential_test","status":"PASSED","strategy":"remote"}]}
+{"data":{"advance_ns":1750653602,"edits":79918,"epoch":1},"label":"//benchmarks/eskg/comparison:differential_test"}
+{"data":{"advance_ns":897078546,"edits":10000,"epoch":2},"label":"//benchmarks/eskg/comparison:differential_test"}
+{"data":{"advance_ns":1890529217,"edits":20000,"epoch":3},"label":"//benchmarks/eskg/comparison:differential_test"}
+{"data":{"advance_ns":1263426386,"edits":20000,"epoch":4},"label":"//benchmarks/eskg/comparison:differential_test"}
+{"data":{"advance_ns":835380,"edits":0,"epoch":5},"label":"//benchmarks/eskg/comparison:differential_test"}
+{"data":{"advance_ns":3514421095,"edits":79918,"epoch":6},"label":"//benchmarks/eskg/comparison:differential_test"}
+{"data":{"advance_ns":497785138,"edits":10000,"epoch":7},"label":"//benchmarks/eskg/comparison:differential_test"}
+{"data":{"advance_ns":267827869,"edits":10000,"epoch":8},"label":"//benchmarks/eskg/comparison:differential_test"}
+{"data":{"epoch":1,"matched":10000},"label":"//benchmarks/eskg/comparison:differential_test"}
+{"data":{"epoch":2,"matched":10000},"label":"//benchmarks/eskg/comparison:differential_test"}
+{"data":{"epoch":3,"matched":10000},"label":"//benchmarks/eskg/comparison:differential_test"}
+{"data":{"epoch":4,"matched":10000},"label":"//benchmarks/eskg/comparison:differential_test"}
+{"data":{"epoch":5,"matched":10000},"label":"//benchmarks/eskg/comparison:differential_test"}
+{"data":{"epoch":6,"matched":10000},"label":"//benchmarks/eskg/comparison:differential_test"}
+{"data":{"epoch":7,"matched":10000},"label":"//benchmarks/eskg/comparison:differential_test"}
+{"data":{"epoch":8,"matched":10000},"label":"//benchmarks/eskg/comparison:differential_test"}
