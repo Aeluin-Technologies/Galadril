@@ -29,7 +29,8 @@ pub(super) async fn seed(conn: &mut PgConnection) -> Result<()> {
              WHERE tenant_id=$1"
         ).bind(&id).execute(&mut *tx).await?;
 
-        // AGE CREATE requires literal Cypher. Only bounded integer loop counters vary.
+        // AGE CREATE requires literal Cypher. Only bounded integer loop
+        // counters vary.
         sqlx::query(AssertSqlSafe(format!(
             "SELECT * FROM cypher('storage_fixture', $$
              CREATE (:Entity {{tenant_id:'scope{scope}',id:'root'}}) $$) AS (v agtype)"

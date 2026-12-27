@@ -1,24 +1,29 @@
 //! Ephemeral database, RLS subject, counters and private evidence.
 
-use std::{env, fs, path::PathBuf};
+use std::path::PathBuf;
+use std::{env, fs};
 
 use anyhow::{Result, ensure};
 use serde_json::Value;
-use sqlx::{
-    Connection, PgConnection, Postgres, Transaction,
-    postgres::PgConnectOptions,
+use sqlx::postgres::PgConnectOptions;
+use sqlx::{Connection, PgConnection, Postgres, Transaction};
+use testcontainers_modules::testcontainers::core::{
+    IntoContainerPort, WaitFor,
 };
+use testcontainers_modules::testcontainers::runners::AsyncRunner;
 use testcontainers_modules::testcontainers::{
     ContainerAsync, GenericImage, ImageExt,
-    core::{IntoContainerPort, WaitFor},
-    runners::AsyncRunner,
 };
 
 const IMAGE: &str = "latest@sha256:b695275e4ae7fa776b2253d5ab58e83e2f306c10983ae06ecff3d452253d73a9";
 const READY: &str = "database system is ready to accept connections";
 
-pub(super) async fn start()
--> Result<(ContainerAsync<GenericImage>, PgConnectOptions)> {
+/// Provision an isolated, migrated database on a disposable test worker.
+///
+/// # Errors
+/// Rejects startup, connectivity and migration failures.
+pub async fn start() -> Result<(ContainerAsync<GenericImage>, PgConnectOptions)>
+{
     let container = GenericImage::new(
         "ghcr.io/aeluin-technologies/galadril-database",
         IMAGE,
@@ -41,18 +46,24 @@ pub(super) async fn start()
             .status()
             .await?;
     ensure!(status.success(), "Vision provisioning failed");
-    let options = PgConnectOptions::new()
-        .host(&host)
+    Ok((container, options(&host, port)))
+}
+
+/// Build credentials for a disposable database on the test worker.
+pub fn options(host: &str, port: u16) -> PgConnectOptions {
+    PgConnectOptions::new()
+        .host(host)
         .port(port)
         .username("galadril_app")
         .password("vision_contract")
-        .database("galadril_dev");
-    Ok((container, options))
+        .database("galadril_dev")
 }
 
-pub(super) async fn connect(
-    options: &PgConnectOptions,
-) -> Result<PgConnection> {
+/// Connect under the restricted application role.
+///
+/// # Errors
+/// Fails on database errors or unexpected role privileges.
+pub async fn connect(options: &PgConnectOptions) -> Result<PgConnection> {
     let mut conn = PgConnection::connect_with(options).await?;
     let admitted: bool = sqlx::query_scalar(
         "SELECT NOT (rolsuper OR rolbypassrls) AND current_user = 'galadril_app'
@@ -67,7 +78,11 @@ pub(super) async fn connect(
     Ok(conn)
 }
 
-pub(super) async fn tenant<'a>(
+/// Scope the next transaction to a fixture tenant.
+///
+/// # Errors
+/// Fails if the transaction or local tenant binding cannot be established.
+pub async fn tenant<'a>(
     conn: &'a mut PgConnection,
     tenant_id: &str,
 ) -> Result<Transaction<'a, Postgres>> {
@@ -79,7 +94,11 @@ pub(super) async fn tenant<'a>(
     Ok(tx)
 }
 
-pub(super) async fn check_isolation(conn: &mut PgConnection) -> Result<()> {
+/// Probe application isolation on the migrated tables.
+///
+/// # Errors
+/// Fails if a database operation or isolation assertion fails.
+pub async fn check_isolation(conn: &mut PgConnection) -> Result<()> {
     let protected: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM pg_class WHERE relnamespace = 'public'::regnamespace
          AND relname IN ('eskg_events','entity_states','pipeline_executions','authz_outbox')
@@ -104,7 +123,11 @@ pub(super) async fn check_isolation(conn: &mut PgConnection) -> Result<()> {
     Ok(())
 }
 
-pub(super) async fn metadata(conn: &mut PgConnection) -> Result<Value> {
+/// Record database versions and storage counters.
+///
+/// # Errors
+/// Fails when the database cannot provide the requested counters.
+pub async fn metadata(conn: &mut PgConnection) -> Result<Value> {
     Ok(sqlx::query_scalar(
         "SELECT jsonb_build_object('server',current_setting('server_version'),
          'extensions',(SELECT jsonb_object_agg(extname,extversion) FROM pg_extension),
@@ -115,7 +138,11 @@ pub(super) async fn metadata(conn: &mut PgConnection) -> Result<Value> {
     ).fetch_one(conn).await?)
 }
 
-pub(super) fn report(mut evidence: Value) -> Result<()> {
+/// Write private diagnostics to the current test's output directory.
+///
+/// # Errors
+/// Fails if serialization or output storage is unavailable.
+pub fn report(mut evidence: Value) -> Result<()> {
     evidence["image"] = Value::from(IMAGE);
     let directory = PathBuf::from(env::var("TEST_UNDECLARED_OUTPUTS_DIR")?);
     fs::write(

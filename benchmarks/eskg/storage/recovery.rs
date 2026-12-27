@@ -4,7 +4,8 @@ use std::time::Instant;
 
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
-use sqlx::{Connection, PgConnection, postgres::PgConnectOptions};
+use sqlx::postgres::PgConnectOptions;
+use sqlx::{Connection, PgConnection};
 
 use crate::fixture::{connect, tenant};
 
@@ -65,7 +66,8 @@ pub(super) async fn measure(
     for commit in [false, true] {
         let mut writer = connect(options).await?;
         let start = Instant::now();
-        // Manual BEGIN prevents the transaction guard from sending ROLLBACK before disconnect.
+        // Manual BEGIN prevents the transaction guard from sending ROLLBACK
+        // before disconnect.
         sqlx::raw_sql("BEGIN; SET LOCAL app.tenant_id = 'receipt'")
             .execute(&mut writer)
             .await?;

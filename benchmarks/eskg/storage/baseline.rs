@@ -1,13 +1,13 @@
 //! Private PostgreSQL and AGE controls on Vision's migrated schema.
 
 mod contention;
-mod fixture;
 mod recovery;
 mod traversal;
 
 use std::time::Duration;
 
 use anyhow::{Result, ensure};
+use eskg_storage_fixture as fixture;
 use serde_json::json;
 
 #[tokio::test]

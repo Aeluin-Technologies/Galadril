@@ -4,7 +4,8 @@ use std::time::Instant;
 
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
-use sqlx::{PgConnection, postgres::PgConnectOptions};
+use sqlx::PgConnection;
+use sqlx::postgres::PgConnectOptions;
 use tokio::sync::Semaphore;
 
 use crate::fixture::{connect, tenant};

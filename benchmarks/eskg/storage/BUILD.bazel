@@ -1,5 +1,5 @@
 load("@rules_python//python:defs.bzl", "py_binary")
-load("@rules_rust//rust:defs.bzl", "rust_test")
+load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
 load("//benchmarks/eskg:worker.bzl", "LINUX_IMAGE")
 load("//build:testing.bzl", "DOCKER_TEST_EXEC_PROPERTIES")
 
@@ -8,16 +8,34 @@ py_binary(
     testonly = True,
     srcs = ["provision.py"],
     legacy_create_init = False,
+    visibility = ["//benchmarks/eskg:__subpackages__"],
     deps = [
         "//platform/vision/src/galadril_vision/common",
         "//platform/vision/src/galadril_vision/connectors/postgres",
     ],
 )
 
+rust_library(
+    name = "fixture",
+    testonly = True,
+    srcs = ["fixture.rs"],
+    crate_name = "eskg_storage_fixture",
+    crate_root = "fixture.rs",
+    edition = "2024",
+    visibility = ["//benchmarks/eskg:__subpackages__"],
+    deps = [
+        "@crates//:anyhow",
+        "@crates//:serde_json",
+        "@crates//:sqlx",
+        "@crates//:testcontainers-modules",
+        "@crates//:tokio",
+    ],
+)
+
 rust_test(
     name = "storage_baseline_test",
     size = "large",
-    srcs = glob(["*.rs"]),
+    srcs = glob(["*.rs"], exclude = ["fixture.rs"]),
     crate_root = "baseline.rs",
     data = [":provision"],
     edition = "2024",
@@ -29,11 +47,11 @@ rust_test(
         "requires-docker",
     ],
     deps = [
+        ":fixture",
         "@crates//:anyhow",
         "@crates//:serde_json",
         "@crates//:sha2",
         "@crates//:sqlx",
-        "@crates//:testcontainers-modules",
         "@crates//:tokio",
     ],
 )
