@@ -354,3 +354,22 @@ reads, offset discrepancies and state disagreement. The full reader
 replaces its state at each version. The implicit and explicit readers
 apply each delta to their own preceding decoded snapshot. Separate
 `fixed_restore` counters mirror `adaptive_restore`.
+
+## Independent ALL source agreement
+
+`:vvc_all_prefix` and `:kmi_all_prefix` are header diagnostics only.
+The initial 1 MiB probes identified metrics at the archive root, leaving
+the source layout unknown. The strict paired reader found no timestamped
+VVC inputs or mappings in its expected `data/shared` directory. That
+outcome alone cannot establish that the producer omitted those files.
+
+`:vvc_all_agreement` and `:kmi_all_agreement` verify each pinned ALL
+archive and inspect its contents independently. They require a single
+timestamped source and matching mapping outside `results` at each
+manifest position. Their commitment is SHA-256 over compact JSON triples
+of timestamp label, table and SHA-256 of the entire uncompressed source
+body. Ordered labels include genuine repetitions. The frozen CHANGE
+commitments came from [28,761 VVC releases](https://app.buildbuddy.io/invocation/d7da1dc3-cb04-4e3e-9ed8-cd3fdfe4b36e)
+and [144 KMI releases](https://app.buildbuddy.io/invocation/32cbac64-82ba-42f2-b6fd-5b0708d6aca6).
+A match establishes selected input agreement only. Output files, mappings,
+RDF terms and their semantics are outside this comparison.
