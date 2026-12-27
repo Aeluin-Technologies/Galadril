@@ -218,6 +218,7 @@ py_test(
 
 py_library(
     name = "mongo",
+    testonly = True,
     srcs = ["mongo.py"],
     imports = ["../.."],
     deps = [":generated", ":materialize", ":scenarios", "//benchmarks/eskg:download", "@pip//pydantic"],
