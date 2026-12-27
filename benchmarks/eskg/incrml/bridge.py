@@ -18,7 +18,7 @@ def transcript(history: tuple[Snapshot, ...]) -> bytes:
     lines = [" ".join(rank(key).hex() for key in keys)]
     for frame in history:
         present = changed = 0
-        values = []
+        values: list[str] = []
         for i, key in enumerate(keys):
             if key not in frame.records:
                 values.append("-")

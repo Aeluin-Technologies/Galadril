@@ -51,7 +51,9 @@ class Boards:
                     (name + "\x00" + stamp).encode()
                 ).digest()
             state[self._keys[pair]] = b"active"
-        if not seen or (self._roster is not None and seen != self._roster):
+        if not seen or (
+            self._roster is not None and frozenset(seen) != self._roster
+        ):
             raise ValueError("Incomplete or changed board roster")
         if self._roster is None:
             self._roster = frozenset(seen)

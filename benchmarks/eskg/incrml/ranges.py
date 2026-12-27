@@ -93,7 +93,11 @@ def download_span(
         try:
             with client.stream("GET", url, headers=headers) as response:
                 if response.status_code in {429, 500, 502, 503, 504}:
-                    retry_after = response.headers.get("retry-after")
+                    retry_after = (
+                        response.headers["retry-after"]
+                        if "retry-after" in response.headers
+                        else None
+                    )
                 elif (
                     response.status_code != 206
                     or response.headers.get("content-range")

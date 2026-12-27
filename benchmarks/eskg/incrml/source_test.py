@@ -224,14 +224,15 @@ class ReleaseScheduleTest(unittest.TestCase):
     def test_require_matched_mapping_per_capture(self) -> None:
         from eskg.incrml.release import timeline
 
-        stamps = ("2023-07-08T10:01:15", "2023-07-08T10:02:15")
+        stamps: tuple[str, str] = ("2023-07-08T10:01:15", "2023-07-08T10:02:15")
         self.assertEqual(timeline(set(stamps), set(stamps), 2), stamps)
-        for data, mappings in (
-            (set(stamps), set()),
+        invalid: tuple[tuple[set[str], set[str]], ...] = (
+            (set(stamps), set[str]()),
             (set(stamps[:1]), set(stamps[:1])),
             (set(stamps), set(stamps[1:])),
             ({"bad"}, {"bad"}),
-        ):
+        )
+        for data, mappings in invalid:
             with self.assertRaises(ValueError):
                 timeline(data, mappings, 2)
 

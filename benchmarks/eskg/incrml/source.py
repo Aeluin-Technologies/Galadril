@@ -110,7 +110,7 @@ def _rows(body: bytes, table: Table) -> Iterator[JsonValue]:
         delimiter=table.delimiter,
         strict=True,
     )
-    header = next(reader, [])
+    header = next(reader, list[str]())
     if not header or len(set(header)) != len(header):
         raise ValueError("Missing or repeated source columns")
     if not set((*table.keys, *table.values)).issubset(header):

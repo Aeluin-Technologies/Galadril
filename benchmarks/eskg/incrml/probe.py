@@ -12,6 +12,13 @@ from eskg.incrml.inventory import regular_files
 _JSON = TypeAdapter(JsonValue)
 
 
+def _columns(pattern: bytes, body: bytes) -> list[bytes]:
+    return [
+        body[match.start(1) : match.end(1)]
+        for match in re.finditer(pattern, body)
+    ]
+
+
 def structure(body: bytes) -> list[str]:
     """Collect bounded JSON column paths or XML element names."""
     fields: list[str] = []
@@ -32,7 +39,7 @@ def structure(body: bytes) -> list[str]:
         walk(_JSON.validate_json(body, strict=True), "", 0)
     except ValidationError:
         if body.lstrip().startswith((b"{", b"[")):
-            keys = re.findall(
+            keys = _columns(
                 rb'"([A-Za-z_][A-Za-z0-9_-]{0,48})"\s*:', body[:65536]
             )
             return [
@@ -46,16 +53,17 @@ def structure(body: bytes) -> list[str]:
             return ["csv:" + header.decode("ascii")]
         if b"<rss_bord" in body:
             attributes = {
-                f"{element.decode('ascii')}@{key.decode('ascii')}"
-                for element, fields in re.findall(
+                f"{body[match.start(1) : match.end(1)].decode('ascii')}@{key.decode('ascii')}"
+                for match in re.finditer(
                     rb"<([A-Za-z_][A-Za-z0-9_-]{0,40})\s+([^>]{1,2048})>",
                     body[:131072],
                 )
-                for key in re.findall(
-                    rb"([A-Za-z_][A-Za-z0-9_-]{0,40})\s*=", fields
+                for key in _columns(
+                    rb"([A-Za-z_][A-Za-z0-9_-]{0,40})\s*=",
+                    body[match.start(2) : match.end(2)],
                 )
             }
-            flags = re.findall(
+            flags = _columns(
                 rb"<inDienst[^>]*>\s*([^<> ]+)\s*</inDienst>", body
             )
             scheme = "other"
@@ -73,7 +81,7 @@ def structure(body: bytes) -> list[str]:
                 f"boards={body.count(b'<rss_bord')}",
                 f"flags={len(flags)}",
             ]
-        tags = re.findall(
+        tags = _columns(
             rb"<([A-Za-z_][a-zA-Z0-9_.:-]{0,63})[ />]", body[:131072]
         )
         return sorted({tag.decode("ascii") for tag in tags})[:96] or ["unknown"]

@@ -94,7 +94,7 @@ def restore(
     count = descriptor & (IMAGE - 1)
     if position != version or (initial and not image) or count > 10_000_000:
         raise ValueError("Invalid adaptive frame")
-    state = {} if image else prior
+    state: dict[bytes, bytes] = {} if image else prior
     previous = b""
     changes: list[Change] = []
     for _ in range(count):
