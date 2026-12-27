@@ -87,9 +87,10 @@ def _count(db: duckdb.DuckDBPyConnection, sql: str) -> int:
     return result[0]
 
 
-def _copy(
+def copy_relation(
     db: duckdb.DuckDBPyConnection, table: str, folder: Path, required: bool
 ) -> int:
+    """Load a pinned relation, mirroring friendships and counting input rows once."""
     total = 0
     for part in sorted(folder.glob("part-*.csv.gz")):
         if not re.fullmatch(r"[/a-zA-Z0-9._=-]+", str(part)):
@@ -135,7 +136,7 @@ _PROJECTED = {
 }
 
 
-def _project(
+def project_relation(
     db: duckdb.DuckDBPyConnection, base: Path, entity: str, day: str | None
 ) -> int:
     """Reconstruct merged FK columns from the catalogued projected BI files."""
@@ -144,9 +145,10 @@ def _project(
     db.execute(
         f"CREATE TEMP TABLE node_input AS SELECT {fields} FROM {entity} LIMIT 0"
     )
-    count = _copy(db, "node_input", base / entity / suffix, day is None)
+    count = copy_relation(db, "node_input", base / entity / suffix, day is None)
     projections = ["n.*"]
-    joins = []
+    joins: list[str] = []
+    distinct: int | None = None
     if day is not None:
         distinct = _count(db, "SELECT count(DISTINCT id) FROM node_input")
         print(
@@ -167,7 +169,7 @@ def _project(
         db.execute(
             f"CREATE TEMP TABLE {label} ({time} a BIGINT NOT NULL, b BIGINT NOT NULL)"
         )
-        _copy(db, label, base / edge / suffix, False)
+        copy_relation(db, label, base / edge / suffix, False)
         origin, target = (
             ("b", "a") if edge == "Forum_containerOf_Post" else ("a", "b")
         )
@@ -232,7 +234,8 @@ def _project(
     return count
 
 
-def _apply_projection(db: duckdb.DuckDBPyConnection, entity: str) -> int:
+def apply_projection(db: duckdb.DuckDBPyConnection, entity: str) -> int:
+    """Copy one validated projection into the pending transaction exactly once."""
     staged = _count(db, f"SELECT count(*) FROM staged_{entity}")
     before = _count(db, f"SELECT count(*) FROM {entity}")
     db.execute(f"INSERT INTO {entity} SELECT * FROM staged_{entity}")
@@ -247,7 +250,7 @@ def _apply_projection(db: duckdb.DuckDBPyConnection, entity: str) -> int:
 
 def _stage_day(db: duckdb.DuckDBPyConnection, batch: Path, day: str) -> None:
     for name in ("Comment", "Forum", "Post", "Person"):
-        _project(db, batch / "inserts" / "dynamic", name, day)
+        project_relation(db, batch / "inserts" / "dynamic", name, day)
 
 
 def projection(db: duckdb.DuckDBPyConnection, batch: Path, day: str) -> None:
@@ -255,7 +258,7 @@ def projection(db: duckdb.DuckDBPyConnection, batch: Path, day: str) -> None:
     _stage_day(db, batch, day)
     db.execute("BEGIN")
     for name in ("Comment", "Forum", "Post", "Person"):
-        _apply_projection(db, name)
+        apply_projection(db, name)
         db.execute(f"TRUNCATE {name}")
     db.execute("COMMIT")
 
@@ -272,15 +275,15 @@ def _insert(
     for entity in _DYNAMIC:
         if entity in _PROJECTED:
             counts[entity] = (
-                _apply_projection(db, entity)
+                apply_projection(db, entity)
                 if day
-                else _project(db, folder, entity, None)
+                else project_relation(db, folder, entity, None)
             )
             continue
         source = folder / entity
         if day:
             source /= f"batch_id={day}"
-        counts[entity] = _copy(
+        counts[entity] = copy_relation(
             db, _MERGED.get(entity, entity), source, day is None
         )
     db.execute("""INSERT INTO Message SELECT creationDate, id, id, language, content, imageFile,
@@ -313,7 +316,9 @@ def initialize(
     start = time.monotonic_ns()
     schema(db, scripts)
     static = batch / "initial_snapshot" / "static"
-    counts = {name: _project(db, static, name, None) for name in _STATIC}
+    counts = {
+        name: project_relation(db, static, name, None) for name in _STATIC
+    }
     counts.update(_insert(db, batch, None, scripts))
     db.execute(scripts["umbra/dml/create-static-materialized-views.sql"])
     precompute(db, scripts)
@@ -355,7 +360,7 @@ def update(
             table = f"{entity}_Delete_candidates"
             db.execute(f"DELETE FROM {table}")
             folder = batch / "deletes" / "dynamic" / entity / f"batch_id={day}"
-            deleted[entity] = _copy(db, table, folder, False)
+            deleted[entity] = copy_relation(db, table, folder, False)
         if not sum(inserted.values()) or not sum(deleted.values()):
             raise ValueError("Incomplete daily input")
         db.execute(deletions(scripts["umbra/dml/apply-deletes.sql"]))

@@ -4,15 +4,16 @@ import csv
 import json
 import math
 import tarfile
+from collections.abc import Sequence
 from decimal import Decimal
 from pathlib import Path, PurePosixPath
 from threading import Timer
 
 import duckdb
-import pyarrow
 from eskg.download import fetch
 from eskg.snb.bi.parameters import VARIANTS
 from eskg.snb.bi.queries import bind
+from eskg.snb.compressed import open_zstd
 from eskg.snb.manifest import checked_name
 from pydantic import TypeAdapter
 
@@ -55,7 +56,9 @@ def _same(expected: object, actual: object) -> bool:
     return type(expected) is type(actual) and expected == actual
 
 
-def matches(expected: Rows, actual: Rows) -> bool:
+def matches(
+    expected: Sequence[tuple[object, ...]], actual: Sequence[tuple[object, ...]]
+) -> bool:
     """Compare every cell in wire order, allowing absolute tolerance on floats only."""
     return len(expected) == len(actual) and all(
         len(left) == len(right)
@@ -101,7 +104,7 @@ def _lines(root: Path) -> list[str]:
     expanded = 0
     lines: list[str] = []
     with (
-        pyarrow.input_stream(str(path), compression="zstd") as stream,
+        open_zstd(path) as stream,
         tarfile.open(fileobj=stream, mode="r|") as files,
     ):
         for entry in files:

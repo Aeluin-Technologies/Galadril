@@ -45,10 +45,10 @@ py_test(
         deps = [
             ":inputs",
             "//benchmarks/eskg:download",
+            "//benchmarks/eskg/snb:compressed",
             "//benchmarks/eskg/snb:manifest",
             "@pip//psycopg",
             "@pip//psycopg_binary",
-            "@pip//pyarrow",
         ],
     )
     for profile in ["development", "coverage"]

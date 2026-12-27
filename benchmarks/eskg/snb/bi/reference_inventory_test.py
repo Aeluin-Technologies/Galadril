@@ -6,8 +6,8 @@ import zipfile
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 
-import pyarrow
 from eskg.download import fetch
+from eskg.snb.compressed import open_zstd
 from eskg.snb.manifest import checked_name
 
 
@@ -37,7 +37,7 @@ def inventory(root: Path, relative: str) -> None:
                     expanded += item.file_size
     else:
         with (
-            pyarrow.input_stream(str(path), compression="zstd") as stream,
+            open_zstd(path) as stream,
             tarfile.open(fileobj=stream, mode="r|") as files,
         ):
             for index, entry in enumerate(files):

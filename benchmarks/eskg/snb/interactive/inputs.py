@@ -248,7 +248,9 @@ def failure_summary(output: str) -> tuple[str, list[str]]:
     """Only emit predefined failure classes and known operation identifiers."""
     names = COMPLEX | SHORT | UPDATES
     recent = [
-        token for token in re.findall(r"\bLdbc\w+\b", output) if token in names
+        match.group()
+        for match in re.finditer(r"\bLdbc\w+\b", output)
+        if match.group() in names
     ][-6:]
     for marker, category in (
         ("No space left on device", "scratch_exhausted"),

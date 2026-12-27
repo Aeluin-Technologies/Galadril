@@ -5,8 +5,8 @@ import shutil
 import tarfile
 from pathlib import Path, PurePosixPath
 
-import pyarrow
 from eskg.download import fetch
+from eskg.snb.compressed import open_zstd
 from eskg.snb.manifest import SHA256, SIZES, Workload, archives, checked_name
 
 
@@ -28,7 +28,7 @@ def materialize(root: Path, scale: int, role: str) -> Path:
     seen: set[PurePosixPath] = set()
     expanded = 0
     with (
-        pyarrow.input_stream(str(archive), compression="zstd") as stream,
+        open_zstd(archive) as stream,
         tarfile.open(fileobj=stream, mode="r|", bufsize=1024**2) as data,
     ):
         for index, member in enumerate(data):

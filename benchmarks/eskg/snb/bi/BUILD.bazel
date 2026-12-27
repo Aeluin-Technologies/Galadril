@@ -9,9 +9,9 @@ py_library(
     imports = ["../../.."],
     deps = [
         "//benchmarks/eskg:download",
+        "//benchmarks/eskg/snb:compressed",
         "//benchmarks/eskg/snb:manifest",
         "@pip//duckdb",
-        "@pip//pyarrow",
     ],
 )
 
@@ -45,8 +45,8 @@ py_test(
     tags = ["manual", "requires-network", "benchmark"],
     deps = [
         "//benchmarks/eskg:download",
+        "//benchmarks/eskg/snb:compressed",
         "//benchmarks/eskg/snb:manifest",
-        "@pip//pyarrow",
     ],
 )
 
@@ -58,9 +58,9 @@ py_library(
     deps = [
         ":control",
         "//benchmarks/eskg:download",
+        "//benchmarks/eskg/snb:compressed",
         "//benchmarks/eskg/snb:manifest",
         "@pip//duckdb",
-        "@pip//pyarrow",
         "@pip//pydantic",
     ],
 )

@@ -8,11 +8,11 @@ from tempfile import TemporaryDirectory
 import duckdb
 from eskg.snb.bi.archive import member_path
 from eskg.snb.bi.load import (
-    _apply_projection,
-    _copy,
-    _project,
     adapt,
+    apply_projection,
+    copy_relation,
     deletions,
+    project_relation,
 )
 from eskg.snb.bi.parameters import VARIANTS, days
 from eskg.snb.bi.queries import bind
@@ -91,7 +91,9 @@ class ControlTest(unittest.TestCase):
             db.execute(
                 "CREATE TABLE Person_knows_Person(creationDate TIMESTAMPTZ, Person1Id BIGINT, Person2Id BIGINT)"
             )
-            self.assertEqual(_copy(db, "Person_knows_Person", path, True), 1)
+            self.assertEqual(
+                copy_relation(db, "Person_knows_Person", path, True), 1
+            )
             self.assertEqual(
                 db.execute(
                     "SELECT Person1Id, Person2Id FROM Person_knows_Person ORDER BY 1"
@@ -120,7 +122,9 @@ class ControlTest(unittest.TestCase):
             db.execute(
                 "CREATE TABLE Organisation(id BIGINT, type TEXT, name TEXT, url TEXT, LocationPlaceId BIGINT NOT NULL)"
             )
-            self.assertEqual(_project(db, root, "Organisation", None), 2)
+            self.assertEqual(
+                project_relation(db, root, "Organisation", None), 2
+            )
             self.assertEqual(
                 db.execute(
                     "SELECT id, LocationPlaceId FROM Organisation ORDER BY id"
@@ -164,7 +168,7 @@ class ControlTest(unittest.TestCase):
                 "CREATE TABLE Organisation(id BIGINT, type TEXT, name TEXT, url TEXT, LocationPlaceId BIGINT NOT NULL)"
             )
             with self.assertRaises(ValueError):
-                _project(db, root, "Organisation", None)
+                project_relation(db, root, "Organisation", None)
 
     def test_daily_staging_cannot_publish_before_commit(self) -> None:
         with TemporaryDirectory(dir="/tmp") as folder, duckdb.connect() as db:
@@ -186,10 +190,10 @@ class ControlTest(unittest.TestCase):
             db.execute(
                 "CREATE TABLE Forum(creationDate TIMESTAMPTZ,id BIGINT,title TEXT,ModeratorPersonId BIGINT)"
             )
-            self.assertEqual(_project(db, root, "Forum", day), 1)
+            self.assertEqual(project_relation(db, root, "Forum", day), 1)
             self.assertEqual(db.execute("SELECT id FROM Forum").fetchall(), [])
             db.execute("BEGIN")
-            self.assertEqual(_apply_projection(db, "Forum"), 1)
+            self.assertEqual(apply_projection(db, "Forum"), 1)
             self.assertEqual(
                 db.execute(
                     "SELECT id, ModeratorPersonId FROM Forum"

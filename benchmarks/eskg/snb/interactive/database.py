@@ -7,7 +7,7 @@ import re
 import secrets
 import shutil
 import subprocess
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
 from time import monotonic
@@ -18,7 +18,7 @@ from psycopg import sql
 
 
 @contextmanager
-def cluster(root: Path, scale: int) -> Iterator[str]:
+def cluster(root: Path, scale: int) -> Generator[str, None, None]:
     """Start an unprivileged cluster with a run-specific ephemeral login."""
     tools = root / "pg/bin"
     storage = root / "cluster"
@@ -123,16 +123,19 @@ def reload_database(root: Path, scale: int, password: str) -> None:
                 )
                 if match:
                     file = initial / match[1]
-                    query = sql.SQL(stmt.replace(match[0], "{}")).format(
-                        sql.Literal(str(file))
+                    # The verified release supplies the SQL. Quote only the worker-specific path.
+                    path_literal = sql.Literal(str(file)).as_bytes(db)
+                    db.execute(
+                        stmt.encode("utf-8").replace(
+                            match[0].encode("ascii"), path_literal
+                        )
                     )
-                    db.execute(query)
                     if all(
                         match[0] not in rest for rest in statements[index + 1 :]
                     ):
                         file.unlink()
                 else:
-                    db.execute(sql.SQL(stmt))
+                    db.execute(stmt.encode("utf-8"))
             print(
                 json.dumps(
                     {

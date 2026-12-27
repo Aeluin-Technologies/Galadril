@@ -7,8 +7,8 @@ import shutil
 import tarfile
 from pathlib import Path, PurePosixPath
 
-import pyarrow
 from eskg.download import fetch
+from eskg.snb.compressed import open_zstd
 from eskg.snb.manifest import SHA256, SIZES, Workload, archives, checked_name
 
 REVISION = "47dd38b40844ecdb0e42e5a610c369535304786d"
@@ -94,7 +94,7 @@ def stage(root: Path, scale: int, role: str) -> Path:
     seen: set[PurePosixPath] = set()
     total = 0
     with (
-        pyarrow.input_stream(str(path), compression="zstd") as stream,
+        open_zstd(path) as stream,
         tarfile.open(fileobj=stream, mode="r|", bufsize=1 << 20) as archive,
     ):
         for index, entry in enumerate(archive):
