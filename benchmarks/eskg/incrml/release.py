@@ -15,7 +15,7 @@ from eskg.incrml.inventory import regular_files
 from eskg.incrml.materialize import Snapshot
 from eskg.incrml.source import Contract, Digest, Table, project_table
 from eskg.incrml.traffic import Boards
-from eskg.incrml.weather import History
+from eskg.incrml.weather import stash
 
 
 class _ManifestRecord(BaseModel):
@@ -214,12 +214,11 @@ class Profile(Contract):
     def read(self, path: Path, count: int, *, project: bool) -> Capture:
         """Check source identity on both sides and materialize the ALL arm."""
         if self.layout == "KMI":
-            history = History()
 
             def append_weather(
                 _name: str, body: bytes, state: dict[bytes, bytes]
             ) -> None:
-                history.project(body, state)
+                state[b"release"] = stash(path.parent, body)
 
             return capture(
                 path,
@@ -265,6 +264,7 @@ PROFILES: dict[str, Profile] = {
         changes="a59a9c94d28bc12d1a2e3c29e53fe7535eaddfb9e92875265b6980fbac256076",
     ),
     "VVC": Profile(
+        all_versions="a44dbce4c62653597f9db5729e0ebe31412734edc41e1165df1a7fd80ab2a81b",
         layout="VVC",
         changes="cb5e04ac22c6e010dce2fa0d40c09fb9b03092b869d57041e795b043bfd07fa8",
     ),

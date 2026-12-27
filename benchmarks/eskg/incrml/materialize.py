@@ -3,7 +3,7 @@
 import hashlib
 import os
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
@@ -106,6 +106,14 @@ def replay(history: tuple[Snapshot, ...], root: Path) -> tuple[Result, ...]:
     The input adapter must first check the expected release count and provenance.
     """
     ordered([row.version for row in history], len(history))
+    return replay_stream(history, root, len(history))
+
+
+def replay_stream(
+    history: Iterable[Snapshot], root: Path, count: int
+) -> tuple[Result, ...]:
+    """Consume only one new publication at a time after admitting its schedule."""
+    first: int | None = None
     prior: Mapping[bytes, bytes] = {}
     inferred: dict[bytes, bytes] = {}
     applied: dict[bytes, bytes] = {}
@@ -120,6 +128,14 @@ def replay(history: tuple[Snapshot, ...], root: Path) -> tuple[Result, ...]:
         recovered: dict[bytes, bytes] = {}
         retained: Mapping[bytes, bytes] | None = None
         for row in history:
+            if first is None:
+                first = row.version
+            if (
+                first not in (0, 1)
+                or len(results) >= count
+                or row.version != first + len(results)
+            ):
+                raise ValueError("Invalid streamed release position")
             clock = Clock()
             start = time.monotonic_ns()
             cpu = time.process_time_ns()
@@ -182,4 +198,6 @@ def replay(history: tuple[Snapshot, ...], root: Path) -> tuple[Result, ...]:
                 )
             )
             prior = row.records
+    if not results or len(results) != count:
+        raise ValueError("Incomplete streamed release history")
     return tuple(results)

@@ -130,6 +130,17 @@ class HistoryTest(unittest.TestCase):
         self.assertEqual(result["measurement_overlap"], 1)
         self.assertEqual(result["changed_measurements"], 0)
 
+    def test_spool_rejects_lost_or_corrupt_history(self) -> None:
+        from eskg.incrml.weather import stash, recover
+
+        with TemporaryDirectory() as folder:
+            source = Path(folder)
+            identifier = stash(source, b"edition")
+            self.assertEqual(stash(source, b"edition"), identifier)
+            self.assertEqual(recover(source, identifier), b"edition")
+            with self.assertRaises(ValueError):
+                recover(source, b"../invalid")
+
     def test_require_immutable_observations(self) -> None:
         from eskg.incrml.weather import History
 

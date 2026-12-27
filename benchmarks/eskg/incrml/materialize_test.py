@@ -59,6 +59,21 @@ class MaterializeTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 restore(BytesIO(blob), 0, {})
 
+    def test_single_pass_releases_retain_all_positions(self) -> None:
+        from eskg.incrml.materialize import replay_stream
+
+        for supplied in (
+            self.history[:-1],
+            self.history[::-1],
+            self.history + self.history,
+        ):
+            with TemporaryDirectory() as root, self.assertRaises(ValueError):
+                replay_stream(iter(supplied), Path(root), 3)
+        with TemporaryDirectory() as root:
+            result = replay_stream(iter(self.history), Path(root), 3)
+            self.assertEqual(len(result), 3)
+            self.assertEqual(result[1].snapshot, result[2].snapshot)
+
     def test_complete_replay(self) -> None:
         with TemporaryDirectory() as root:
             result = replay(self.history, Path(root))

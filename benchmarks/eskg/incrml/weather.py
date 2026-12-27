@@ -7,6 +7,7 @@ import json
 import lzma
 import re
 import tarfile
+import zlib
 from pathlib import Path
 from typing import Annotated
 
@@ -131,3 +132,31 @@ def diagnostics(path: Path) -> None:
             if positions == 3:
                 return
     raise ValueError("Incomplete diagnostic sample")
+
+
+def stash(root: Path, body: bytes) -> bytes:
+    """Stage complete compressed releases in scratch, sharing repeated bodies."""
+    digest = hashlib.sha256(body).digest()
+    path = root / digest.hex()
+    if not path.exists():
+        with path.open("xb") as target:
+            target.write(zlib.compress(body, level=1))
+    return digest
+
+
+def recover(root: Path, digest: bytes) -> bytes:
+    """Authenticate each release before its sole chronological projection."""
+    if len(digest) != 32:
+        raise ValueError("Invalid staged release identity")
+    decoder = zlib.decompressobj()
+    body = decoder.decompress(
+        (root / digest.hex()).read_bytes(), (256 << 20) + 1
+    )
+    if (
+        not decoder.eof
+        or decoder.unused_data
+        or len(body) > 256 << 20
+        or hashlib.sha256(body).digest() != digest
+    ):
+        raise ValueError("Invalid staged release")
+    return body

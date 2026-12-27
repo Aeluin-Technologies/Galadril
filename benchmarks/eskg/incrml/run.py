@@ -5,6 +5,8 @@ import json
 import os
 import shutil
 import sys
+from collections.abc import Iterator
+from itertools import chain
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -12,14 +14,19 @@ from eskg.download import fetch
 from eskg.incrml.catalog import SERIES, Artifact, Series
 from eskg.incrml.controls import cases, validate_scenario
 from eskg.incrml.inventory import inspect_archive
-from eskg.incrml.materialize import Snapshot, match_sources, replay
+from eskg.incrml.materialize import (
+    Snapshot,
+    match_sources,
+    replay,
+    replay_stream,
+)
 from eskg.incrml.measure import Clock, Measurement
 from eskg.incrml.probe import probe
 from eskg.incrml.ranges import acquire
 from eskg.incrml.release import PROFILES, Capture, Profile
 from eskg.incrml.report import record
 from eskg.incrml.source import Archive, Plan, extract
-from eskg.incrml.weather import diagnostics
+from eskg.incrml.weather import History, diagnostics, recover
 
 
 def _acquire(
@@ -160,6 +167,46 @@ def _from_profile(
     return baseline.history, projected
 
 
+def _charged(base: Measurement, extra: list[Measurement]) -> Measurement:
+    samples = [base, *extra]
+
+    def total(values: list[int | None]) -> int | None:
+        return (
+            None
+            if None in values
+            else sum(value for value in values if value is not None)
+        )
+
+    return Measurement(
+        sum(x.wall_ns for x in samples),
+        sum(x.cpu_ns for x in samples),
+        max(x.process_peak_rss_kib for x in samples),
+        sum(x.written for x in samples),
+        total([x.process_write_bytes for x in samples]),
+        total([x.process_writes for x in samples]),
+    )
+
+
+def _weather(
+    history: tuple[Snapshot, ...],
+    root: Path,
+    series: Series,
+    timing: list[Measurement],
+) -> Iterator[Snapshot]:
+    source = History()
+    previous: Snapshot | None = None
+    for capture in history:
+        started = Clock()
+        state: dict[bytes, bytes] = {}
+        source.project(recover(root, capture.records[b"release"]), state)
+        current = Snapshot(capture.version, state)
+        if previous is not None:
+            validate_scenario(series, (previous, current))
+        previous = current
+        timing.append(started.finish(0))
+        yield current
+
+
 def _materialize(series: Series, root: Path, *, source_only: bool) -> None:
     profile = PROFILES.get(series.prefix)
     if source_only and profile is None:
@@ -172,22 +219,35 @@ def _materialize(series: Series, root: Path, *, source_only: bool) -> None:
         )
     else:
         history = _from_plan(series, root)
-    validate_scenario(series, history)
+    if series.prefix != "KMI":
+        validate_scenario(series, history)
     admission = clock.finish(0)
     output = Path(os.environ["TEST_UNDECLARED_OUTPUTS_DIR"])
     label = series.prefix + ("-source" if source_only else "")
     name = f"{label}-natural"
+    if series.prefix == "KMI":
+        if preparation is None:
+            raise ValueError("Missing weather capture")
+        projection: list[Measurement] = []
+        cursor = _weather(history, root, series, projection)
+        base = next(cursor)
+        results = replay_stream(chain((base,), cursor), root, series.count)
+        preparation = _charged(preparation, projection)
+        admission = _charged(admission, projection)
+    else:
+        base = history[0]
+        results = replay(history, root)
     record(
         output / f"{name}.jsonl",
         name,
-        replay(history, root),
+        results,
         preparation=preparation,
         admission=admission,
     )
-    for control in cases(history[0], series.prefix):
+    for control in cases(base, series.prefix):
         name = f"{label}-controlled-{control.kind}-{control.rate}"
         with TemporaryDirectory(dir=root) as child:
-            rows = replay((history[0], control.after), Path(child))
+            rows = replay((base, control.after), Path(child))
             record(output / f"{name}.jsonl", name, rows)
 
 
