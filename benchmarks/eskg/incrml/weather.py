@@ -3,9 +3,16 @@
 import csv
 import hashlib
 import io
+import json
+import lzma
+import re
+import tarfile
+from pathlib import Path
 from typing import Annotated
 
 from pydantic import Field, TypeAdapter, ValidationError
+
+from eskg.incrml.inventory import regular_files
 
 _ROW = TypeAdapter(Annotated[list[str], Field(min_length=11, max_length=11)])
 
@@ -56,3 +63,71 @@ class History:
                 self.add(state, row[0], "\x00".join(row[1:]).encode())
         if not state:
             raise ValueError("Empty weather release")
+
+
+class WeatherKeys:
+    """Discover immutable keys by comparing complete files without logging values."""
+
+    def __init__(self) -> None:
+        self.previous: dict[tuple[str, str], bytes] = {}
+        self.ids: set[str] = set()
+
+    def inspect(self, body: bytes) -> dict[str, int]:
+        """Aggregate overlap and change counts against the previous inspected file."""
+        ids: set[str] = set()
+        measurements: dict[tuple[str, str], bytes] = {}
+        count = changed = matches = overlap = 0
+        with io.TextIOWrapper(
+            io.BytesIO(body), encoding="utf-8-sig", newline=""
+        ) as stream:
+            rows = csv.reader(stream, strict=True)
+            if next(rows, None) != HEADER or b"\0" in body:
+                raise ValueError("Invalid source framing")
+            for row in rows:
+                if len(row) != 11:
+                    raise ValueError("Invalid record")
+                identity = (row[2], row[3])
+                digest = hashlib.sha256("\0".join(row[1:]).encode()).digest()
+                if identity in self.previous:
+                    matches += 1
+                    changed += int(digest != self.previous[identity])
+                count += 1
+                overlap += int(row[0] in self.ids)
+                ids.add(row[0])
+                measurements[identity] = digest
+        self.previous = measurements
+        self.ids = ids
+        return {
+            "rows": count,
+            "fids": len(ids),
+            "measurements": len(measurements),
+            "fid_overlap": overlap,
+            "measurement_overlap": matches,
+            "changed_measurements": changed,
+        }
+
+
+def diagnostics(path: Path) -> None:
+    """Inspect three captures in physical order solely for schema discovery."""
+    keys = WeatherKeys()
+    positions = 0
+    with (
+        lzma.LZMAFile(path, "rb") as decoded,
+        tarfile.open(fileobj=decoded, mode="r|", bufsize=65536) as archive,
+    ):
+        for member in regular_files(archive):
+            if not re.fullmatch(
+                r"KMI-CHANGE/data/shared/[0-9T:-]{19}", member.name
+            ):
+                continue
+            if member.size > 256 << 20:
+                raise ValueError("Oversized weather release")
+            reader = archive.extractfile(member)
+            if reader is None:
+                raise ValueError("Missing selected member")
+            with reader:
+                print(json.dumps(keys.inspect(reader.read())), flush=True)
+            positions += 1
+            if positions == 3:
+                return
+    raise ValueError("Incomplete diagnostic sample")

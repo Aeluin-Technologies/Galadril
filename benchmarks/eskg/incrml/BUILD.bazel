@@ -156,3 +156,17 @@ py_test(
         ("kmi", "KMI"),
     ]
 ]
+
+py_test(
+    name = "kmi_keys",
+    size = "enormous",
+    srcs = ["run.py"],
+    args = ["KMI", "keys"],
+    exec_properties = PUBLIC_WORKER | {"test.EstimatedComputeUnits": "6"},
+    main = "run.py",
+    tags = ["manual", "benchmark", "requires-network"],
+    deps = [
+        ":baseline",
+        "//benchmarks/eskg:download",
+    ],
+)

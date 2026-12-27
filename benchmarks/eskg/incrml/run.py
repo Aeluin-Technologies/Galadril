@@ -19,6 +19,7 @@ from eskg.incrml.ranges import acquire
 from eskg.incrml.release import PROFILES, Capture, Profile
 from eskg.incrml.report import record
 from eskg.incrml.source import Archive, Plan, extract
+from eskg.incrml.weather import diagnostics
 
 
 def _acquire(
@@ -197,6 +198,12 @@ def main(prefix: str, action: str) -> None:
     if available < (256 << 20) + max(file.size for _, file in series.files()):
         raise RuntimeError("Insufficient worker scratch for IncRML archive")
     with TemporaryDirectory(dir="/tmp") as root:
+        if action == "keys" and prefix == "KMI":
+            name, metadata = series.files()[1]
+            diagnostics(
+                _acquire(Path(root), name, metadata, PROFILES[prefix].changes)
+            )
+            return
         if action == "all_inventory":
             name, metadata = series.files()[0]
             _acquire(Path(root), name, metadata, None)

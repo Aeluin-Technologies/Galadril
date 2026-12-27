@@ -118,6 +118,18 @@ class HistoryTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 source.project(invalid, {})
 
+    def test_station_identity_changes(self) -> None:
+        from eskg.incrml.weather import HEADER, WeatherKeys
+
+        source = WeatherKeys()
+        header = (",".join(HEADER) + "\n").encode()
+        row = b"x,point,1,t,12,10,9,7,0,1,ok\n"
+        source.inspect(header + row)
+        result = source.inspect(header + row.replace(b"x,", b"y,"))
+        self.assertEqual(result["fid_overlap"], 0)
+        self.assertEqual(result["measurement_overlap"], 1)
+        self.assertEqual(result["changed_measurements"], 0)
+
     def test_require_immutable_observations(self) -> None:
         from eskg.incrml.weather import History
 
