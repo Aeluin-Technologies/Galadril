@@ -21,6 +21,7 @@ class Snapshot:
     output_blocks: int
     cpu_ns: int
     wall_ns: int
+    detection_ns: int
 
 
 def snapshot(root: Path, maps: tuple[Rule, ...], after: Data, *,
@@ -34,11 +35,14 @@ def snapshot(root: Path, maps: tuple[Rule, ...], after: Data, *,
     writes = 0
     size = 0
     dirty = set(after)
+    detection = 0
     if prior:
         base, before = prior
         if base.keys() != after.keys() or len(before.files) != len(maps):
             raise ValueError("Different mapping or table universe")
+        started = perf_counter_ns()
         dirty = {k for k in after if base[k] != after[k]}
+        detection = perf_counter_ns() - started
     parents = {rule.map_id or rule.table: rule for rule in maps}
     for index, rule in enumerate(maps):
         parent = parents[rule.target] if rule.target else None
@@ -63,7 +67,7 @@ def snapshot(root: Path, maps: tuple[Rule, ...], after: Data, *,
         os.close(directory)
     return Snapshot(tuple(files), writes, size,
                     resource.getrusage(resource.RUSAGE_SELF).ru_oublock - blocks,
-                    process_time_ns() - cpu, perf_counter_ns() - start)
+                    process_time_ns() - cpu, perf_counter_ns() - start, detection)
 
 
 def compare(candidate: Snapshot, full: Snapshot) -> None:

@@ -348,3 +348,61 @@ which can remove whole shapes but cannot modify individual shape points.
 Staging the immutable source partitions is outside both timed regions.
 Intermediate sort writes contribute to process output blocks. Logical
 segment bytes measure final files only.
+
+## Repeated segment controls
+
+The original `maintenance` and partitioned actions retain their one-pass
+selection and scope. Run `:trials_test`, `:scenarios_test` and
+`:maintenance_test` before the new `gtfs-segments-v2` series. Use the same
+remote-only flags with this Bash expansion for scale 1.
+
+```sh
+//benchmarks/eskg/gtfs:scale_1_segments_{explicit,implicit,partial}_{create,modify,delete,mixed}
+```
+
+Scale 10 uses the same suffixes. Scale 100 keeps its independent one-pair
+diagnostics and has no implicit tenfold repeat. Each new target measures
+one operation and one feed over seven rate cells. Before measuring, it
+records the exact pair order. Sort the ten indices by SHA-256 of the
+study's length-prefixed UTF-8 fields, with suite `gtfs-segments-v2-SCALE`,
+zero-based case number in feed/operation/rate order, index and operation
+index 0. Indices 0 through 4 give candidate first and 5 through 9 give
+full first. These ten pairs repeat the same history.
+
+Keep the nearest-integer population count as `frozen_selected`. For
+positive rates rounded to zero and a nonempty population, this new series
+separately marks `supplement=true` and selects the first ranked key.
+This means one of five calendar keys for scale-1 modify at nominal 5%,
+a realized 20%. Never interpret supplemental results as evidence for
+the nominal positive-rate cell. Every positive nonempty treatment requires
+a nonempty event trace. Record actual key count, denominator, percentage,
+signed event count and mixed degeneracy. Exactly 0% remains unchanged.
+
+For each pair the retained pre-state and segment files are immutable.
+Each side independently reconciles the supplied route/calendar/trip
+projection, including explicit signed updates, implicit comparison or
+partial upserts plus checkpoint, then expands dependent rows. Shared
+unchanged dictionaries are copied so table comparison cannot skip them
+by object identity. Both sides pay these costs at every rate, including
+0%. The candidate additionally compares every source table to discover
+dirty rules. The full side rewrites every segment regardless of dirtiness.
+Both write to fresh directories with identical file and directory flushes.
+Check every output byte before accepting the pair.
+
+`wall_ns` and `cpu_ns` span projection reconciliation through the segment
+manifest return. `admission_ns` measures projection replay and validation.
+`expansion_ns` includes dependent rows and copies. `segments_ns` and
+`segments_cpu_ns` cover only the segment stage. Candidate `detection_ns`
+is nested inside segment time. Report logical output bytes and segment
+count, kernel output blocks, and Linux process `syscw` and `write_bytes`
+deltas where available. Missing or decreasing counters remain unknown.
+The process counters do not establish device I/O. Summary triples give
+minimum, median and maximum of paired candidate-minus-full differences
+and candidate/full ratios. A zero denominator suppresses the ratio.
+
+These controls exclude input synthesis, initial checkpoint construction,
+post-pair byte checks and cleanup. They do not measure an external queue,
+authorization, a recoverable publication, index maintenance, SPARQL
+execution or storage over a retained history. Preserve all raw records
+and failed actions. Score no incomplete cell or end-to-end threshold
+from these segment diagnostics.

@@ -227,13 +227,15 @@ def _successor(
     )
 
 
-def edits(base: Fixture, op: Operation, rate: int) -> Change:
+def edits(base: Fixture, op: Operation, rate: int, *, minimum_one: bool = False) -> Change:
     """Freeze a successor and event trace against an unchanged pre-state."""
     base.validate()
     if any(row[1].startswith("eskg-copy:") for row in base.rows()):
         raise ValueError("Reserved GTFS clone ID")
     keys = tuple(dict(base.calendar)) if op == Operation.MODIFY else base.routes
     selected = select(keys, op, rate)
+    if minimum_one and rate and keys and not selected:
+        selected = select(keys, op, 100)[:1]
     after = _successor(base, op, selected) if selected else base
     after.validate()
     old, new = base.rows(), after.rows()

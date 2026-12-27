@@ -143,6 +143,7 @@ py_test(
             ":distribution",
             ":partition",
             ":maintenance",
+            ":trials",
             ":mongo",
             ":generated",
             ":materialize",
@@ -154,6 +155,7 @@ py_test(
     for name, scale, scope, profile in [
         ("raw_replay", 0, "all", "csv"),
         ("scale_1_replay", 1, "all", "csv"),
+
         ("scale_1_maintenance", 1, "maintenance", "csv"),
         ("scale_1_maintenance_partitioned", 1, "paired", "csv"),
         ("scale_100_maintenance", 100, "paired", "csv"),
@@ -180,6 +182,11 @@ py_test(
     ] + [
         ("scale_100_rdf_" + profile, 100, "partitioned", profile)
         for profile in ["json", "sql", "xml", "mongo", "live_0", "live_1", "live_2", "live_3", "live_4"]
+    ] + [
+        ("scale_%d_segments_%s_%s" % (scale, mode, operation), scale, "trials:%s:%s" % (mode, operation), "csv")
+        for scale in [1, 10]
+        for mode in ["explicit", "implicit", "partial"]
+        for operation in ["create", "modify", "delete", "mixed"]
     ]
 ]
 
@@ -266,4 +273,18 @@ py_test(
     size = "small",
     srcs = ["maintenance_test.py"],
     deps = [":maintenance", ":materialize", ":partition"],
+)
+
+py_library(
+    name = "trials",
+    srcs = ["trials.py"],
+    imports = ["../.."],
+    deps = [":maintenance", ":materialize", ":scenarios"],
+)
+
+py_test(
+    name = "trials_test",
+    size = "small",
+    srcs = ["trials_test.py"],
+    deps = [":maintenance", ":materialize", ":scenarios", ":trials"],
 )

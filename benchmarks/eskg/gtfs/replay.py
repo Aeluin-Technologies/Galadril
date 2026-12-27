@@ -32,6 +32,7 @@ from eskg.gtfs.source import (
     inventory,
 )
 from eskg.gtfs.successor import expand
+from eskg.gtfs.trials import trials
 
 
 def _compile(root: Path, members: dict[str, bytes], library: Library, profile: str) -> tuple[Rule, ...]:
@@ -238,6 +239,10 @@ def run(root: Path, scale: int, scope: str, profile: str) -> None:
     tables = _inputs(root, members, scale, profile)
     library = engine(root)
     compiled = _compile(root, members, library, profile)
+    if scope.startswith("trials:"):
+        _, mode, operation = scope.split(":")
+        trials(root, compiled, tables, scale, Feed(mode), Operation(operation))
+        return
     if scope == "maintenance":
         _trial(root, compiled, tables)
         return
