@@ -1,0 +1,189 @@
+# Private capacity and query controls
+
+This test exercises an **experimental PostgreSQL projection** on the
+[shared disposable storage fixture](../storage/README.md). It creates
+benchmark tables only inside that database. Neither the existing Vision
+table layout nor a future complete ESKG engine can inherit these numbers.
+There is no production migration, graph service, GOL runtime, distributed
+publication fence, end-user policy evaluation or replicated delivery in
+this control.
+
+## Remote procedure
+
+Use the authorized private BuildBuddy workflow. Retain the clean revision,
+locked dependencies, action identity, worker class and image, raw results
+and all failures. Confirm actual remote execution and no test-result reuse.
+
+```sh
+bazel test --config=ci --config=release --config=ci-benchmark \
+  --nocache_test_results --spawn_strategy=remote --strategy=TestRunner=remote \
+  --noremote_local_fallback //benchmarks/eskg/capacity:{controls_test,smoke_test}
+bazel test --config=ci --config=release --config=ci-benchmark \
+  --nocache_test_results --spawn_strategy=remote --strategy=TestRunner=remote \
+  --noremote_local_fallback //benchmarks/eskg/capacity:github_test
+```
+
+The smoke population contains 10,000 synthetic occurrences, 1,000 entities,
+100 batch corrections and eight requests per operation and pass. It runs
+the same storage and measurement code. It establishes no scale result.
+
+## Population and timing
+
+Use the [TGB 2.0 authors' GitHub dataset](https://tgb.complexdatalab.com/docs/thg/),
+derived from GH Archive and distributed under
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The
+[upstream registry and capture](../tgb/README.md) identify the release.
+[The client](corpus.py) checks the 589,665,629-byte SHA-256-pinned ZIP before
+processing any members and verifies member sizes, CRCs, layout and headers.
+The ZIP remains in isolated scratch space and is removed after parsing.
+No data or endpoint keys belong in the test artifacts.
+
+Take the first 10,000,000 original interactions in nondecreasing source time
+and break ties by the one-based input ordinal. Keep every occurrence, even
+for repeated endpoint, relation and time tuples. Exclude inverses and sampled
+negatives. Require the exact 3,690,620 distinct endpoints from the
+[prior independent replay](../results/1caa47625/tgb.json). Select their node
+types from the complete 5,856,765-node catalogue. This chronological sample
+overrepresents earlier activity. It cannot characterize the unseen tail.
+The 100-million-fact extension remains unmeasured.
+
+[The projection](projection.py) loads private temporary staging tables by
+COPY in a transaction. It inserts the typed endpoint and occurrence tables
+under forced RLS using a non-superuser application role with no bypass.
+The committed tables and their tenant-leading primary and directional indexes
+are logged. Staging tables disappear at commit. A dedicated client session
+binds one fixture tenant. All sessions close at the end of their workload.
+This test cannot validate cross-tenant security or revocation.
+
+* Initial time excludes database bootstrap and pinned network acquisition.
+  It includes archive verification, parsing, type coverage, staging,
+  projection, index maintenance, statistics, commit and a full verified
+  export. Compare this conservative total with 1,800 seconds.
+* Correct the fixture annotation of every hundredth occurrence in one logged
+  transaction. Exactly 100,000 distinct source facts receive an append-only
+  version 2 with a correction flag. Time selection, inserts, foreign keys,
+  commit and a read-back count against 180 seconds. Separately export and
+  compare the entire domain at that cut. Report both timings. No claim
+  follows for implicit change detection or general derivation maintenance.
+* Each export compares every typed endpoint and every ordered fact field,
+  version and annotation against source arrays. A count, ordering or value
+  mismatch fails the run. The two exports cover simulated knowledge cuts
+  one and two at the population's latest valid time.
+
+## Query workload
+
+[Requests](queries.py) use occurrence-level results. Return all rows,
+including duplicate paths. Check every row against the in-memory source
+index or controlled overlay. Timings include client round trip, result
+decoding, independent validation and cardinality collection. The database
+uses an indexed adjacency list. The client maintains arrays and sorted
+endpoint indices linear in the population. No dense adjacency is built.
+
+Freeze 1,000 requests per operation. For entity-keyed probes order nodes by
+descending total incidence, then ID. Select 100 deliberately missing keys,
+the first 100 hub ranks, 300 ranks by stride 7,919 modulo the top decile and
+500 ranks by the same stride in the remaining population. Reuse exactly
+these requests across passes. The top-decile rule can also sample a hub.
+Each valid cut uses one of the source time quantiles at one third, two
+thirds and the end, inclusively. Knowledge cuts alternate between the two
+committed batches every three requests. These clocks are **simulated**.
+They cannot establish when upstream observations became available.
+
+| Operation | Measured response | p95 ceiling |
+| --- | --- | ---: |
+| Entity | Exact endpoint key and immutable type, or a miss | 100 ms |
+| One hop | Ordered union of incoming and outgoing occurrences with relation, timestamp and endpoints. Count self-incidences once in output | 150 ms |
+| Two hops | All outgoing occurrence pairs, including returns to the source, with final destinations, path count and distinct destinations | 500 ms |
+| Snapshot | Incident facts up to the valid cut with their latest annotation version at the knowledge cut | 250 ms |
+| Depth 20 | Synthetic dependency edges over real occurrence keys, alternating one chain and two paths sharing their final ancestor. Preserve both proofs | 1,000 ms |
+| Revision | One new correction on a previously unchanged occurrence. Include commit and a separate read-back. The annotation has no derived consumers | 500 ms |
+
+The one- and two-hop queries read the immutable observations. The ancestry
+overlay is explicitly independent of corrections. Each write pass uses a
+new set of occurrence ordinals, selecting consecutive keys while skipping
+multiples of 100. Require exactly 6,000 separately committed version-3
+annotations after all passes. No performance inference for high fan-out
+revision propagation is supported.
+
+For each operation use one client and then eight synchronous client threads
+with fixed round-robin request assignments. Measure a new connection per
+request including setup and close. Then perform one complete warmup, discard
+its timings and measure one warm pass with one connection per thread. The
+warm pass reuses populated database and OS caches but opens its own sessions.
+The fresh-client condition also has unknown server and backing cache state.
+**Cold database and backing-store latency are unavailable.** No cache flush
+or privileged host operation is attempted.
+
+## Limits and evidence
+
+[BuildBuddy allocation properties](https://www.buildbuddy.io/docs/rbe-platforms/)
+request eight CPUs and 34,359,738,368 bytes of RAM, with the shared Docker
+scratch estimate. These are scheduling hints. `envelope_confirmed` remains
+false because the client cannot authenticate the joint test, database and
+service limits. Report the visible affinity, VM memory and swap, kernel,
+client CPU, high-water RSS, client I/O and cgroup-v2 root counters at the
+recorded checkpoints. Missing counters remain unknown. VM-wide or cgroup
+values may include unrelated activity. They do not prove device writes,
+peak service RSS, allocator activity or exclusive access to eight vCPUs and
+32 GiB. Never sum WAL growth and device writes.
+
+Bound query concurrency to eight, per-operation PostgreSQL work memory to
+32 MiB, parallel workers per gather to zero, lock waits to ten seconds and
+query statements to 30 seconds. Load and full verification statements
+have a 30-minute cap. The driver caps the client at 90 minutes. A timeout,
+interruption or correctness error invalidates the run. Preserve earlier
+outputs as partial evidence. A failed or censored run has no qualifying
+percentile.
+
+Private undeclared artifacts include the following files.
+
+* `storage.json` contains fixture image, versions, database size and WAL
+  positions before and after the control.
+* `ingestion.json` records load, update, both exports and resource snapshots.
+* `plans.json` records representative analyzed plans by input stratum. Only
+  whitelisted statistics, relation and index names survive. Multiply actual
+  rows and filtered rows by loop counts when inspecting scans. Revision
+  plans use rolled-back writes. Check for whole-table scans before interpreting
+  any local measurement. A systematic full scan disqualifies a local query.
+* Per-operation files carry raw anonymous request counts and latencies,
+  nearest-rank p50, p95 and p99 by stratum and together, observed excess over
+  the target and wall throughput. `capacity.json` summarizes the run.
+  `failure.json` records a bounded error class and source locations if the
+  client can report them. A worker kill can prevent final output.
+
+These are single-run diagnostics. They do not satisfy the paired comparison,
+cold-cache, hardware verification, authorization or engine qualification
+requirements in the [benchmark plan](../../../docs/src/architecture/eskg-research/benchmarks.md).
+
+## Two-hop timeout and follow-up protocol
+
+The [initial full invocation](https://app.buildbuddy.io/invocation/a55263bc-4f5e-431a-b369-e7a6dee9ef42)
+failed during the eight-client fresh-connection two-hop pass. PostgreSQL
+cancelled a statement while the Python client consumed its result. The
+worker remained alive. The initial diagnostics did not record the exact
+failed request. No complete latency qualification follows from this run.
+
+The retained client samples show a large skew. One-client request 21
+expanded 234,137 first occurrences into 46,592,694 paths but only 18,381
+distinct final destinations. Complete output and oracle comparison took
+23.196 s with a fresh connection and 24.178 s warm. The next slowest warm
+request took 2.141 s. The representative hub plan (request 1, a different
+hub) used two `cap_out` index scans, a nested loop, memoization and
+incremental sort. This supports fan-out and client backpressure as a
+hypothesis. It cannot identify the cancelled plan. The initial Linux
+6.18.57 worker reported AMD EPYC, CPU affinity 0–10, 34,439,240 KiB VM
+memory, no swap and a 1,055,584 KiB client high-water RSS at failure.
+Root CPU and memory quota files were unavailable. This worker does not
+establish the requested eight-vCPU and 32-GiB limit.
+
+The follow-up keeps the same ordered SQL, full response, per-statement
+30-second limit and request schedule. It requests binary integer results
+for two-hop paths. The oracle computes one interval per first occurrence
+from the source index and uses cumulative ends to map each output position
+back to its contributing pair. Compare at most 8,192 rows per block and
+require exact end-of-stream. Retain all repetitions, validate targets and
+calculate distinct destinations across the entire stream. The control test
+compares this traversal with a separate nested-loop source replay across
+empty, repeated and truncated intervals. Each phase reports its largest
+response and slowest sample. A failing query logs its anonymous position,
+pass, stratum, elapsed time and error class before failing the test.

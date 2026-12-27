@@ -1,0 +1,84 @@
+# gazelle:ignore
+load("@rules_python//python:defs.bzl", "py_binary", "py_library", "py_test")
+load("@rules_rust//rust:defs.bzl", "rust_test")
+load("//benchmarks/eskg:worker.bzl", "LINUX_IMAGE")
+load("//build:testing.bzl", "DOCKER_TEST_EXEC_PROPERTIES")
+
+package(default_visibility = ["//visibility:private"])
+
+py_library(
+    name = "controls",
+    testonly = True,
+    srcs = [
+        "corpus.py",
+        "measurements.py",
+        "projection.py",
+        "queries.py",
+        "resources.py",
+    ],
+    imports = ["../.."],
+    deps = [
+        "//benchmarks/eskg:download",
+        "//benchmarks/eskg/tgb:replay",
+        "//benchmarks/eskg/tgb:source",
+        "@pip//numpy",
+        "@pip//psycopg",
+        "@pip//psycopg_binary",
+    ],
+)
+
+py_test(
+    name = "controls_test",
+    size = "small",
+    srcs = ["controls_test.py"],
+    deps = [
+        ":controls",
+        "@pip//numpy",
+    ],
+)
+
+py_binary(
+    name = "client",
+    testonly = True,
+    srcs = ["client.py"],
+    deps = [":controls"],
+)
+
+[
+    rust_test(
+        name = mode + "_test",
+        size = "enormous",
+        srcs = ["driver.rs"],
+        crate_root = "driver.rs",
+        data = [
+            ":client",
+            "//benchmarks/eskg/storage:provision",
+        ],
+        edition = "2024",
+        env = {"POPULATION": mode},
+        exec_properties = DOCKER_TEST_EXEC_PROPERTIES | {"test.container-image": LINUX_IMAGE} | properties,
+        tags = [
+            "manual",
+            "benchmark",
+            "integration",
+            "no-cache",
+            "no-sandbox",
+            "requires-docker",
+        ] + extra_tags,
+        deps = [
+            "//benchmarks/eskg/storage:fixture",
+            "@crates//:anyhow",
+            "@crates//:serde_json",
+            "@crates//:sqlx",
+            "@crates//:tokio",
+        ],
+    )
+    for mode, properties, extra_tags in [
+        ("smoke", {}, []),
+        ("github", {
+            "test.EstimatedCPU": "8",
+            "test.EstimatedMemory": "34359738368",
+            "test.network": "external",
+        }, ["requires-network"]),
+    ]
+]
