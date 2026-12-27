@@ -266,3 +266,11 @@ read. Replay one complete current projection at a time in manifest order.
 Charge staging and chronological decoding to both inclusive timing scopes.
 Only the initial projection for controls, the active states, the bounded
 interned observation index and aggregate measurements survive each step.
+
+Each range has at most four attempts for HTTP 429, 500, 502, 503 or 504,
+HTTPX timeouts and read errors. Delays are at least 2, 4 and 8 seconds.
+A valid Retry-After header may increase a delay to 90 seconds. Longer
+requests abort the acquisition. Each retry
+starts at the same offset and rewrites the entire span. Other failures
+and response validation errors fail immediately. The digest check still
+covers the complete assembled archive.

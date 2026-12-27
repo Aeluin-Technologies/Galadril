@@ -193,3 +193,10 @@ py_test(
     ]
     for trial in range(1, 4)
 ]
+
+py_test(
+    name = "ranges_test",
+    size = "small",
+    srcs = ["ranges_test.py"],
+    deps = [":baseline", "@pip//httpx"],
+)
