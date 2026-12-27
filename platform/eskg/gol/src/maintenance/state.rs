@@ -45,6 +45,7 @@ pub struct State {
     pub(super) provenance: Provenance,
     pub(super) reverse: Links,
     pub(super) index: Index,
+    commitment: [u8; 32],
     frame: Frame,
     output: Vec<u8>,
     certificate: Vec<u8>,
@@ -114,21 +115,26 @@ impl Cut {
         Ok(())
     }
 
-    fn validate(
-        &mut self,
-        program: &Program,
-    ) -> Result<(Provenance, Snapshot), Error> {
+    pub(super) fn check_size(&self) -> Result<(), Error> {
         if self.claims.len() > 4096 || self.proofs.len() > LIMIT {
             return Err(Error::Budget);
         }
         let mut budget = LIMIT;
-        let mut covered = BTreeSet::new();
         for proof in &self.proofs {
             budget = budget
                 .checked_sub(proof.inputs().len() + 3)
                 .ok_or(Error::Budget)?;
-            covered.insert(proof.output());
         }
+        Ok(())
+    }
+
+    fn validate(
+        &mut self,
+        program: &Program,
+    ) -> Result<(Provenance, Snapshot), Error> {
+        self.check_size()?;
+        let covered: BTreeSet<_> =
+            self.proofs.iter().map(Justification::output).collect();
         for reference in self.claims.keys() {
             if reference.tenant() != self.tenant.as_str() {
                 return Err(Error::Scope);
@@ -191,7 +197,8 @@ impl State {
         let model = mode.solve(frame.pin, &snapshot)?;
         let certificate = certification::encode(frame.pin, &model)
             .map_err(|_| Error::InvalidLineage)?;
-        let output = frame.close(&model)?;
+        let commitment = frame.pin.commitment(model.snapshot());
+        let output = frame.close(&model, commitment)?;
         let mut reverse = Links::new();
         let mut index = Index::claims(&cut);
         for id in model.supports() {
@@ -208,6 +215,7 @@ impl State {
             provenance,
             reverse,
             index,
+            commitment,
             frame,
             output,
             certificate,
@@ -236,7 +244,7 @@ impl State {
 
     /// GOL commitment covering the full framed cut, facts and rules.
     pub fn commitment(&self) -> [u8; 32] {
-        self.frame.pin.commitment(self.model.snapshot())
+        self.commitment
     }
 
     /// Canonical occurrence records and raw host commitments.

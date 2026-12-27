@@ -35,7 +35,7 @@ struct Shape {
     retained: usize,
     proofs: (usize, usize),
     enabled: usize,
-    controls_changed: bool,
+    controls: ([u8; 32], [u8; 32]),
 }
 
 impl Shape {
@@ -57,7 +57,7 @@ impl Shape {
             retained,
             proofs: (old.proofs.len(), cut.proofs.len()),
             enabled: state.model.supports().len(),
-            controls_changed: old.pin.inputs() != cut.pin.inputs(),
+            controls: (*old.pin.inputs(), *cut.pin.inputs()),
         }
     }
 }
@@ -67,6 +67,7 @@ impl Shape {
 /// epoch. Discard it on revocation. Never publish timing, sample counts or
 /// path choice. Comparable cardinalities do not guarantee comparable costs.
 pub struct Calibration {
+    environment: Key,
     shape: Shape,
     revision_first: u32,
     rebuild_first: u32,
@@ -75,12 +76,19 @@ pub struct Calibration {
 
 impl Calibration {
     /// Start without a preference. Inputs require prior host authorization.
+    /// The host binds the environment key to worker, audience and policy
+    /// epoch.
     ///
     /// # Errors
     /// Refuses a mismatched scope, discontinuity or immutable proof rewrite.
-    pub fn new(state: &State, cut: &Cut) -> Result<Self, Error> {
+    pub fn new(
+        state: &State,
+        cut: &Cut,
+        environment: &Key,
+    ) -> Result<Self, Error> {
         state.validate_successor(cut)?;
         Ok(Self {
+            environment: environment.clone(),
             shape: Shape::of(state, cut),
             revision_first: 0,
             rebuild_first: 0,
@@ -88,8 +96,14 @@ impl Calibration {
         })
     }
 
-    pub(super) fn prefers_rebuild(&self, state: &State, cut: &Cut) -> bool {
-        self.unanimous &&
+    pub(super) fn prefers_rebuild(
+        &self,
+        state: &State,
+        cut: &Cut,
+        environment: &Key,
+    ) -> bool {
+        &self.environment == environment &&
+            self.unanimous &&
             self.revision_first >= 3 &&
             self.revision_first == self.rebuild_first &&
             self.shape == Shape::of(state, cut)
@@ -127,9 +141,12 @@ impl Calibration {
         program: &Program,
         cut: &Cut,
         order: Order,
+        environment: &Key,
     ) -> Result<Sample, Error> {
         state.validate_successor(cut)?;
-        if self.shape != Shape::of(state, cut) {
+        if &self.environment != environment ||
+            self.shape != Shape::of(state, cut)
+        {
             return Err(Error::Scope);
         }
         let trial = |rebuild| -> Result<(Delta, Duration), Error> {

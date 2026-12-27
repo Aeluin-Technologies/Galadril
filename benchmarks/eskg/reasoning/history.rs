@@ -188,7 +188,9 @@ fn paired_dispatch_is_checked_against_fresh_materialization() -> Result<()> {
         ensure!(facts.pop() == Some(ab));
         facts.push(bd);
         let next = checked(cut(4, &facts, &retained))?;
-        let mut profile = checked(Calibration::new(&state, &next))?;
+        let environment = checked(Key::new("fixture"))?;
+        let mut profile =
+            checked(Calibration::new(&state, &next, &environment))?;
         let mut unanimous = true;
         for pair in 0..6 {
             let order = if (pair + seed).is_multiple_of(2) {
@@ -196,11 +198,21 @@ fn paired_dispatch_is_checked_against_fresh_materialization() -> Result<()> {
             } else {
                 Order::RebuildFirst
             };
-            let sample =
-                checked(profile.measure(&state, &program, &next, order))?;
+            let sample = checked(profile.measure(
+                &state,
+                &program,
+                &next,
+                order,
+                &environment,
+            ))?;
             unanimous &= sample.rebuild < sample.revision;
         }
-        let selected = checked(state.adapt(&program, next.clone(), &profile))?;
+        let selected = checked(state.adapt(
+            &program,
+            next.clone(),
+            &profile,
+            &environment,
+        ))?;
         let cold = checked(State::rebuild(&program, next))?;
         ensure!((selected.strategy == Strategy::MeasuredRebuild) == unanimous);
         ensure!(cold.output() == selected.next.output());

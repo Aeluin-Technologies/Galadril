@@ -11,12 +11,20 @@ use super::{Cut, State};
 /// checks must also cover the complete input commitment, including controls
 /// that do not occur in a positive derivation.
 pub struct Explanation<'a> {
+    occurrences: BTreeMap<Atom, &'a [Ref]>,
     atoms: BTreeSet<Atom>,
     rules: BTreeSet<RuleId>,
     evidence: Witness<'a>,
 }
 
 impl Explanation<'_> {
+    /// Ordered assertion or relation occurrences issuing this precise atom.
+    /// Resolve their proof outputs in [Self::evidence]. Derived atoms may
+    /// have no direct issuers even when supported by multiple groundings.
+    pub fn occurrences(&self, atom: Atom) -> &[Ref] {
+        self.occurrences.get(&atom).copied().unwrap_or_default()
+    }
+
     /// Signed premises and conclusions including the queried atom.
     pub fn atoms(&self) -> &BTreeSet<Atom> {
         &self.atoms
@@ -64,12 +72,17 @@ impl State {
     /// evidence roots and proof occurrences. This is never a release permit.
     ///
     /// # Errors
-    /// Rejects absent atoms, incomplete proofs and exhausted budgets.
+    /// Rejects stale commitments, absent atoms, incomplete proofs and
+    /// exhausted budgets.
     pub fn explain(
         &self,
+        expected: &[u8; 32],
         goal: Atom,
         mut budget: usize,
     ) -> Result<Explanation<'_>, Error> {
+        if expected != &self.commitment() {
+            return Err(Error::Scope);
+        }
         if !self.model.atoms().contains(&goal) {
             return Err(Error::Unavailable);
         }
@@ -96,11 +109,19 @@ impl State {
                 }
             }
         }
-        let roots = atoms.iter().flat_map(|atom| {
-            self.index.occurrences.get(atom).into_iter().flatten()
-        });
+        let occurrences: BTreeMap<_, _> = atoms
+            .iter()
+            .filter_map(|atom| {
+                self.index
+                    .occurrences
+                    .get(atom)
+                    .map(|refs| (*atom, refs.as_slice()))
+            })
+            .collect();
+        let roots = occurrences.values().copied().flatten();
         let evidence = self.provenance.witnesses(roots, budget)?;
         Ok(Explanation {
+            occurrences,
             atoms,
             rules,
             evidence,

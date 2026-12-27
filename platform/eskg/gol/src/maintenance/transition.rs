@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use eskg_core::{Error, Ref, Stable};
+use eskg_core::{Error, Key, Ref, Stable};
 use galadril_ontology::deduction::Atom;
 use galadril_ontology::rules::Program;
 
@@ -95,9 +95,7 @@ impl State {
         if old.revision.checked_add(1) != Some(new.revision) {
             return Err(Error::Conflict);
         }
-        if new.claims.len() > 4096 || new.proofs.len() > LIMIT {
-            return Err(Error::Budget);
-        }
+        new.check_size()?;
         let proofs: BTreeMap<_, _> =
             old.proofs.iter().map(|p| (p.id(), p)).collect();
         for proof in &new.proofs {
@@ -186,8 +184,9 @@ impl State {
         program: &Program,
         cut: Cut,
         costs: &Calibration,
+        environment: &Key,
     ) -> Result<Delta, Error> {
-        let rebuild = costs.prefers_rebuild(self, &cut);
+        let rebuild = costs.prefers_rebuild(self, &cut, environment);
         self.transition(program, cut, rebuild)
     }
 

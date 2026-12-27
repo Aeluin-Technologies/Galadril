@@ -133,9 +133,13 @@ impl Frame {
         })
     }
 
-    pub(super) fn close(&mut self, model: &Model) -> Result<Vec<u8>, Error> {
+    pub(super) fn close(
+        &mut self,
+        model: &Model,
+        commitment: Digest32,
+    ) -> Result<Vec<u8>, Error> {
         let mut output = b"ESKG/closure/v1\0".to_vec();
-        output.extend(self.pin.commitment(model.snapshot()));
+        output.extend(commitment);
         count(&mut output, model.atoms().len())?;
         for atom in model.atoms() {
             output.extend(atom.0.to_be_bytes());

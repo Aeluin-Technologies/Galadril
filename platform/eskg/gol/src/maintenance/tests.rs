@@ -66,6 +66,37 @@ fn inputs(
 }
 
 #[test]
+fn calibration_rejects_excess_proof_units_before_copying_the_cut()
+-> Result<(), Error> {
+    use super::{Calibration, Order};
+    let p = program()?;
+    let state = State::rebuild(&p, inputs(&p, 1, &[])?)?;
+    let mut next = inputs(&p, 2, &[])?;
+    let mut profile = Calibration::new(&state, &next, &Key::new("epoch1")?)?;
+    for key in ["1", "2", "3", "4", "5"] {
+        next.proofs.push(Justification::new(
+            item(Kind::Evidence, key)?,
+            item(Kind::Observation, key)?,
+            item(Kind::Activity, key)?,
+            vec![
+                Dependency::new(Role::Source, item(Kind::Source, key)?)?;
+                4096
+            ],
+        )?);
+    }
+    let environment = Key::new("epoch1")?;
+    assert!(matches!(
+        Calibration::new(&state, &next, &environment),
+        Err(Error::Budget)
+    ));
+    assert!(matches!(
+        profile.measure(&state, &p, &next, Order::ReviseFirst, &environment),
+        Err(Error::Budget)
+    ));
+    Ok(())
+}
+
+#[test]
 fn measured_component_rebuild_preserves_all_deltas_and_refuses_bad_inputs()
 -> Result<(), Error> {
     use std::time::Duration;
@@ -77,19 +108,28 @@ fn measured_component_rebuild_preserves_all_deltas_and_refuses_bad_inputs()
     let state = State::rebuild(&p, prior)?;
     let next = inputs(&p, 2, &[("1", "A", "B"), ("3", "C", "B")])?;
     let expected = state.advance(&p, next.clone())?;
-    let mut profile = Calibration::new(&state, &next)?;
+    let environment = Key::new("epoch1")?;
+    let mut profile = Calibration::new(&state, &next, &environment)?;
     let fast = Duration::from_micros(1);
     let slow = Duration::from_micros(10);
     for order in [Order::ReviseFirst, Order::RebuildFirst] {
         assert_eq!(
-            state.adapt(&p, next.clone(), &profile)?.strategy,
+            state
+                .adapt(&p, next.clone(), &profile, &environment)?
+                .strategy,
             Strategy::Revise
         );
         for _ in 0..3 {
             profile.observe(order, slow, fast)?;
         }
     }
-    let chosen = state.adapt(&p, next.clone(), &profile)?;
+    assert_eq!(
+        state
+            .adapt(&p, next.clone(), &profile, &Key::new("epoch2")?)?
+            .strategy,
+        Strategy::Revise,
+    );
+    let chosen = state.adapt(&p, next.clone(), &profile, &environment)?;
     assert_eq!(chosen.strategy, Strategy::MeasuredRebuild);
     assert_eq!(chosen.next.output(), expected.next.output());
     assert_eq!(chosen.next.certificate(), expected.next.certificate());
@@ -100,18 +140,24 @@ fn measured_component_rebuild_preserves_all_deltas_and_refuses_bad_inputs()
     assert_eq!(chosen.removed, expected.removed);
 
     let other = inputs(&p, 2, &[])?;
-    assert_eq!(state.adapt(&p, other, &profile)?.strategy, Strategy::Revise);
+    assert_eq!(
+        state.adapt(&p, other, &profile, &environment)?.strategy,
+        Strategy::Revise
+    );
     let forged = inputs(&p, 2, &[("1", "B", "A"), ("3", "C", "B")])?;
-    assert!(state.adapt(&p, forged, &profile).is_err());
+    assert!(state.adapt(&p, forged, &profile, &environment).is_err());
     let mut changed = next.clone();
     changed.pin =
         Pin::new([2; 32], [9; 32], [4; 32]).map_err(|_| Error::Scope)?;
     assert_eq!(
-        state.adapt(&p, changed, &profile)?.strategy,
+        state.adapt(&p, changed, &profile, &environment)?.strategy,
         Strategy::Rebind
     );
     profile.observe(Order::ReviseFirst, fast, slow)?;
-    assert_eq!(state.adapt(&p, next, &profile)?.strategy, Strategy::Revise);
+    assert_eq!(
+        state.adapt(&p, next, &profile, &environment)?.strategy,
+        Strategy::Revise
+    );
     Ok(())
 }
 
@@ -137,12 +183,24 @@ fn trace_keeps_every_grounding_across_cycles_and_coincident_evidence()
         .atom("Reach", &["A", "C"], Polarity::Refute)
         .map_err(|_| Error::InvalidTuple)?;
     for current in [&state, &recovered] {
-        assert!(matches!(current.explain(goal, 2), Err(Error::Budget)));
+        let commitment = current.commitment();
         assert!(matches!(
-            current.explain(absent, 512),
+            current.explain(&commitment, goal, 2),
+            Err(Error::Budget)
+        ));
+        assert!(matches!(
+            current.explain(&commitment, absent, 512),
             Err(Error::Unavailable)
         ));
-        let why = current.explain(goal, 512)?;
+        let why = current.explain(&commitment, goal, 512)?;
+        let ab = p
+            .atom("Edge", &["A", "B"], Polarity::Support)
+            .map_err(|_| Error::InvalidTuple)?;
+        assert_eq!(
+            why.occurrences(ab),
+            &[item(Kind::Assertion, "1")?, item(Kind::Assertion, "2")?]
+        );
+        assert!(why.occurrences(goal).is_empty());
         assert_eq!(why.evidence().proofs().len(), 12);
         for (key, _, _) in rows {
             assert!(
@@ -172,7 +230,11 @@ fn trace_keeps_every_grounding_across_cycles_and_coincident_evidence()
         assert_eq!(why.atoms(), &closure);
     }
     let update = state.advance(&p, inputs(&p, 2, &[("5", "A", "C")])?)?;
-    let why = update.next.explain(goal, 512)?;
+    assert!(matches!(
+        update.next.explain(&state.commitment(), goal, 512),
+        Err(Error::Scope)
+    ));
+    let why = update.next.explain(&update.next.commitment(), goal, 512)?;
     assert_eq!(why.rules().len(), 1);
     assert_eq!(why.evidence().proofs().len(), 2);
     assert!(

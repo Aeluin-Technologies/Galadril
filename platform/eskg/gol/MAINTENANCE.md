@@ -26,8 +26,9 @@ partition, uncontrolled effect or negation by absence is supported.
    new evidence for a surviving tuple and another valid derivation can all
    require a witness refresh with no signed membership delta.
 4. [Explain](src/maintenance/lineage.rs) a signed goal using the inverse
-   head and issued fact indexes. Resolve every returned rule in the same
-   verified model. Follow every enabled body and retain recursive back
+   head and issued fact indexes. Supply the authenticated cut commitment
+   with the atom number. Resolve each issuer with `occurrences` and every
+   rule in the same verified model. Follow all bodies and retain recursive back
    edges. Traverse the union of original witnesses with one shared budget.
    The answer includes activity, proof, observation and source occurrences.
    The slice alone cannot authorize an answer. Retain the complete cut,
@@ -71,9 +72,10 @@ statistical guarantee. Both choices use the same successor checks, retain
 the dictionary and compute exact deltas. A changed definition still retires
 the entire namespace. No failure can trigger an alternate solver.
 
-Restrict reuse to the measured host configuration, authorized population and
-policy epoch. ESKG additionally checks tenant, domain, collection, archive,
-program, control change, old and new occurrence and proof counts, retained
+Supply an authenticated environment key covering the measured host
+configuration, authorized population and policy epoch at creation, sampling
+and dispatch. ESKG checks that key, tenant, domain, collection, archive,
+program, both control commitments, old and new occurrence and proof counts, retained
 claims and prior grounding count. Similar counts need not imply similar
 topology. Discard stale profiles, especially after revocation. Never expose
 the observations, chosen path or private timings. Calibrating on every live
