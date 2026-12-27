@@ -1,6 +1,6 @@
 //! Protect the boundary between private host decisions and structural checks.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use eskg_core::{BindingContext, Error, Key, Kind, Ref};
 use galadril_ontology::instance::{
@@ -132,6 +132,16 @@ impl Model {
         )
         .map_err(|_| Error::InvalidTuple)?;
         check_handles(address, instance)?;
+        // GOL limits reference occurrences. The host separately bounds the
+        // number of distinct identities before resolving any endpoint.
+        let identities = checked
+            .references
+            .iter()
+            .map(|link| &link.instance_id)
+            .collect::<BTreeSet<_>>();
+        if identities.len() > 64 {
+            return Err(Error::Budget);
+        }
         let mut targets = Vec::with_capacity(checked.references.len());
         let mut resolved = BTreeMap::new();
         for link in &checked.references {

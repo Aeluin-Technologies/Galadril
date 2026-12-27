@@ -106,6 +106,7 @@ struct Fixture {
     wrong_pin: bool,
     wrong_kind: bool,
     calls: Cell<usize>,
+    resolutions: Cell<usize>,
 }
 
 impl Host for Fixture {
@@ -131,6 +132,7 @@ impl Host for Fixture {
         manifest: &Manifest,
         link: &InstanceReference,
     ) -> Result<Target, Error> {
+        self.resolutions.set(self.resolutions.get() + 1);
         let mut pin = manifest.pin.clone();
         let (symbol, kind) = match link.member.as_str() {
             "occurrence" if !self.wrong_kind => ("Event", Kind::Event),
@@ -280,6 +282,45 @@ fn entity(
         .map_err(|_| Error::InvalidTuple)?;
     row.body.fields.insert("objectId".into(), json!(id(1)));
     Ok((manifest, address, row))
+}
+
+#[test]
+fn endpoint_budget_precedes_resolution_and_preserves_role_occurrences() -> Test
+{
+    let model = compile()?;
+    for count in [64, 65] {
+        let host = Fixture::default();
+        let members: Vec<_> = (2..2 + count).map(id).collect();
+        let (manifest, address, row) = entity(
+            &model,
+            "Event",
+            Kind::Event,
+            json!({"eventKind":"purchase","startMicros":"1","endMicros":"2","participants":members}),
+        )?;
+        let result = model.admit(&manifest, &address, &row, &host);
+        if count == 64 {
+            assert_eq!(result?.links().len(), 64);
+        } else {
+            assert!(matches!(result, Err(Error::Budget)));
+            assert_eq!(host.resolutions.get(), 0);
+        }
+    }
+    let (manifest, address, mut row) = fixture(&model)?;
+    row.body = serde_json::from_value(json!({
+        "fields":{"objectId":id(1),"priceMinor":"900","currency":"EUR"},
+        "roles":{"buyer":[id(2)],"seller":[id(3)],"target":[id(2)],"occurrence":[id(6)]}
+    })).map_err(|_| Error::InvalidTuple)?;
+    let checked =
+        model.admit(&manifest, &address, &row, &Fixture::default())?;
+    assert_eq!(
+        checked
+            .links()
+            .iter()
+            .filter(|(_, r)| r.key() == id(2))
+            .count(),
+        2
+    );
+    Ok(())
 }
 
 #[test]
