@@ -8,6 +8,7 @@ from time import perf_counter_ns, process_time_ns
 
 from eskg.gtfs.control import render_rule
 from eskg.gtfs.materialize import Data, Rule
+from eskg.gtfs.partition import ShapeFiles, render_shapes
 
 
 @dataclass(frozen=True, slots=True)
@@ -23,7 +24,7 @@ class Snapshot:
 
 
 def snapshot(root: Path, maps: tuple[Rule, ...], after: Data, *,
-             prior: tuple[Data, Snapshot] | None = None) -> Snapshot:
+             prior: tuple[Data, Snapshot] | None = None, parts: ShapeFiles | None = None) -> Snapshot:
     """Retain the base and publish a new in-process manifest only after fsync."""
     start = perf_counter_ns()
     cpu = process_time_ns()
@@ -46,7 +47,10 @@ def snapshot(root: Path, maps: tuple[Rule, ...], after: Data, *,
             continue
         path = root / f"{index:03}.nt"
         with path.open("xb") as output:
-            render_rule(after, maps, rule, output)
+            if parts is not None and rule.table == "SHAPES":
+                render_shapes(after, maps, rule, parts, output)
+            else:
+                render_rule(after, maps, rule, output)
             output.flush()
             os.fsync(output.fileno())
             size += output.tell()

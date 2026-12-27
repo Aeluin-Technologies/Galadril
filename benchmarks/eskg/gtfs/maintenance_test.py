@@ -6,9 +6,25 @@ from tempfile import TemporaryDirectory
 
 from eskg.gtfs.maintenance import compare, snapshot
 from eskg.gtfs.materialize import Data, Rule
+from eskg.gtfs.partition import ShapeFiles
 
 
 class MaintenanceTest(unittest.TestCase):
+    def test_all_points_of_retired_shape_removed(self) -> None:
+        maps = (Rule("SHAPES","urn:s:{shape_id}-{seq}", "<urn:p>", reference="seq"),)
+        with TemporaryDirectory() as work:
+            root = Path(work)
+            with ShapeFiles(root, 3) as parts:
+                for key in ("A","B"):
+                    for seq in ("1","2"):
+                        parts.add({"shape_id":key, "seq":seq})
+            base: Data = {"SHAPES":[{"shape_id":"A"},{"shape_id":"B"}]}
+            after: Data = {"SHAPES":[{"shape_id":"A"}]}
+            expected: Data = {"SHAPES":[{"shape_id":"A","seq":"1"},{"shape_id":"A","seq":"2"}]}
+            first = snapshot(root / "before", maps, base, parts=parts)
+            candidate = snapshot(root / "after", maps, after, prior=(base, first), parts=parts)
+            compare(candidate, snapshot(root / "direct", maps, expected))
+
     def test_only_affected_rules_replace_segments(self) -> None:
         maps = (
             Rule("A", "urn:a:{key}", "<urn:p>", reference="label"),

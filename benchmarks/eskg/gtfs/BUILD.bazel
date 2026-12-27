@@ -155,6 +155,8 @@ py_test(
         ("raw_replay", 0, "all", "csv"),
         ("scale_1_replay", 1, "all", "csv"),
         ("scale_1_maintenance", 1, "maintenance", "csv"),
+        ("scale_1_maintenance_partitioned", 1, "paired", "csv"),
+        ("scale_100_maintenance", 100, "paired", "csv"),
         ("scale_10_maintenance", 10, "maintenance", "csv"),
         ("scale_10_base", 10, "base", "csv"),
         ("scale_1_partitioned", 1, "partitioned", "csv"),
@@ -256,12 +258,12 @@ py_library(
     name = "maintenance",
     srcs = ["maintenance.py"],
     imports = ["../.."],
-    deps = [":control", ":materialize"],
+    deps = [":control", ":materialize", ":partition"],
 )
 
 py_test(
     name = "maintenance_test",
     size = "small",
     srcs = ["maintenance_test.py"],
-    deps = [":maintenance", ":materialize"],
+    deps = [":maintenance", ":materialize", ":partition"],
 )

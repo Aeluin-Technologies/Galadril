@@ -336,3 +336,15 @@ blocks are kernel accounting, not device telemetry. Empty segments count
 as files. This is a one-pass maintenance diagnostic without durable
 manifest recovery, cumulative history retention or SPARQL index updates.
 Do not score these samples as the repeated study or production runtime.
+
+Run `:scale_1_maintenance_partitioned` before `:scale_100_maintenance`.
+These two actions accept a single operation-rate test argument and default
+to `modify-5`. For a nonempty scale-1 diagnostic use
+`--test_arg=delete-50`. Each action retains all immutable shape points
+on disk, recomputes point inclusion from surviving shape IDs, and merges
+sorted runs of every affected shape rule. The full peer runs the same
+merge for every shape rule. This is valid for this frozen change family,
+which can remove whole shapes but cannot modify individual shape points.
+Staging the immutable source partitions is outside both timed regions.
+Intermediate sort writes contribute to process output blocks. Logical
+segment bytes measure final files only.

@@ -8,8 +8,8 @@ from heapq import merge
 from pathlib import Path
 from typing import BinaryIO, Self, TextIO
 
-from eskg.gtfs.control import Commitment, checked_rule
-from eskg.gtfs.materialize import Rule
+from eskg.gtfs.control import Commitment, checked_rule, render_rule
+from eskg.gtfs.materialize import Data, Rule
 from eskg.gtfs.seed import Record, Tables, required
 
 
@@ -116,3 +116,21 @@ def checked_graph(data: Tables, maps: tuple[Rule, ...], parts: ShapeFiles, outpu
         _merged(runs[i], output) if i in runs else checked_rule(data, maps, rule, output)
         for i, rule in enumerate(maps)
     )
+
+
+def render_shapes(data: Data, maps: tuple[Rule, ...], rule: Rule,
+                  parts: ShapeFiles, output: BinaryIO) -> Commitment:
+    """Render a fresh complete shape segment over an immutable point population."""
+    active = {key for row in data["SHAPES"] if (key := row["shape_id"])}
+    if len(active) != len(data["SHAPES"]) or not active <= parts.ids:
+        raise ValueError("Invalid shape inventory")
+    if rule.target and (rule.child != "shape_id" or rule.parent != "shape_id"):
+        raise ValueError("Nonlocal shape join")
+    runs: list[Path] = []
+    for index, path in enumerate(parts.paths):
+        bucket: Data = {**data, "SHAPES": parts.rows(index, active)}
+        run = path.with_suffix(".sort")
+        with run.open("xb") as stream:
+            render_rule(bucket, maps, rule, stream)
+        runs.append(run)
+    return _merged(runs, output)

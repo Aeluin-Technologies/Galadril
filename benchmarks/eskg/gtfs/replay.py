@@ -132,12 +132,14 @@ def _measure(root: Path, library: Library, queries: dict[str, str], label: str, 
     return results
 
 
-def _trial(root: Path, maps: tuple[Rule, ...], tables: Tables) -> None:
+def _trial(root: Path, maps: tuple[Rule, ...], tables: Tables, *, parts: ShapeFiles | None = None, only: str | None = None) -> None:
     base = fixture(tables)
     base.validate()
-    first = snapshot(root / "before", maps, tables)
+    first = snapshot(root / "before", maps, tables, parts=parts)
     for position, operation in enumerate(Operation):
         for step, rate in enumerate(RATES):
+            if only is not None and only != f"{operation.value}-{rate}":
+                continue
             change = edits(base, operation, rate)
             for feed in Feed:
                 reconcile(base, change, feed)
@@ -146,11 +148,11 @@ def _trial(root: Path, maps: tuple[Rule, ...], tables: Tables) -> None:
                 prior = (tables, first)
                 candidate_first = (position + step) % 2 == 0
                 if candidate_first:
-                    candidate = snapshot(Path(work) / "candidate", maps, successor, prior=prior)
-                    full = snapshot(Path(work) / "full", maps, successor)
+                    candidate = snapshot(Path(work) / "candidate", maps, successor, prior=prior, parts=parts)
+                    full = snapshot(Path(work) / "full", maps, successor, parts=parts)
                 else:
-                    full = snapshot(Path(work) / "full", maps, successor)
-                    candidate = snapshot(Path(work) / "candidate", maps, successor, prior=prior)
+                    full = snapshot(Path(work) / "full", maps, successor, parts=parts)
+                    candidate = snapshot(Path(work) / "candidate", maps, successor, prior=prior, parts=parts)
                 compare(candidate, full)
                 def counters(sample: Snapshot) -> dict[str, int]:
                     return {"wall_ns":sample.wall_ns, "cpu_ns":sample.cpu_ns,
@@ -188,6 +190,11 @@ def _partitioned(root: Path, scale: int, scope: str, members: dict[str, bytes], 
     source.unlink()
     _facts("generation", image=IMAGE, files=digests, buckets=parts.sizes, distribution=profile)
     tables["SHAPES"] = [{"shape_id": key} for key in sorted(parts.ids)]
+    if scope.startswith("paired:"):
+        maps = _compile(root, members, engine(root), profile)
+        _trial(root, maps, tables, parts=parts, only=scope.removeprefix("paired:"))
+        parts.cleanup()
+        return
     queries = _queries(members, tables)
     base = fixture(tables)
     base.validate()
@@ -282,11 +289,13 @@ def run(root: Path, scale: int, scope: str, profile: str) -> None:
 
 if __name__ == "__main__":
     scale, scope, profile = int(sys.argv[1]), sys.argv[2], sys.argv[3]
+    if scope == "paired" and len(sys.argv) == 4:
+        scope = "paired:modify-5"
     if len(sys.argv) != 4:
         allowed = {f"{op.value}-{rate}" for op in Operation for rate in RATES}
         if (len(sys.argv) != 5 or scale not in (1, 10, 100)
-                or scope not in ("base", "partitioned") or sys.argv[4] not in allowed):
+                or scope not in ("base", "partitioned", "paired") or sys.argv[4] not in allowed):
             raise ValueError("Expected one frozen operation-rate on a base profile")
-        scope = sys.argv[4]
+        scope = "paired:" + sys.argv[4] if scope == "paired" else sys.argv[4]
     with TemporaryDirectory(dir="/tmp") as work:
         run(Path(work), scale, scope, profile)
