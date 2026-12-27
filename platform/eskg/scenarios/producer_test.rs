@@ -83,6 +83,10 @@ pub struct Generation {
 ///
 /// # Errors
 /// Rejects invalid fixture inputs, failed validation or untrusted signatures.
+///
+/// # Panics
+/// This test-only oracle asserts that all 100 normalized histories are
+/// distinct and that both cuts satisfy each independent fixture expectation.
 pub fn histories() -> Result<Vec<[Generation; 2]>> {
     use Change::*;
     use Shape::*;
