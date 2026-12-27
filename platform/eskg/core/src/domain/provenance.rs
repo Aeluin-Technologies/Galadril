@@ -124,18 +124,47 @@ impl Provenance {
         self.visit_witness(root, || charge(&mut budget))
     }
 
+    /// Traverse a union of proof roots, expanding shared outputs once.
+    /// Every supplied root, including duplicates, consumes one extra unit.
+    /// An empty input describes the evidence of a premise-free derivation.
+    ///
+    /// # Errors
+    /// Refuses the whole slice for a foreign or missing root or exhaustion.
+    pub fn witnesses<'r>(
+        &self,
+        roots: impl IntoIterator<Item = &'r Ref>,
+        mut budget: usize,
+    ) -> Result<Witness<'_>, Error> {
+        let mut keys = BTreeSet::new();
+        for root in roots {
+            charge(&mut budget)?;
+            self.check(root.stable())?;
+            let (key, _) =
+                self.groups.get_key_value(root).ok_or(Error::Unavailable)?;
+            keys.insert(key);
+        }
+        self.traverse(keys, || charge(&mut budget))
+    }
+
     /// Charge the caller's live budget before expanding each occurrence.
     pub(crate) fn visit_witness(
         &self,
         root: &Ref,
-        mut visit: impl FnMut() -> Result<(), Error>,
+        visit: impl FnMut() -> Result<(), Error>,
     ) -> Result<Witness<'_>, Error> {
         self.check(root.stable())?;
         let (key, _) =
             self.groups.get_key_value(root).ok_or(Error::Unavailable)?;
-        let mut references = BTreeSet::from([key]);
+        self.traverse(BTreeSet::from([key]), visit)
+    }
+
+    fn traverse<'a>(
+        &'a self,
+        mut references: BTreeSet<&'a Ref>,
+        mut visit: impl FnMut() -> Result<(), Error>,
+    ) -> Result<Witness<'a>, Error> {
         let mut proofs = Vec::new();
-        let mut pending = vec![key];
+        let mut pending: Vec<_> = references.iter().copied().collect();
         while let Some(output) = pending.pop() {
             visit()?;
             for proof in self.groups.get(output).ok_or(Error::Unavailable)? {

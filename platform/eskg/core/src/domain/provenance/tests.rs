@@ -64,6 +64,17 @@ fn alternatives_retain_all_controls_and_repeated_occurrences()
     ];
     let graph = Provenance::new("t", rows, 128)?;
     let slice = graph.witness(&root, 128)?;
+    let union = graph.witnesses([&root, &assertion, &root], 128)?;
+    assert_eq!(slice.references(), union.references());
+    assert_eq!(union.proofs().len(), 5);
+    assert!(matches!(
+        graph.witnesses([&root, &assertion], 2),
+        Err(Error::Budget)
+    ));
+    assert!(matches!(
+        graph.witnesses([&root, &source], 128),
+        Err(Error::Unavailable)
+    ));
     assert_eq!(slice.proofs().len(), 5);
     assert!(slice.proofs().iter().any(|proof| {
         proof
