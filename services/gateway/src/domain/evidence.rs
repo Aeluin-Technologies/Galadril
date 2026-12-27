@@ -4,6 +4,7 @@
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -116,16 +117,33 @@ pub struct EvidencePosition {
     pub event: String,
     /// Evidence unit within that event.
     pub unit: String,
+    /// Binding to the exact public projection before request-specific
+    /// ranking.
+    projection: [u8; 32],
 }
 
-impl From<&EvidenceRow> for EvidencePosition {
-    fn from(row: &EvidenceRow) -> Self {
-        Self {
+impl TryFrom<&EvidenceRow> for EvidencePosition {
+    type Error = serde_json::Error;
+
+    fn try_from(row: &EvidenceRow) -> Result<Self, Self::Error> {
+        let mut digest = Sha256::new();
+        serde_json::to_writer(
+            &mut digest,
+            &(
+                "eskg/evidence/v1",
+                &row.title,
+                &row.text,
+                &row.metadata,
+                &row.facts,
+            ),
+        )?;
+        Ok(Self {
             micros: row.event_time_us,
             source: row.source_id.clone(),
             event: row.event_id.clone(),
             unit: row.unit_id.clone(),
-        }
+            projection: digest.finalize().into(),
+        })
     }
 }
 

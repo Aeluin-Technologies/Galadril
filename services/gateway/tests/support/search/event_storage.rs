@@ -90,6 +90,16 @@ async fn evidence_filters_use_canonical_events_and_keep_tenants_separate()
         document_id: Some("a".repeat(32)),
         ontology_id: Some("legal".into()),
     };
+    let mut unrelated = database.tenant("tenant_a").await?;
+    sqlx::query(
+        "INSERT INTO eskg_events
+         SELECT tenant_id,'unrelated',event_type,event_time,
+                jsonb_set(properties,'{document_evidence}','false'::jsonb)
+         FROM eskg_events WHERE tenant_id='tenant_a' AND event_id='event-1'",
+    )
+    .execute(&mut *unrelated)
+    .await?;
+    unrelated.commit().await?;
     let validated = filter.clone().validated()?;
     let page = store
         .evidence_page("tenant_a", &validated, None, None, 20)
@@ -104,9 +114,9 @@ async fn evidence_filters_use_canonical_events_and_keep_tenants_separate()
         .evidence_page("tenant_a", &validated, Some("Examens"), None, 20)
         .await?;
     anyhow::ensure!(search.len() == 2);
-    let start = crate::domain::evidence::EvidencePosition::from(
+    let start = crate::domain::evidence::EvidencePosition::try_from(
         search.first().context("missing evidence unit")?,
-    );
+    )?;
     let tail = store
         .evidence_page(
             "tenant_a",
@@ -180,6 +190,31 @@ async fn evidence_filters_use_canonical_events_and_keep_tenants_separate()
         .await?;
     assert!(
         matches!(rest.as_slice(), [last] if last.event_time_us==1_000_001 && last.unit_id=="event-1")
+    );
+    let mut rewrite = database.tenant("tenant_a").await?;
+    let changed = sqlx::query(
+        "UPDATE pipeline_evidence SET text='revised Examens'
+         WHERE tenant_id='tenant_a' AND event_id=$1 AND unit_id=$2 AND source_id=$3"
+    )
+    .bind(&start.event)
+    .bind(&start.unit)
+    .bind(&start.source)
+    .execute(&mut *rewrite)
+    .await?;
+    anyhow::ensure!(changed.rows_affected() == 1);
+    rewrite.commit().await?;
+    anyhow::ensure!(
+        store
+            .evidence_page(
+                "tenant_a",
+                &validated,
+                Some("Examens"),
+                Some(&start),
+                20
+            )
+            .await
+            .is_err(),
+        "Continuation crossed a rewritten evidence anchor"
     );
     let mut other = filter;
     other.originator = Some("other@example.org".into());

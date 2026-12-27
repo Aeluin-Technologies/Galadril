@@ -275,7 +275,10 @@ impl SearchStore for PgSearchStore {
               AND ($4::text IS NULL OR lower(public_source.metadata->>'originator')=$4)
               AND ($5::text IS NULL OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(COALESCE(public_source.metadata->'participants','[]'::jsonb)) address WHERE lower(address)=$5))
               AND ($6::text IS NULL OR public_source.metadata->>'correlation_id'=$6)
-              AND ($7::text IS NULL OR EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE(e.properties->'document_evidence','[]'::jsonb)) doc WHERE doc->>'source_id'=$7))
+              AND ($7::text IS NULL OR EXISTS (SELECT 1 FROM jsonb_array_elements(
+                    CASE WHEN jsonb_typeof(e.properties->'document_evidence')='array'
+                         THEN e.properties->'document_evidence' ELSE '[]'::jsonb END
+                  ) doc WHERE doc->>'source_id'=$7))
               AND ($8::text IS NULL OR e.properties->>'ontology_id'=$8)
               AND ($9::text IS NULL OR (p.unit_id IS NOT NULL AND (search_text_matches(p.text,$9) OR search_text_matches(public_source.metadata::text,$9))))
               AND ($11::text IS NULL OR
@@ -317,11 +320,11 @@ impl SearchStore for PgSearchStore {
             });
         }
         if let Some(position) = after {
+            let anchor =
+                results.first().context("Evidence query unavailable")?;
             anyhow::ensure!(
-                results.first().is_some_and(|row| {
-                    &crate::domain::evidence::EvidencePosition::from(row) ==
-                        position
-                }),
+                &crate::domain::evidence::EvidencePosition::try_from(anchor)? ==
+                    position,
                 "Evidence query unavailable"
             );
             let _anchor = results.remove(0);

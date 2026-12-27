@@ -123,8 +123,28 @@ async fn evidence_cursor_resumes_at_the_next_visible_row_only() -> Result<()> {
             .await
             .is_err()
     );
+    let another_request = QueryContext {
+        request_id: "another".to_owned(),
+        trace_id: Some("fresh".into()),
+        ..context.clone()
+    };
+    let changed = QueryContext {
+        region: Some("different".into()),
+        ..another_request.clone()
+    };
+    ensure!(
+        search
+            .evidence("tenant_a", "user_a", &changed, request(Some(cursor)))
+            .await
+            .is_err()
+    );
     let second = search
-        .evidence("tenant_a", "user_a", &context, request(Some(cursor)))
+        .evidence(
+            "tenant_a",
+            "user_a",
+            &another_request,
+            request(Some(cursor)),
+        )
         .await?;
     ensure!(
         matches!(second.items.as_slice(), [item] if item.event_id == "event-2")

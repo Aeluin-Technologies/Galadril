@@ -196,7 +196,18 @@ impl SearchService {
                 user,
                 &filter,
                 query,
-                profile.as_ref().map(|p| p.space_id())
+                &profile,
+                (
+                    context.mfa_verified,
+                    &context.entity_id,
+                    &context.modality,
+                    &context.state_type,
+                    &context.gis_zone,
+                    &context.role,
+                    &context.region,
+                    context.internal_device,
+                    context.hour_utc,
+                ),
             ))?)
         );
         let resume = after
@@ -228,7 +239,10 @@ impl SearchService {
                 .await?;
             ensure!(candidates.len() <= 32, "Invalid evidence batch");
             let batch_len = candidates.len();
-            scan_after = candidates.last().map(EvidencePosition::from);
+            scan_after = candidates
+                .last()
+                .map(EvidencePosition::try_from)
+                .transpose()?;
             for row in candidates {
                 scanned += 1;
                 if access.visible("event", &row.event_id).await? {
@@ -245,9 +259,9 @@ impl SearchService {
         // Chronological continuation is independent of reranking, removed
         // candidates, and the number of hidden rows visited in storage.
         let after = if lookahead.is_some() {
-            let position = EvidencePosition::from(
+            let position = EvidencePosition::try_from(
                 items.last().context("Missing evidence anchor")?,
-            );
+            )?;
             let payload = secrecy::zeroize::Zeroizing::new(
                 serde_json::to_vec(&position)?,
             );
@@ -348,7 +362,6 @@ impl SearchService {
         tracing::debug!(
             event.name = "evidence.query.completed",
             returned = items.len(),
-            scanned,
             ranked = profile.is_some()
         );
         Ok(EvidencePage {
