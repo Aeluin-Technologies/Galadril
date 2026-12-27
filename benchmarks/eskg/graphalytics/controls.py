@@ -91,3 +91,29 @@ def solve(
     finite = np.isfinite(distances)
     depths[finite] = distances[finite].astype(np.uint64)
     return depths
+
+
+def edge_inventory(path: Path, *, weighted: bool) -> dict[str, int]:
+    """Independently count all published edge rows, including repeated pairs."""
+    columns = {"u": pa.uint64(), "v": pa.uint64()}
+    if weighted:
+        columns["weight"] = pa.float64()
+    counts = {"rows": 0, "loops": 0, "descending": 0, "order_errors": 0}
+    previous = (-1, -1)
+    with batches(path, columns) as stream:
+        for batch in stream:
+            if not batch.num_rows:
+                continue
+            u: IDs = batch.column("u").to_numpy()
+            v: IDs = batch.column("v").to_numpy()
+            counts["rows"] += batch.num_rows
+            counts["loops"] += int(np.count_nonzero(u == v))
+            counts["descending"] += int(np.count_nonzero(u > v))
+            counts["order_errors"] += int((int(u[0]), int(v[0])) <= previous)
+            counts["order_errors"] += int(
+                np.count_nonzero(
+                    (u[1:] < u[:-1]) | ((u[1:] == u[:-1]) & (v[1:] <= v[:-1]))
+                )
+            )
+            previous = (int(u[-1]), int(v[-1]))
+    return counts

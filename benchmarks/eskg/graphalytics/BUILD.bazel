@@ -74,10 +74,24 @@ py_binary(
 )
 
 py_library(
+    name = "analytics",
+    srcs = ["analytics.py"],
+    imports = ["../.."],
+    deps = [":validation", "@pip//numpy", "@pip//scipy"],
+)
+
+py_test(
+    name = "analytics_test",
+    size = "small",
+    srcs = ["analytics_test.py"],
+    deps = [":analytics", ":worker", "@pip//numpy", "@pip//scipy"],
+)
+
+py_library(
     name = "worker",
     srcs = ["worker.py"],
     imports = ["../.."],
-    deps = [":controls", ":validation", "@pip//pyarrow"],
+    deps = [":analytics", ":controls", ":validation", "@pip//pyarrow"],
 )
 
 py_test(

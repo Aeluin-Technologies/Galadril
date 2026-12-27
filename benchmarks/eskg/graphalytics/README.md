@@ -32,8 +32,8 @@ a shared load measurement. Timing is diagnostic only.
 
 Each applicable reference must contain exactly one value for every input
 vertex. Sparse identifiers remain unsigned 64-bit integers. Edges must be
-sorted, unique, loop-free, and use existing endpoints. Undirected rows list the
-smaller endpoint first. Weighted graphs require one finite nonnegative double
+sorted, unique, loop-free, and use existing endpoints. Undirected rows normally
+list the smaller endpoint first. Weighted graphs require one finite nonnegative double
 per edge, including explicit zero. Never synthesize SSSP weights.
 
 **Reference domain and coverage** checks the published result shape, IDs and
@@ -43,6 +43,12 @@ writes a full result file, reads it back and compares every vertex. BFS encodes
 unreachable vertices as 9223372036854775807 and SSSP uses positive infinity.
 The bounded worker profile covers at most 10 million vertices and 150 million
 edges. These checks do not qualify a GraphBLAS or ESKG implementation.
+
+The additional sparse PageRank, local clustering and label propagation
+controls are bounded to four million vertices and 35 million input edges.
+They use the unweighted topology, including explicit zero-weight edges.
+On graph500-23 these three references receive domain and coverage checks
+only. Verify the per-algorithm evidence field before counting a match.
 
 To validate independent output, invoke the private `:compare` executable on a
 worker with the algorithm name, approved vertex file, matching official
@@ -87,6 +93,16 @@ The test-sssp-undirected descriptor names the vertex file for both inputs.
 The pinned worker flags this discrepancy and uses the accompanying three-column
 `test-sssp-undirected.e` as the edge file in this one case. Keep the original
 descriptor unchanged and report this control separately.
+
+The [first validation](https://app.buildbuddy.io/invocation/085287ef-2667-4c38-b98a-776878cd68a4)
+rejected two inputs. The [row inventory](https://app.buildbuddy.io/invocation/17ee9c10-867a-4116-b331-eac7b858f942)
+found 16,518,947 strictly ordered loop-free edges for cit-Patents, one
+fewer than declared. Of these, 16,518,209 have descending endpoints.
+Use exactly those rows and report both counts. The graph500-23 file
+contains 63,951,071 descending pairs among 129,333,677 rows. Require no
+overlap with the sparse transpose before treating the file as undirected.
+Both exceptions require the pinned archive and these exact counts.
+Missing or unexpected output rows always fail validation.
 
 ```sh
 bazel test --config=ci --nocache_test_results --test_output=all \
