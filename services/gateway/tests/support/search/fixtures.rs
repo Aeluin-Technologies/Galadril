@@ -187,7 +187,23 @@ impl SearchStore for MemorySearch {
                 facts: vec![],
                 score: 0.,
             };
-            let rows = if query == Some("joint") ||
+            let rows = if filter.fields().correlation_id.as_deref() ==
+                Some("wide")
+            {
+                let fallback = "é".repeat(256);
+                vec![
+                    crate::domain::evidence::EvidenceRow {
+                        event_id: fallback.clone(),
+                        unit_id: fallback.clone(),
+                        source_id: fallback,
+                        ..first.clone()
+                    },
+                    crate::domain::evidence::EvidenceRow {
+                        event_id: "ê".repeat(256),
+                        ..first
+                    },
+                ]
+            } else if query == Some("joint") ||
                 filter.fields().correlation_id.as_deref() == Some("pair")
             {
                 let other = crate::domain::evidence::EvidenceRow {

@@ -203,6 +203,23 @@ async fn evidence_filters_use_canonical_events_and_keep_tenants_separate()
     .await?;
     anyhow::ensure!(changed.rows_affected() == 1);
     rewrite.commit().await?;
+    let progress = crate::domain::evidence::EvidencePosition::scan_past(
+        search.first().context("missing private scan key")?,
+    );
+    anyhow::ensure!(serde_json::to_vec(&progress).is_err());
+    let remaining = store
+        .evidence_page(
+            "tenant_a",
+            &validated,
+            Some("Examens"),
+            Some(&progress),
+            20,
+        )
+        .await?;
+    anyhow::ensure!(
+        matches!(remaining.as_slice(), [left,right] if left.source_id=="mail-1" && right.source_id=="mail-2"),
+        "Rewriting a discarded row influenced the private scan"
+    );
     anyhow::ensure!(
         store
             .evidence_page(

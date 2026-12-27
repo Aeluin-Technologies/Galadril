@@ -38,8 +38,12 @@ fn cursor_key() -> Result<&'static VaultKey> {
         .map_err(|_| anyhow::anyhow!("Evidence cursor unavailable"))
 }
 
+// Three 256-character keys can take 4,608 bytes after JSON escaping.
+// Include the projection, AEAD envelope and base64 expansion in the bound.
+const MAX_CURSOR_BYTES: usize = 8192;
+
 fn open_cursor(scope: &str, value: &str) -> Result<EvidencePosition> {
-    ensure!(value.len() <= 1024, "Invalid evidence cursor");
+    ensure!(value.len() <= MAX_CURSOR_BYTES, "Invalid evidence cursor");
     let bytes = envelope::open(
         &cursor_key()?.expand()?,
         scope.as_bytes(),
@@ -239,10 +243,7 @@ impl SearchService {
                 .await?;
             ensure!(candidates.len() <= 32, "Invalid evidence batch");
             let batch_len = candidates.len();
-            scan_after = candidates
-                .last()
-                .map(EvidencePosition::try_from)
-                .transpose()?;
+            scan_after = candidates.last().map(EvidencePosition::scan_past);
             for row in candidates {
                 scanned += 1;
                 if access.visible("event", &row.event_id).await? {
@@ -270,7 +271,10 @@ impl SearchService {
                 scope.as_bytes(),
                 &payload,
             )?);
-            ensure!(encoded.len() <= 1024, "Evidence query unavailable");
+            ensure!(
+                encoded.len() <= MAX_CURSOR_BYTES,
+                "Evidence query unavailable"
+            );
             Some(encoded)
         } else {
             None

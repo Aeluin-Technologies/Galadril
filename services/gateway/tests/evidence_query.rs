@@ -43,6 +43,10 @@ fn evidence_projection_retains_event_provenance_and_rank_status()
     )?;
     row.event_time_us = 1_003;
     let position = evidence::EvidencePosition::try_from(&row)?;
+    assert!(position.requires_anchor());
+    let internal = evidence::EvidencePosition::scan_past(&row);
+    assert!(!internal.requires_anchor());
+    assert!(serde_json::to_value(internal).is_err());
     assert_eq!(position.micros, 1_003);
     assert_eq!(position.source, "mail");
     assert_eq!(position.event, "event");

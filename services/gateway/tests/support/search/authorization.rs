@@ -167,6 +167,51 @@ async fn evidence_cursor_resumes_at_the_next_visible_row_only() -> Result<()> {
 }
 
 #[tokio::test]
+async fn evidence_cursor_supports_wide_fallback_identities() -> Result<()> {
+    let search = service(AuthorizationDecision::Allow);
+    let context = QueryContext::default();
+    let request =
+        |after| crate::application::usecases::evidence::EvidenceRequest {
+            filter: crate::domain::evidence::EvidenceFilter {
+                from_ms: 0,
+                until_ms: 1000,
+                originator: None,
+                participant: None,
+                correlation_id: Some("wide".into()),
+                document_id: None,
+                ontology_id: None,
+            },
+            query: None,
+            limit: 1,
+            after,
+        };
+    let first = search
+        .evidence("tenant_a", "user_a", &context, request(None))
+        .await?;
+    let cursor = first.after.as_deref().context("missing continuation")?;
+    let second = search
+        .evidence("tenant_a", "user_a", &context, request(Some(cursor)))
+        .await?;
+    ensure!(
+        matches!(second.items.as_slice(), [item] if item.event_id == "ê".repeat(256))
+    );
+    ensure!(second.after.is_none());
+    let oversized = "A".repeat(8193);
+    ensure!(
+        search
+            .evidence(
+                "tenant_a",
+                "user_a",
+                &context,
+                request(Some(&oversized))
+            )
+            .await
+            .is_err()
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn evidence_cursor_never_counts_a_denied_suffix() -> Result<()> {
     let search = with_auth(Arc::new(SearchGrants::HideEvent("event-2")));
     let page = search

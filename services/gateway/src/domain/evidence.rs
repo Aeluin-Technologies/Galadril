@@ -105,6 +105,14 @@ pub struct EvidenceRow {
     pub score: f64,
 }
 
+/// Only an authorized continuation may cross the request boundary.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+enum EvidenceBinding {
+    Projection([u8; 32]),
+    #[serde(skip)]
+    PrivateScan,
+}
+
 /// Exclusive position in the tenant's complete storage order.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -119,7 +127,26 @@ pub struct EvidencePosition {
     pub unit: String,
     /// Binding to the exact public projection before request-specific
     /// ranking.
-    projection: [u8; 32],
+    binding: EvidenceBinding,
+}
+
+impl EvidencePosition {
+    /// Advance within this scan even if a discarded record is edited or
+    /// removed. This key is never serializable as a client continuation.
+    pub fn scan_past(row: &EvidenceRow) -> Self {
+        Self {
+            micros: row.event_time_us,
+            source: row.source_id.clone(),
+            event: row.event_id.clone(),
+            unit: row.unit_id.clone(),
+            binding: EvidenceBinding::PrivateScan,
+        }
+    }
+
+    /// A client continuation must still resolve to its exact visible row.
+    pub fn requires_anchor(&self) -> bool {
+        matches!(self.binding, EvidenceBinding::Projection(_))
+    }
 }
 
 impl TryFrom<&EvidenceRow> for EvidencePosition {
@@ -138,11 +165,8 @@ impl TryFrom<&EvidenceRow> for EvidencePosition {
             ),
         )?;
         Ok(Self {
-            micros: row.event_time_us,
-            source: row.source_id.clone(),
-            event: row.event_id.clone(),
-            unit: row.unit_id.clone(),
-            projection: digest.finalize().into(),
+            binding: EvidenceBinding::Projection(digest.finalize().into()),
+            ..Self::scan_past(row)
         })
     }
 }

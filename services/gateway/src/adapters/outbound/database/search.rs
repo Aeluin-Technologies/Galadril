@@ -231,6 +231,7 @@ impl SearchStore for PgSearchStore {
         limit: usize,
     ) -> Result<Vec<crate::domain::evidence::EvidenceRow>> {
         let filter = filter.fields();
+        let anchor = after.filter(|p| p.requires_anchor());
         let resume_time = after
             .map(|p| {
                 sqlx::types::time::OffsetDateTime::from_unix_timestamp_nanos(
@@ -284,13 +285,17 @@ impl SearchStore for PgSearchStore {
               AND ($11::text IS NULL OR
                   (e.event_time,e.event_id,COALESCE(p.unit_id,e.event_id),COALESCE(p.source_id,e.properties->>'record_id',e.event_id)) >=
                   ($13::timestamptz,$11,$12::text,$14::text))
+              AND ($11::text IS NULL OR $15::boolean OR
+                  (e.event_time,e.event_id,COALESCE(p.unit_id,e.event_id),COALESCE(p.source_id,e.properties->>'record_id',e.event_id)) <>
+                  ($13::timestamptz,$11,$12::text,$14::text))
             ORDER BY e.event_time,e.event_id,COALESCE(p.unit_id,e.event_id),COALESCE(p.source_id,e.properties->>'record_id',e.event_id)
             LIMIT $10
-        "#).bind(tenant).bind(filter.from_ms).bind(filter.until_ms).bind(&filter.originator).bind(&filter.participant).bind(&filter.correlation_id).bind(&filter.document_id).bind(&filter.ontology_id).bind(query).bind(Self::clamp_limit(limit) + i64::from(after.is_some()))
+        "#).bind(tenant).bind(filter.from_ms).bind(filter.until_ms).bind(&filter.originator).bind(&filter.participant).bind(&filter.correlation_id).bind(&filter.document_id).bind(&filter.ontology_id).bind(query).bind(Self::clamp_limit(limit) + i64::from(anchor.is_some()))
             .bind(after.map(|p| p.event.as_str()))
             .bind(after.map(|p| p.unit.as_str()))
             .bind(resume_time)
             .bind(after.map(|p| p.source.as_str()))
+            .bind(anchor.is_some())
             .fetch_all(&mut *tx).await.context("Evidence candidates unavailable")?;
         let mut results = Vec::with_capacity(rows.len());
         for row in rows {
@@ -319,7 +324,7 @@ impl SearchStore for PgSearchStore {
                 score: 0.,
             });
         }
-        if let Some(position) = after {
+        if let Some(position) = anchor {
             let anchor =
                 results.first().context("Evidence query unavailable")?;
             anyhow::ensure!(
