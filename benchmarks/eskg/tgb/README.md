@@ -9,6 +9,30 @@ replay. It omits generated inverses and evaluation negatives from fact
 counts, adds isolated simulated revisions and exports no endpoint identifiers.
 It produces no link-prediction score.
 
+## Journal cross-check
+
+The temporal targets also pipe the complete authenticated event spool into
+[the Rust adapter](journal.rs) on the same isolated worker. The adapter
+records every occurrence as a private ESKG observation. Preserve original
+ordinals and duplicates. Convert valid instants from Unix seconds to
+microseconds. The observation clock is unavailable in this release.
+Publication and recording use separate simulated ticks. Each group of
+4,096 ordinals has an independent domain and journal, dropped only after
+the four possible edit batches and five historical reads. No simultaneous
+17M-row in-memory graph or cross-partition publication is measured.
+
+The first occurrence of each of the 256 selected sources gets a second
+occurrence, a retirement, a new line restoring the external event and a
+retrospective time correction. Permanent tombstones never resurrect.
+The [source check](journal.py) compares every visible occurrence of the
+1,024 selected keys at five cuts against a second CSV pass, including the
+original time, occurrence ID, endpoints and relation. The immutable spool
+owns the endpoint and relation payload. This checks structural history.
+It does not establish GOL admission or a privilege to disclose that data.
+Journal time includes streaming and output. The other projection's timing
+ends before the journal begins. The small test covers cross-partition
+duplicates, malformed ordinals and truncated input.
+
 ## Remote procedure
 
 Use the repository's authorized BuildBuddy setup. Keep the Git SHA, GOL pin,

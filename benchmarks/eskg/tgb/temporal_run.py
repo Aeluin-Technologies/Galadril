@@ -11,6 +11,7 @@ from time import monotonic_ns, process_time_ns
 from zipfile import ZipFile
 
 import numpy as np
+from eskg.tgb.journal import verify
 from eskg.download import fetch
 from eskg.tgb.replay import GITHUB, POLECAT, Summary, capture, compare
 from eskg.tgb.run import PINS
@@ -302,6 +303,8 @@ def run(dataset: Dataset, folder: Path) -> None:
         ),
         flush=True,
     )
+
+    verify(Path(sys.argv[2]).absolute(), spool, layout.events, base, AFFECTED)
 
 
 if __name__ == "__main__":

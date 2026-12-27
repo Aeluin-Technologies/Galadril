@@ -1,5 +1,6 @@
 # gazelle:ignore
 load("@rules_python//python:defs.bzl", "py_library", "py_test")
+load("@rules_rust//rust:defs.bzl", "rust_binary")
 load("//benchmarks/eskg:worker.bzl", "PUBLIC_WORKER")
 
 py_library(
@@ -83,7 +84,7 @@ py_test(
 py_library(
     name = "temporal",
     testonly = True,
-    srcs = ["temporal.py"],
+    srcs = ["journal.py", "temporal.py"],
     imports = ["../.."],
     deps = ["@pip//numpy"],
 )
@@ -95,12 +96,33 @@ py_test(
     deps = [":temporal", "@pip//numpy"],
 )
 
+rust_binary(
+    name = "journal",
+    testonly = True,
+    srcs = ["journal.rs"],
+    edition = "2024",
+    deps = [
+        "//platform/eskg/core",
+        "@crates//:anyhow",
+    ],
+)
+
+py_test(
+    name = "journal_test",
+    size = "small",
+    srcs = ["journal_test.py"],
+    args = ["$(rootpath :journal)"],
+    data = [":journal"],
+    deps = [":temporal", "@pip//numpy"],
+)
+
 [
     py_test(
         name = key + "_temporal",
         size = "enormous",
         srcs = ["run.py", "temporal_run.py"],
-        args = [dataset],
+        args = [dataset, "$(rootpath :journal)"],
+        data = [":journal"],
         exec_properties = PUBLIC_WORKER | {"test.EstimatedComputeUnits": "3"},
         main = "temporal_run.py",
         tags = ["manual", "benchmark", "requires-network"],
