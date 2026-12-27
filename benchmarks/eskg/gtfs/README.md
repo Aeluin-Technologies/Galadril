@@ -406,3 +406,49 @@ authorization, a recoverable publication, index maintenance, SPARQL
 execution or storage over a retained history. Preserve all raw records
 and failed actions. Score no incomplete cell or end-to-end threshold
 from these segment diagnostics.
+
+## Private Rust Journal control
+
+Run `:journal_test`, then `:scale_{1,10,100}_journal` on remote Linux
+workers with the same Docker and uncached test settings. Each action
+generates and verifies all ten CSV inputs once. It uses every column
+of ROUTES, CALENDAR and TRIPS, the three tables representing route
+families, service changes and trip reassignments. The other tables,
+RDF triples, index maintenance and SPARQL are outside this control.
+
+Each operation and frozen rate is replayed independently through the
+explicit, implicit and partial projection contracts. Keep sub-row cases
+unchanged. This yields 28 cells and 84 fresh histories per scale. The
+adapter joins each reconciled projection to the original row fields.
+The Rust driver compares those complete row maps by table and primary
+key. It issues create, replace and retire edits to the real
+`eskg_core::Journal`. A 0% or rounded-away change records no empty
+batch. Larger changes use ordered batches of up to 4,096 edits. No
+atomicity across those batches is claimed.
+
+Use private tenant `fixture`, domain and issuer `madrid`, kind `State`,
+and opaque keys `TABLE/primary-key`. The valid point 1, recording clocks
+9 and 19, and publication clocks 10 and 20 are synthetic lifecycle
+markers unrelated to transit dates. Revisions v1 and v2 refer to the
+base and successor respectively. An unchanged head keeps its original
+reference. An inserted v2 has no predecessor. The driver owns a separate
+immutable map from exact references to canonical JSON bytes. Journal
+stores structural edits and metadata, not the row bodies.
+
+Before publication, read the complete visible prefix. After publication,
+read both the earlier cut and the current cut using audit and live
+selection for every key in the union. Check issuance, extent, complete
+references, predecessor, clocks and tombstone exclusion. The Python
+oracle derives expected rows separately by overlaying frozen projection
+fields on original rows by key, resolving cloned keys to their originals.
+Compare the entire ordered export byte for byte, then compare the three
+feed commitments. Reject extra or missing records, substituted revisions
+or payloads, and incorrect batch counts.
+
+Journal initialization, successor recording and successor publication
+timers enclose only the indicated Rust calls. Subprocess time includes
+those calls, input parsing, diff construction, the payload map, reads,
+serialization and transfer. Projection and oracle timings are separate.
+Do not add nested times. These runs exercise private in-memory row
+history. They do not establish persistent recovery, authorized service
+publication, RDF equivalence or end-to-end update performance.

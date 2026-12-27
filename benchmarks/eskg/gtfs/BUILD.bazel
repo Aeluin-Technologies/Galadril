@@ -1,3 +1,4 @@
+load("@rules_rust//rust:defs.bzl", "rust_binary")
 load("@rules_python//python:defs.bzl", "py_library", "py_test")
 load("//benchmarks/eskg:worker.bzl", "PUBLIC_WORKER")
 load("//build:testing.bzl", "DOCKER_TEST_EXEC_PROPERTIES")
@@ -288,3 +289,43 @@ py_test(
     srcs = ["trials_test.py"],
     deps = [":maintenance", ":materialize", ":scenarios", ":trials"],
 )
+
+rust_binary(
+    name = "journal",
+    testonly = True,
+    srcs = ["journal.rs"],
+    edition = "2024",
+    deps = ["//platform/eskg/core", "@crates//:anyhow"],
+)
+
+py_library(
+    name = "journal_adapter",
+    testonly = True,
+    srcs = ["journal_adapter.py"],
+    imports = ["../.."],
+    deps = [":materialize", ":scenarios"],
+)
+
+py_test(
+    name = "journal_test",
+    size = "small",
+    srcs = ["journal_test.py"],
+    args = ["$(rootpath :journal)"],
+    data = [":journal"],
+    deps = [":journal_adapter", ":materialize", ":scenarios"],
+)
+
+[
+    py_test(
+        name = "scale_%d_journal" % scale,
+        size = "enormous",
+        srcs = ["journal_run.py"],
+        args = ["$(rootpath :journal)", str(scale)],
+        data = [":journal"],
+        exec_properties = DOCKER_TEST_EXEC_PROPERTIES | PUBLIC_WORKER,
+        main = "journal_run.py",
+        tags = ["manual", "benchmark", "requires-network", "requires-docker", "no-sandbox"],
+        deps = [":generated", ":journal_adapter", ":materialize", ":scenarios"],
+    )
+    for scale in [1, 10, 100]
+]
