@@ -296,7 +296,7 @@ async fn evidence_obeys_live_spicedb_and_cedar_in_ten_tenants() -> Result<()> {
         Arc::new(PgEntityStateStore::new(database.clone())),
         Arc::new(PgSearchStore::new(database.clone())),
         Arc::new(Chronology),
-        reader.clone(),
+        Arc::clone(&reader) as Arc<dyn Authorization>,
     );
     for index in 0..10 {
         provision(&database, &reader, &format!("tenant{index}")).await?;
