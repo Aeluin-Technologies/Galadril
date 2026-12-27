@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 import sys
 import tarfile
 from pathlib import Path, PurePosixPath
@@ -10,7 +11,14 @@ from typing import BinaryIO
 
 import pyarrow
 from eskg.download import fetch
-from eskg.snb.manifest import SIZES, Workload, archives, checked_name
+from eskg.snb.manifest import (
+    SHA256,
+    SIZES,
+    Workload,
+    archives,
+    checked_name,
+    scratch,
+)
 
 
 def inventory(stream: BinaryIO) -> tuple[int, int, list[str]]:
@@ -36,12 +44,23 @@ def capture(workload: Workload, scale: int) -> None:
     """Record hashes and cardinalities as a prerequisite to the official driver."""
     for role, relative in archives(workload, scale).items():
         size = SIZES[scale][role]
-        with TemporaryDirectory(dir=os.environ["TEST_TMPDIR"]) as root:
+        capacities = {
+            base: shutil.disk_usage(base).free
+            for base in (os.environ["TEST_TMPDIR"], "/tmp")
+        }
+        print(
+            json.dumps({"available_bytes": list(capacities.values())}),
+            flush=True,
+        )
+        with TemporaryDirectory(
+            dir=scratch(capacities, size + 64 * 1024**2)
+        ) as root:
             path = Path(root) / "input.tar.zst"
             digest = fetch(
                 f"https://datasets.ldbcouncil.org/{relative}",
                 path,
                 size=size,
+                sha256=SHA256[relative],
                 max_bytes=size,
             )
             print(

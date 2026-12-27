@@ -21,7 +21,7 @@ py_test(
         size = "enormous",
         srcs = ["inventory.py"],
         args = [workload, scale],
-        exec_properties = PUBLIC_WORKER,
+        exec_properties = PUBLIC_WORKER | {"test.EstimatedComputeUnits": "4"},
         main = "inventory.py",
         tags = [
             "benchmark",
