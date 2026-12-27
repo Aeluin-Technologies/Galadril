@@ -287,7 +287,18 @@ pub(super) fn extend(
     add(claim.clone(), 32, vec![(Role::Observation, report.clone())])?;
     let contrary = if matches!(change, Change::Model | Change::Ontology) {
         let fresh = item(Observation, 6, 2)?;
-        add(fresh.clone(), 31, vec![(Role::Source, item(Source, 5, 1)?)])?;
+        add(
+            fresh.clone(),
+            31,
+            vec![(
+                Role::Source,
+                item(
+                    Source,
+                    5,
+                    if change == Change::Ontology { 2 } else { 1 },
+                )?,
+            )],
+        )?;
         let contrary = item(Assertion, 4, 2)?;
         add(contrary.clone(), 33, vec![(Role::Observation, fresh)])?;
         contrary

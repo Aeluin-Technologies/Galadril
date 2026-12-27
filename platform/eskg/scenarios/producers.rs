@@ -11,7 +11,9 @@ use galadril_ontology::deduction::{self, Engine, Reference, Scope};
 use galadril_ontology::instance::{
     DefinitionPin, Instance, InstanceReference,
 };
-use galadril_ontology::knowledge::{Attitude, Revision, ValidAt};
+use galadril_ontology::knowledge::{
+    Attitude, History, RecordedAt, Revision, ValidAt,
+};
 use galadril_ontology::rules::{Polarity, Program};
 use galadril_ontology::{
     Classification, ModuleVersion, Version, VersionedName,
@@ -125,6 +127,7 @@ pub(super) fn compile(generation: u8) -> Result<Model> {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct Report {
+    index: u32,
     sign: Polarity,
     digest: [u8; 32],
     interval: galadril_ontology::knowledge::Interval,
@@ -136,6 +139,7 @@ struct Accepted {
 }
 
 pub(super) struct Session<'a> {
+    pub history: &'a std::cell::RefCell<Vec<Revision>>,
     pub model: &'a Model,
     pub case: usize,
     pub cut: u64,
@@ -169,11 +173,13 @@ impl Host for Session<'_> {
     ) -> Result<Target> {
         let (name, kind, n, revision) = match link.member.as_str() {
             "origin" if link.instance_id == id(5)? => {
-                ("Source", Kind::Source, 5, 1)
+                ("Source", Kind::Source, 5, u64::from(self.deployment))
             },
             "origin" => ("Source", Kind::Source, 1, self.cut),
-            "capture" => ("Activity", Kind::Activity, 15, 1),
-            "subject" | "buyer" => ("Entity", Kind::Entity, 11, 1),
+            "capture" => ("Activity", Kind::Activity, 15, self.cut),
+            "subject" | "buyer" => {
+                ("Entity", Kind::Entity, 11, u64::from(self.deployment))
+            },
             "seller" if link.instance_id == id(12)? => {
                 ("Entity", Kind::Entity, 12, 1)
             },
@@ -283,16 +289,21 @@ impl Session<'_> {
                     .and_then(Value::as_str)
                     .ok_or(Error::InvalidTuple)
             };
-            let (index, record_time) = if address.key() == id(4)? {
-                (if self.cut == 1 { "2" } else { "4" }, self.recorded)
-            } else if self.cut == 1 {
-                ("1", 10)
+            let index = self.history.borrow().len() + 1;
+            let record_time = self.recorded;
+            let replaces = if self.cut == 1 ||
+                self.model_version == 2 ||
+                address.key() == id(32)?
+            {
+                None
+            } else if address.key() == id(4)? {
+                Some("2")
             } else {
-                ("3", self.recorded)
+                Some("1")
             };
             let wire = serde_json::from_value(json!({"fields":{
                 "modelModule":"fixture.measure","modelName":"Study","modelVersion":format!("{}.0.0",self.model_version),
-                "statementId": text("statementId")?, "revision":index,
+                "statementId": text("statementId")?, "revision":index.to_string(), "replaces":replaces,
                 "basis":"Assertion","attitude":text("attitude")?, "startMicros":text("startMicros")?,
                 "endMicros":text("endMicros")?, "producedMicros":record_time.to_string(),"recordedMicros":record_time.to_string()
             }})).map_err(|_|Error::InvalidTuple)?;
@@ -304,11 +315,14 @@ impl Session<'_> {
                 Attitude::Refute => Polarity::Refute,
                 _ => return Err(Error::InvalidTuple),
             };
-            Some(Report {
+            let report = Report {
+                index: contribution.index().get(),
                 sign,
                 interval: contribution.assertion().validity(),
                 digest: Sha256::digest(&bytes).into(),
-            })
+            };
+            self.history.borrow_mut().push(contribution);
+            Some(report)
         } else {
             None
         };
@@ -335,6 +349,7 @@ impl Session<'_> {
             "producedMicros":recorded.to_string(),"recordedMicros":recorded.to_string(),
             "knownMicros":known.to_string()}}))?;
         assert!(links.links.contains(&item(Kind::Source, 1, self.cut)?));
+        assert!(links.links.contains(&item(Kind::Activity, 15, self.cut)?));
         let primary = if partial {
             self.ingest(Publisher::Vision,&item(Kind::Assertion,31,1)?,"Assertion",json!({
                 "fields":{"statementId":"1","proposition":"reported-outcome","attitude":"Support",
@@ -384,12 +399,60 @@ impl Session<'_> {
         Ok(Sha256::digest(&bytes).into())
     }
 
+    pub fn withdraw(&self) -> Result<()> {
+        let body = serde_json::from_value(json!({"fields":{
+            "modelModule":"fixture.measure","modelName":"Study","modelVersion":"1.0.0",
+            "statementId":"1", "revision":"3", "replaces":"1", "basis":"Retraction",
+            "attitude":"Withdraw","startMicros":"0","endMicros":"10",
+            "producedMicros":self.recorded.to_string(),"recordedMicros":self.recorded.to_string()
+        }})).map_err(|_|Error::InvalidTuple)?;
+        let revision =
+            Revision::decode(&body).map_err(|_| Error::InvalidTuple)?;
+        self.history.borrow_mut().push(revision);
+        Ok(())
+    }
+
+    fn replay(&self, records: &[Report]) -> Result<()> {
+        let rows = self.history.borrow();
+        let first = rows.first().ok_or(Error::Unavailable)?;
+        let mut history = History::new(first.statement().clone());
+        for revision in rows.iter() {
+            assert_eq!(revision.statement(), history.statement());
+            assert_eq!(
+                history
+                    .append(revision.assertion())
+                    .map_err(|_| Error::Conflict)?,
+                revision.index()
+            );
+        }
+        let view = history
+            .snapshot(RecordedAt(self.recorded), |_, _| Ok(()))
+            .map_err(|_| Error::Denied)?;
+        let assessment = view.assessment(ValidAt(7));
+        for (sign, expected) in [
+            (Polarity::Support, assessment.supports()),
+            (Polarity::Refute, assessment.refutations()),
+        ] {
+            let mut active = records
+                .iter()
+                .filter(|row| {
+                    row.sign == sign && row.interval.contains(ValidAt(7))
+                })
+                .map(|row| row.index)
+                .collect::<Vec<_>>();
+            active.sort_unstable();
+            assert_eq!(active, expected);
+        }
+        Ok(())
+    }
+
     pub fn amarth(
         &self,
         records: &[Report],
         candidates: Option<[u8; 32]>,
         revised: bool,
     ) -> Result<bool> {
+        self.replay(records)?;
         let facts: std::collections::BTreeSet<_> = records
             .iter()
             .filter(|r| r.interval.contains(ValidAt(7)))

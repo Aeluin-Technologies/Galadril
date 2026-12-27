@@ -10,20 +10,24 @@ use eskg_core::{
 
 use crate::{Result, Shape, item};
 
-struct Recipient {
+struct Recipient<'a> {
     denied: Option<Ref>,
+    causes: &'a [Ref],
     expected: Option<Ref>,
     delivered: Cell<bool>,
 }
 
-impl Cancellation for Recipient {
+impl Cancellation for Recipient<'_> {
     fn cancelled(&self) -> bool {
         false
     }
 }
 
-impl HistoryAuthority for Recipient {
-    type Fence<'a> = &'a Self;
+impl HistoryAuthority for Recipient<'_> {
+    type Fence<'a>
+        = &'a Self
+    where
+        Self: 'a;
 
     fn admit(&self, context: HistoryContext<'_>) -> Result<()> {
         if context.journal.scope() != ("tenant", "study") ||
@@ -45,12 +49,26 @@ impl HistoryAuthority for Recipient {
     }
 }
 
-impl HistoryFence for &Recipient {
+impl HistoryFence for &Recipient<'_> {
     fn check(
         &self,
         at: RightsAt,
         obligation: HistoryObligation<'_>,
     ) -> Result<()> {
+        if let HistoryObligation::Transition(head) = obligation &&
+            head.commit() == 2
+        {
+            // The fixture binds the decision to the entire correction
+            // batch. A tombstone is subject to the same checks as a proof.
+            if !self.causes.contains(head.edit().reference()) ||
+                !self.causes.contains(&item(Kind::Source, 1, 2)?)
+            {
+                return Err(Error::Denied);
+            }
+            for pin in self.causes {
+                self.check(at, HistoryObligation::Pin(pin))?;
+            }
+        }
         if let HistoryObligation::Pin(pin) = obligation &&
             at == RightsAt::Current &&
             self.denied.as_ref() == Some(pin)
@@ -75,7 +93,11 @@ pub(super) fn verify(
     index: &Provenance,
     shape: Shape,
     conflict: bool,
+    causes: &[Ref],
 ) -> Result<()> {
+    for cause in causes {
+        assert_eq!(journal.issuance(cause)?, 2);
+    }
     for cut in [1, 2] {
         let result = item(Kind::DerivedKnowledge, 9, cut)?;
         let request = HistoryRead {
@@ -92,9 +114,11 @@ pub(super) fn verify(
             (None, false),
             (Some(item(Kind::Source, 1, 1)?), true),
             (Some(item(Kind::Source, 25, 1)?), shape == Shape::Hidden),
-            (Some(item(Kind::Source, 1, 2)?), cut == 2 && conflict),
+            (Some(item(Kind::Source, 1, 2)?), cut == 2),
+            (Some(item(Kind::Observation, 2, 2)?), cut == 2),
         ] {
             let recipient = Recipient {
+                causes,
                 expected: (cut == 1 || conflict).then_some(result.clone()),
                 denied: blocked,
                 delivered: Cell::new(false),

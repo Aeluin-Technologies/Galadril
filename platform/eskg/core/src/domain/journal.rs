@@ -26,6 +26,11 @@ pub struct Entry {
 }
 
 impl Entry {
+    /// Exact address committed by this action, including a tombstone.
+    pub fn reference(&self) -> &Ref {
+        self.edit.reference()
+    }
+
     fn new(edit: Edit, observed: ObservationTime) -> Result<Self, Error> {
         let reading = edit.extent().is_some() &&
             edit.reference().kind() == Kind::Observation;

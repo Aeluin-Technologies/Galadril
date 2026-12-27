@@ -115,6 +115,14 @@ fn update(
         Edit::retire(previous, next)
     })?);
     if matches!(change, Change::Ontology | Change::Model) {
+        if change == Change::Ontology {
+            entries.push(Entry::plain(replacement(
+                Kind::Source,
+                5,
+                10,
+                false,
+            )?)?);
+        }
         entries.push(Entry::observed(
             replacement(Kind::Observation, 6, 10, false)?,
             2,
@@ -145,7 +153,9 @@ pub(super) fn run(
     model: &Model,
     migrated: &Model,
 ) -> Result<String> {
+    let history = std::cell::RefCell::new(Vec::new());
     let first = Session {
+        history: &history,
         model,
         case,
         cut: 1,
@@ -196,7 +206,13 @@ pub(super) fn run(
     } else {
         (4, 15, 20)
     };
+    let migrated_history = std::cell::RefCell::new(Vec::new());
     let next = Session {
+        history: if change == Change::Model {
+            &migrated_history
+        } else {
+            &history
+        },
         recorded,
         model: if deployment == 2 { migrated } else { model },
         case,
@@ -230,6 +246,8 @@ pub(super) fn run(
             change == Change::Partial,
         )?);
         candidates = Some(next.linkage(proposal, masses)?);
+    } else {
+        next.withdraw()?;
     }
     let expected =
         !matches!(change, Change::Oppose | Change::Withdraw | Change::Expire);
@@ -237,6 +255,10 @@ pub(super) fn run(
         next.amarth(&reports, candidates, change == Change::Rule)?;
     assert_eq!(conflict, expected);
     let batch = update(change, observed, end, conflict)?;
+    let causes = batch
+        .iter()
+        .map(|entry| entry.reference().clone())
+        .collect::<Vec<_>>();
     graph::extend(&mut proofs, change, conflict)?;
     let index = eskg_core::Provenance::new("tenant", proofs, 1024)?;
     let normalized = format!(
@@ -251,7 +273,7 @@ pub(super) fn run(
         Err(Error::Unavailable)
     );
     journal.publish(current, known)?;
-    crate::read::verify(&journal, &index, shape, expected)?;
+    crate::read::verify(&journal, &index, shape, expected, &causes)?;
     for instant in [2, 4, 5, 6, 8] {
         for cut in [prior, current] {
             assert_eq!(selection(&journal, &previous, cut, instant)?, None);
