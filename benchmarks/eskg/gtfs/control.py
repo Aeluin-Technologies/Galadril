@@ -124,3 +124,8 @@ def checked_rule(data: Data, maps: tuple[Rule, ...], rule: Rule, output: BinaryI
     if full != _commit(_alternate(data, rule, parent)):
         raise ValueError("Independent materialization failed for " + rule.map_id)
     return full
+
+
+def render_rule(data: Data, maps: tuple[Rule, ...], rule: Rule, output: BinaryIO) -> Commitment:
+    """Write one complete sorted distinct RDF segment for the paired trial."""
+    return _commit(triples(data, maps, only=rule), output)

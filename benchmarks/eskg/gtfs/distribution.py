@@ -5,7 +5,7 @@ import hashlib
 import io
 import re
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from tarfile import TarFile
 from xml.etree import ElementTree
@@ -89,16 +89,17 @@ def _read(archive: TarFile, name: str) -> bytes:
         return stream.read()
 
 
-def distribution(path: Path, scale: int, profile: str) -> tuple[Tables, dict[str, str]]:
+def distribution(path: Path, scale: int, profile: str, *, shape_sink: Callable[[Record], None] | None = None) -> tuple[Tables, dict[str, str]]:
     """Compare file formats row by row. Preserve actual typed MySQL output."""
     tables: Tables = {}
     digests: dict[str, str] = {}
     assignment = layout(profile)
+    points = 0
     with TarFile.open(path, "r:") as archive:
         names: set[str] = set()
         for member in archive:
             if (member.name in names or not member.isfile() or member.issparse()
-                    or not 0 < member.size <= 128 << 20 or len(names) >= 100):
+                    or not 0 < member.size <= 1 << 30 or len(names) >= 400):
                 raise ValueError("Unexpected distribution member")
             names.add(member.name)
         for table, fmt in assignment.items():
@@ -108,23 +109,33 @@ def distribution(path: Path, scale: int, profile: str) -> tuple[Tables, dict[str
             digests[source] = hashlib.sha256(raw).hexdigest()
             headers = tuple(next(csv.reader([raw.partition(b"\n")[0].decode("utf-8-sig")])))
             reference = decode("csv", raw, headers)
+            if table == "SHAPES" and shape_sink is not None:
+                tables[table] = []
+                if fmt == "csv":
+                    for row in reference:
+                        shape_sink(row)
+                        points += 1
+                else:
+                    for row in _converted(archive, table, fmt, headers, names, digests):
+                        if fmt != "sql" and row != next(reference, None):
+                            raise ValueError("Shape conversion differs from CSV")
+                        shape_sink(row)
+                        points += 1
+                    if fmt != "sql" and next(reference, None) is not None:
+                        raise ValueError("Truncated shape conversion")
+                continue
             if fmt == "csv":
                 tables[table] = list(reference)
                 continue
-            records: list[Record] = []
-            for part in range(100):
-                name = f"artifacts/{table}-{part:02}.{fmt}"
-                if name not in names:
-                    break
-                names.remove(name)
-                content = _read(archive, name)
-                digests[name] = hashlib.sha256(content).hexdigest()
-                records.extend(decode(fmt, content, headers))
+            records = list(_converted(archive, table, fmt, headers, names, digests))
             tables[table] = records if fmt == "sql" else checked_rows(table, reference, records)
         if names:
             raise ValueError("Unexpected distribution files")
     verify_identity(scale, {table: digests[table + ".csv"] for table in assignment})
-    verify_counts(scale, {table: len(rows) for table, rows in tables.items()})
+    counts = {table: len(rows) for table, rows in tables.items()}
+    if shape_sink is not None:
+        counts["SHAPES"] = points
+    verify_counts(scale, counts)
     return tables, digests
 
 
@@ -159,3 +170,16 @@ def checked_rows(table: str, reference: Iterator[Record], records: list[Record])
             changed = [key for key in original if row.get(key) != original[key]]
             raise ValueError(f"{table} differs at row {index} fields {changed}")
     return records
+
+
+def _converted(archive: TarFile, table: str, fmt: str, headers: tuple[str, ...],
+               names: set[str], digests: dict[str, str]) -> Iterator[Record]:
+    for part in range(400):
+        suffix = f"{part:02}" if fmt == "sql" else f"{part:03}"
+        name = f"artifacts/{table}-{suffix}.{fmt}"
+        if name not in names:
+            break
+        names.remove(name)
+        content = _read(archive, name)
+        digests[name] = hashlib.sha256(content).hexdigest()
+        yield from decode(fmt, content, headers)

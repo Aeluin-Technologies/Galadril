@@ -208,9 +208,6 @@ def layout(profile: str) -> dict[str, str]:
 
 
 def _distribution(scale: int, profile: str) -> str:
-    if scale not in (1, 10):
-        raise ValueError("Full distribution requires scale 1 or 10")
-    hashes = SCALE_ONE if scale == 1 else SCALE_10
     check = "\n".join(f"{digest}  {name}.csv" for name, digest in hashes.items())
     assignment = " ".join(f"{name}:{fmt}" for name, fmt in layout(profile).items())
     template = Path(__file__).with_name("distribution.sh").read_text()

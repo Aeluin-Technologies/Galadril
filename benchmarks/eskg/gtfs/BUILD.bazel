@@ -142,6 +142,7 @@ py_test(
             ":control",
             ":distribution",
             ":partition",
+            ":maintenance",
             ":mongo",
             ":generated",
             ":materialize",
@@ -153,6 +154,8 @@ py_test(
     for name, scale, scope, profile in [
         ("raw_replay", 0, "all", "csv"),
         ("scale_1_replay", 1, "all", "csv"),
+        ("scale_1_maintenance", 1, "maintenance", "csv"),
+        ("scale_10_maintenance", 10, "maintenance", "csv"),
         ("scale_10_base", 10, "base", "csv"),
         ("scale_1_partitioned", 1, "partitioned", "csv"),
         ("scale_10_partitioned", 10, "partitioned", "csv"),
@@ -243,4 +246,18 @@ py_test(
     size = "small",
     srcs = ["partition_test.py"],
     deps = [":partition", ":control", ":materialize"],
+)
+
+py_library(
+    name = "maintenance",
+    srcs = ["maintenance.py"],
+    imports = ["../.."],
+    deps = [":control", ":materialize"],
+)
+
+py_test(
+    name = "maintenance_test",
+    size = "small",
+    srcs = ["maintenance_test.py"],
+    deps = [":maintenance", ":materialize"],
 )

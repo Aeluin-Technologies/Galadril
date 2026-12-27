@@ -16,6 +16,7 @@ from eskg.gtfs.control import Commitment, rebuild, repair
 from eskg.gtfs.distribution import csv_reference, differences, distribution
 from eskg.gtfs.generated import IMAGE, Product, generate, generated_csv, inspect_csv, layout, verify_counts, verify_identity
 from eskg.gtfs.materialize import Rule
+from eskg.gtfs.maintenance import Snapshot, compare, snapshot
 from eskg.gtfs.mongo import MONGO_IMAGE, MONGO_SHA, read_documents, selected
 from eskg.gtfs.oxigraph import Answer, Library, engine, execute, rules
 from eskg.gtfs.queries import bind
@@ -131,6 +132,35 @@ def _measure(root: Path, library: Library, queries: dict[str, str], label: str, 
     return results
 
 
+def _trial(root: Path, maps: tuple[Rule, ...], tables: Tables) -> None:
+    base = fixture(tables)
+    base.validate()
+    first = snapshot(root / "before", maps, tables)
+    for position, operation in enumerate(Operation):
+        for step, rate in enumerate(RATES):
+            change = edits(base, operation, rate)
+            for feed in Feed:
+                reconcile(base, change, feed)
+            successor = expand(tables, change)
+            with TemporaryDirectory(dir=root) as work:
+                prior = (tables, first)
+                candidate_first = (position + step) % 2 == 0
+                if candidate_first:
+                    candidate = snapshot(Path(work) / "candidate", maps, successor, prior=prior)
+                    full = snapshot(Path(work) / "full", maps, successor)
+                else:
+                    full = snapshot(Path(work) / "full", maps, successor)
+                    candidate = snapshot(Path(work) / "candidate", maps, successor, prior=prior)
+                compare(candidate, full)
+                def counters(sample: Snapshot) -> dict[str, int]:
+                    return {"wall_ns":sample.wall_ns, "cpu_ns":sample.cpu_ns,
+                            "output_blocks":sample.output_blocks, "logical_bytes":sample.logical_bytes,
+                            "segments":sample.writes}
+                _facts("maintenance", operation=operation.value, rate=rate,
+                       selected=change.selected, degenerate=change.degenerate,
+                       candidate_first=candidate_first, candidate=counters(candidate), full=counters(full))
+
+
 def _partitioned(root: Path, scale: int, scope: str, members: dict[str, bytes]) -> None:
     source = root / "madrid.tar"
     generate(source, scale)
@@ -185,6 +215,9 @@ def run(root: Path, scale: int, scope: str, profile: str) -> None:
     tables = _inputs(root, members, scale, profile)
     library = engine(root)
     compiled = _compile(root, members, library, profile)
+    if scope == "maintenance":
+        _trial(root, compiled, tables)
+        return
     queries = _queries(members, tables)
     base = fixture(tables)
     base.validate()

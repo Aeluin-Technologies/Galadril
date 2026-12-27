@@ -26,8 +26,8 @@ for pair in "${assignments[@]}"; do
         json|xml) ;;
         *) exit 2 ;;
     esac
-    tail -n +2 "$name.csv" | split -l 20000 -d - "$name-"
-    for part in "$name"-??; do
+    tail -n +2 "$name.csv" | split -l 20000 -a 3 -d - "$name-"
+    for part in "$name"-???; do
         { head -n 1 "$name.csv"; cat "$part"; } > chunk.tmp
         mv chunk.tmp chunk.csv
         if [ "$fmt" = json ]; then
