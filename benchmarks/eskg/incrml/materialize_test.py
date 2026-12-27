@@ -88,6 +88,35 @@ class MaterializeTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             schedule(1, 4)
 
+    def test_raw_journals_reject_damaged_frames(self) -> None:
+        from io import BytesIO
+
+        from eskg.incrml.adaptive import restore
+
+        with TemporaryDirectory() as root:
+            replay(self.history, Path(root))
+            for method in ("full", "implicit", "explicit"):
+                data = (Path(root) / f"{method}.bin").read_bytes()
+                with self.assertRaises(ValueError):
+                    restore(
+                        BytesIO(data[:14]), 1, {}, raw_image=method == "full"
+                    )
+                corrupt = bytearray(data)
+                corrupt[4] |= 128
+                with self.assertRaises(ValueError):
+                    restore(BytesIO(corrupt), 1, {}, raw_image=method == "full")
+                stream = BytesIO(data)
+                state: dict[bytes, bytes] = {}
+                for expected in self.history:
+                    state = restore(
+                        stream,
+                        expected.version,
+                        state,
+                        raw_image=method == "full",
+                    )
+                    self.assertEqual(state, expected.records)
+                self.assertEqual(stream.read(), b"")
+
     def test_complete_replay(self) -> None:
         with TemporaryDirectory() as root:
             result = replay(self.history, Path(root))

@@ -35,6 +35,7 @@ class Result:
     explicit: Measurement
     adaptive: Adaptive
     publication_order: tuple[str, ...]
+    restoration: Mapping[str, Measurement]
 
 
 def match_sources(
@@ -161,6 +162,12 @@ def replay_stream(
             stack.enter_context((root / name).open("xb"))
             for name in ("full.bin", "implicit.bin", "explicit.bin")
         )
+        outputs = {"full": full, "implicit": implicit, "explicit": explicit}
+        readers = {
+            key: stack.enter_context((root / f"{key}.bin").open("rb"))
+            for key in outputs
+        }
+        replayed: dict[str, dict[bytes, bytes]] = {key: {} for key in outputs}
         journal = stack.enter_context((root / "adaptive.bin").open("xb"))
         reader = stack.enter_context((root / "adaptive.bin").open("rb"))
         recovered: dict[bytes, bytes] = {}
@@ -177,6 +184,7 @@ def replay_stream(
             order = schedule(row.version, trial)
             adaptive = None
             costs: dict[str, Measurement] = {}
+            restoration: dict[str, Measurement] = {}
             detected: tuple[Change, ...] = ()
             oracle: tuple[Change, ...] = ()
             for method in order:
@@ -213,6 +221,22 @@ def replay_stream(
                     )
                 else:
                     raise ValueError("Invalid publication method")
+                if method in outputs:
+                    clock = Clock()
+                    replayed[method] = restore(
+                        readers[method],
+                        row.version,
+                        replayed[method],
+                        raw_image=method == "full",
+                    )
+                    restoration[method] = clock.finish(0)
+                    if (
+                        replayed[method] != row.records
+                        or readers[method].tell() != outputs[method].tell()
+                    ):
+                        raise ValueError(
+                            "Fixed-policy journal restore diverged"
+                        )
             snapshot = _commitment(row)
             full_cost = costs["full"]
             implicit_cost = costs["implicit"]
@@ -241,6 +265,7 @@ def replay_stream(
                     explicit_cost,
                     adaptive,
                     order,
+                    restoration,
                 )
             )
             prior = row.records

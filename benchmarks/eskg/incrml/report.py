@@ -33,6 +33,10 @@ def _cost(samples: tuple[Measurement, ...]) -> dict[str, int | None]:
 def _phase(rows: tuple[Result, ...]) -> dict[str, object]:
     return {
         "count": len(rows),
+        "fixed_restore": {
+            key: _cost(tuple(row.restoration[key] for row in rows))
+            for key in ("full", "implicit", "explicit")
+        },
         "adaptive_images": sum(row.adaptive.image for row in rows),
         "adaptive_select_wall_ns": sum(
             row.adaptive.select_wall_ns for row in rows

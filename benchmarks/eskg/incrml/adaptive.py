@@ -84,15 +84,26 @@ def _field(stream: BinaryIO) -> bytes | None:
 
 
 def restore(
-    stream: BinaryIO, version: int, prior: dict[bytes, bytes]
+    stream: BinaryIO,
+    version: int,
+    prior: dict[bytes, bytes],
+    *,
+    raw_image: bool | None = None,
 ) -> dict[bytes, bytes]:
     """Recover one durable prefix, rejecting malformed or stale predecessors."""
     initial = stream.tell() == 0
     position = int.from_bytes(_take(stream, 4), "big")
     descriptor = int.from_bytes(_take(stream, 8), "big")
-    image = bool(descriptor & IMAGE)
+    tagged = bool(descriptor & IMAGE)
+    if tagged and raw_image is not None:
+        raise ValueError("Unexpected tag in fixed-policy journal")
+    image = tagged if raw_image is None else raw_image
     count = descriptor & (IMAGE - 1)
-    if position != version or (initial and not image) or count > 10_000_000:
+    if (
+        position != version
+        or (initial and raw_image is None and not image)
+        or count > 10_000_000
+    ):
         raise ValueError("Invalid adaptive frame")
     state: dict[bytes, bytes] = {} if image else prior
     previous = b""

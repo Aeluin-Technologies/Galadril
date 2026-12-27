@@ -321,3 +321,36 @@ exact pairing by timestamp and ordered manifest, and both carrier digests
 for a paired run. That initial rejection alone establishes neither exact
 pairing nor replay equivalence. Retain the original expectation separately
 when comparing reported population sizes. Do not silently drop either end.
+
+## Source-only certification cohorts
+
+`:kmi_source_certified` and `:vvc_source_certified` each bind the actual
+CHANGE archive digest together with the verified chronological source
+manifest digest. They do not claim independent ALL agreement. As in the
+paired cohort experiment, report the baseline denominator, 16 selected keys,
+the SHA-256 of their ordered key digests and the ordered result commitment.
+
+* KMI uses the verified complete measurement stream and selects the latest
+  timestamped measurement per station at each release. The reader compares
+  parsed event times within that release, irrespective of CSV row order.
+  The selected keys are stations present at the initial release. The
+  station comparison excludes all but its current measurement.
+* VVC uses the validated roster and service flags. The key is the board
+  name and the observed value is its confirmed publication timestamp.
+  Only initially in-service boards are eligible. Explicit removal from
+  service yields absence. The selected cohort cannot describe all messages.
+
+An update can replace evidence without changing the Boolean answer about
+the initial value. Count logical transitions separately from the number
+of checked occurrences. The benchmark checks each release, including a
+repeat, under its distinct raw commitment.
+
+## Journal verification
+
+The three fixed-policy streams have independent readers and recovered states.
+Read every frame after synchronization, outside the publication timer.
+Reject unexpected image tags, invalid frames, stale predecessors, partial
+reads, offset discrepancies and state disagreement. The full reader
+replaces its state at each version. The implicit and explicit readers
+apply each delta to their own preceding decoded snapshot. Separate
+`fixed_restore` counters mirror `adaptive_restore`.
