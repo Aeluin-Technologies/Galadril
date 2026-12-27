@@ -83,7 +83,9 @@ const AGE_TWO: &str = "SELECT agtype_to_jsonb(v) #>> '{}' AS found
 
 pub(super) async fn measure(conn: &mut PgConnection) -> Result<Value> {
     let mut tx = tenant(conn, "scope0").await?;
-    let mut results = json!({"tenants": TENANTS, "events_per_tenant": DEGREE});
+    let mut results = serde_json::Map::new();
+    results.insert("tenants".into(), json!(TENANTS));
+    results.insert("events_per_tenant".into(), json!(DEGREE));
     for (name, query, prefix, count) in [
         ("event_point", POINT, "event", 1),
         ("one_sql", ONE, "event", 16),
@@ -113,13 +115,13 @@ pub(super) async fn measure(conn: &mut PgConnection) -> Result<Value> {
             .ok_or_else(|| anyhow::anyhow!("no samples"))?;
         let mut ranked = warm.to_vec();
         ranked.sort_unstable();
-        results[name] = json!({
+        results.insert(name.into(), json!({
             "rows": count, "sha256": format!("{:x}", Sha256::digest(serde_json::to_vec(&expected)?)),
             "first_ns": first, "warm_ns": warm,
             "p50_ns": ranked.get(49), "p95_ns": ranked.get(94), "p99_ns": ranked.get(98),
             "plan": plan,
-        });
+        }));
     }
     tx.commit().await?;
-    Ok(results)
+    Ok(Value::Object(results))
 }

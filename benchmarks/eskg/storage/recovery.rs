@@ -62,7 +62,7 @@ pub(super) async fn measure(
     ensure!(!mark(&mut tx, 1, b"wrong").await?);
     tx.commit().await?;
 
-    let mut evidence = json!({});
+    let mut evidence = serde_json::Map::new();
     for commit in [false, true] {
         let mut writer = connect(options).await?;
         let start = Instant::now();
@@ -99,20 +99,24 @@ pub(super) async fn measure(
         let finish_ns = finish.elapsed().as_nanos();
         let reconnect = Instant::now();
         let mut retry = connect(options).await?;
-        inspect(&mut retry, if commit { 1 } else { 0 }).await?;
+        inspect(&mut retry, i64::from(commit)).await?;
         let mut check = tenant(&mut retry, "receipt").await?;
         ensure!(mark(&mut check, 1, ADMISSION).await? != commit);
         check.rollback().await?;
-        evidence[if commit {
+        let label = if commit {
             "after_commit"
         } else {
             "before_commit"
-        }] = json!({
-            "stage_ns": stage_ns, "finish_and_disconnect_ns": finish_ns,
-            "reconnect_and_check_ns": reconnect.elapsed().as_nanos(),
-            "retry_admitted": !commit,
-        });
+        };
+        evidence.insert(
+            label.into(),
+            json!({
+                "stage_ns": stage_ns, "finish_and_disconnect_ns": finish_ns,
+                "reconnect_and_check_ns": reconnect.elapsed().as_nanos(),
+                "retry_admitted": !commit,
+            }),
+        );
     }
     inspect(observer, 1).await?;
-    Ok(evidence)
+    Ok(Value::Object(evidence))
 }

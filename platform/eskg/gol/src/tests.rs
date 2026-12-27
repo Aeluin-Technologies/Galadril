@@ -278,8 +278,10 @@ fn entity(
     manifest.definition =
         Ref::new("tenant", "owner", Kind::Definition, symbol, "manifest_1")?;
     let address = Ref::new("tenant", "owner", kind, &id(1), "1")?;
-    row.body = serde_json::from_value(json!({"fields":fields}))
-        .map_err(|_| Error::InvalidTuple)?;
+    row.body = serde_json::from_value(serde_json::Value::Object(
+        [("fields".into(), fields)].into_iter().collect(),
+    ))
+    .map_err(|_| Error::InvalidTuple)?;
     row.body.fields.insert("objectId".into(), json!(id(1)));
     Ok((manifest, address, row))
 }
