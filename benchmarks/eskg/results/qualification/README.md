@@ -1,5 +1,10 @@
 # Qualification ledger
 
+See the [review follow-up](review.md) for the corrected measurement
+boundaries, [capacity report](capacity.md) for the ten-million-fact
+projection and [reception record](reception.md) for the status of each
+acceptance gate. Earlier negative results are retained below.
+
 The [initial measurements](../1caa47625/README.md) precede restoration of
 the engine. The files here are later development experiments. Each JSONL
 starts with the exact source SHA, BuildBuddy invocation, client exit status
@@ -177,20 +182,24 @@ column includes acquisition, verification and publication in each phase.
 | BlueBike | 1.831 | 1.293 | 1.239 | 1.251 | 24.503 / 23.998 |
 | NMBS | 0.505 | 0.721 | 0.604 | 0.833 | 171.136 / 171.385 |
 
-For each controlled operation take the median of four paired full / treatment
+For each controlled operation take the median of four paired candidate / full
 cost ratios, then report the minimum and maximum across the four operations.
-The 0% row measures CPU, the others measure elapsed time. Values below 1
-favor reconstruction. A 25% overhead cap requires a ratio of at least 0.8.
+The 0% row measures CPU, the others measure elapsed time. Lower is better.
+The explicit arm includes change generation. At 75% and 100% the cap is
+1.25. An earlier table used the inverse ratio before aggregation. With four
+samples this changes the median. For NMBS insertion at 100%, the corrected
+implicit ratio is 0.749723. The four rotations remain exploratory. They
+precede the independent readback of all three fixed-policy streams.
 
-| Rate | BlueBike implicit | BlueBike adaptive | NMBS implicit | NMBS adaptive |
-| --- | ---: | ---: | ---: | ---: |
-| 0% | 1.588–2.465 | 1.604–2.050 | 2.662–4.841 | 2.592–4.822 |
-| 1% | 1.320–2.017 | 1.275–1.905 | 2.482–3.553 | 2.558–3.523 |
-| 5% | 1.087–1.442 | 1.215–1.460 | 2.357–3.209 | 2.367–3.692 |
-| 25% | 0.870–1.145 | 0.969–1.145 | 1.220–2.771 | 1.119–2.810 |
-| 50% | 0.980–1.067 | 0.949–1.056 | 0.500–2.420 | 0.545–2.710 |
-| 75% | 0.961–1.080 | 0.907–1.039 | 0.244–1.266 | 0.306–1.803 |
-| 100% | 0.656–1.393 | 0.903–1.346 | 0.017–1.661 | 0.486–1.886 |
+| Rate | BlueBike implicit | Adaptive | Explicit | NMBS implicit | Adaptive | Explicit |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0% | 0.407–0.639 | 0.488–0.625 | 0.458–0.597 | 0.207–0.376 | 0.208–0.386 | 0.062–0.116 |
+| 1% | 0.508–0.758 | 0.550–0.785 | 0.575–0.812 | 0.281–0.410 | 0.284–0.392 | 0.102–0.150 |
+| 5% | 0.702–0.923 | 0.687–0.823 | 0.680–0.821 | 0.316–0.425 | 0.271–0.423 | 0.168–0.211 |
+| 25% | 0.875–1.163 | 0.880–1.033 | 0.896–1.382 | 0.365–0.826 | 0.359–0.894 | 0.272–0.526 |
+| 50% | 0.952–1.022 | 0.948–1.054 | 0.859–1.040 | 0.459–2.000 | 0.369–1.850 | 0.311–1.391 |
+| 75% | 0.927–1.043 | 0.962–1.154 | 0.928–1.063 | 0.792–4.145 | 0.555–3.264 | 0.385–3.328 |
+| 100% | 0.805–1.524 | 0.812–1.108 | 0.937–1.533 | 0.750–62.628 | 0.550–2.062 | 0.555–53.238 |
 
 Neither series meets all thresholds. BlueBike's natural journal retained
 61,952 logical bytes against 4,919,497 for images. NMBS used 34,825,626
@@ -259,4 +268,6 @@ could exceed the envelope limit. These cases are outside this run.
 passed [both filtered targets](evidence-resume.jsonl) with 4 integration
 tests and 38 matching Gateway tests. Only the authenticated continuation
 can require a content match. The internal batch key cannot serialize.
-The 256-row saturation guard still fails closed and can affect availability.
+At this revision the 256-row saturation guard still failed closed and
+could affect availability. The subsequent two-phase read is documented
+in the [review follow-up](review.md).
