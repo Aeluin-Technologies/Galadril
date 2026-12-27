@@ -5,6 +5,7 @@ import hashlib
 import io
 import os
 import subprocess
+from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -81,7 +82,7 @@ def generated_csv(path: Path) -> tuple[Tables, dict[str, str]]:
     return snapshot.tables, snapshot.identities
 
 
-def inspect_csv(path: Path, *, retain: bool = False) -> Snapshot:
+def inspect_csv(path: Path, *, retain: bool = False, shape_sink: Callable[[Record], None] | None = None) -> Snapshot:
     """Read ten regular CSV members without extracting any filesystem paths."""
     tables: Tables = {}
     counts: dict[str, int] = {}
@@ -114,7 +115,11 @@ def inspect_csv(path: Path, *, retain: bool = False) -> Snapshot:
                             raise ValueError(f"Incorrect width for {name} row {reader.line_num}")
                         count += 1
                         if retain:
-                            rows.append({k: v or None for k, v in zip(headers, fields, strict=True)})
+                            row = {k: v or None for k, v in zip(headers, fields, strict=True)}
+                            if name == "SHAPES" and shape_sink is not None:
+                                shape_sink(row)
+                            else:
+                                rows.append(row)
                     if not count:
                         raise ValueError(f"Empty {name}")
                     counts[name] = count

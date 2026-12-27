@@ -114,3 +114,13 @@ def repair(base: Data, after: Data, maps: tuple[Rule, ...], prior: tuple[Commitm
         else:
             result.append(previous)
     return tuple(result), count
+
+
+def checked_rule(data: Data, maps: tuple[Rule, ...], rule: Rule, output: BinaryIO) -> Commitment:
+    """Reject any difference between indexed and SQLite renderings of one rule."""
+    targets = {m.map_id or m.table: m for m in maps}
+    parent = targets[rule.target] if rule.target else None
+    full = _commit(triples(data, maps, only=rule), output)
+    if full != _commit(_alternate(data, rule, parent)):
+        raise ValueError("Independent materialization failed for " + rule.map_id)
+    return full

@@ -14,11 +14,12 @@ from time import perf_counter_ns
 from eskg.download import fetch
 from eskg.gtfs.control import Commitment, rebuild, repair
 from eskg.gtfs.distribution import csv_reference, differences, distribution
-from eskg.gtfs.generated import IMAGE, Product, generate, generated_csv, layout, verify_counts, verify_identity
+from eskg.gtfs.generated import IMAGE, Product, generate, generated_csv, inspect_csv, layout, verify_counts, verify_identity
 from eskg.gtfs.materialize import Rule
-from eskg.gtfs.mongo import MONGO_IMAGE, read_documents, selected
+from eskg.gtfs.mongo import MONGO_IMAGE, MONGO_SHA, read_documents, selected
 from eskg.gtfs.oxigraph import Answer, Library, engine, execute, rules
 from eskg.gtfs.queries import bind
+from eskg.gtfs.partition import ShapeFiles, checked_graph
 from eskg.gtfs.scenarios import RATES, Feed, Operation, edits, reconcile
 from eskg.gtfs.seed import Tables, fixture, required, seed
 from eskg.gtfs.source import (
@@ -59,7 +60,7 @@ def _inputs(root: Path, members: dict[str, bytes], scale: int, profile: str) -> 
     source = root / "madrid.tar"
     mongo = selected(profile)
     if mongo:
-        _facts("mongodb", image=MONGO_IMAGE, collections=mongo, profile=profile)
+        _facts("mongodb", image=MONGO_IMAGE, archive=MONGO_SHA, collections=mongo, profile=profile)
     transport = "json" if profile == "mongo" else profile.replace("live_", "rotation_")
     if profile != "csv":
         generate(source, scale, Product.DISTRIBUTION, profile=transport)
@@ -130,6 +131,41 @@ def _measure(root: Path, library: Library, queries: dict[str, str], label: str, 
     return results
 
 
+def _partitioned(root: Path, scale: int, scope: str, members: dict[str, bytes]) -> None:
+    source = root / "madrid.tar"
+    generate(source, scale)
+    with ShapeFiles(root) as parts:
+        snapshot = inspect_csv(source, retain=True, shape_sink=parts.add)
+    verify_counts(scale, snapshot.counts)
+    verify_identity(scale, snapshot.identities)
+    source.unlink()
+    _facts("generation", image=IMAGE, files=snapshot.identities, buckets=parts.sizes)
+    tables = snapshot.tables
+    tables["SHAPES"] = [{"shape_id": key} for key in sorted(parts.ids)]
+    queries = _queries(members, tables)
+    base = fixture(tables)
+    base.validate()
+    if scope != "partitioned":
+        operation, rate = scope.split("-")
+        if int(rate) not in RATES:
+            raise ValueError("Unexpected edit rate")
+        case = edits(base, Operation(operation), int(rate))
+        for feed in Feed:
+            reconcile(base, case, feed)
+        tables = expand(tables, case)
+        _facts("edit", case=scope, selected=case.selected, degenerate=case.degenerate)
+    library = engine(root)
+    maps = _compile(root, members, library, "csv")
+    start = perf_counter_ns()
+    with (root / "facts.nt").open("xb") as stream:
+        checked = checked_graph(tables, maps, parts, stream)
+    parts.cleanup()
+    _facts("partitioned", case=scope, wall_ns=perf_counter_ns() - start, rules=len(checked),
+           commitment=sha256("".join(item.sha256 for item in checked).encode()).hexdigest())
+    with TemporaryDirectory(dir=root) as work:
+        _measure(root, library, queries, scope, disk=Path(work), memory=scale == 10)
+
+
 def run(root: Path, scale: int, scope: str, profile: str) -> None:
     """Compare every successor to its frozen base and preserve query artifacts."""
     space = os.statvfs(root)
@@ -143,6 +179,9 @@ def run(root: Path, scale: int, scope: str, profile: str) -> None:
     fetch(ARCHIVE, archive, max_bytes=64 << 20, sha256=ARCHIVE_SHA)
     members = inspect_archive(archive, inventory())
     archive.unlink()
+    if scale == 100 or scope == "partitioned" or "-" in scope:
+        _partitioned(root, scale, scope, members)
+        return
     tables = _inputs(root, members, scale, profile)
     library = engine(root)
     compiled = _compile(root, members, library, profile)
@@ -159,7 +198,7 @@ def run(root: Path, scale: int, scope: str, profile: str) -> None:
     if independent != prior or checked != len(prior):
         raise ValueError("Independent initial materialization failed")
     with TemporaryDirectory(dir=root) as work:
-        answers = _measure(root, library, queries, "base", disk=Path(work) if disk else None, memory=scope == "memory")
+        answers = _measure(root, library, queries, "base", disk=Path(work) if disk else None, memory=scale == 10 and (scope != "base" or profile != "csv"))
     if scale == 1 and profile == "sql":
         reference = csv_reference(root / "madrid.tar")
         csv_maps = _compile(root, members, library, "csv")
@@ -189,7 +228,7 @@ def run(root: Path, scale: int, scope: str, profile: str) -> None:
                    degenerate=case.degenerate, dirty=dirty, maps=len(complete),
                    commitment=sha256("".join(item.sha256 for item in complete).encode()).hexdigest())
             with TemporaryDirectory(dir=root) as work:
-                _measure(root, library, queries, label, disk=Path(work) if disk else None)
+                _measure(root, library, queries, label, disk=Path(work) if disk else None, memory=scale == 10)
 
 
 if __name__ == "__main__":

@@ -135,12 +135,13 @@ py_test(
             "replay.py",
         ],
         args = [str(scale), scope, profile],
-        exec_properties = (DOCKER_TEST_EXEC_PROPERTIES | PUBLIC_WORKER if scale else PUBLIC_WORKER) | ({"test.EstimatedComputeUnits": "6"} if scale == 10 else {}),
+        exec_properties = (DOCKER_TEST_EXEC_PROPERTIES | PUBLIC_WORKER if scale else PUBLIC_WORKER) | ({"test.EstimatedComputeUnits": "8", "test.EstimatedFreeDiskBytes": "60GB"} if scale == 100 else {"test.EstimatedComputeUnits": "6"} if scale == 10 else {}),
         main = "replay.py",
         tags = ["manual", "benchmark", "requires-network"] + (["requires-docker", "no-sandbox"] if scale else []),
         deps = [
             ":control",
             ":distribution",
+            ":partition",
             ":mongo",
             ":generated",
             ":materialize",
@@ -153,6 +154,9 @@ py_test(
         ("raw_replay", 0, "all", "csv"),
         ("scale_1_replay", 1, "all", "csv"),
         ("scale_10_base", 10, "base", "csv"),
+        ("scale_1_partitioned", 1, "partitioned", "csv"),
+        ("scale_10_partitioned", 10, "partitioned", "csv"),
+        ("scale_100_base", 100, "partitioned", "csv"),
         ("scale_10_memory", 10, "memory", "csv"),
         ("scale_10_create", 10, "create", "csv"),
         ("scale_10_modify", 10, "modify", "csv"),
@@ -162,6 +166,11 @@ py_test(
         ("scale_%d_%s" % (scale, profile), scale, "base", profile)
         for scale in [1, 10]
         for profile in ["mongo", "live_0", "live_1", "live_2", "live_3", "live_4", "json", "xml", "sql", "rotation_0", "rotation_1", "rotation_2", "rotation_3", "rotation_4"]
+    ] + [
+        ("scale_%d_%s_%d" % (scale, operation, rate), scale, "%s-%d" % (operation, rate), "csv")
+        for scale in [10, 100]
+        for operation in ["create", "modify", "delete", "mixed"]
+        for rate in [0, 1, 5, 25, 50, 75, 100]
     ]
 ]
 
@@ -211,7 +220,7 @@ py_library(
     name = "mongo",
     srcs = ["mongo.py"],
     imports = ["../.."],
-    deps = [":materialize", ":scenarios", "@pip//pydantic"],
+    deps = [":generated", ":materialize", ":scenarios", "//benchmarks/eskg:download", "@pip//pydantic"],
 )
 
 py_test(
@@ -219,4 +228,18 @@ py_test(
     size = "small",
     srcs = ["mongo_test.py"],
     deps = [":materialize", ":mongo"],
+)
+
+py_library(
+    name = "partition",
+    srcs = ["partition.py"],
+    imports = ["../.."],
+    deps = [":control", ":materialize"],
+)
+
+py_test(
+    name = "partition_test",
+    size = "small",
+    srcs = ["partition_test.py"],
+    deps = [":partition", ":control", ":materialize"],
 )

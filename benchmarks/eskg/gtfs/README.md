@@ -143,14 +143,15 @@ Each operation regenerates and checks the same base before its seven
 successors. Count the repeated bases only as reproducibility checks.
 All ten CSV hashes per scale are fixed in `generated.py`. Each replay
 at this scale requires at least 8 GiB of free scratch. It bulk loads
-each graph into a fresh on-disk Oxigraph store and spills sorted answer
-runs at 32 MiB of serialized bindings, up to 256 runs. The merge retains
+each graph into a fresh Oxigraph store and spills sorted answer
+runs at 128 MiB of serialized bindings, up to 384 runs. The merge retains
 duplicate rows and the in-memory digest convention. The source rows and
 distinct triples for one mapping rule still use memory.
 
-The separate `:scale_10_memory` calibration requests six compute units
+The `:scale_10_memory` calibration requests six compute units
 and bulk-loads into an in-memory Oxigraph store while retaining the same
-bounded external sort. Compare result commitments with the disk control.
+bounded external sort. The scale-10 operation shards and format runs use
+this mode. Compare result commitments with the `:scale_10_base` disk control.
 Keep storage modes and resource classes explicit in performance reports.
 
 Run `:formats_test`, then `:scale_100_sql` and `:scale_100_mixed` as
@@ -221,16 +222,21 @@ Run `:mongo_test`, then `:scale_1_mongo` and `:scale_1_live_4`. The
 assignments with two live MongoDB tables per rotation. Keep them separate
 from the `rotation_N` file controls.
 
-Use the historical [Docker Official Image for mongo 3.6.7](https://hub.docker.com/v2/repositories/library/mongo/tags/3.6.7)
+The original control attempted the historical [Docker Official Image for mongo 3.6.7](https://hub.docker.com/v2/repositories/library/mongo/tags/3.6.7)
 for Linux amd64, digest
 `sha256:4ec86590eb438d37ab62fb09fffd7de4b98b4c78a80aafb2e7838c15e3b871ba`.
+The modern worker rejected that historical image manifest. Use the same
+pinned GTFS container as the generator and pass the vendor Linux x86-64
+3.6.7 archive through stdin. Verify its [published SHA-256](https://fastdl.mongodb.org/linux/mongodb-linux-x86_64-3.6.7.tgz.sha256)
+`590fb74dc25963136f6120c156b7b6ca31b4c3a082d02ab3056823a7e2d5af38`
+before extracting just `mongod`, `mongoimport` and `mongoexport`.
 This unmodified [AGPLv3 release](https://github.com/mongodb/mongo/blob/r3.6.7/GNU-AGPL-3.0.txt)
 predates the [October 2018 change](https://investors.mongodb.com/news-releases/news-release-details/mongodb-issues-new-server-side-public-license-mongodb-community).
 It is obsolete. Use only in a disposable, isolated test worker with the
 public fixture. The second container disables external networking, binds
 only its private loopback, runs without root privileges or capabilities,
 exposes no port and receives no credentials, mounts or application code.
-It checks the binary version and accepts only the selected JSON parts
+It checks the binary version and accepts the verified archive and selected JSON parts
 through stdin. No server, database or production dependency persists.
 
 Verify the published collection and key selectors in [gtfs.xr2rml.ttl](https://github.com/oeg-upm/gtfs-bench/blob/f391cf3d3594eb1671ae6f85e619036cdab3915c/mappings/gtfs.xr2rml.ttl).
@@ -246,3 +252,43 @@ One upstream wheelchair boarding predicate also puts an IRI template
 inside `xrr:reference` rather than a JSONPath selector. Do not silently
 rewrite that term or equate these controlled joins with the unmodified
 xR2RML engine output.
+
+## Partitioned CSV controls
+
+Run `:partition_test` and `:scale_1_partitioned` before `:scale_10_partitioned`
+or `:scale_100_base`. The unpartitioned and partitioned scale-1 reference
+must agree on per-rule output and all binding bags. Request each changed
+graph separately with the same remote-only flags and an explicitly recorded
+test timeout. For example, the following Bash expansion identifies 56
+independent actions. Schedule according to measured capacity.
+
+```sh
+//benchmarks/eskg/gtfs:scale_{10,100}_{create,modify,delete,mixed}_{0,1,5,25,50,75,100}
+```
+
+Every action checks all ten CSV identities. It retains one key per shape for
+reachability and trip joins, and writes every shape point into one of 128
+scratch files by the first 32 bits of SHA-256 of the UTF-8 shape ID modulo
+128. A file over 200,000 rows rejects the run. Only equality joins on
+shape identifiers are supported across this boundary. A trip may reference
+a shape subject built from its identifier alone. Shape-point joins see every
+row of the same shape. A deleted shape loses all its points. Render and
+compare each partition independently using indexed joins and SQLite, then
+merge sorted distinct triples per rule and emit a single complete graph.
+Each of the other rules also receives two full evaluations. A fresh Oxigraph
+store evaluates the full 30-query roster without partitioning the queries.
+
+This is a full recomputation control for one requested successor, with
+all three delivery checks on the edit projection. It does not time
+incremental maintenance, and the separate actions do not reuse prior
+answers. Scale 100 requests 8 compute units and 60 GB of scratch. Record
+actual allocation, terminations, exhausted budgets and completed cells
+individually. Never infer a successful run from target availability.
+
+The scale-1 SQL action also materializes the same verified CSVs separately,
+checks that both runs use identical queries and writes `csv-reference.jsonl`.
+The `sql_difference` event lists per-column multiset deficits, zero-based
+changed rule indices, changed SELECT bags and changed SELECT counts.
+Column deficits measure lexical frequencies only and cannot locate row
+permutations. The second graph is a diagnostic control outside the SQL
+sample. No answer is normalized to make these comparisons pass.

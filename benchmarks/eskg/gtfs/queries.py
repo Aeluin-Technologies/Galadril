@@ -50,7 +50,7 @@ def result_hash(rows: list[bytes]) -> str:
 class SolutionBag:
     """Bound the sort working set while preserving the original byte commitments."""
 
-    def __init__(self, root: Path | None, limit: int = 32 << 20) -> None:
+    def __init__(self, root: Path | None, limit: int = 128 << 20) -> None:
         self.root = root
         self.limit = limit
         self.rows: list[bytes] = []
@@ -78,7 +78,7 @@ class SolutionBag:
             self._flush()
 
     def _flush(self) -> None:
-        if self.root is None or len(self.parts) >= 256:
+        if self.root is None or len(self.parts) >= 384:
             raise ValueError("External sort capacity exceeded")
         path = self.root / f"bag-{len(self.parts)}.jsonl"
         with path.open("xb") as file:
