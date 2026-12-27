@@ -120,6 +120,13 @@ def distribution(path: Path, scale: int, profile: str) -> tuple[Tables, dict[str
                 content = _read(archive, name)
                 digests[name] = hashlib.sha256(content).hexdigest()
                 for row in decode(fmt, content, headers):
+                    if fmt != "sql":
+                        original = next(reference, None)
+                        if original is None:
+                            raise ValueError(f"{table} {fmt} has extra rows")
+                        if row != original:
+                            changed = [key for key in headers if row[key] != original[key]]
+                            raise ValueError(f"{table} {fmt} differs at row {len(records) + 1} fields {changed}")
                     records.append(row)
             if fmt != "sql" and next(reference, None) is not None:
                 raise ValueError("Truncated conversion")
