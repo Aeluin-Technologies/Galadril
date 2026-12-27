@@ -239,3 +239,34 @@ Scheduling hints do not enforce a joint 8-vCPU, 32-GiB limit.
 The cold state pertains only to PostgreSQL shared buffers. Kernel, device
 and hypervisor caches are uncontrolled. The fixed cold-then-warm order is
 a storage diagnostic and supplies no randomized comparative estimate.
+
+## Full-path transport follow-up
+
+The [frozen row-stream run](https://app.buildbuddy.io/invocation/16dff1f8-81de-479b-99f3-fb30d2b3c2f6)
+at `0551481cc` also failed. Request 21 completed in 16.072 seconds on
+the fresh-client pass with all 46,592,694 paths. The same request during
+the single-client warm-up failed after 30.285 seconds with QueryCanceled.
+The original incomplete run and this subsequent failure remain adverse
+evidence. Neither establishes passing complete-workload latency.
+
+The next revision changes the two-hop wire format in **both** suites.
+Transmit each nonempty first ordinal followed by the ordered concatenation
+of second ordinals and final destinations. Each pair is two big-endian
+signed 64-bit integers. Every logical occurrence still occupies its own
+16 bytes, even on a revisit. The first ordinal repeats implicitly within
+its group. The query keeps both indexed joins and returns every group in
+first-ordinal order. It never uses DISTINCT, a limit or sampling.
+
+The worker constructs an additional 160,000,000-byte source-side pair array
+before measuring requests. It derives group boundaries independently by
+searching sorted source postings. It compares every first ordinal and every
+byte of the associated sequence, checks end-of-stream and accounts for
+all rows. Only the distinct-destination counter can reuse a previously
+examined destination interval. The control test cross-checks this encoding
+against the original row stream and nested-loop oracle, including truncation,
+reordering, extra rows and malformed payloads. Query timers still include
+all result transfer, validation and cardinality collection. Retain the same
+30-second statement timeout. Compare aggregate path and destination counts
+across versions before interpreting timing. Physical network bytes, client
+memory and SQL plans differ. The fresh-client, warm pooled and controlled
+eviction conditions remain separate.

@@ -69,7 +69,7 @@ def run(mode: str, port: int) -> None:
         )
         ancestry(conn, count)
         frozen = requests(data, count)
-        _ = data.outgoing, data.incoming
+        _ = data.outgoing, data.incoming, data.outgoing_pairs
         emit("plans", plans(conn, frozen))
     if mode.endswith("_cache"):
         paired(port, data, frozen)

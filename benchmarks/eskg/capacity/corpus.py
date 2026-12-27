@@ -46,6 +46,14 @@ class Population:
         return np.argsort(self.events[:, 1], kind="stable")
 
     @cached_property
+    def outgoing_pairs(self) -> Matrix:
+        """Independent big-endian ordinal and destination bytes for every posting."""
+        pairs = np.empty((len(self.events), 2), dtype=">i8")
+        pairs[:, 0] = self.outgoing + 1
+        pairs[:, 1] = self.events[self.outgoing, 2]
+        return pairs
+
+    @cached_property
     def incoming(self) -> Matrix:
         """Stable order of source occurrence offsets by tail."""
         return np.argsort(self.events[:, 2], kind="stable")

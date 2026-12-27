@@ -21,11 +21,13 @@ SQL: dict[str, LiteralString] = {
     "entity": "SELECT id,kind FROM cap_entity WHERE tenant='capacity' AND id=%s",
     "one": """SELECT occurrence,instant,src,dst,relation FROM cap_fact
              WHERE tenant='capacity' AND (src=%s OR dst=%s) ORDER BY occurrence""",
-    "two": """SELECT a.occurrence,b.occurrence,b.dst FROM cap_fact a
+    "two": """SELECT a.occurrence,b.paths FROM cap_fact a
              CROSS JOIN LATERAL (
-                 SELECT occurrence,dst FROM cap_fact
-                 WHERE tenant='capacity' AND src=a.dst OFFSET 0
-             ) b WHERE a.tenant='capacity' AND a.src=%s ORDER BY a.occurrence,b.occurrence""",
+                 SELECT string_agg(int8send(occurrence) || int8send(dst),
+                                   ''::bytea ORDER BY occurrence) AS paths
+                 FROM cap_fact WHERE tenant='capacity' AND src=a.dst OFFSET 0
+             ) b WHERE a.tenant='capacity' AND a.src=%s AND b.paths IS NOT NULL
+             ORDER BY a.occurrence""",
     "snapshot": """SELECT f.occurrence,f.instant,f.src,f.dst,f.relation,COALESCE(c.version,1)
              FROM cap_fact f LEFT JOIN LATERAL (
                  SELECT version FROM cap_change WHERE tenant='capacity'
@@ -185,6 +187,49 @@ def check_paths(
     }
 
 
+def check_groups(
+    data: Population, key: int, stream: Iterator[tuple[object, ...]]
+) -> dict[str, int]:
+    """Verify every path byte in order, even when two first hops share an endpoint."""
+    frontier = data.incident(key, True)
+    targets = data.events[frontier, 2]
+    sources = data.events[:, 1]
+    starts = np.searchsorted(sources, targets, sorter=data.outgoing)
+    stops = np.searchsorted(
+        sources, targets, side="right", sorter=data.outgoing
+    )
+    nonempty = stops > starts
+    pairs = data.outgoing_pairs
+    seen: set[int] = set()
+    unique: set[int] = set()
+    count = 0
+    intervals = zip(
+        (frontier[nonempty] + 1).tolist(),
+        starts[nonempty].tolist(),
+        stops[nonempty].tolist(),
+        strict=True,
+    )
+    for (first, body), (ordinal, low, high) in zip(
+        stream, intervals, strict=True
+    ):
+        if (
+            first != ordinal
+            or not isinstance(body, bytes)
+            or body != pairs[low:high].tobytes()
+        ):
+            raise ValueError("Two-hop group mismatch")
+        count += high - low
+        if low not in seen:
+            seen.add(low)
+            unique.update(pairs[low:high, 1].tolist())
+    return {
+        "rows": count,
+        "frontier": len(frontier),
+        "unique": len(unique),
+        "revisits": count - len(unique),
+    }
+
+
 def execute(
     conn: Database, data: Population, operation: str, request: Request
 ) -> dict[str, int]:
@@ -206,10 +251,10 @@ def execute(
     count = outgoing = incoming = 0
     with conn.cursor() as cur:
         if operation == "two":
-            return check_paths(
+            return check_groups(
                 data,
                 request.key,
-                cur.stream(query, params, binary=True, size=8192),
+                cur.stream(query, params, binary=True, size=8),
             )
         rows = cur.stream(query, params, size=4096)
         for actual, wanted in zip(

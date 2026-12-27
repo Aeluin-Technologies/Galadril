@@ -5,7 +5,13 @@ import unittest
 import numpy as np
 from eskg.capacity.cache import verify_residency
 from eskg.capacity.corpus import Population, fixture
-from eskg.capacity.queries import Request, check_paths, expected, requests
+from eskg.capacity.queries import (
+    Request,
+    check_groups,
+    check_paths,
+    expected,
+    requests,
+)
 from eskg.capacity.resources import percentiles
 
 
@@ -73,6 +79,33 @@ class ControlsTest(unittest.TestCase):
                         check_paths(data, key, iter(rows[:-1]), size)
                     with self.assertRaises(ValueError):
                         check_paths(data, key, reversed(rows), size)
+
+    def test_full_wire_paths_preserve_every_ordered_occurrence(self) -> None:
+        data = fixture()
+        probe = Request(0, 0, 0, 0, 0, "hit")
+        rows = list(expected(data, "two", probe))
+        grouped: dict[int, bytes] = {}
+        for first, second, destination in rows:
+            grouped[first] = (
+                grouped.get(first, b"")
+                + second.to_bytes(8, "big")
+                + destination.to_bytes(8, "big")
+            )
+        pairs = list(grouped.items())
+        self.assertEqual(
+            check_groups(data, 0, iter(pairs)), check_paths(data, 0, iter(rows))
+        )
+        self.assertEqual(check_groups(data, -1, iter(()))["rows"], 0)
+        first, body = pairs[0]
+        for wrong in (
+            pairs[:-1],
+            pairs[::-1],
+            pairs + pairs[:1],
+            [(first, body[:-1]), *pairs[1:]],
+            [(first, body[::-1]), *pairs[1:]],
+        ):
+            with self.assertRaises(ValueError):
+                check_groups(data, 0, iter(wrong))
 
     def test_frozen_population_and_nearest_rank(self) -> None:
         data = fixture()
