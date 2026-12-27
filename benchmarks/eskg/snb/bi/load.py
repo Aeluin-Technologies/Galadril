@@ -147,7 +147,7 @@ def _project(
     count = _copy(db, "node_input", base / entity / suffix, day is None)
     projections = ["n.*"]
     joins = []
-    if day:
+    if day is not None:
         distinct = _count(db, "SELECT count(DISTINCT id) FROM node_input")
         print(
             json.dumps(
@@ -207,15 +207,24 @@ def _project(
         )
         if invalid:
             raise ValueError("Invalid projected comment parent")
-    before = _count(db, f"SELECT count(*) FROM {entity}")
-    db.execute(
-        f"INSERT INTO {entity} SELECT {','.join(projections)} FROM node_input n {' '.join(joins)}"
+    select = (
+        f"SELECT {','.join(projections)} FROM node_input n {' '.join(joins)}"
     )
-    inserted = _count(db, f"SELECT count(*) FROM {entity}") - before
+    if day is not None:
+        if distinct != count:
+            raise ValueError(
+                f"Daily {entity} IDs: {distinct} distinct, {count} copied"
+            )
+        # Commit private staging before opening the graph mutation transaction.
+        db.execute(f"CREATE TEMP TABLE staged_{entity} AS {select}")
+        inserted = _count(db, f"SELECT count(*) FROM staged_{entity}")
+    else:
+        db.execute(f"INSERT INTO {entity} {select}")
+        inserted = _count(db, f"SELECT count(*) FROM {entity}")
     staged = _count(db, "SELECT count(*) FROM node_input")
     if inserted != staged or staged != count:
         raise ValueError(
-            f"Non-functional {entity} projection inserted={inserted} staged={staged} copied={count} existing={before}"
+            f"Non-functional {entity} projection inserted={inserted} staged={staged} copied={count}"
         )
     for index in range(len(edges)):
         db.execute(f"DROP TABLE edge{index}")
@@ -223,11 +232,32 @@ def _project(
     return count
 
 
-def projection(db: duckdb.DuckDBPyConnection, batch: Path, day: str) -> None:
-    """Check all projected daily FK shapes before loading the full network."""
+def _apply_projection(db: duckdb.DuckDBPyConnection, entity: str) -> int:
+    staged = _count(db, f"SELECT count(*) FROM staged_{entity}")
+    before = _count(db, f"SELECT count(*) FROM {entity}")
+    db.execute(f"INSERT INTO {entity} SELECT * FROM staged_{entity}")
+    after = _count(db, f"SELECT count(*) FROM {entity}")
+    if after - before != staged:
+        raise ValueError(
+            f"Daily {entity} inserted={after - before} staged={staged}"
+        )
+    db.execute(f"DROP TABLE staged_{entity}")
+    return staged
+
+
+def _stage_day(db: duckdb.DuckDBPyConnection, batch: Path, day: str) -> None:
     for name in ("Comment", "Forum", "Post", "Person"):
         _project(db, batch / "inserts" / "dynamic", name, day)
+
+
+def projection(db: duckdb.DuckDBPyConnection, batch: Path, day: str) -> None:
+    """Check all projected daily FK shapes before loading the full network."""
+    _stage_day(db, batch, day)
+    db.execute("BEGIN")
+    for name in ("Comment", "Forum", "Post", "Person"):
+        _apply_projection(db, name)
         db.execute(f"TRUNCATE {name}")
+    db.execute("COMMIT")
 
 
 def _insert(
@@ -241,7 +271,11 @@ def _insert(
     before = _count(db, "SELECT count(*) FROM Message")
     for entity in _DYNAMIC:
         if entity in _PROJECTED:
-            counts[entity] = _project(db, folder, entity, day)
+            counts[entity] = (
+                _apply_projection(db, entity)
+                if day
+                else _project(db, folder, entity, None)
+            )
             continue
         source = folder / entity
         if day:
@@ -312,6 +346,7 @@ def update(
     if shutil.disk_usage(batch).free < 2 << 30:
         raise ValueError("Worker scratch limit")
     start = time.monotonic_ns()
+    _stage_day(db, batch, day)
     db.execute("BEGIN")
     try:
         inserted = _insert(db, batch, day, scripts)

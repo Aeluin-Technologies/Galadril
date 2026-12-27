@@ -7,7 +7,13 @@ from tempfile import TemporaryDirectory
 
 import duckdb
 from eskg.snb.bi.archive import member_path
-from eskg.snb.bi.load import _copy, _project, adapt, deletions
+from eskg.snb.bi.load import (
+    _apply_projection,
+    _copy,
+    _project,
+    adapt,
+    deletions,
+)
 from eskg.snb.bi.parameters import VARIANTS, days
 from eskg.snb.bi.queries import bind
 
@@ -159,6 +165,39 @@ class ControlTest(unittest.TestCase):
             )
             with self.assertRaises(ValueError):
                 _project(db, root, "Organisation", None)
+
+    def test_daily_staging_cannot_publish_before_commit(self) -> None:
+        with TemporaryDirectory(dir="/tmp") as folder, duckdb.connect() as db:
+            root = Path(folder)
+            day = "2012-11-29"
+            for name, body in (
+                ("Forum", "creationDate|id|title\n2012-11-29|9|group\n"),
+                (
+                    "Forum_hasModerator_Person",
+                    "creationDate|ForumId|PersonId\n2012-11-29|9|12\n",
+                ),
+            ):
+                part = root / name / f"batch_id={day}"
+                part.mkdir(parents=True)
+                with gzip.open(
+                    part / "part-0.csv.gz", "wt", encoding="utf-8"
+                ) as file:
+                    file.write(body)
+            db.execute(
+                "CREATE TABLE Forum(creationDate TIMESTAMPTZ,id BIGINT,title TEXT,ModeratorPersonId BIGINT)"
+            )
+            self.assertEqual(_project(db, root, "Forum", day), 1)
+            self.assertEqual(db.execute("SELECT id FROM Forum").fetchall(), [])
+            db.execute("BEGIN")
+            self.assertEqual(_apply_projection(db, "Forum"), 1)
+            self.assertEqual(
+                db.execute(
+                    "SELECT id, ModeratorPersonId FROM Forum"
+                ).fetchall(),
+                [(9, 12)],
+            )
+            db.execute("ROLLBACK")
+            self.assertEqual(db.execute("SELECT id FROM Forum").fetchall(), [])
 
     def test_schedule(self) -> None:
         self.assertEqual(len(set(VARIANTS)), 28)
