@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 
 from eskg.gtfs.maintenance import compare, snapshot
 from eskg.gtfs.materialize import Rule
-from eskg.gtfs.scenarios import RATES, Feed, Fixture, Operation, edits
+from eskg.gtfs.scenarios import RATES, TABLES, Feed, Fixture, Operation, edits
 from eskg.gtfs.seed import Tables
 from eskg.gtfs.trials import measure, order, treatment
 
@@ -41,9 +41,12 @@ class TrialsTest(unittest.TestCase):
         self.assertEqual(edits(Fixture((), (("s","0"),), ()), Operation.MODIFY, 5).selected, 0)
 
     def test_zero_rate_still_reconciles_every_feed(self) -> None:
-        tables: Tables = {"ROUTES":[{"route_id":"r"}], "CALENDAR":[{"service_id":"s","monday":"0"}],
-                          "TRIPS":[{"trip_id":"t","route_id":"r","service_id":"s"}],
-                          "CALENDAR_DATES":[], "SHAPES":[], "STOP_TIMES":[], "FREQUENCIES":[], "STOPS":[]}
+        tables: Tables = {table: [] for table in TABLES}
+        tables["AGENCY"] = [{"agency_id": "a"}]
+        tables["FEED_INFO"] = [{"feed_publisher_name": "publisher"}]
+        tables["ROUTES"] = [{"route_id": "r", "agency_id": "a"}]
+        tables["CALENDAR"] = [{"service_id": "s", "monday": "0"}]
+        tables["TRIPS"] = [{"trip_id": "t", "route_id": "r", "service_id": "s"}]
         maps = (Rule("CALENDAR", "urn:s:{service_id}", "<urn:p>", reference="monday"),)
         base = Fixture(("r",), (("s","0"),), (("t","r","s"),))
         with TemporaryDirectory() as work:
