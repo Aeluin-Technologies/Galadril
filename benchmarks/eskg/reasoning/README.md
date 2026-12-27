@@ -80,3 +80,31 @@ encoding, additional proof verification, restart and output are outside
 both timers. Compare by seed and operation. These single paired observations
 are diagnostics. They do not meet the repeated, randomized end-to-end
 qualification protocol, measure live authorization, or select a dispatcher.
+
+## Export for matched controls
+
+The package-private `--corpus` mode invokes the very same history generator,
+reference, reviser and proof checks. It serializes signed sets and all
+enabled groundings in [comparison format](../comparison/README.md) instead
+of timings. This mode is intended only for the synthetic engine comparison.
+Do not use it to release a caller's evidence.
+
+## Component parity
+
+[history.rs](history.rs) adds a separate synthetic test over the same
+10,000 seed populations. Each installation writes nine cuts including
+genesis to a private in-memory journal. The primary claim is corrected
+in place at the stable line, using a distinct immutable revision.
+The reappearing edge has a new identity. A later source retirement
+withdraws its assigned claims and their evidence. No live permissions
+or operator intervention are simulated by this change.
+
+At every transition, compare signed atoms against a fresh GOL reference
+model. Check all applicable rule IDs, semantic deltas, source invalidation,
+ordered proof bytes and postings against a second full component built
+from reversed input order. Reconstruct the journal from edit batches
+at the middle cut and verify the saved certificate against independently
+recreated inputs. Reread all stable lines at every past position, inside
+and outside their half-open validity window. This test exercises in-memory
+replay and a single authenticated point profile. Durable writer deaths
+are separate [publication controls](../../../platform/eskg/postgres/README.md).

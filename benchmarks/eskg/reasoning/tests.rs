@@ -161,9 +161,32 @@ fn reject_invalid_inputs_replay_and_unsupported_revisions() -> Result<()> {
 
 #[test]
 fn ten_thousand_mixed_histories() -> Result<()> {
-    let report = run()?;
+    let report = run(false)?;
     assert_eq!(report.histories, 10_000);
     assert_eq!(report.restarts, 10_000);
     assert_eq!(report.transitions, 10_000 * STEPS);
+    Ok(())
+}
+
+#[test]
+fn export_preserves_both_active_diamond_groundings_and_the_negative()
+-> Result<()> {
+    let program = Program::compile(PATHS)?;
+    let opposing = program.atom("Edge", &["A", "D"], Polarity::Refute)?;
+    let facts = [
+        edge(&program, "A", "B")?,
+        edge(&program, "A", "C")?,
+        edge(&program, "B", "D")?,
+        edge(&program, "C", "D")?,
+        opposing,
+    ];
+    let model = cold(&snapshot(&program, 1, &facts)?)?;
+    let masks = corpus::masks(&program, &model)?;
+    let edges = (1 << 1) | (1 << 2) | (1 << 7) | (1 << 11);
+    assert_eq!(masks.edge, edges);
+    assert_eq!(masks.opposed, 1 << 3);
+    assert_eq!(masks.reach, edges | (1 << 3));
+    assert_eq!(masks.refuted, 1 << 3);
+    assert_eq!(masks.extensions, (1 << 7) | (1 << 11));
     Ok(())
 }
