@@ -9,6 +9,7 @@ from eskg.capacity.queries import (
     Request,
     check_groups,
     check_paths,
+    expand_groups,
     expected,
     requests,
 )
@@ -27,6 +28,21 @@ class ControlsTest(unittest.TestCase):
         ):
             with self.assertRaises(ValueError):
                 verify_residency(state, relations, pages)
+
+    def test_forward_or_foreign_exemplars_fail(self) -> None:
+        body = b"p" * 16
+        groups = [(1, 1, body), (2, 2, None), (3, 1, None), (4, 2, None)]
+        self.assertEqual(
+            list(expand_groups(iter(groups))), [(1, body), (3, body)]
+        )
+        for wrong in (
+            [(1, 2, None)],
+            [(1, 1, body), (2, 1, body)],
+            [(1, 1, body), (1, 1, None)],
+            [(1, 1, b"x")],
+        ):
+            with self.assertRaises(ValueError):
+                list(expand_groups(iter(wrong)))
 
     def test_population_and_corrupt_counts(self) -> None:
         data = fixture()

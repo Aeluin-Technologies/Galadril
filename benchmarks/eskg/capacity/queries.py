@@ -21,12 +21,17 @@ SQL: dict[str, LiteralString] = {
     "entity": "SELECT id,kind FROM cap_entity WHERE tenant='capacity' AND id=%s",
     "one": """SELECT occurrence,instant,src,dst,relation FROM cap_fact
              WHERE tenant='capacity' AND (src=%s OR dst=%s) ORDER BY occurrence""",
-    "two": """SELECT a.occurrence,b.paths FROM cap_fact a
-             CROSS JOIN LATERAL (
+    "two": """WITH frontier AS MATERIALIZED (
+                 SELECT occurrence,dst,min(occurrence) OVER (PARTITION BY dst) AS exemplar
+                 FROM cap_fact WHERE tenant='capacity' AND src=%s
+             )
+             SELECT a.occurrence,a.exemplar,b.paths FROM frontier a
+             LEFT JOIN LATERAL (
                  SELECT string_agg(int8send(occurrence) || int8send(dst),
                                    ''::bytea ORDER BY occurrence) AS paths
-                 FROM cap_fact WHERE tenant='capacity' AND src=a.dst OFFSET 0
-             ) b WHERE a.tenant='capacity' AND a.src=%s AND b.paths IS NOT NULL
+                 FROM cap_fact WHERE a.occurrence=a.exemplar
+                     AND tenant='capacity' AND src=a.dst OFFSET 0
+             ) b ON true
              ORDER BY a.occurrence""",
     "snapshot": """SELECT f.occurrence,f.instant,f.src,f.dst,f.relation,COALESCE(c.version,1)
              FROM cap_fact f LEFT JOIN LATERAL (
@@ -187,6 +192,35 @@ def check_paths(
     }
 
 
+def expand_groups(
+    stream: Iterator[tuple[object, ...]],
+) -> Iterator[tuple[int, bytes]]:
+    """Expand backward references to shared second-hop lists in first-ordinal order."""
+    bodies: dict[int, bytes | None] = {}
+    previous = total = 0
+    for first, exemplar, body in stream:
+        if (
+            not isinstance(first, int)
+            or not isinstance(exemplar, int)
+            or not previous < first <= 10_000_000
+        ):
+            raise ValueError("Invalid first-hop sequence")
+        previous = first
+        if first == exemplar:
+            if body is not None:
+                if not isinstance(body, bytes) or not body or len(body) % 16:
+                    raise ValueError("Invalid pair sequence")
+                total += len(body)
+                if total > 160_000_000:
+                    raise ValueError("Foreign second-hop population")
+            bodies[first] = body
+        elif body is not None or exemplar not in bodies:
+            raise ValueError("Invalid backward reference")
+        paths = bodies[exemplar]
+        if paths is not None:
+            yield first, paths
+
+
 def check_groups(
     data: Population, key: int, stream: Iterator[tuple[object, ...]]
 ) -> dict[str, int]:
@@ -254,7 +288,7 @@ def execute(
             return check_groups(
                 data,
                 request.key,
-                cur.stream(query, params, binary=True, size=8),
+                expand_groups(cur.stream(query, params, binary=True, size=8)),
             )
         rows = cur.stream(query, params, size=4096)
         for actual, wanted in zip(
