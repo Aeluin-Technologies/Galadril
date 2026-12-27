@@ -292,11 +292,42 @@ impl ExploreService {
             }
         }
 
+        // A visible vertex reached only through a denied bridge cannot
+        // establish membership in the requested neighborhood.
+        let reachable = reachable_from(entity_id, depth, &filtered_edges);
+        filtered_nodes.retain(|node| reachable.contains(node.id.as_str()));
+        filtered_edges.retain(|edge| {
+            reachable.contains(edge.from_id.as_str()) &&
+                reachable.contains(edge.to_id.as_str())
+        });
         Ok(GraphSubgraph {
             nodes: filtered_nodes,
             edges: filtered_edges,
         })
     }
+}
+
+/// Traverse the approved undirected neighborhood only. Retain the stored
+/// direction when delivering the original edges.
+fn reachable_from(
+    root: &str,
+    depth: u8,
+    edges: &[GraphEdge],
+) -> HashSet<String> {
+    let mut reached = HashSet::from([root.to_owned()]);
+    for _ in 0..depth.clamp(1, 3) {
+        let mut next = HashSet::new();
+        for edge in edges {
+            if reached.contains(&edge.from_id) {
+                next.insert(edge.to_id.clone());
+            }
+            if reached.contains(&edge.to_id) {
+                next.insert(edge.from_id.clone());
+            }
+        }
+        reached.extend(next);
+    }
+    reached
 }
 
 /// Maps the current AGE node contract to its SpiceDB resource namespace.
@@ -365,6 +396,12 @@ mod tests {
                         ontology_ref: None,
                         properties: serde_json::json!({"source":"hidden"}),
                     },
+                    GraphNode {
+                        id: "behind-hidden-event".into(),
+                        kind: GraphNodeKind::Entity,
+                        ontology_ref: None,
+                        properties: serde_json::json!({}),
+                    },
                 ],
                 edges: vec![
                     GraphEdge {
@@ -378,6 +415,12 @@ mod tests {
                         to_id: "hidden-event".into(),
                         label: "OBSERVED".into(),
                         properties: serde_json::json!({"confidence":0.8}),
+                    },
+                    GraphEdge {
+                        from_id: "behind-hidden-event".into(),
+                        to_id: "hidden-event".into(),
+                        label: "OBSERVED".into(),
+                        properties: serde_json::json!({}),
                     },
                 ],
             })
@@ -473,7 +516,7 @@ mod tests {
                 "reader",
                 &QueryContext::default(),
                 "evt_entity-1",
-                1,
+                2,
                 10,
             )
             .await?;
