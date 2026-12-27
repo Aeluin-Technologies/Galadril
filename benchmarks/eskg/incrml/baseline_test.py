@@ -61,7 +61,9 @@ class BaselineTest(unittest.TestCase):
     def test_release(self) -> None:
         selected = [s for s in SERIES if not s.prefix.startswith("GTFS")]
         self.assertEqual(len(selected), 4)
-        self.assertEqual(sum(s.count for s in selected), 30_351)
+        self.assertEqual(sum(s.count for s in selected), 30_352)
+        vvc = next(item for item in selected if item.prefix == "VVC")
+        self.assertEqual(vvc.count, 28_761)
 
     def test_version_schedule(self) -> None:
         self.assertEqual(ordered([1, 2, 3], 3), (1, 2, 3))

@@ -33,7 +33,7 @@ class _Step(_ManifestRecord):
 
 
 class _Manifest(_ManifestRecord):
-    steps: tuple[_Step, ...] = Field(min_length=1, max_length=28760)
+    steps: tuple[_Step, ...] = Field(min_length=1, max_length=28761)
 
 
 def verify_manifest(content: bytes, stamps: tuple[str, ...]) -> None:

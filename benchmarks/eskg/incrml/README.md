@@ -38,12 +38,12 @@ makes that capture unavailable. Never substitute generated samples.
 | --- | ---: | --- |
 | BlueBike | 1,440 | Latest station state. Detect available-bike changes and missing stations. |
 | NMBS | 7 | Latest GTFS tables. Composite record keys, modifications and withdrawals by comparison. |
-| VVC | 28,760 | New message instances. An out-of-service board signals deletion. |
+| VVC | 28,761 | New message instances. An out-of-service board signals deletion. |
 | KMI | 144 | Historical sensor measurements identified at creation. No inferred deletion from missing history. |
 
 [The paper, §6.1.3](https://www.semantic-web-journal.net/system/files/swj3674.pdf#page=17)
-describes the source semantics. Keep the 30,351 releases in four independent
-series. The first is the base in each series and the other 30,347 positions
+describes the source semantics. Keep the 30,352 releases in four independent
+series. The first is the base in each series and the other 30,348 positions
 are updates, including genuine repeats. Report base, updates and total
 separately. Never identify the authors' CHANGE archive with a raw change log.
 
@@ -309,3 +309,15 @@ arrivals, all other initial keys, unprojected attributes and source-native
 RDF semantics. It checks component evaluation and provenance under fixture
 pins. It does not validate production admission, bitemporal journal history,
 authorization, activation, distributed durability or end-to-end performance.
+
+## VVC population correction
+
+The published expectation of 28,760 positions did not cover the complete
+CHANGE carrier. The [first complete scan](https://app.buildbuddy.io/invocation/a952e25d-8216-4fd8-b312-5cb120a13600)
+rejected the planned count after seeing 28,761 distinct source labels
+and 28,761 distinct mapping labels. The corrected target includes all
+28,761 positions with 28,760 adjacent transitions. It still requires
+exact pairing by timestamp and ordered manifest, and both carrier digests
+for a paired run. That initial rejection alone establishes neither exact
+pairing nor replay equivalence. Retain the original expectation separately
+when comparing reported population sizes. Do not silently drop either end.

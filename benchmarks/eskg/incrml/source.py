@@ -35,7 +35,7 @@ class Entry(Contract):
 
     member: str = Field(min_length=1, max_length=1024)
     sha256: Digest
-    version: int = Field(ge=0, le=28_760)
+    version: int = Field(ge=0, le=28_761)
     instant_us: int = Field(ge=-(1 << 63), lt=1 << 63)
     table: Name
 
