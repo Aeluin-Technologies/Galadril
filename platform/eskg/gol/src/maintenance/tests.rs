@@ -66,6 +66,74 @@ fn inputs(
 }
 
 #[test]
+fn trace_keeps_every_grounding_across_cycles_and_coincident_evidence()
+-> Result<(), Error> {
+    let p = program()?;
+    let rows = [
+        ("1", "A", "B"),
+        ("2", "A", "B"),
+        ("3", "B", "A"),
+        ("4", "B", "C"),
+        ("5", "A", "C"),
+        ("6", "C", "C"),
+    ];
+    let cut = inputs(&p, 1, &rows)?;
+    let state = State::rebuild(&p, cut.clone())?;
+    let recovered = State::recover(&p, cut, state.certificate())?;
+    let goal = p
+        .atom("Reach", &["A", "C"], Polarity::Support)
+        .map_err(|_| Error::InvalidTuple)?;
+    let absent = p
+        .atom("Reach", &["A", "C"], Polarity::Refute)
+        .map_err(|_| Error::InvalidTuple)?;
+    for current in [&state, &recovered] {
+        assert!(matches!(current.explain(goal, 2), Err(Error::Budget)));
+        assert!(matches!(
+            current.explain(absent, 512),
+            Err(Error::Unavailable)
+        ));
+        let why = current.explain(goal, 512)?;
+        assert_eq!(why.evidence().proofs().len(), 12);
+        for (key, _, _) in rows {
+            assert!(
+                why.evidence()
+                    .references()
+                    .contains(&item(Kind::Source, key)?)
+            );
+        }
+        let model = current.model();
+        let mut closure = BTreeSet::from([goal]);
+        let mut rules = BTreeSet::new();
+        loop {
+            let before = closure.len();
+            for id in model.supports() {
+                let rule =
+                    model.snapshot().rules().get(id).ok_or(Error::Conflict)?;
+                if closure.contains(&rule.head()) {
+                    rules.insert(*id);
+                    closure.extend(rule.body());
+                }
+            }
+            if before == closure.len() {
+                break;
+            }
+        }
+        assert_eq!(why.rules(), &rules);
+        assert_eq!(why.atoms(), &closure);
+    }
+    let update = state.advance(&p, inputs(&p, 2, &[("5", "A", "C")])?)?;
+    let why = update.next.explain(goal, 512)?;
+    assert_eq!(why.rules().len(), 1);
+    assert_eq!(why.evidence().proofs().len(), 2);
+    assert!(
+        !why.evidence()
+            .references()
+            .contains(&item(Kind::Source, "1")?)
+    );
+    Ok(())
+}
+
+#[test]
 fn loss_of_one_citation_invalidates_descendants_when_membership_is_equal()
 -> Result<(), Error> {
     let p = program()?;

@@ -25,13 +25,20 @@ partition, uncontrolled effect or negation by absence is supported.
    invalidate this whole domain, even an empty result. Direct issuance,
    new evidence for a surviving tuple and another valid derivation can all
    require a witness refresh with no signed membership delta.
-4. [Frame](src/maintenance/frame.rs) private occurrence, proof, activity
+4. [Explain](src/maintenance/lineage.rs) a signed goal using the inverse
+   head and issued fact indexes. Resolve every returned rule in the same
+   verified model. Follow every enabled body and retain recursive back
+   edges. Traverse the union of original witnesses with one shared budget.
+   The answer includes activity, proof, observation and source occurrences.
+   The slice alone cannot authorize an answer. Retain the complete cut,
+   including the selector, absent matches and other control dependencies.
+5. [Frame](src/maintenance/frame.rs) private occurrence, proof, activity
    and ordered input records with explicit tags, big-endian lengths and
    integers. The GOL snapshot commitment covers the host evidence pin,
    scope and all framed inputs. GOLE replay must check the same program and
    independently supplied cut. A receipt also retains the complete enabled
    grounding set and ordered dependency postings.
-5. The [PostgreSQL adapter](../postgres/README.md) binds that material to
+6. The [PostgreSQL adapter](../postgres/README.md) binds that material to
    the exact command and the host's intent under a live permit. Commit
    positions determine reproducible visibility. Logical timestamps sampled
    before commit do not certify what a concurrent client could have seen

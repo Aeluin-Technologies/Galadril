@@ -11,6 +11,7 @@ use galadril_ontology::deduction::{
 use galadril_ontology::rules::Program;
 
 use super::frame::Frame;
+use super::lineage::Index;
 
 /// Complete authenticated component input. Empty selections and controls
 /// belong in the host pin even when there are no projected claims.
@@ -43,6 +44,7 @@ pub struct State {
     pub(super) model: Model,
     pub(super) provenance: Provenance,
     pub(super) reverse: Links,
+    pub(super) index: Index,
     frame: Frame,
     output: Vec<u8>,
     certificate: Vec<u8>,
@@ -191,9 +193,11 @@ impl State {
             .map_err(|_| Error::InvalidLineage)?;
         let output = frame.close(&model)?;
         let mut reverse = Links::new();
+        let mut index = Index::claims(&cut);
         for id in model.supports() {
             let rule =
                 snapshot.rules().get(id).ok_or(Error::InvalidLineage)?;
+            index.attach(rule.head(), *id);
             for input in rule.body() {
                 reverse.entry(*input).or_default().insert(rule.head());
             }
@@ -203,6 +207,7 @@ impl State {
             model,
             provenance,
             reverse,
+            index,
             frame,
             output,
             certificate,

@@ -4,11 +4,13 @@
 //! selection, mapping, evidence, historical and current policy. An engine
 //! result alone never grants admission, publication or disclosure.
 mod frame;
+mod lineage;
 mod state;
 mod transition;
 
 #[cfg(test)]
 mod tests;
 
+pub use lineage::Explanation;
 pub use state::{Cut, State};
 pub use transition::{Delta, Strategy};
