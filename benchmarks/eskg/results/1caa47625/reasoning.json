@@ -1,0 +1,88 @@
+{
+  "after": {
+    "affinity": 4,
+    "bytes_available": 2075045888,
+    "bytes_total": 2510086144,
+    "cpu": "AMD EPYC",
+    "cpu_stat": "usage_usec 69226988\nuser_usec 65812248\nsystem_usec 3414739\nnice_usec 0\nnr_periods 0\nnr_throttled 0\nthrottled_usec 0\nnr_bursts 0\nburst_usec 0",
+    "io": "254:16 rbytes=15307776 wbytes=1658880 rios=1754 wios=167 dbytes=0 dios=0\n254:0 rbytes=17212416 wbytes=17854464 rios=1142 wios=4359 dbytes=0 dios=0\n7:7 \n7:6 \n7:5 \n7:4 \n7:3 \n7:2 \n7:1 \n7:0",
+    "kernel": "6.18.57",
+    "machine": "x86_64",
+    "memory_limit": null,
+    "memory_peak": null,
+    "quota": null,
+    "swap_limit": null
+  },
+  "before": {
+    "affinity": 4,
+    "bytes_available": 2077274112,
+    "bytes_total": 2510086144,
+    "cpu": "AMD EPYC",
+    "cpu_stat": "usage_usec 2702734\nuser_usec 282704\nsystem_usec 2420029\nnice_usec 0\nnr_periods 0\nnr_throttled 0\nthrottled_usec 0\nnr_bursts 0\nburst_usec 0",
+    "io": "254:16 rbytes=13607936 wbytes=28672 rios=1696 wios=7 dbytes=0 dios=0\n254:0 rbytes=15905792 wbytes=1982464 rios=1098 wios=484 dbytes=0 dios=0\n7:7 \n7:6 \n7:5 \n7:4 \n7:3 \n7:2 \n7:1 \n7:0",
+    "kernel": "6.18.57",
+    "machine": "x86_64",
+    "memory_limit": null,
+    "memory_peak": null,
+    "quota": null,
+    "swap_limit": null
+  },
+  "block_in": 5512,
+  "block_out": 4360,
+  "bytes": 2227518,
+  "peak_rss_kib": 22824,
+  "samples": {
+    "clear": {
+      "count": 10000,
+      "full_ns": 93840.5,
+      "paired_delta_ns": -53189.0,
+      "revised_ns": 37250.0
+    },
+    "contradict": {
+      "count": 10000,
+      "full_ns": 184039.5,
+      "paired_delta_ns": -38230.5,
+      "revised_ns": 143800.5
+    },
+    "correct": {
+      "count": 10000,
+      "full_ns": 169555.0,
+      "paired_delta_ns": 36865.5,
+      "revised_ns": 208229.5
+    },
+    "delete": {
+      "count": 10000,
+      "full_ns": 105945.0,
+      "paired_delta_ns": -53310.5,
+      "revised_ns": 48880.0
+    },
+    "insert": {
+      "count": 10000,
+      "full_ns": 169410.0,
+      "paired_delta_ns": -36074.5,
+      "revised_ns": 131580.0
+    },
+    "population": {
+      "count": 10000,
+      "full_ns": 160025.0,
+      "paired_delta_ns": -2504.5,
+      "revised_ns": 161665.0
+    },
+    "retract_source": {
+      "count": 10000,
+      "full_ns": 114320.0,
+      "paired_delta_ns": 5264.0,
+      "revised_ns": 125480.0
+    },
+    "unchanged": {
+      "count": 10000,
+      "full_ns": 186361.0,
+      "paired_delta_ns": -63435.5,
+      "revised_ns": 123600.5
+    }
+  },
+  "sha256": "53f633a3177a4cb5174bef7bac79903503b6dff3ba955addc5c39e30ae2341ee",
+  "system_s": 0.04398,
+  "user_s": 65.408181,
+  "wall_ns": 65551267699
+}

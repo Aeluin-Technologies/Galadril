@@ -1,0 +1,54 @@
+[
+  {
+    "archive_bytes": 589665629,
+    "capture_cpu_ns": 89151454344,
+    "capture_ns": 89328657129,
+    "compare_cpu_ns": 50999627684,
+    "compare_ns": 51068738510,
+    "dataset": "thgl-github",
+    "events": 17499577,
+    "inclusive_cutoffs": [
+      1711075986,
+      1711482873
+    ],
+    "instants": 2510415,
+    "node_types": 4,
+    "nodes": 5856765,
+    "nodes_in_first_10m": 3690620,
+    "observed_splits": [
+      12249711,
+      2624934,
+      2624932
+    ],
+    "process_peak_rss_kib": 585580,
+    "relations": 14,
+    "spool_bytes": 699983080,
+    "verified_checkpoints": 3
+  },
+  {
+    "archive_bytes": 15451151,
+    "capture_cpu_ns": 7993463969,
+    "capture_ns": 7996428616,
+    "compare_cpu_ns": 4925724971,
+    "compare_ns": 4929733806,
+    "dataset": "tkgl-polecat",
+    "events": 1779610,
+    "inclusive_cutoffs": [
+      1617768000,
+      1646197200
+    ],
+    "instants": 1826,
+    "node_types": 0,
+    "nodes": 150931,
+    "nodes_in_first_10m": null,
+    "observed_splits": [
+      1246556,
+      266736,
+      266318
+    ],
+    "process_peak_rss_kib": 44636,
+    "relations": 16,
+    "spool_bytes": 71184400,
+    "verified_checkpoints": 3
+  }
+]

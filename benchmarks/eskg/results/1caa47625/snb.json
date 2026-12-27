@@ -1,0 +1,90 @@
+[
+  {
+    "bytes": 513588,
+    "input": "snb-interactive-v1-parameters/substitution_parameters-sf1.tar.zst",
+    "sha256": "35ed6bd8d86e9911b826421a0d514a764b2141c09e6a0df087239ae0b1d595cb"
+  },
+  {
+    "expanded": 15069043,
+    "members": 39,
+    "role": "parameters",
+    "sf": 1
+  },
+  {
+    "bytes": 79580826,
+    "input": "snb-interactive-v1-updates/social_network-sf1-numpart-1.tar.zst",
+    "sha256": "cb8d0e7b21d659a6909e76467cab4d79aa4a6e5c7cec6eb7d410a759001a2a07"
+  },
+  {
+    "expanded": 304381813,
+    "members": 7,
+    "role": "updates",
+    "sf": 1
+  },
+  {
+    "bytes": 222302549,
+    "input": "snb-interactive-v1/social_network-sf1-CsvMergeForeign-StringDateFormatter.tar.zst",
+    "sha256": "bfa76cb798e507e931e1bc46830ade8f22d0096bcd7ec820856252c5ec17f6c2"
+  },
+  {
+    "expanded": 1039220940,
+    "members": 47,
+    "role": "initial",
+    "sf": 1
+  },
+  {
+    "bytes": 9150532,
+    "input": "bi-pre-audit/factors/factors-sf1.tar.zst",
+    "sha256": "e46d0d0c4efdc2e10d23db1727f424970b9dc14b91741390022bf893671d8174"
+  },
+  {
+    "expanded": 10633243,
+    "members": 70,
+    "role": "factors",
+    "sf": 1
+  },
+  {
+    "bytes": 317616424,
+    "input": "bi-pre-audit/bi-sf1-composite-projected-fk.tar.zst",
+    "sha256": "79c135ed3eb76369befd9952ffc8f53c3135aedd8438d86c61877410f51b300e"
+  },
+  {
+    "expanded": 320340234,
+    "members": 1482,
+    "role": "batch",
+    "sf": 1
+  },
+  {
+    "bytes": 42759117,
+    "input": "bi-pre-audit/factors/factors-sf10.tar.zst",
+    "sha256": "b293cf8bfa2f1970ce145aa7f85759d50b3fd00ea01652d21b63629da4998478"
+  },
+  {
+    "expanded": 48310946,
+    "members": 70,
+    "role": "factors",
+    "sf": 10
+  },
+  {
+    "bytes": 731295,
+    "input": "snb-interactive-v1-parameters/substitution_parameters-sf10.tar.zst",
+    "sha256": "a021adc5ce9054083f1e3558ba47c5d13ed72804e838d92d49edb5b45e4b6796"
+  },
+  {
+    "expanded": 23309724,
+    "members": 39,
+    "role": "parameters",
+    "sf": 10
+  },
+  {
+    "bytes": 898239423,
+    "input": "snb-interactive-v1-updates/social_network-sf10-numpart-1.tar.zst",
+    "sha256": "28d59d630460a21648bc79da82942617837b1285a965cddb083b87117d28a060"
+  },
+  {
+    "expanded": 2981391708,
+    "members": 7,
+    "role": "updates",
+    "sf": 10
+  }
+]
