@@ -164,6 +164,34 @@ journal verifies the final row projection of three tables for 252
 histories across scales 1, 10 and 100. Only three scale 1 segment cases
 were repeated after the measurement change. Keep those observations separate.
 
+The [optimized scale 10 trial](https://app.buildbuddy.io/invocation/2c579441-39b6-4994-aaaf-c7d6a6e0df84)
+passed [all 15 targets](madrid-balanced.jsonl) at 00568dfdf. The 840
+pairs used the original timing boundary, including the reference checks
+in admission. Each of the 84 cells compares ten repetitions of the same
+history, five in each order. The range is over twelve cell medians at
+each nominal rate, using candidate divided by full for every pair.
+
+| Nominal rate | Metric | Lowest cell | Highest cell |
+| --- | --- | ---: | ---: |
+| 0% | CPU | 0.00964 | 0.01240 |
+| 1% | Wall | 0.01071 | 0.12855 |
+| 5% | Wall | 0.01051 | 0.12852 |
+| 25% | Wall | 0.01041 | 0.97287 |
+| 50% | Wall | 0.01023 | 1.00018 |
+| 75% | Wall | 0.01055 | 1.01425 |
+| 100% | Wall | 0.01039 | 1.02394 |
+
+All 120 unchanged candidates reported zero write calls and bytes.
+No key was supplemented. The nominal 1% condition changed one of 50
+or 130 keys. Mixed edits with one key are degenerate. The nominal 5%
+condition changed three of 50 or seven of 130. Deletions missed the
+1.5× wall time objective at nominal 25% for explicit (0.95033), implicit
+(0.96585) and partial (0.97287) feeds. The implicit deletion median
+already exceeded parity at 50%. All 75% and 100% cell medians were below
+the 1.25 cost ceiling. A future strategy should estimate the affected
+segment bytes after expansion and select a rebuild near parity. These
+trials do not measure SPARQL index updates or certified publication.
+
 The [first six scale 100 cells](https://app.buildbuddy.io/invocation/dd052470-3b35-4cf1-a907-557b335f5ee5)
 passed [as recorded](hundred-first.jsonl). These included JSON, rotation
 4, 1% creation, 100% deletion, 25% mixed edits and 5% modification.
@@ -226,6 +254,16 @@ The [weather follow-up](https://app.buildbuddy.io/invocation/835d47cb-f6a7-46b7-
 passed [four out of five targets](weather-replay.jsonl). KMI ALL also
 had zero matched source or mapping positions in the expected directory.
 
+The [optimized archive inspection](https://app.buildbuddy.io/invocation/57cb4488-7758-4721-9994-edda814daef5)
+verified both complete ALL archives. The [fixture test](archive-agreement.jsonl)
+passed, while both real agreement checks failed with zero source and zero
+mapping positions. Each archive exposed metadata, five run metrics files,
+aggregate, statistics and summary CSV files and a nested output ZIP.
+The inventory did not inspect that ZIP as source data. The matching
+layouts recorded under `source_test` belong to synthetic fixtures.
+Independent comparison requires a separately identified input archive
+with ordered timestamp labels and matching source and mapping bodies.
+
 The same [source audit](source-proofs.jsonl) verified a fixed 16-board
 cohort from 1,563 first-edition boards on VVC CHANGE. The GOL comparison
 covered all 28,761 editions, 460,176 checked occurrences, 28,760 revisions
@@ -235,6 +273,21 @@ had fewer than 16 distinct station keys under the latest-per-station
 projection. Keep that threshold and the failed attempt. A future study
 could predeclare a smaller cohort or a different key. The 144-release
 weather source comparison remains separate from GOL certification.
+
+## SNB Interactive
+
+The [extended SF10 trial](https://app.buildbuddy.io/invocation/c55e1a54-75d2-4df5-99ef-64b10e86d6bd)
+passed the input test and [failed coverage](interactive-ten.jsonl) in
+4,256.027 s. Use the optimized flags with `--test_timeout=18000` and
+`--remote_timeout=19000s`. After verifying 23 artifacts and compiling
+293 sources, the loader reached the foreign keys in 578.74 s. PostgreSQL
+used a 128 MB work memory setting. Generation of the validation parameters
+exceeded its 3,600 s budget with 34,506,653,696 bytes still available.
+The last observed operation name was `LdbcQuery13`. That observation does
+not identify the cause. A future study should capture per-operation plans
+and temporary file usage for this phase before changing either budget.
+No SF10 validation, mix coverage or timing result is available. The
+[SF1 timing failure](README.md#social-network-benchmark) still stands.
 
 ## SNB business intelligence
 
