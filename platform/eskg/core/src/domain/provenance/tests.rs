@@ -91,6 +91,17 @@ fn alternatives_retain_all_controls_and_repeated_occurrences()
         assert!(graph.affected(r, 128)?.contains(&root));
     }
     assert!(matches!(graph.witness(&root, 1), Err(Error::Budget)));
+    let mut visits = 0;
+    let cancelled = graph.visit_witness(&root, || {
+        visits += 1;
+        if visits == 4 {
+            Err(Error::Cancelled)
+        } else {
+            Ok(())
+        }
+    });
+    assert!(matches!(cancelled, Err(Error::Cancelled)));
+    assert_eq!(visits, 4);
     assert_eq!(graph.affected(&source, 1), Err(Error::Budget));
     assert_eq!(graph.affected_line(source.stable(), 1), Err(Error::Budget));
     Ok(())

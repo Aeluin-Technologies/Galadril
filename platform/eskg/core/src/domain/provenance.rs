@@ -51,6 +51,11 @@ fn charge(budget: &mut usize) -> Result<(), Error> {
 }
 
 impl Provenance {
+    /// Tenant of this frozen graph, including an empty authenticated view.
+    pub fn tenant(&self) -> &str {
+        self.tenant.as_str()
+    }
+
     /// Index a complete finite witness. One unit covers an output occurrence
     /// or input pin, including the evidence and activity references. The same
     /// bound limits the size of the structural grounding check. A citation
@@ -116,6 +121,15 @@ impl Provenance {
         root: &Ref,
         mut budget: usize,
     ) -> Result<Witness<'_>, Error> {
+        self.visit_witness(root, || charge(&mut budget))
+    }
+
+    /// Charge the caller's live budget before expanding each occurrence.
+    pub(crate) fn visit_witness(
+        &self,
+        root: &Ref,
+        mut visit: impl FnMut() -> Result<(), Error>,
+    ) -> Result<Witness<'_>, Error> {
         self.check(root.stable())?;
         let (key, _) =
             self.groups.get_key_value(root).ok_or(Error::Unavailable)?;
@@ -123,12 +137,12 @@ impl Provenance {
         let mut proofs = Vec::new();
         let mut pending = vec![key];
         while let Some(output) = pending.pop() {
-            charge(&mut budget)?;
+            visit()?;
             for proof in self.groups.get(output).ok_or(Error::Unavailable)? {
-                charge(&mut budget)?;
+                visit()?;
                 proofs.push(proof);
                 for pin in proof.pins() {
-                    charge(&mut budget)?;
+                    visit()?;
                     if references.insert(pin) && self.groups.contains_key(pin)
                     {
                         pending.push(pin);

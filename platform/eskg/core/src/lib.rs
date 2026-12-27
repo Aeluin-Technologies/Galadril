@@ -11,6 +11,7 @@ mod tests;
 
 pub use application::bind::*;
 pub use application::ports::*;
+pub use application::release::*;
 pub use application::snapshot::*;
 pub use domain::assertion::*;
 pub use domain::identity::*;
