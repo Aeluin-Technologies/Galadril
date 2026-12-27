@@ -38,7 +38,7 @@ def oracle(
             if votes:
                 updated[v] = min(votes, key=lambda x: (-votes[x], x))
         labels = updated
-    lcc = []
+    lcc: list[float] = []
     for v in range(size):
         pairs = list(permutations(outgoing[v] | incoming[v], 2))
         lcc.append(

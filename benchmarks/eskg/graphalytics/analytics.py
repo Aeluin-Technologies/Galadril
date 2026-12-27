@@ -1,5 +1,7 @@
 """Sparse Graphalytics v1.0.5 §§2.3.2, 2.3.4 and 2.3.5 for pinned EVLP graphs."""
 
+from __future__ import annotations
+
 from collections.abc import Iterator
 
 import numpy as np
@@ -17,7 +19,7 @@ def _blocks(offsets: NDArray[np.int64], budget: int) -> Iterator[slice]:
     """Bound intermediate entries by budget, except for one indivisible row."""
     start = 0
     while start < offsets.size - 1:
-        limit = int(offsets[start]) + budget
+        limit = int(offsets.item(start)) + budget
         end = max(
             start + 1, int(np.searchsorted(offsets, limit, side="right")) - 1
         )
@@ -25,10 +27,10 @@ def _blocks(offsets: NDArray[np.int64], budget: int) -> Iterator[slice]:
         start = end
 
 
-def _rank(arcs: csr_matrix) -> NDArray[np.float64]:
+def _rank(arcs: csr_matrix[np.int32]) -> NDArray[np.float64]:
     size = arcs.shape[0]
     degree = np.diff(arcs.indptr)
-    sinks = degree == 0
+    sinks = np.equal(degree, 0)
     degree[sinks] = 1
     scores = np.full(size, 1.0 / size, dtype=np.float64)
     incoming = arcs.transpose()
@@ -38,7 +40,7 @@ def _rank(arcs: csr_matrix) -> NDArray[np.float64]:
     return scores
 
 
-def _labels(neighbors: csr_matrix, vertices: IDs) -> IDs:
+def _labels(neighbors: csr_matrix[np.int32], vertices: IDs) -> IDs:
     # Compact indices have the same ordering as the validated uint64 IDs.
     labels = np.arange(vertices.size, dtype=np.int32)
     offsets = neighbors.indptr.astype(np.int64)
@@ -59,7 +61,7 @@ def _labels(neighbors: csr_matrix, vertices: IDs) -> IDs:
             active = counts > 0
             starts = votes.indptr[:-1][active]
             maximum = np.maximum.reduceat(votes.data, starts)
-            winners = votes.data == np.repeat(maximum, counts[active])
+            winners = np.equal(votes.data, np.repeat(maximum, counts[active]))
             candidates = np.where(winners, votes.indices, vertices.size)
             updated[rows][active] = np.minimum.reduceat(candidates, starts)
         if np.array_equal(updated, labels):
@@ -68,7 +70,9 @@ def _labels(neighbors: csr_matrix, vertices: IDs) -> IDs:
     return vertices[labels]
 
 
-def _clustering(neighbors: csr_matrix, directed: bool) -> NDArray[np.float64]:
+def _clustering(
+    neighbors: csr_matrix[np.int32], directed: bool
+) -> NDArray[np.float64]:
     # Orient each unordered closing pair once, from lower (degree, ID)
     # to higher. Its weight is the number of actual directed arcs.
     degree = np.diff(neighbors.indptr).astype(np.int64)
@@ -77,13 +81,12 @@ def _clustering(neighbors: csr_matrix, directed: bool) -> NDArray[np.float64]:
         closing.data.fill(2)
     offsets = closing.indptr.astype(np.int64)
     for rows in _blocks(offsets, max(1, BLOCK // 4)):
-        edges = slice(offsets[rows.start], offsets[rows.stop])
-        left = np.repeat(
-            np.arange(rows.start, rows.stop, dtype=np.int32), degree[rows]
-        )
+        first, end, _ = rows.indices(degree.size)
+        edges = slice(offsets.item(first), offsets.item(end))
+        left = np.repeat(np.arange(first, end, dtype=np.int32), degree[rows])
         right = closing.indices[edges]
         reverse = (degree[left] > degree[right]) | (
-            (degree[left] == degree[right]) & (left > right)
+            np.equal(degree[left], degree[right]) & (left > right)
         )
         closing.data[edges][reverse] = 0
     closing.eliminate_zeros()
@@ -113,7 +116,7 @@ def within_limits(vertices: int, edges: int, directed: bool) -> bool:
 
 
 def analyze(
-    graph: csr_matrix, algorithm: str, directed: bool, vertices: IDs
+    graph: csr_matrix[np.float64], algorithm: str, directed: bool, vertices: IDs
 ) -> Values:
     """Compute pinned unweighted controls from validated sorted EVLP topology.
 

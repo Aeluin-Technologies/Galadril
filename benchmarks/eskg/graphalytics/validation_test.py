@@ -4,10 +4,25 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from eskg.graphalytics.validation import compare
+import numpy as np
+from eskg.graphalytics.validation import compare, floating_column, vertex_column
 
 
 class ValidationTest(unittest.TestCase):
+    def test_arrow_columns_reject_lossy_coercions_and_matrices(self) -> None:
+        ids = np.array([2**64 - 1], dtype=np.uint64)
+        values = np.array([0.25], dtype=np.float64)
+        self.assertIs(vertex_column(ids), ids)
+        self.assertIs(floating_column(values), values)
+        with self.assertRaises(ValueError):
+            vertex_column(values)
+        with self.assertRaises(ValueError):
+            vertex_column(ids.reshape(1, 1))
+        with self.assertRaises(ValueError):
+            floating_column(ids)
+        with self.assertRaises(ValueError):
+            floating_column(values.reshape(1, 1))
+
     def check(
         self, algorithm: str, expected: str, actual: str, *, valid: bool
     ) -> None:

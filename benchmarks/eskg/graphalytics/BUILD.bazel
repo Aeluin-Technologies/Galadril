@@ -49,7 +49,7 @@ py_test(
     name = "validation_test",
     size = "small",
     srcs = ["validation_test.py"],
-    deps = [":validation"],
+    deps = [":validation", "@pip//numpy"],
 )
 
 py_library(
