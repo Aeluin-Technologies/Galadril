@@ -24,12 +24,11 @@ workload, journal replay, production authorization and solver maintenance.
 | [partition](https://app.buildbuddy.io/invocation/a952e25d-8216-4fd8-b312-5cb120a13600) | `c2cf5d73144d34a61d0890baa36c47d4cd28c8ed` | Row-stream cache passed in 2,677.383 s |
 | [grouped](https://app.buildbuddy.io/invocation/35f2a7e9-9b79-4cbf-a1fd-05cfbec27b2f) | `0ed49326058cb17ec3ee6345d2fbc9e1d1525e8d` | Grouped stream failed, cache passed in 2,757.067 s |
 | [frontier](https://app.buildbuddy.io/invocation/46d93a32-d7d9-4c9d-bd2a-8cdf058dfc5a) | `f4c1945adf9252af5e516fd822ebcb8e468d2914` | Reference-encoded stream passed in 968.413 s, cache failed |
-| [residency](https://app.buildbuddy.io/invocation/a4cc3358-f6fe-46c6-aa5b-3b7ccf769d65) | `b310247b9bbad758f360e511a75422df980b753c` | Revised cache pending |
+| [residency](https://app.buildbuddy.io/invocation/a4cc3358-f6fe-46c6-aa5b-3b7ccf769d65) | `b310247b9bbad758f360e511a75422df980b753c` | Revised cache failed in 5,748.240 s, client deadline |
 
 These statuses apply to the individual capacity targets. The partition
-invocation also contained failures outside this package. Pending means
-no completed full target at the time of this snapshot. Neither a passing
-smoke target nor a partial measurement establishes a full result.
+invocation also contained failures outside this package. A passing smoke
+target or partial measurement cannot establish a full result.
 
 The completed full-scale attempts reported Linux 6.18.57, AMD EPYC,
 11 CPUs in the affinity mask, 34,439,240 KiB total guest memory and no
@@ -54,6 +53,7 @@ measurements from later failed targets remain partial evidence.
 | grouped cache | 241.235 | 3.299 | 25.353 |
 | frontier cache, partial | 213.541 | 3.265 | 7.945 |
 | frontier stream | 321.070 | 4.402 | 15.723 |
+| residency cache, partial | 343.305 | 5.894 | 16.426 |
 
 ## Query latency
 
@@ -126,6 +126,14 @@ The grouped fresh single-client query for request 21 was cancelled at
 in JSON as partial results. The frontier cache target failed its residency
 check during the first entity batch, before a full latency cell completed.
 That diagnostic did not distinguish nonzero cold pages, zero warm pages
-or an unexpected relation count. The residency variant excludes concurrent
-table maintenance and reports that distinction. It must pass the same
-residency invariant before its figures can be interpreted.
+or an unexpected relation count.
+
+The optimized [residency variant](residency.jsonl) excluded concurrent
+table maintenance and distinguished those conditions. The controls and
+small cache fixture passed. The full run exceeded the driver's 5,400 s
+client deadline after reporting 20 cells of 1,000 requests. Their p95
+values stayed below the ceilings. None of the four two-hop cells produced
+a result. The target failed. The evidence cannot identify the statement
+or time spent on cache preparation at expiry. Before revisiting this
+workload, record separate eviction, validation and query elapsed times
+per batch while retaining the current limits.

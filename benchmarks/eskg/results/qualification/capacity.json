@@ -1503,7 +1503,293 @@
         "strategy": "remote"
       },
       "github_cache_test": {
-        "status": "PENDING"
+        "status": "FAILED",
+        "duration": "5748.24s",
+        "strategy": "remote",
+        "hardware": {
+          "cpu_model": "AMD EPYC",
+          "kernel": "6.18.57",
+          "affinity_cpus": 11,
+          "vm_memory": [
+            "MemTotal:       34439240 kB",
+            "MemAvailable:   33238100 kB",
+            "SwapTotal:             0 kB"
+          ]
+        },
+        "initial": {
+          "entities": 3690620,
+          "facts": 10000000,
+          "export_and_compare_ns": 24347817997
+        },
+        "revised": {
+          "entities": 3690620,
+          "facts": 10000000,
+          "export_and_compare_ns": 16426191247
+        },
+        "verified_load_ns": 343305154312,
+        "revision_100k_ns": 5894174741,
+        "cells": {
+          "entity-1-cold": {
+            "n": 1000,
+            "min_start_pages": 0,
+            "latency_ns": {
+              "p50": 1347002,
+              "p95": 1971829,
+              "p99": 3438769
+            },
+            "ceiling_ms": 100,
+            "observed_over_ceiling": false,
+            "max_ns": 9082418
+          },
+          "entity-1-warm": {
+            "n": 1000,
+            "min_start_pages": 3,
+            "latency_ns": {
+              "p50": 1076054,
+              "p95": 1668563,
+              "p99": 3844008
+            },
+            "ceiling_ms": 100,
+            "observed_over_ceiling": false,
+            "max_ns": 2375628056
+          },
+          "entity-8-cold": {
+            "n": 1000,
+            "start_pages": 0,
+            "end_pages": 1797,
+            "wall_ns": 911917102,
+            "latency_ns": {
+              "p50": 5787794,
+              "p95": 13596381,
+              "p99": 18653198
+            },
+            "ceiling_ms": 100,
+            "observed_over_ceiling": false,
+            "max_ns": 24648945
+          },
+          "entity-8-warm": {
+            "n": 1000,
+            "start_pages": 1797,
+            "end_pages": 1797,
+            "wall_ns": 651448533,
+            "latency_ns": {
+              "p50": 4279671,
+              "p95": 9261155,
+              "p99": 12184122
+            },
+            "ceiling_ms": 100,
+            "observed_over_ceiling": false,
+            "max_ns": 28839591
+          },
+          "one-1-cold": {
+            "n": 1000,
+            "min_start_pages": 0,
+            "latency_ns": {
+              "p50": 2599131,
+              "p95": 61204003,
+              "p99": 325234645
+            },
+            "ceiling_ms": 150,
+            "observed_over_ceiling": false,
+            "max_ns": 8148082926
+          },
+          "one-1-warm": {
+            "n": 1000,
+            "min_start_pages": 8,
+            "latency_ns": {
+              "p50": 1365328,
+              "p95": 10766464,
+              "p99": 94162777
+            },
+            "ceiling_ms": 150,
+            "observed_over_ceiling": false,
+            "max_ns": 916827318
+          },
+          "one-8-cold": {
+            "n": 1000,
+            "start_pages": 0,
+            "end_pages": 121536,
+            "wall_ns": 13437722034,
+            "latency_ns": {
+              "p50": 6397939,
+              "p95": 97848886,
+              "p99": 361816635
+            },
+            "ceiling_ms": 150,
+            "observed_over_ceiling": false,
+            "max_ns": 12537887372
+          },
+          "one-8-warm": {
+            "n": 1000,
+            "start_pages": 121536,
+            "end_pages": 121536,
+            "wall_ns": 6851993264,
+            "latency_ns": {
+              "p50": 4663107,
+              "p95": 37487107,
+              "p99": 191491673
+            },
+            "ceiling_ms": 150,
+            "observed_over_ceiling": false,
+            "max_ns": 6133760026
+          },
+          "snapshot-1-cold": {
+            "n": 1000,
+            "min_start_pages": 0,
+            "latency_ns": {
+              "p50": 2274234,
+              "p95": 57716562,
+              "p99": 209572572
+            },
+            "ceiling_ms": 250,
+            "observed_over_ceiling": false,
+            "max_ns": 2919155751
+          },
+          "snapshot-1-warm": {
+            "n": 1000,
+            "min_start_pages": 8,
+            "latency_ns": {
+              "p50": 1458920,
+              "p95": 13873165,
+              "p99": 45840140
+            },
+            "ceiling_ms": 250,
+            "observed_over_ceiling": false,
+            "max_ns": 1351402995
+          },
+          "snapshot-8-cold": {
+            "n": 1000,
+            "start_pages": 0,
+            "end_pages": 122148,
+            "wall_ns": 5337918330,
+            "latency_ns": {
+              "p50": 4765860,
+              "p95": 40897957,
+              "p99": 87923625
+            },
+            "ceiling_ms": 250,
+            "observed_over_ceiling": false,
+            "max_ns": 4556305372
+          },
+          "snapshot-8-warm": {
+            "n": 1000,
+            "start_pages": 122148,
+            "end_pages": 122148,
+            "wall_ns": 2692478464,
+            "latency_ns": {
+              "p50": 1401905,
+              "p95": 15626648,
+              "p99": 56329359
+            },
+            "ceiling_ms": 250,
+            "observed_over_ceiling": false,
+            "max_ns": 1967084150
+          },
+          "depth-1-cold": {
+            "n": 1000,
+            "min_start_pages": 0,
+            "latency_ns": {
+              "p50": 1465750,
+              "p95": 1963124,
+              "p99": 2607903
+            },
+            "ceiling_ms": 1000,
+            "observed_over_ceiling": false,
+            "max_ns": 14823332
+          },
+          "depth-1-warm": {
+            "n": 1000,
+            "min_start_pages": 3,
+            "latency_ns": {
+              "p50": 1272329,
+              "p95": 1598097,
+              "p99": 1906801
+            },
+            "ceiling_ms": 1000,
+            "observed_over_ceiling": false,
+            "max_ns": 23256586
+          },
+          "depth-8-cold": {
+            "n": 1000,
+            "start_pages": 0,
+            "end_pages": 184,
+            "wall_ns": 659581165,
+            "latency_ns": {
+              "p50": 4302947,
+              "p95": 9650070,
+              "p99": 12394828
+            },
+            "ceiling_ms": 1000,
+            "observed_over_ceiling": false,
+            "max_ns": 16641992
+          },
+          "depth-8-warm": {
+            "n": 1000,
+            "start_pages": 184,
+            "end_pages": 184,
+            "wall_ns": 545574844,
+            "latency_ns": {
+              "p50": 3658158,
+              "p95": 7210689,
+              "p99": 9705735
+            },
+            "ceiling_ms": 1000,
+            "observed_over_ceiling": false,
+            "max_ns": 17474108
+          },
+          "revision-1-cold": {
+            "n": 1000,
+            "min_start_pages": 0,
+            "latency_ns": {
+              "p50": 2853432,
+              "p95": 4128314,
+              "p99": 5395767
+            },
+            "ceiling_ms": 500,
+            "observed_over_ceiling": false,
+            "max_ns": 15183212
+          },
+          "revision-1-warm": {
+            "n": 1000,
+            "min_start_pages": 10,
+            "latency_ns": {
+              "p50": 2616366,
+              "p95": 3491958,
+              "p99": 4175336
+            },
+            "ceiling_ms": 500,
+            "observed_over_ceiling": false,
+            "max_ns": 7876699
+          },
+          "revision-8-cold": {
+            "n": 1000,
+            "start_pages": 0,
+            "end_pages": 52,
+            "wall_ns": 1602184108,
+            "latency_ns": {
+              "p50": 11447697,
+              "p95": 20653790,
+              "p99": 26517277
+            },
+            "ceiling_ms": 500,
+            "observed_over_ceiling": false,
+            "max_ns": 36408908
+          },
+          "revision-8-warm": {
+            "n": 1000,
+            "start_pages": 52,
+            "end_pages": 86,
+            "wall_ns": 1246765813,
+            "latency_ns": {
+              "p50": 9410960,
+              "p95": 13687939,
+              "p99": 16912368
+            },
+            "ceiling_ms": 500,
+            "observed_over_ceiling": false,
+            "max_ns": 23854443
+          }
+        }
       }
     }
   }
