@@ -1,0 +1,38 @@
+# gazelle:ignore
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
+load("//benchmarks/eskg:worker.bzl", "PUBLIC_WORKER")
+
+py_library(
+    name = "control",
+    testonly = True,
+    srcs = glob(["*.py"], exclude = ["*_test.py", "run.py"]),
+    imports = ["../../.."],
+    deps = [
+        "//benchmarks/eskg:download",
+        "//benchmarks/eskg/snb:manifest",
+        "@pip//duckdb",
+        "@pip//pyarrow",
+    ],
+)
+
+py_test(
+    name = "control_test",
+    size = "small",
+    srcs = ["control_test.py"],
+    deps = [":control", "@pip//duckdb"],
+)
+
+[
+    py_test(
+        name = "sf" + scale + "_" + mode,
+        size = "enormous",
+        srcs = ["run.py"],
+        args = [scale, mode],
+        main = "run.py",
+        exec_properties = PUBLIC_WORKER | {"test.EstimatedComputeUnits": "8"},
+        tags = ["manual", "requires-network", "benchmark"],
+        deps = [":control", "@pip//duckdb"],
+    )
+    for mode in ["prepare", "projection", "sample", "power", "throughput"]
+    for scale in ["1", "10"]
+]
