@@ -1,5 +1,7 @@
 use super::*;
 
+mod journal;
+
 fn reference(kind: Kind, key: &str, rev: &str) -> Result<Ref, Error> {
     Ref::new("tenant", "installation", kind, key, rev)
 }

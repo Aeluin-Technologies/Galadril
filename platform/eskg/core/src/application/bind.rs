@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use crate::{
-    Address, Binding, BindingContext, Claim, Error, Key, Kind, Term,
+    Address, Binding, BindingContext, Claim, Error, Key, Kind, Mode, Term,
     TupleRequest, ValidateTuple,
 };
 
@@ -46,8 +46,12 @@ fn check_terms(claim: &Claim, tenant: &str) -> Result<(), Error> {
     if claim.terms.is_empty() ||
         claim.sources.is_empty() ||
         !matches!(
-            claim.reference.kind(),
-            Kind::Assertion | Kind::Hypothesis | Kind::State
+            (claim.reference.kind(), claim.mode),
+            (Kind::Assertion | Kind::State, _) |
+                (Kind::Hypothesis, Mode::Hypothesis) |
+                (Kind::DerivedKnowledge, Mode::Deduction) |
+                (Kind::Observation, Mode::Observation) |
+                (Kind::Event | Kind::Relation, Mode::Statement)
         ) ||
         claim.predicate.kind() != Kind::Definition
     {

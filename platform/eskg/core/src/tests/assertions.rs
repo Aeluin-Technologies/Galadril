@@ -266,3 +266,37 @@ fn stable_comparison_retains_the_exact_cut_manifest() -> Result<(), Error> {
     ));
     Ok(())
 }
+
+#[test]
+fn tuple_binding_preserves_structural_kind_and_epistemic_mode()
+-> Result<(), Error> {
+    let context = BindingContext {
+        tenant: Key::new("tenant")?,
+        scope: Key::new("read")?,
+        cut: 1,
+        minimum_profile: Key::new("fixture")?,
+    };
+    for (kind, mode) in [
+        (Kind::Relation, Mode::Statement),
+        (Kind::Event, Mode::Statement),
+        (Kind::Observation, Mode::Observation),
+        (Kind::DerivedKnowledge, Mode::Deduction),
+        (Kind::Hypothesis, Mode::Hypothesis),
+    ] {
+        let mut proposal = claim(["a", "a", "b"])?;
+        proposal.reference = reference(kind, "same", "one")?;
+        proposal.mode = mode;
+        let bound = bind(proposal.clone(), &context, &Fixture)?;
+        assert_eq!(bound.claim(), &proposal);
+        proposal.mode = if mode == Mode::Deduction {
+            Mode::Hypothesis
+        } else {
+            Mode::Deduction
+        };
+        assert_eq!(
+            bind(proposal, &context, &Fixture),
+            Err(Error::InvalidTuple)
+        );
+    }
+    Ok(())
+}

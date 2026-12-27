@@ -11,7 +11,7 @@ pub struct Edit {
     expected: Option<Ref>,
     reference: Ref,
     pub(super) extent: Option<Extent>,
-    available: Option<i64>,
+    pub(super) available: Option<i64>,
     pub(super) parents: Vec<Ref>,
     pub(super) gap: Option<crate::Period>,
 }

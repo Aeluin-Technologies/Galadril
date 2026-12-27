@@ -56,6 +56,18 @@ pub enum Kind {
     Decision,
     /// Instrument reading.
     Measurement,
+    /// One n-ary incidence with an independently bound definition.
+    Relation,
+    /// Origin of a reported observation, independent of the reporter.
+    Source,
+    /// A specific transformation or collection activity.
+    Activity,
+    /// Actor responsible for an activity.
+    Agent,
+    /// Proposition with independently verified reasoning and support.
+    DerivedKnowledge,
+    /// Immutable account of a change to an earlier state.
+    Revision,
 }
 
 /// Opaque identifier. The compact profile admits up to 256 UTF-8 bytes.
