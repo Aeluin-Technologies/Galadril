@@ -11,7 +11,14 @@ class ControlTest(unittest.TestCase):
     def test_change_only_on_parent_and_shared_references(self) -> None:
         maps = (
             Rule("A", "urn:a:{key}", "<urn:p>", reference="label"),
-            Rule("B", "urn:b:{key}", "<urn:q>", target="A", child="id", parent="id"),
+            Rule(
+                "B",
+                "urn:b:{key}",
+                "<urn:q>",
+                target="A",
+                child="id",
+                parent="id",
+            ),
             Rule("C", "urn:c:{key}", "<urn:o>", template="urn:v:{key}"),
         )
         base: Data = {

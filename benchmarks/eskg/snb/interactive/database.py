@@ -13,9 +13,8 @@ from pathlib import Path
 from time import monotonic
 
 import psycopg
-from psycopg import sql
-
 from eskg.snb.interactive.dataset import materialize
+from psycopg import sql
 
 
 @contextmanager

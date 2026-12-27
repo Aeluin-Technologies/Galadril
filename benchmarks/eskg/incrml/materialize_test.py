@@ -48,6 +48,7 @@ class MaterializeTest(unittest.TestCase):
 
     def test_corrupt_adaptive_prefix(self) -> None:
         from io import BytesIO
+
         from eskg.incrml.adaptive import restore
 
         for blob in (

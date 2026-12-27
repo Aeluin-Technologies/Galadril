@@ -10,11 +10,11 @@ from threading import Timer
 
 import duckdb
 import pyarrow
-from pydantic import TypeAdapter
 from eskg.download import fetch
 from eskg.snb.bi.parameters import VARIANTS
 from eskg.snb.bi.queries import bind
 from eskg.snb.manifest import checked_name
+from pydantic import TypeAdapter
 
 # Column order follows common/result_mapping.py in LDBC SNB BI 47dd38b4.
 _FIELDS = (

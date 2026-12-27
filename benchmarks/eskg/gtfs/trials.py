@@ -11,7 +11,15 @@ from time import perf_counter_ns, process_time_ns
 
 from eskg.gtfs.maintenance import Snapshot, compare, snapshot
 from eskg.gtfs.materialize import Rule
-from eskg.gtfs.scenarios import RATES, Change, Feed, Fixture, Operation, edits, reconcile
+from eskg.gtfs.scenarios import (
+    RATES,
+    Change,
+    Feed,
+    Fixture,
+    Operation,
+    edits,
+    reconcile,
+)
 from eskg.gtfs.seed import Tables, fixture
 from eskg.gtfs.successor import expand
 
@@ -22,7 +30,13 @@ def order(scale: int, feed: Feed, op: Operation, rate: int) -> tuple[bool, ...]:
     case = cell * len(RATES) + RATES.index(rate)
 
     def priority(index: int) -> tuple[bytes, int]:
-        fields = ("eskg-study-v1", f"gtfs-segments-v2-{scale}", str(case), str(index), "0")
+        fields = (
+            "eskg-study-v1",
+            f"gtfs-segments-v2-{scale}",
+            str(case),
+            str(index),
+            "0",
+        )
         parts = (field.encode() for field in fields)
         encoded = b"".join(len(p).to_bytes(8, "big") + p for p in parts)
         return sha256(encoded).digest(), index
@@ -47,12 +61,23 @@ def _writes() -> dict[str, int]:
         lines = Path("/proc/self/io").read_text().splitlines()
     except OSError:
         return {}
-    return {key: int(count) for line in lines if (key := line.partition(":")[0]) in ("syscw", "write_bytes")
-            and (count := line.partition(":")[2].strip()).isdecimal()}
+    return {
+        key: int(count)
+        for line in lines
+        if (key := line.partition(":")[0]) in ("syscw", "write_bytes")
+        and (count := line.partition(":")[2].strip()).isdecimal()
+    }
 
 
-def measure(root: Path, maps: tuple[Rule, ...], tables: Tables, base: Fixture,
-            change: Change, feed: Feed, first: Snapshot | None) -> tuple[Snapshot, dict[str, int]]:
+def measure(
+    root: Path,
+    maps: tuple[Rule, ...],
+    tables: Tables,
+    base: Fixture,
+    change: Change,
+    feed: Feed,
+    first: Snapshot | None,
+) -> tuple[Snapshot, dict[str, int]]:
     """Charge the same feed reconciliation and expansion to both segment paths."""
     counters = _writes()
     blocks = resource.getrusage(resource.RUSAGE_SELF).ru_oublock
@@ -70,11 +95,16 @@ def measure(root: Path, maps: tuple[Rule, ...], tables: Tables, base: Fixture,
     elapsed_cpu = process_time_ns() - cpu
     elapsed = perf_counter_ns() - start
     metrics = {
-        "wall_ns": elapsed, "cpu_ns": elapsed_cpu,
-        "output_blocks": resource.getrusage(resource.RUSAGE_SELF).ru_oublock - blocks,
-        "admission_ns": admission, "expansion_ns": prepared - admission,
-        "segments_ns": result.wall_ns, "segments_cpu_ns": result.cpu_ns,
-        "detection_ns": result.detection_ns, "logical_bytes": result.logical_bytes,
+        "wall_ns": elapsed,
+        "cpu_ns": elapsed_cpu,
+        "output_blocks": resource.getrusage(resource.RUSAGE_SELF).ru_oublock
+        - blocks,
+        "admission_ns": admission,
+        "expansion_ns": prepared - admission,
+        "segments_ns": result.wall_ns,
+        "segments_cpu_ns": result.cpu_ns,
+        "detection_ns": result.detection_ns,
+        "logical_bytes": result.logical_bytes,
         "segments": result.writes,
     }
     for key, value in _writes().items():
@@ -83,22 +113,44 @@ def measure(root: Path, maps: tuple[Rule, ...], tables: Tables, base: Fixture,
     return result, metrics
 
 
-def _summary(samples: list[tuple[dict[str, int], dict[str, int]]]) -> dict[str, object]:
+def _summary(
+    samples: list[tuple[dict[str, int], dict[str, int]]],
+) -> dict[str, object]:
     result: dict[str, object] = {}
-    for key in ("wall_ns", "cpu_ns", "write_bytes", "syscw", "logical_bytes", "segments_ns"):
+    for key in (
+        "wall_ns",
+        "cpu_ns",
+        "write_bytes",
+        "syscw",
+        "logical_bytes",
+        "segments_ns",
+    ):
         if not all(key in a and key in b for a, b in samples):
             result[key] = None
             continue
         differences = [a[key] - b[key] for a, b in samples]
         ratios = [a[key] / b[key] for a, b in samples if b[key]]
         result[key] = {
-            "difference": [min(differences), median(differences), max(differences)],
-            "ratio": [min(ratios), median(ratios), max(ratios)] if len(ratios) == len(samples) else None,
+            "difference": [
+                min(differences),
+                median(differences),
+                max(differences),
+            ],
+            "ratio": [min(ratios), median(ratios), max(ratios)]
+            if len(ratios) == len(samples)
+            else None,
         }
     return result
 
 
-def trials(root: Path, maps: tuple[Rule, ...], tables: Tables, scale: int, feed: Feed, op: Operation) -> None:
+def trials(
+    root: Path,
+    maps: tuple[Rule, ...],
+    tables: Tables,
+    scale: int,
+    feed: Feed,
+    op: Operation,
+) -> None:
     """Run seven separate rate cells and retain every raw pair before aggregation."""
     base = fixture(tables)
     first = snapshot(root / "before", maps, tables)
@@ -108,24 +160,66 @@ def trials(root: Path, maps: tuple[Rule, ...], tables: Tables, scale: int, feed:
         schedule = order(scale, feed, op, rate)
         nominal = edits(base, op, rate).selected
         metadata = {
-            "protocol": "gtfs-segments-v2", "scale": scale, "feed": feed, "operation": op,
-            "rate": rate, "population": population, "selected": change.selected,
-            "realized_rate": 100 * change.selected / population if population else None,
-            "supplement": nominal != change.selected, "frozen_selected": nominal,
-            "degenerate": change.degenerate, "events": len(change.events),
+            "protocol": "gtfs-segments-v2",
+            "scale": scale,
+            "feed": feed,
+            "operation": op,
+            "rate": rate,
+            "population": population,
+            "selected": change.selected,
+            "realized_rate": 100 * change.selected / population
+            if population
+            else None,
+            "supplement": nominal != change.selected,
+            "frozen_selected": nominal,
+            "degenerate": change.degenerate,
+            "events": len(change.events),
         }
-        print(json.dumps({**metadata, "stage": "schedule", "candidate_first": schedule}), flush=True)
+        print(
+            json.dumps(
+                {**metadata, "stage": "schedule", "candidate_first": schedule}
+            ),
+            flush=True,
+        )
         samples: list[tuple[dict[str, int], dict[str, int]]] = []
         for index, candidate_first in enumerate(schedule):
             with TemporaryDirectory(dir=root) as work:
                 results: dict[bool, tuple[Snapshot, dict[str, int]]] = {}
                 for candidate in (candidate_first, not candidate_first):
                     out = Path(work) / ("candidate" if candidate else "full")
-                    results[candidate] = measure(out, maps, tables, base, change, feed, first if candidate else None)
+                    results[candidate] = measure(
+                        out,
+                        maps,
+                        tables,
+                        base,
+                        change,
+                        feed,
+                        first if candidate else None,
+                    )
                 inc, a = results[True]
                 full, b = results[False]
                 compare(inc, full)
                 samples.append((a, b))
-                print(json.dumps({**metadata, "stage":"segment_pair", "repetition":index,
-                                  "candidate_first":candidate_first, "candidate":a, "full":b}), flush=True)
-        print(json.dumps({**metadata, "stage":"segment_summary", "metrics":_summary(samples)}), flush=True)
+                print(
+                    json.dumps(
+                        {
+                            **metadata,
+                            "stage": "segment_pair",
+                            "repetition": index,
+                            "candidate_first": candidate_first,
+                            "candidate": a,
+                            "full": b,
+                        }
+                    ),
+                    flush=True,
+                )
+        print(
+            json.dumps(
+                {
+                    **metadata,
+                    "stage": "segment_summary",
+                    "metrics": _summary(samples),
+                }
+            ),
+            flush=True,
+        )

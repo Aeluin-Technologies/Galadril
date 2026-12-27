@@ -20,7 +20,9 @@ type Payloads = dict[str, bytes]
 
 
 def _encode(row: Record) -> bytes:
-    return json.dumps(row, ensure_ascii=True, separators=(",", ":"), sort_keys=True).encode()
+    return json.dumps(
+        row, ensure_ascii=True, separators=(",", ":"), sort_keys=True
+    ).encode()
 
 
 def _project(tables: Tables) -> Payloads:
@@ -37,7 +39,8 @@ def _project(tables: Tables) -> Payloads:
 def _oracle(tables: Tables, state: Fixture) -> Payloads:
     originals = {
         (table, required(row, fields[0])): row
-        for table, fields in _FIELDS.items() for row in tables[table]
+        for table, fields in _FIELDS.items()
+        for row in tables[table]
     }
     result: Payloads = {}
     for table, key, *rest in state.rows():
@@ -51,14 +54,20 @@ def expected(before: Payloads, after: Payloads) -> bytes:
     """Reconstruct exact audit and selection results without using journal output."""
     output = bytearray()
     for phase in ("pending", "past", "current"):
-        keys = before.keys() | after.keys() if phase == "current" else before.keys()
+        keys = (
+            before.keys() | after.keys()
+            if phase == "current"
+            else before.keys()
+        )
         for key in sorted(keys):
             changed = phase == "current" and before.get(key) != after.get(key)
             version = "v2" if changed else "v1"
             previous = "v1" if changed and key in before else "-"
             tick = 20 if changed else 10
             body = after.get(key, b"-") if changed else before[key]
-            output.extend(f"{phase}\tfixture\tmadrid\t{key}\t{version}\t{previous}\t{tick-1}\t{tick}\t".encode())
+            output.extend(
+                f"{phase}\tfixture\tmadrid\t{key}\t{version}\t{previous}\t{tick - 1}\t{tick}\t".encode()
+            )
             output.extend(body + b"\n")
     return bytes(output)
 
@@ -66,25 +75,37 @@ def expected(before: Payloads, after: Payloads) -> bytes:
 def check(actual: bytes, before: Payloads, after: Payloads) -> None:
     """Fail on any missing or unexpected revision, address, predecessor or byte."""
     if actual != expected(before, after):
-        raise ValueError("Journal row export differs from independent Madrid oracle")
+        raise ValueError(
+            "Journal row export differs from independent Madrid oracle"
+        )
 
 
-def run_case(program: Path, tables: Tables, base: Fixture, change: Change, feed: Feed) -> dict[str, int | str]:
+def run_case(
+    program: Path, tables: Tables, base: Fixture, change: Change, feed: Feed
+) -> dict[str, int | str]:
     """Independently replay one input contract from an unmodified starting point."""
     start = perf_counter_ns()
     observed = reconcile(base, change, feed)
-    source: Tables = {table: tables[table] if table in _FIELDS else [] for table in TABLES}
+    source: Tables = {
+        table: tables[table] if table in _FIELDS else [] for table in TABLES
+    }
     updated = expand(source, replace(change, after=observed))
     before = _project(source)
     after = _project(updated)
     preparation = perf_counter_ns() - start
     request = b"".join(
         f"{phase}\t{key}\t".encode() + body + b"\n"
-        for phase, rows in enumerate((before, after)) for key, body in rows.items()
+        for phase, rows in enumerate((before, after))
+        for key, body in rows.items()
     )
     start = perf_counter_ns()
-    response = subprocess.run([str(program)], input=request, stdout=subprocess.PIPE,
-                              check=True, timeout=180).stdout
+    response = subprocess.run(
+        [str(program)],
+        input=request,
+        stdout=subprocess.PIPE,
+        check=True,
+        timeout=180,
+    ).stdout
     process_ns = perf_counter_ns() - start
     export, marker, timing = response.rpartition(b"timing\t")
     if not marker or not timing.endswith(b"\n"):
@@ -99,14 +120,25 @@ def run_case(program: Path, tables: Tables, base: Fixture, change: Change, feed:
     check(export, reference, successor)
     inserts = len(successor.keys() - reference.keys())
     retires = len(reference.keys() - successor.keys())
-    corrections = sum(reference[k] != successor[k] for k in reference.keys() & successor.keys())
+    corrections = sum(
+        reference[k] != successor[k]
+        for k in reference.keys() & successor.keys()
+    )
     if batches != (inserts + retires + corrections + 4095) // 4096:
         raise ValueError("Journal recorded incorrect batch count")
     return {
-        "feed": feed.value, "before": len(reference), "after": len(successor),
-        "insert": inserts, "retire": retires, "correct": corrections, "batches": batches,
-        "projection_ns": preparation, "journal_initial_ns": initial_ns,
-        "journal_record_ns": record_ns, "journal_publish_ns": publish_ns,
-        "subprocess_ns": process_ns, "oracle_ns": perf_counter_ns() - start,
+        "feed": feed.value,
+        "before": len(reference),
+        "after": len(successor),
+        "insert": inserts,
+        "retire": retires,
+        "correct": corrections,
+        "batches": batches,
+        "projection_ns": preparation,
+        "journal_initial_ns": initial_ns,
+        "journal_record_ns": record_ns,
+        "journal_publish_ns": publish_ns,
+        "subprocess_ns": process_ns,
+        "oracle_ns": perf_counter_ns() - start,
         "export_sha256": sha256(export).hexdigest(),
     }

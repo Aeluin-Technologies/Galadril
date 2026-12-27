@@ -3,8 +3,8 @@
 import hashlib
 import time
 from collections.abc import Callable
-from email.utils import parsedate_to_datetime
 from concurrent.futures import ThreadPoolExecutor
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 

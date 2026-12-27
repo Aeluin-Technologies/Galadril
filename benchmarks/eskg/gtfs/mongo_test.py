@@ -15,10 +15,17 @@ class MongoTest(unittest.TestCase):
         self.assertFalse(selected("json"))
 
     def test_keys_and_duplicate_documents(self) -> None:
-        line = b'{"_id":{"$oid":"1234567890abcdef12345678"},"key":"0004","x":""}\n'
+        line = (
+            b'{"_id":{"$oid":"1234567890abcdef12345678"},"key":"0004","x":""}\n'
+        )
         rows: list[Record] = [{"key": "0004", "x": None}] * 2
         self.assertEqual(collection(BytesIO(line + line), rows), rows)
-        for raw in (line, line * 3, line + line.replace(b"0004", b"4"), line.replace(b"_id", b"oops")):
+        for raw in (
+            line,
+            line * 3,
+            line + line.replace(b"0004", b"4"),
+            line.replace(b"_id", b"oops"),
+        ):
             with self.assertRaises(ValueError):
                 collection(BytesIO(raw), rows)
 

@@ -2,11 +2,11 @@
 
 import re
 from contextlib import ExitStack
+from datetime import date
+from hashlib import sha256
 from heapq import merge
 from pathlib import Path
 from typing import Self
-from datetime import date
-from hashlib import sha256
 
 
 def bind(query: str, agency: str, route: str, day: str) -> str:
@@ -96,7 +96,9 @@ class SolutionBag:
             self._flush()
         digest = sha256()
         with ExitStack() as stack:
-            files = [stack.enter_context(path.open("rb")) for path in self.parts]
+            files = [
+                stack.enter_context(path.open("rb")) for path in self.parts
+            ]
             for line in merge(*files):
                 row = line.removesuffix(b"\n")
                 digest.update(len(row).to_bytes(8, "big"))

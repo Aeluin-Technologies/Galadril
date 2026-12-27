@@ -145,9 +145,7 @@ def run(profile: Profile, folder: Path) -> None:
                 ),
             )
             written = perf_counter_ns()
-            verify(
-                algorithm, expected, results(output, algorithm, vertices)
-            )
+            verify(algorithm, expected, results(output, algorithm, vertices))
             validated = perf_counter_ns()
             report.update(
                 {

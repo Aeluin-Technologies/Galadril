@@ -24,8 +24,14 @@ class Snapshot:
     detection_ns: int
 
 
-def snapshot(root: Path, maps: tuple[Rule, ...], after: Data, *,
-             prior: tuple[Data, Snapshot] | None = None, parts: ShapeFiles | None = None) -> Snapshot:
+def snapshot(
+    root: Path,
+    maps: tuple[Rule, ...],
+    after: Data,
+    *,
+    prior: tuple[Data, Snapshot] | None = None,
+    parts: ShapeFiles | None = None,
+) -> Snapshot:
     """Retain the base and publish a new in-process manifest only after fsync."""
     start = perf_counter_ns()
     cpu = process_time_ns()
@@ -46,7 +52,11 @@ def snapshot(root: Path, maps: tuple[Rule, ...], after: Data, *,
     parents = {rule.map_id or rule.table: rule for rule in maps}
     for index, rule in enumerate(maps):
         parent = parents[rule.target] if rule.target else None
-        if prior and rule.table not in dirty and (not parent or parent.table not in dirty):
+        if (
+            prior
+            and rule.table not in dirty
+            and (not parent or parent.table not in dirty)
+        ):
             files.append(prior[1].files[index])
             continue
         path = root / f"{index:03}.nt"
@@ -65,9 +75,15 @@ def snapshot(root: Path, maps: tuple[Rule, ...], after: Data, *,
         os.fsync(directory)
     finally:
         os.close(directory)
-    return Snapshot(tuple(files), writes, size,
-                    resource.getrusage(resource.RUSAGE_SELF).ru_oublock - blocks,
-                    process_time_ns() - cpu, perf_counter_ns() - start, detection)
+    return Snapshot(
+        tuple(files),
+        writes,
+        size,
+        resource.getrusage(resource.RUSAGE_SELF).ru_oublock - blocks,
+        process_time_ns() - cpu,
+        perf_counter_ns() - start,
+        detection,
+    )
 
 
 def compare(candidate: Snapshot, full: Snapshot) -> None:
@@ -77,6 +93,8 @@ def compare(candidate: Snapshot, full: Snapshot) -> None:
             while True:
                 block = a.read(1 << 20)
                 if block != b.read(1 << 20):
-                    raise ValueError("Incremental RDF segment differs from full")
+                    raise ValueError(
+                        "Incremental RDF segment differs from full"
+                    )
                 if not block:
                     break

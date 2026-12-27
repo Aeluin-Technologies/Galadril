@@ -32,9 +32,13 @@ def _commit(lines: Iterator[str], output: BinaryIO | None = None) -> Commitment:
     return Commitment(len(distinct), digest.hexdigest())
 
 
-def rebuild(data: Data, maps: tuple[Rule, ...], output: BinaryIO | None = None) -> tuple[Commitment, ...]:
+def rebuild(
+    data: Data, maps: tuple[Rule, ...], output: BinaryIO | None = None
+) -> tuple[Commitment, ...]:
     """Fully rematerialize each map without reusing any input row or output index."""
-    return tuple(_commit(triples(data, maps, only=rule), output) for rule in maps)
+    return tuple(
+        _commit(triples(data, maps, only=rule), output) for rule in maps
+    )
 
 
 def _iri(pattern: str, row: Bindings) -> str | None:
@@ -57,7 +61,9 @@ def _single(rule: Rule, row: Bindings) -> str | None:
         return None
     if rule.iri:
         return f"<{raw}>"
-    return json.dumps(raw, ensure_ascii=False) + ("^^" + rule.datatype if rule.datatype else "")
+    return json.dumps(raw, ensure_ascii=False) + (
+        "^^" + rule.datatype if rule.datatype else ""
+    )
 
 
 def _join(data: Data, rule: Rule, parent: Rule) -> Iterator[str]:
@@ -78,11 +84,21 @@ def _join(data: Data, rule: Rule, parent: Rule) -> Iterator[str]:
             if (key := row[rule.parent]) is not None
             and (obj := _iri(parent.subject, row)) is not None
         )
-        database.executemany("INSERT OR IGNORE INTO children VALUES (?,?)", children)
-        database.executemany("INSERT OR IGNORE INTO parents VALUES (?,?)", parents)
-        cursor: Iterator[tuple[object, ...]] = database.execute("SELECT c.s, p.o FROM children c JOIN parents p ON c.k=p.k")
+        database.executemany(
+            "INSERT OR IGNORE INTO children VALUES (?,?)", children
+        )
+        database.executemany(
+            "INSERT OR IGNORE INTO parents VALUES (?,?)", parents
+        )
+        cursor: Iterator[tuple[object, ...]] = database.execute(
+            "SELECT c.s, p.o FROM children c JOIN parents p ON c.k=p.k"
+        )
         for record in cursor:
-            if len(record) != 2 or not isinstance(record[0], str) or not isinstance(record[1], str):
+            if (
+                len(record) != 2
+                or not isinstance(record[0], str)
+                or not isinstance(record[1], str)
+            ):
                 raise ValueError("Invalid SQLite bindings")
             yield f"{record[0]} {rule.predicate} {record[1]} ."
 
@@ -98,7 +114,12 @@ def _alternate(data: Data, rule: Rule, parent: Rule | None) -> Iterator[str]:
             yield f"{subject} {rule.predicate} {value} ."
 
 
-def repair(base: Data, after: Data, maps: tuple[Rule, ...], prior: tuple[Commitment, ...]) -> tuple[tuple[Commitment, ...], int]:
+def repair(
+    base: Data,
+    after: Data,
+    maps: tuple[Rule, ...],
+    prior: tuple[Commitment, ...],
+) -> tuple[tuple[Commitment, ...], int]:
     """Reuse unchanged rules, recomputing both changed child and parent inputs."""
     if base.keys() != after.keys():
         raise ValueError("Incomplete source universe")
@@ -108,7 +129,9 @@ def repair(base: Data, after: Data, maps: tuple[Rule, ...], prior: tuple[Commitm
     count = 0
     for rule, previous in zip(maps, prior, strict=True):
         parent = targets[rule.target] if rule.target else None
-        if rule.table in dirty or (parent is not None and parent.table in dirty):
+        if rule.table in dirty or (
+            parent is not None and parent.table in dirty
+        ):
             result.append(_commit(_alternate(after, rule, parent)))
             count += 1
         else:
@@ -116,16 +139,22 @@ def repair(base: Data, after: Data, maps: tuple[Rule, ...], prior: tuple[Commitm
     return tuple(result), count
 
 
-def checked_rule(data: Data, maps: tuple[Rule, ...], rule: Rule, output: BinaryIO) -> Commitment:
+def checked_rule(
+    data: Data, maps: tuple[Rule, ...], rule: Rule, output: BinaryIO
+) -> Commitment:
     """Reject any difference between indexed and SQLite renderings of one rule."""
     targets = {m.map_id or m.table: m for m in maps}
     parent = targets[rule.target] if rule.target else None
     full = _commit(triples(data, maps, only=rule), output)
     if full != _commit(_alternate(data, rule, parent)):
-        raise ValueError("Independent materialization failed for " + rule.map_id)
+        raise ValueError(
+            "Independent materialization failed for " + rule.map_id
+        )
     return full
 
 
-def render_rule(data: Data, maps: tuple[Rule, ...], rule: Rule, output: BinaryIO) -> Commitment:
+def render_rule(
+    data: Data, maps: tuple[Rule, ...], rule: Rule, output: BinaryIO
+) -> Commitment:
     """Write one complete sorted distinct RDF segment for the paired trial."""
     return _commit(triples(data, maps, only=rule), output)

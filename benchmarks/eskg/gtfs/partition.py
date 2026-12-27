@@ -28,7 +28,12 @@ class ShapeFiles:
 
     def __enter__(self) -> Self:
         with ExitStack() as stack:
-            self.files = [stack.enter_context(path.open("x", encoding="utf-8", newline="")) for path in self.paths]
+            self.files = [
+                stack.enter_context(
+                    path.open("x", encoding="utf-8", newline="")
+                )
+                for path in self.paths
+            ]
             self.stack = stack.pop_all()
         return self
 
@@ -42,7 +47,9 @@ class ShapeFiles:
             self.headers = tuple(row)
         if tuple(row) != self.headers:
             raise ValueError("Unexpected shape schema")
-        bucket = int.from_bytes(sha256(key.encode()).digest()[:4], "big") % len(self.files)
+        bucket = int.from_bytes(sha256(key.encode()).digest()[:4], "big") % len(
+            self.files
+        )
         self.sizes[bucket] += 1
         if self.sizes[bucket] > 200_000:
             raise ValueError("Skewed shape partition")
@@ -63,7 +70,12 @@ class ShapeFiles:
             for values in csv.reader(stream, strict=True):
                 count += 1
                 if values[key] in selected:
-                    rows.append({k: v or None for k, v in zip(self.headers, values, strict=True)})
+                    rows.append(
+                        {
+                            k: v or None
+                            for k, v in zip(self.headers, values, strict=True)
+                        }
+                    )
             if count != self.sizes[index]:
                 raise ValueError("Incomplete partition")
             return rows
@@ -86,7 +98,9 @@ def _merged(paths: list[Path], output: BinaryIO) -> Commitment:
     return Commitment(count, digest.hexdigest())
 
 
-def checked_graph(data: Tables, maps: tuple[Rule, ...], parts: ShapeFiles, output: BinaryIO) -> tuple[Commitment, ...]:
+def checked_graph(
+    data: Tables, maps: tuple[Rule, ...], parts: ShapeFiles, output: BinaryIO
+) -> tuple[Commitment, ...]:
     """Cross-check both renderers before globally merging each shape rule."""
     active = {required(row, "shape_id") for row in data["SHAPES"]}
     if not active <= parts.ids:
@@ -100,7 +114,9 @@ def checked_graph(data: Tables, maps: tuple[Rule, ...], parts: ShapeFiles, outpu
                 raise ValueError("Unpartitioned parent key")
             if rule.table == "SHAPES" and rule.child != "shape_id":
                 raise ValueError("Unpartitioned child key")
-            if rule.table != "SHAPES" and re.findall(r"{([^}]+)}", target.subject) != ["shape_id"]:
+            if rule.table != "SHAPES" and re.findall(
+                r"{([^}]+)}", target.subject
+            ) != ["shape_id"]:
                 raise ValueError("Non-key shape reference")
         if rule.table == "SHAPES":
             runs[i] = []
@@ -113,13 +129,20 @@ def checked_graph(data: Tables, maps: tuple[Rule, ...], parts: ShapeFiles, outpu
                 checked_rule({**data, **bucket}, maps, maps[i], stream)
             files.append(run)
     return tuple(
-        _merged(runs[i], output) if i in runs else checked_rule(data, maps, rule, output)
+        _merged(runs[i], output)
+        if i in runs
+        else checked_rule(data, maps, rule, output)
         for i, rule in enumerate(maps)
     )
 
 
-def render_shapes(data: Data, maps: tuple[Rule, ...], rule: Rule,
-                  parts: ShapeFiles, output: BinaryIO) -> Commitment:
+def render_shapes(
+    data: Data,
+    maps: tuple[Rule, ...],
+    rule: Rule,
+    parts: ShapeFiles,
+    output: BinaryIO,
+) -> Commitment:
     """Render a fresh complete shape segment over an immutable point population."""
     active = {key for row in data["SHAPES"] if (key := row["shape_id"])}
     if len(active) != len(data["SHAPES"]) or not active <= parts.ids:

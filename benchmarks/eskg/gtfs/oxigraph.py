@@ -99,11 +99,17 @@ ORDER BY ?map ?p ?target
 """
 
 
-def rules(store: Store, path: Path, *, relational: bool = False) -> tuple[Rule, ...]:
+def rules(
+    store: Store, path: Path, *, relational: bool = False
+) -> tuple[Rule, ...]:
     """Compile the pinned mapping using a separate, read-only RDF store."""
     store.load(path=str(path))
     compiled: list[Rule] = []
-    query = _RULES.replace("rml:source ?src", "rml:query ?src") if relational else _RULES
+    query = (
+        _RULES.replace("rml:source ?src", "rml:query ?src")
+        if relational
+        else _RULES
+    )
     for row in store.query(query):
         (
             mid,
@@ -123,7 +129,9 @@ def rules(store: Store, path: Path, *, relational: bool = False) -> tuple[Rule, 
             raise ValueError("Incomplete RML mapping")
         compiled.append(
             Rule(
-                table=src.value.removeprefix("SELECT * FROM ") if relational else Path(src.value).stem,
+                table=src.value.removeprefix("SELECT * FROM ")
+                if relational
+                else Path(src.value).stem,
                 subject=subject.value,
                 predicate=str(predicate),
                 reference=ref.value if ref else "",

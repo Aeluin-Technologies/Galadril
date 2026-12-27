@@ -44,7 +44,13 @@ class Product(StrEnum):
     DISTRIBUTION = "distribution"
 
 
-def generate(path: Path, scale: int, product: Product = Product.CSV, *, profile: str = "csv") -> None:
+def generate(
+    path: Path,
+    scale: int,
+    product: Product = Product.CSV,
+    *,
+    profile: str = "csv",
+) -> None:
     """Check scratch headroom and run the publisher's Java and cleanup steps."""
     if scale not in (1, 10, 100):
         raise ValueError("Unsupported GTFS scale")
@@ -57,14 +63,38 @@ def generate(path: Path, scale: int, product: Product = Product.CSV, *, profile:
     elif product != Product.CSV:
         if scale != 100:
             raise ValueError("Transport projection requires scale 100")
-        hashes = "\n".join(f"{digest}  {name}.csv" for name, digest in SCALE_100.items())
-        suffix = Path(__file__).with_name("transport.sh").read_text().replace("@FROZEN@", hashes)
+        hashes = "\n".join(
+            f"{digest}  {name}.csv" for name, digest in SCALE_100.items()
+        )
+        suffix = (
+            Path(__file__)
+            .with_name("transport.sh")
+            .read_text()
+            .replace("@FROZEN@", hashes)
+        )
     command = [
-        "docker", "run", "--rm", "--network=none", "--platform=linux/amd64",
-        "--entrypoint=/bin/bash", IMAGE, "-c", _GENERATE + suffix, "gtfs", COMMIT, str(scale), product.value,
+        "docker",
+        "run",
+        "--rm",
+        "--network=none",
+        "--platform=linux/amd64",
+        "--entrypoint=/bin/bash",
+        IMAGE,
+        "-c",
+        _GENERATE + suffix,
+        "gtfs",
+        COMMIT,
+        str(scale),
+        product.value,
     ]
     with path.open("xb") as output:
-        subprocess.run(command, stdin=subprocess.DEVNULL, stdout=output, check=True, timeout=1800)
+        subprocess.run(
+            command,
+            stdin=subprocess.DEVNULL,
+            stdout=output,
+            check=True,
+            timeout=1800,
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -82,7 +112,12 @@ def generated_csv(path: Path) -> tuple[Tables, dict[str, str]]:
     return snapshot.tables, snapshot.identities
 
 
-def inspect_csv(path: Path, *, retain: bool = False, shape_sink: Callable[[Record], None] | None = None) -> Snapshot:
+def inspect_csv(
+    path: Path,
+    *,
+    retain: bool = False,
+    shape_sink: Callable[[Record], None] | None = None,
+) -> Snapshot:
     """Read ten regular CSV members without extracting any filesystem paths."""
     tables: Tables = {}
     counts: dict[str, int] = {}
@@ -91,31 +126,47 @@ def inspect_csv(path: Path, *, retain: bool = False, shape_sink: Callable[[Recor
     with TarFile.open(path, "r:") as archive:
         for member in archive:
             name = aliases.get(member.name)
-            if (name is None or name in counts or not member.isfile() or member.issparse()
-                    or not 0 < member.size <= 1 << 30):
+            if (
+                name is None
+                or name in counts
+                or not member.isfile()
+                or member.issparse()
+                or not 0 < member.size <= 1 << 30
+            ):
                 raise ValueError("Unexpected Madrid archive member")
             handle = archive.extractfile(member)
             if handle is None:
                 raise ValueError("No GTFS data")
             with handle:
                 digest = hashlib.sha256()
-                for chunk in iter(lambda: handle.read(1 << 20), b""):
+                while chunk := handle.read(1 << 20):
                     digest.update(chunk)
                 identities[name] = digest.hexdigest()
                 handle.seek(0)
-                with io.TextIOWrapper(handle, encoding="utf-8-sig", newline="") as stream:
+                with io.TextIOWrapper(
+                    handle, encoding="utf-8-sig", newline=""
+                ) as stream:
                     reader = csv.reader(stream, strict=True)
                     headers = next(reader, [])
-                    if not headers or len(headers) != len(set(headers)) or not all(headers):
+                    if (
+                        not headers
+                        or len(headers) != len(set(headers))
+                        or not all(headers)
+                    ):
                         raise ValueError("Invalid column names")
                     rows: list[Record] = []
                     count = 0
                     for fields in reader:
                         if len(fields) != len(headers):
-                            raise ValueError(f"Incorrect width for {name} row {reader.line_num}")
+                            raise ValueError(
+                                f"Incorrect width for {name} row {reader.line_num}"
+                            )
                         count += 1
                         if retain:
-                            row = {k: v or None for k, v in zip(headers, fields, strict=True)}
+                            row = {
+                                k: v or None
+                                for k, v in zip(headers, fields, strict=True)
+                            }
                             if name == "SHAPES" and shape_sink is not None:
                                 shape_sink(row)
                             else:
@@ -144,7 +195,9 @@ def verify_counts(scale: int, counts: dict[str, int]) -> None:
         "STOP_TIMES": 2_364,
         "TRIPS": 130,
     }
-    if scale not in (1, 10, 100) or counts != {k: n * scale for k, n in base.items()}:
+    if scale not in (1, 10, 100) or counts != {
+        k: n * scale for k, n in base.items()
+    }:
         raise ValueError(f"Unexpected generated cardinalities for GTFS-{scale}")
 
 
@@ -193,7 +246,9 @@ def verify_identity(scale: int, identities: dict[str, str]) -> None:
     """Require the exact generated files from the first observed releases."""
     expected = {1: SCALE_ONE, 10: SCALE_10, 100: SCALE_100}
     if scale not in expected or identities != expected[scale]:
-        raise ValueError(f"GTFS-{scale} differs from the frozen publisher sample")
+        raise ValueError(
+            f"GTFS-{scale} differs from the frozen publisher sample"
+        )
 
 
 def layout(profile: str) -> dict[str, str]:
@@ -212,7 +267,13 @@ def distribution_script(scale: int, profile: str) -> str:
     if scale not in (1, 10, 100):
         raise ValueError("Unexpected distribution scale")
     hashes = {1: SCALE_ONE, 10: SCALE_10, 100: SCALE_100}[scale]
-    check = "\n".join(f"{digest}  {name}.csv" for name, digest in hashes.items())
-    assignment = " ".join(f"{name}:{fmt}" for name, fmt in layout(profile).items())
+    check = "\n".join(
+        f"{digest}  {name}.csv" for name, digest in hashes.items()
+    )
+    assignment = " ".join(
+        f"{name}:{fmt}" for name, fmt in layout(profile).items()
+    )
     template = Path(__file__).with_name("distribution.sh").read_text()
-    return template.replace("@FROZEN@", check).replace("@ASSIGNMENT@", assignment)
+    return template.replace("@FROZEN@", check).replace(
+        "@ASSIGNMENT@", assignment
+    )

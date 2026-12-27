@@ -1,6 +1,7 @@
 """Lossless lexical adapters and explicit publisher format coverage."""
 
 import unittest
+
 from eskg.gtfs.distribution import checked_rows, decode, differences
 from eskg.gtfs.generated import layout
 from eskg.gtfs.scenarios import TABLES, profiles
@@ -12,7 +13,10 @@ class DistributionTest(unittest.TestCase):
         for i, original in enumerate(profiles()[-5:]):
             assignment = layout(f"rotation_{i}")
             self.assertEqual(list(assignment), list(TABLES))
-            self.assertEqual(list(assignment.values()), ["json" if f == "mongo" else f for f in original])
+            self.assertEqual(
+                list(assignment.values()),
+                ["json" if f == "mongo" else f for f in original],
+            )
         with self.assertRaises(ValueError):
             layout("mongo")
 
@@ -24,11 +28,18 @@ class DistributionTest(unittest.TestCase):
             ("sql", b"a\tb\n0002\tNULL\n"),
             ("csv", b"a,b\n0002,\n"),
         ):
-            self.assertEqual(list(decode(fmt, raw, ("a", "b"))), [{"a": "0002", "b": None}])
+            self.assertEqual(
+                list(decode(fmt, raw, ("a", "b"))), [{"a": "0002", "b": None}]
+            )
 
-    def test_column_bags_are_order_independent_and_preserve_lexical_changes(self) -> None:
+    def test_column_bags_are_order_independent_and_preserve_lexical_changes(
+        self,
+    ) -> None:
         original: list[Record] = [{"id": "1", "x": "3"}, {"id": "2", "x": "4"}]
-        converted: list[Record] = [{"id": "2", "x": "4.00"}, {"id": "1", "x": "3"}]
+        converted: list[Record] = [
+            {"id": "2", "x": "4.00"},
+            {"id": "1", "x": "3"},
+        ]
         self.assertEqual(differences(original, original[::-1]), {})
         self.assertEqual(differences(original, converted), {"x": 1})
 

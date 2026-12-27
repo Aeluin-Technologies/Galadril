@@ -1,6 +1,7 @@
 """A future key may neither displace a selected baseline nor conceal removal."""
 
 import unittest
+
 from eskg.incrml.bridge import transcript
 from eskg.incrml.materialize import Snapshot
 

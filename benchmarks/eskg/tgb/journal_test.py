@@ -6,7 +6,6 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import numpy as np
-
 from eskg.tgb.journal import verify
 
 PROGRAM = Path(sys.argv.pop(1)).absolute()

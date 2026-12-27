@@ -120,9 +120,8 @@ def analyze(
     Every stored entry counts, including explicit zero weights. Undirected
     edges are stored once. Preserve the shared cost matrix for later SSSP.
     """
-    if (
-        graph.shape != (vertices.size, vertices.size)
-        or not within_limits(vertices.size, graph.nnz, directed)
+    if graph.shape != (vertices.size, vertices.size) or not within_limits(
+        vertices.size, graph.nnz, directed
     ):
         raise ValueError("Graph outside bounded analytics profile")
     arcs = csr_matrix(

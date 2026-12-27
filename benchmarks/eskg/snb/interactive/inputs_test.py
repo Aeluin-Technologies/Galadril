@@ -4,9 +4,9 @@ import unittest
 
 from eskg.snb.interactive.inputs import (
     COMPLEX,
+    PINS,
     SHORT,
     UPDATES,
-    PINS,
     artifacts,
     failure_summary,
     phase_budget,

@@ -1,12 +1,13 @@
 """No transport retry may admit a malformed carrier."""
 
 import unittest
+from collections.abc import Iterator
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from collections.abc import Iterator
 
 import httpx
-from eskg.incrml.ranges import download_span, delay
+
+from eskg.incrml.ranges import delay, download_span
 
 
 class Broken(httpx.SyncByteStream):

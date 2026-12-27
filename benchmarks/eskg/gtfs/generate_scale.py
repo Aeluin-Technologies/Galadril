@@ -5,7 +5,13 @@ import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from eskg.gtfs.generated import IMAGE, generate, inspect_csv, verify_counts, verify_identity
+from eskg.gtfs.generated import (
+    IMAGE,
+    generate,
+    inspect_csv,
+    verify_counts,
+    verify_identity,
+)
 from eskg.gtfs.source import COMMIT
 
 
@@ -15,13 +21,18 @@ def main(scale: int) -> None:
         path = Path(work) / "madrid.tar"
         generate(path, scale)
         snapshot = inspect_csv(path)
-        print(json.dumps({
-            "scale": scale,
-            "image": IMAGE,
-            "source": COMMIT,
-            "sha256": snapshot.identities,
-            "counts": snapshot.counts,
-        }, sort_keys=True))
+        print(
+            json.dumps(
+                {
+                    "scale": scale,
+                    "image": IMAGE,
+                    "source": COMMIT,
+                    "sha256": snapshot.identities,
+                    "counts": snapshot.counts,
+                },
+                sort_keys=True,
+            )
+        )
         verify_counts(scale, snapshot.counts)
         verify_identity(scale, snapshot.identities)
 

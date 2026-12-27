@@ -11,8 +11,8 @@ from time import monotonic_ns, process_time_ns
 from zipfile import ZipFile
 
 import numpy as np
-from eskg.tgb.journal import verify
 from eskg.download import fetch
+from eskg.tgb.journal import verify
 from eskg.tgb.replay import GITHUB, POLECAT, Summary, capture, compare
 from eskg.tgb.run import PINS
 from eskg.tgb.source import Dataset, header, inspect_archive

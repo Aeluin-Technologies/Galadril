@@ -10,22 +10,35 @@ from pathlib import Path
 from tarfile import TarFile, TarInfo
 from typing import BinaryIO
 
-from pydantic import TypeAdapter
-
 from eskg.download import fetch
 from eskg.gtfs.generated import IMAGE
 from eskg.gtfs.partition import ShapeFiles
 from eskg.gtfs.scenarios import TABLES, profiles
 from eskg.gtfs.seed import Record, Tables
+from pydantic import TypeAdapter
 
 MONGO_IMAGE = IMAGE
 MONGO_URL = "https://fastdl.mongodb.org/linux/mongodb-linux-x86_64-3.6.7.tgz"
 MONGO_SHA = "590fb74dc25963136f6120c156b7b6ca31b4c3a082d02ab3056823a7e2d5af38"
 _DOCUMENT = TypeAdapter(dict[str, str | None | dict[str, str]])
-_KEYS = dict(zip(TABLES, (
-    "agency_id", "service_id", "service_id", "feed_publisher_name", "trip_id",
-    "route_id", "shape_id", "stop_id", "trip_id", "trip_id",
-), strict=True))
+_KEYS = dict(
+    zip(
+        TABLES,
+        (
+            "agency_id",
+            "service_id",
+            "service_id",
+            "feed_publisher_name",
+            "trip_id",
+            "route_id",
+            "shape_id",
+            "stop_id",
+            "trip_id",
+            "trip_id",
+        ),
+        strict=True,
+    )
+)
 _READ = r"""
 set -euo pipefail
 cd /tmp
@@ -56,12 +69,18 @@ def selected(profile: str) -> tuple[str, ...]:
         return TABLES
     for index, sources in enumerate(profiles()[-5:]):
         if profile == f"live_{index}":
-            return tuple(k for k, fmt in zip(TABLES, sources, strict=True) if fmt == "mongo")
+            return tuple(
+                k
+                for k, fmt in zip(TABLES, sources, strict=True)
+                if fmt == "mongo"
+            )
     return ()
 
 
 def _identity(row: Record) -> bytes:
-    return hashlib.sha256(json.dumps(row, sort_keys=True, separators=(",", ":")).encode()).digest()
+    return hashlib.sha256(
+        json.dumps(row, sort_keys=True, separators=(",", ":")).encode()
+    ).digest()
 
 
 def collection(stream: BinaryIO, expected: list[Record]) -> list[Record]:
@@ -83,8 +102,11 @@ def _documents(stream: BinaryIO) -> Iterator[Record]:
     for line in stream:
         document = _DOCUMENT.validate_json(line, strict=True)
         oid = document.pop("_id", None)
-        if (not isinstance(oid, dict) or set(oid) != {"$oid"}
-                or not re.fullmatch("[a-f0-9]{24}", oid["$oid"])):
+        if (
+            not isinstance(oid, dict)
+            or set(oid) != {"$oid"}
+            or not re.fullmatch("[a-f0-9]{24}", oid["$oid"])
+        ):
             raise ValueError("Invalid generated document identity")
         row: Record = {}
         for key, value in document.items():
@@ -94,46 +116,81 @@ def _documents(stream: BinaryIO) -> Iterator[Record]:
         yield row
 
 
-def read_documents(path: Path, tables: Tables, profile: str, mapping: bytes, *, shapes: tuple[ShapeFiles, ShapeFiles] | None = None) -> None:
+def read_documents(
+    path: Path,
+    tables: Tables,
+    profile: str,
+    mapping: bytes,
+    *,
+    shapes: tuple[ShapeFiles, ShapeFiles] | None = None,
+) -> None:
     """Replace only selected JSON transports with checked MongoDB query results."""
     names = selected(profile)
     if not names:
         return
     for name in names:
-        selector = "db." + name + ".find( { '" + _KEYS[name] + "' : {$exists: 1} } )"
+        selector = (
+            "db." + name + ".find( { '" + _KEYS[name] + "' : {$exists: 1} } )"
+        )
         if selector.encode() not in mapping:
             raise ValueError("MongoDB filter differs from xR2RML")
     request = path.with_suffix(".request")
     response = path.with_suffix(".response")
     package = path.with_suffix(".tgz")
     fetch(MONGO_URL, package, max_bytes=128 << 20, sha256=MONGO_SHA)
-    with TarFile.open(path, "r:") as source, TarFile.open(request, "w") as archive:
+    with (
+        TarFile.open(path, "r:") as source,
+        TarFile.open(request, "w") as archive,
+    ):
         archive.add(package, arcname="mongo.tgz", recursive=False)
         package.unlink()
         for member in source:
             for name in names:
-                if not re.fullmatch(f"artifacts/{name}-[0-9][0-9][0-9]?\\.json", member.name):
+                if not re.fullmatch(
+                    f"artifacts/{name}-[0-9][0-9][0-9]?\\.json", member.name
+                ):
                     continue
                 handle = source.extractfile(member)
-                if handle is None or not member.isfile() or not 0 < member.size <= 16 << 20:
+                if (
+                    handle is None
+                    or not member.isfile()
+                    or not 0 < member.size <= 16 << 20
+                ):
                     raise ValueError("Invalid MongoDB input")
                 info = TarInfo(Path(member.name).name)
                 info.size = member.size
                 with handle:
                     archive.addfile(info, handle)
     command = [
-        "docker", "run", "--rm", "-i", "--network=none", "--platform=linux/amd64",
-        "--cap-drop=ALL", "--security-opt=no-new-privileges", "--user=999:999",
-        "--entrypoint=/bin/bash", MONGO_IMAGE, "-c", _READ, "madrid",
+        "docker",
+        "run",
+        "--rm",
+        "-i",
+        "--network=none",
+        "--platform=linux/amd64",
+        "--cap-drop=ALL",
+        "--security-opt=no-new-privileges",
+        "--user=999:999",
+        "--entrypoint=/bin/bash",
+        MONGO_IMAGE,
+        "-c",
+        _READ,
+        "madrid",
         *(f"{name}:{_KEYS[name]}" for name in names),
     ]
     with request.open("rb") as stdin, response.open("xb") as stdout:
-        subprocess.run(command, stdin=stdin, stdout=stdout, check=True, timeout=600)
+        subprocess.run(
+            command, stdin=stdin, stdout=stdout, check=True, timeout=600
+        )
     pending = {name + ".ndjson": name for name in names}
     with TarFile.open(response, "r:") as archive:
         for member in archive:
-            if (member.name not in pending or not member.isfile() or member.issparse()
-                    or not 0 < member.size <= 2 << 30):
+            if (
+                member.name not in pending
+                or not member.isfile()
+                or member.issparse()
+                or not 0 < member.size <= 2 << 30
+            ):
                 raise ValueError("Unexpected MongoDB response")
             name = pending.pop(member.name)
             handle = archive.extractfile(member)
@@ -145,11 +202,20 @@ def read_documents(path: Path, tables: Tables, profile: str, mapping: bytes, *, 
                     with returned:
                         for row in _documents(handle):
                             returned.add(row)
-                    if returned.ids != reference.ids or returned.sizes != reference.sizes:
+                    if (
+                        returned.ids != reference.ids
+                        or returned.sizes != reference.sizes
+                    ):
                         raise ValueError("MongoDB shape membership changed")
                     for index in range(len(reference.paths)):
-                        left = Counter(_identity(row) for row in reference.rows(index, reference.ids))
-                        right = Counter(_identity(row) for row in returned.rows(index, returned.ids))
+                        left = Counter(
+                            _identity(row)
+                            for row in reference.rows(index, reference.ids)
+                        )
+                        right = Counter(
+                            _identity(row)
+                            for row in returned.rows(index, returned.ids)
+                        )
                         if left != right:
                             raise ValueError("MongoDB shape values changed")
                 else:

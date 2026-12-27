@@ -131,7 +131,7 @@ class HistoryTest(unittest.TestCase):
         self.assertEqual(result["changed_measurements"], 0)
 
     def test_spool_rejects_lost_or_corrupt_history(self) -> None:
-        from eskg.incrml.weather import stash, recover
+        from eskg.incrml.weather import recover, stash
 
         with TemporaryDirectory() as folder:
             source = Path(folder)

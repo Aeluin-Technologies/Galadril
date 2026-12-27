@@ -227,7 +227,9 @@ def _successor(
     )
 
 
-def edits(base: Fixture, op: Operation, rate: int, *, minimum_one: bool = False) -> Change:
+def edits(
+    base: Fixture, op: Operation, rate: int, *, minimum_one: bool = False
+) -> Change:
     """Freeze a successor and event trace against an unchanged pre-state."""
     base.validate()
     if any(row[1].startswith("eskg-copy:") for row in base.rows()):

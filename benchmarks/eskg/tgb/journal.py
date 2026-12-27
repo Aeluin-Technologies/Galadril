@@ -9,7 +9,6 @@ from tempfile import TemporaryFile
 from time import monotonic_ns
 
 import numpy as np
-
 from eskg.tgb.temporal import CUTS, Event
 
 

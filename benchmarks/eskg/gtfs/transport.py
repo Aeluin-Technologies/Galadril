@@ -11,7 +11,13 @@ from tarfile import TarFile
 from tempfile import TemporaryDirectory
 
 from eskg.gtfs.formats import join, stop_visits, trip_routes
-from eskg.gtfs.generated import IMAGE, SCALE_100, Product, generate, verify_counts
+from eskg.gtfs.generated import (
+    IMAGE,
+    SCALE_100,
+    Product,
+    generate,
+    verify_counts,
+)
 from eskg.gtfs.scenarios import TABLES, profiles
 from eskg.gtfs.source import COMMIT
 
@@ -27,11 +33,15 @@ def _read(archive: TarFile, name: str) -> bytes:
         return stream.read()
 
 
-def _rows(archive: TarFile, name: str, *columns: str) -> Iterator[tuple[str, ...]]:
+def _rows(
+    archive: TarFile, name: str, *columns: str
+) -> Iterator[tuple[str, ...]]:
     raw = _read(archive, name)
     if hashlib.sha256(raw).hexdigest() != SCALE_100[name.removesuffix(".csv")]:
         raise ValueError("CSV identity changed")
-    with io.TextIOWrapper(io.BytesIO(raw), encoding="utf-8-sig", newline="") as stream:
+    with io.TextIOWrapper(
+        io.BytesIO(raw), encoding="utf-8-sig", newline=""
+    ) as stream:
         reader = csv.reader(stream, strict=True)
         headers = next(reader)
         indexes = [headers.index(column) for column in columns]
@@ -61,8 +71,12 @@ def _validate(archive: TarFile, product: Product) -> None:
     if product == Product.MIXED:
         names.update(("routes.tsv", "TRIPS.xml", *_PARTS))
     for member in archive:
-        if (member.name not in names or not member.isfile() or member.issparse()
-                or not 0 < member.size <= 64 << 20):
+        if (
+            member.name not in names
+            or not member.isfile()
+            or member.issparse()
+            or not 0 < member.size <= 64 << 20
+        ):
             raise ValueError("Unexpected transport data")
         names.remove(member.name)
     if names:
@@ -70,33 +84,62 @@ def _validate(archive: TarFile, product: Product) -> None:
     counts = _counts(archive, "counts.tsv")
     print(json.dumps({"mysql_counts": counts}), flush=True)
     verify_counts(100, counts)
-    routes = {route for route, in _rows(archive, "ROUTES.csv", "route_id")}
-    trips = {trip: route for trip, route in _rows(archive, "TRIPS.csv", "trip_id", "route_id")}
-    stops = {stop for stop, in _rows(archive, "STOPS.csv", "stop_id")}
-    visits = ((trip, stop) for trip, stop in _rows(archive, "STOP_TIMES.csv", "trip_id", "stop_id"))
+    routes = {route for (route,) in _rows(archive, "ROUTES.csv", "route_id")}
+    trips = {
+        trip: route
+        for trip, route in _rows(archive, "TRIPS.csv", "trip_id", "route_id")
+    }
+    stops = {stop for (stop,) in _rows(archive, "STOPS.csv", "stop_id")}
+    visits = (
+        (trip, stop)
+        for trip, stop in _rows(archive, "STOP_TIMES.csv", "trip_id", "stop_id")
+    )
     reference = join(routes, trips, stops, visits)
-    if (sum(reference.values()) != counts["STOP_TIMES"]
-            or reference != _counts(archive, "result.tsv")):
+    if sum(reference.values()) != counts["STOP_TIMES"] or reference != _counts(
+        archive, "result.tsv"
+    ):
         raise ValueError("CSV and MySQL join counts differ")
 
     projection: dict[str, str] = {}
     if product == Product.MIXED:
         layout = dict(zip(TABLES, profiles()[-1], strict=True))
-        projection = {name.removesuffix(".csv"): layout[name.removesuffix(".csv")] for name in _CSV}
+        projection = {
+            name.removesuffix(".csv"): layout[name.removesuffix(".csv")]
+            for name in _CSV
+        }
         if tuple(projection.values()) != ("sql", "xml", "csv", "json"):
             raise ValueError("Frozen transport profile changed")
         sql_routes = _read(archive, "routes.tsv").decode().splitlines()
         xml_trips = trip_routes(_read(archive, "TRIPS.xml"))
-        if set(sql_routes) != routes or len(sql_routes) != len(routes) or xml_trips != trips:
+        if (
+            set(sql_routes) != routes
+            or len(sql_routes) != len(routes)
+            or xml_trips != trips
+        ):
             raise ValueError("Transport keys diverged")
-        if join(set(sql_routes), xml_trips, stops, _visits(archive)) != reference:
+        if (
+            join(set(sql_routes), xml_trips, stops, _visits(archive))
+            != reference
+        ):
             raise ValueError("Cross-format counts differ")
 
-    print(json.dumps({
-        "image": IMAGE, "revision": COMMIT, "scale": 100, "scope": product,
-        "projection": projection, "groups": len(reference), "visits": sum(reference.values()),
-        "sha256": hashlib.sha256(json.dumps(reference, sort_keys=True).encode()).hexdigest(),
-    }, sort_keys=True))
+    print(
+        json.dumps(
+            {
+                "image": IMAGE,
+                "revision": COMMIT,
+                "scale": 100,
+                "scope": product,
+                "projection": projection,
+                "groups": len(reference),
+                "visits": sum(reference.values()),
+                "sha256": hashlib.sha256(
+                    json.dumps(reference, sort_keys=True).encode()
+                ).hexdigest(),
+            },
+            sort_keys=True,
+        )
+    )
 
 
 def main(product: Product) -> None:

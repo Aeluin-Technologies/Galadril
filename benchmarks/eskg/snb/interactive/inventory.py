@@ -3,6 +3,7 @@
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
+
 from eskg.download import fetch
 from eskg.snb.interactive.inputs import artifacts
 

@@ -1,6 +1,7 @@
 """Project a fixed baseline cohort and an independent membership oracle."""
 
 import hashlib
+
 from eskg.incrml.materialize import Snapshot
 
 

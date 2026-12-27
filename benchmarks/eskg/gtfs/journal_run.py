@@ -5,7 +5,13 @@ import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from eskg.gtfs.generated import IMAGE, generate, inspect_csv, verify_counts, verify_identity
+from eskg.gtfs.generated import (
+    IMAGE,
+    generate,
+    inspect_csv,
+    verify_counts,
+    verify_identity,
+)
 from eskg.gtfs.journal_adapter import run_case
 from eskg.gtfs.scenarios import RATES, Feed, Operation, edits
 from eskg.gtfs.seed import fixture
@@ -19,8 +25,20 @@ def main(program: Path, scale: int) -> None:
         scan = inspect_csv(source, retain=True, shape_sink=lambda _row: None)
         verify_identity(scale, scan.identities)
         verify_counts(scale, scan.counts)
-    tables = {name:scan.tables[name] for name in ("ROUTES", "CALENDAR", "TRIPS")}
-    print(json.dumps({"scale":scale, "image":IMAGE, "inputs":scan.identities, "projection":list(tables)}), flush=True)
+    tables = {
+        name: scan.tables[name] for name in ("ROUTES", "CALENDAR", "TRIPS")
+    }
+    print(
+        json.dumps(
+            {
+                "scale": scale,
+                "image": IMAGE,
+                "inputs": scan.identities,
+                "projection": list(tables),
+            }
+        ),
+        flush=True,
+    )
     del scan
     base = fixture(tables)
     base.validate()
@@ -31,9 +49,21 @@ def main(program: Path, scale: int) -> None:
             for feed in Feed:
                 result = run_case(program, tables, base, change, feed)
                 digests.add(result["export_sha256"])
-                print(json.dumps({"stage":"row_journal", "scale":scale, "operation":op.value,
-                                  "rate":rate, "selected":change.selected, "degenerate":change.degenerate,
-                                  **result}, sort_keys=True), flush=True)
+                print(
+                    json.dumps(
+                        {
+                            "stage": "row_journal",
+                            "scale": scale,
+                            "operation": op.value,
+                            "rate": rate,
+                            "selected": change.selected,
+                            "degenerate": change.degenerate,
+                            **result,
+                        },
+                        sort_keys=True,
+                    ),
+                    flush=True,
+                )
             if len(digests) != 1:
                 raise ValueError("Feed modes disagree on row history")
 

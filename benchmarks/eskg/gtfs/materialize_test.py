@@ -10,7 +10,9 @@ from eskg.gtfs.seed import parse_rows
 
 
 class SeedTest(unittest.TestCase):
-    def test_spilled_result_preserves_unbound_values_and_duplicates(self) -> None:
+    def test_spilled_result_preserves_unbound_values_and_duplicates(
+        self,
+    ) -> None:
         rows = [b"[null]", b"[1]", b"[]", b"[1]"] * 10
         with TemporaryDirectory() as work:
             with SolutionBag(Path(work), limit=17) as bag:

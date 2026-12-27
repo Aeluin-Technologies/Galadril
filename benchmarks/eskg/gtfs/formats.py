@@ -33,15 +33,25 @@ def trip_routes(raw: bytes) -> dict[str, str]:
     trips: dict[str, str] = {}
     for row in root:
         trip, route = row.findtext("trip_id"), row.findtext("route_id")
-        if (row.tag != "Record" or not trip or not route or trip in trips
-                or len(row.findall("trip_id")) != 1 or len(row.findall("route_id")) != 1):
+        if (
+            row.tag != "Record"
+            or not trip
+            or not route
+            or trip in trips
+            or len(row.findall("trip_id")) != 1
+            or len(row.findall("route_id")) != 1
+        ):
             raise ValueError("Unexpected GTFS XML record")
         trips[trip] = route
     return trips
 
 
-def join(routes: set[str], trips: dict[str, str], stops: set[str],
-         visits: Iterator[tuple[str, str]]) -> dict[str, int]:
+def join(
+    routes: set[str],
+    trips: dict[str, str],
+    stops: set[str],
+    visits: Iterator[tuple[str, str]],
+) -> dict[str, int]:
     """Count reachable visits by route and reject missing foreign keys."""
     if not routes.issuperset(trips.values()):
         raise ValueError("Missing route")
