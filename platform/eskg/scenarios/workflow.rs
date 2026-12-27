@@ -152,7 +152,7 @@ pub(super) fn run(
     case: usize,
     model: &Model,
     migrated: &Model,
-) -> Result<String> {
+) -> Result<(String, [crate::Generation; 2])> {
     let history = std::cell::RefCell::new(Vec::new());
     let first = Session {
         history: &history,
@@ -171,13 +171,12 @@ pub(super) fn run(
         Err(Error::InvalidTuple)
     );
     let rivals = first.linkage("compare", [5500, 4500])?;
-    let initial_links = first
-        .amarth(
-            &[positive_report, opposing_report.clone()],
-            Some(rivals),
-            false,
-        )?
-        .ok_or(Error::InvalidLineage)?;
+    let (initial_links, mut before) = first.amarth(
+        &[positive_report, opposing_report.clone()],
+        Some(rivals),
+        false,
+    )?;
+    let initial_links = initial_links.ok_or(Error::InvalidLineage)?;
     if shape == Shape::Roles {
         first.relation()?;
     }
@@ -193,6 +192,7 @@ pub(super) fn run(
     }
     let mut proofs = graph::exercise(shape)?;
     graph::check_premises(&proofs, &initial_links, 1)?;
+    before.cut.proofs.clone_from(&proofs);
     let mut journal = initial(&proofs)?;
     let topology = format!("{proofs:?}");
     let previous = item(Kind::DerivedKnowledge, 9, 1)?;
@@ -254,7 +254,8 @@ pub(super) fn run(
     }
     let expected =
         !matches!(change, Change::Oppose | Change::Withdraw | Change::Expire);
-    let links = next.amarth(&reports, candidates, change == Change::Rule)?;
+    let (links, mut after) =
+        next.amarth(&reports, candidates, change == Change::Rule)?;
     let conflict = links.is_some();
     assert_eq!(conflict, expected);
     let batch = update(change, observed, end, conflict)?;
@@ -263,6 +264,7 @@ pub(super) fn run(
         .map(|entry| entry.reference().clone())
         .collect::<Vec<_>>();
     graph::extend(&mut proofs, change, conflict)?;
+    after.cut.proofs.clone_from(&proofs);
     if let Some(premises) = links {
         graph::check_premises(&proofs, &premises, 2)?;
     }
@@ -343,7 +345,7 @@ pub(super) fn run(
         assert_eq!(row.known_at(), known);
         assert_eq!(selection(&journal, &obs, current, end)?, None);
     }
-    Ok(normalized)
+    Ok((normalized, [before, after]))
 }
 
 #[test]

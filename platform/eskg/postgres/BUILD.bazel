@@ -57,12 +57,16 @@ rust_binary(
             "no-sandbox",
             "requires-docker",
         ],
-        deps = _TEST_DEPS + (["//platform/eskg/gol", "@crates//:galadril-ontology"] if name == "maintenance" else []),
+        deps = _TEST_DEPS + {
+            "maintenance": ["//platform/eskg/gol", "@crates//:galadril-ontology"],
+            "workflows": ["//platform/eskg/gol", "//platform/eskg/scenarios:producer_histories", "@crates//:galadril-ontology"],
+        }.get(name, []),
     )
     for name, extra_sources, tools in [
         ("protocol", [], []),
         ("revocation", [], []),
         ("maintenance", [], []),
+        ("workflows", [], []),
         ("deaths", ["tests/interrupt.rs"], [":writer"]),
     ]
 ]
