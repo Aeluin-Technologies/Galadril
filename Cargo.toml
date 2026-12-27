@@ -6,6 +6,7 @@ members = [
     "services/execution",
     "platform/eskg/core",
     "platform/eskg/gol",
+    "platform/eskg/postgres",
     "platform/telemetry",
     "platform/ingestion/bronze",
     "platform/ingestion/structured",

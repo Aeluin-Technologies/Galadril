@@ -1,0 +1,19 @@
+[package]
+name = "eskg_postgres"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+autotests = false
+
+[dependencies]
+eskg_core = { path = "../core" }
+eskg_gol = { path = "../gol" }
+sha2 = "0.10"
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls-aws-lc-rs", "postgres"] }
+
+[dev-dependencies]
+galadril-ontology = { workspace = true, features = ["default", "export"] }
+
+[lints]
+workspace = true
