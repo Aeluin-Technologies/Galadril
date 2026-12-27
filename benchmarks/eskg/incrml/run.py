@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import shutil
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -13,6 +14,8 @@ from eskg.incrml.controls import cases, validate_scenario
 from eskg.incrml.inventory import inspect_archive
 from eskg.incrml.materialize import Snapshot, match_sources, replay
 from eskg.incrml.measure import Clock
+from eskg.incrml.probe import probe
+from eskg.incrml.release import PROFILES, Capture, Profile
 from eskg.incrml.report import record
 from eskg.incrml.source import Archive, Plan, extract
 
@@ -81,7 +84,7 @@ def _load(
     return rows
 
 
-def _materialize(series: Series, root: Path) -> None:
+def _from_plan(series: Series, root: Path) -> tuple[Snapshot, ...]:
     lock = Path(__file__).with_name(f"{series.prefix}.plan.json")
     if not lock.is_file() or lock.stat().st_size > 128 << 20:
         raise ValueError(
@@ -94,17 +97,79 @@ def _materialize(series: Series, root: Path) -> None:
     plan.check_pair()
     print(json.dumps({"plan_sha256": hashlib.sha256(content).hexdigest()}))
     first, second = series.files()
-    history = match_sources(
+    return match_sources(
         _load(root, first, plan.all_versions, plan, series.count),
         _load(root, second, plan.changes, plan, series.count),
         series.count,
     )
+
+
+def _from_profile(
+    series: Series, root: Path, profile: Profile, *, source_only: bool
+) -> tuple[Snapshot, ...]:
+    def load(
+        artifact: tuple[str, Artifact], pin: str, *, project: bool
+    ) -> Capture:
+        name, metadata = artifact
+        path = _acquire(root, name, metadata, pin)
+        clock = Clock()
+        captured = profile.read(path, series.count, project=project)
+        timing = clock.finish(0)
+        print(
+            json.dumps(
+                {
+                    "preparation": name,
+                    "wall_ns": timing.wall_ns,
+                    "cpu_ns": timing.cpu_ns,
+                }
+            ),
+            flush=True,
+        )
+        path.unlink()
+        return captured
+
+    first, second = series.files()
+    if source_only:
+        baseline = load(second, profile.changes, project=True)
+    else:
+        baseline = load(first, profile.require_all(), project=True)
+        paired = load(second, profile.changes, project=False)
+        if baseline.manifest != paired.manifest:
+            raise ValueError(
+                "Selected source bytes or timestamps disagree across archive pair"
+            )
+    canonical = json.dumps(baseline.manifest, separators=(",", ":")).encode(
+        "ascii"
+    )
+    print(
+        json.dumps(
+            {
+                "source_manifest_sha256": hashlib.sha256(canonical).hexdigest(),
+                "selected_sources": len(baseline.manifest),
+                "paired": not source_only,
+            }
+        ),
+        flush=True,
+    )
+    return baseline.history
+
+
+def _materialize(series: Series, root: Path, *, source_only: bool) -> None:
+    profile = PROFILES.get(series.prefix)
+    if source_only and profile is None:
+        raise ValueError("Source replay requires a pinned profile")
+    history = (
+        _from_profile(series, root, profile, source_only=source_only)
+        if profile
+        else _from_plan(series, root)
+    )
     validate_scenario(series, history)
     output = Path(os.environ["TEST_UNDECLARED_OUTPUTS_DIR"])
-    name = f"{series.prefix}-natural"
+    label = series.prefix + ("-source" if source_only else "")
+    name = f"{label}-natural"
     record(output / f"{name}.jsonl", name, replay(history, root))
     for control in cases(history[0], series.prefix):
-        name = f"{series.prefix}-controlled-{control.kind}-{control.rate}"
+        name = f"{label}-controlled-{control.kind}-{control.rate}"
         with TemporaryDirectory(dir=root) as child:
             rows = replay((history[0], control.after), Path(child))
             record(output / f"{name}.jsonl", name, rows)
@@ -113,11 +178,17 @@ def _materialize(series: Series, root: Path) -> None:
 def main(prefix: str, action: str) -> None:
     """Only permit fixed-series inventory or a preapproved replay plan."""
     series = next(s for s in SERIES if s.prefix == prefix)
-    with TemporaryDirectory(dir=os.environ["TEST_TMPDIR"]) as root:
+    available = shutil.disk_usage("/tmp").free
+    if available < (256 << 20) + max(file.size for _, file in series.files()):
+        raise RuntimeError("Insufficient worker scratch for IncRML archive")
+    with TemporaryDirectory(dir="/tmp") as root:
         if action == "inventory":
             _inventory(series, Path(root))
-        elif action == "replay" and not prefix.startswith("GTFS"):
-            _materialize(series, Path(root))
+        elif action == "probe":
+            name, metadata = series.files()[1]
+            probe(_acquire(Path(root), name, metadata, None))
+        elif action in {"replay", "source"} and not prefix.startswith("GTFS"):
+            _materialize(series, Path(root), source_only=action == "source")
         else:
             raise ValueError("Unknown IncRML action")
 

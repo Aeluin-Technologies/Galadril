@@ -5,7 +5,7 @@ load("//benchmarks/eskg:worker.bzl", "PUBLIC_WORKER")
 py_library(
     name = "baseline",
     testonly = True,
-    srcs = glob(["*.py"], exclude = ["*_test.py", "run.py"]),
+    srcs = glob(["*.py"], exclude = ["*_test.py", "discover.py", "run.py"]),
     imports = ["../.."],
     deps = ["@pip//pydantic"],
 )
@@ -83,3 +83,56 @@ py_test(
         ("kmi", "KMI"),
     ]
 ]
+[
+    py_test(
+        name = key + "_probe",
+        size = "enormous",
+        srcs = ["run.py"],
+        args = [prefix, "probe"],
+        exec_properties = PUBLIC_WORKER,
+        main = "run.py",
+        tags = ["manual", "benchmark", "requires-network"],
+        deps = [
+            ":baseline",
+            "//benchmarks/eskg:download",
+        ],
+    )
+    for key, prefix in [
+        ("bluebike", "BlueBike"),
+        ("nmbs", "NMBS"),
+        ("vvc", "VVC"),
+        ("kmi", "KMI"),
+    ]
+]
+[
+    py_test(
+        name = key + "_source_replay",
+        size = "enormous",
+        srcs = ["run.py"],
+        args = [prefix, "source"],
+        exec_properties = PUBLIC_WORKER | {"test.EstimatedComputeUnits": "6"},
+        main = "run.py",
+        tags = ["manual", "benchmark", "requires-network"],
+        deps = [
+            ":baseline",
+            "//benchmarks/eskg:download",
+        ],
+    )
+    for key, prefix in [
+        ("vvc", "VVC"),
+        ("kmi", "KMI"),
+    ]
+]
+
+py_test(
+    name = "kmi_prefix",
+    size = "large",
+    srcs = ["discover.py"],
+    exec_properties = PUBLIC_WORKER,
+    main = "discover.py",
+    tags = ["manual", "benchmark", "requires-network"],
+    deps = [
+        ":baseline",
+        "@pip//httpx",
+    ],
+)

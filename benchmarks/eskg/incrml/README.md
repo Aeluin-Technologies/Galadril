@@ -59,9 +59,24 @@ represent complete, scope-matched snapshots. A reused body at a later instant
 must occupy its own position in the schedule. Different archive paths are
 allowed when the selected source bytes match exactly.
 
-The replay targets `:bluebike_replay`, `:nmbs_replay`, `:vvc_replay` and
-`:kmi_replay` consume a reviewed `<prefix>.plan.json` in this package, using the
-case in the table. The strict input model is in [source.py](source.py).
+[release.py](release.py) binds each admitted population to the two archive
+SHA-256 values and a fixed projection. The worker verifies published MD5, size
+and SHA-256 before opening the TAR stream. Release positions are sorted by
+the producers’ local timestamp labels, without assuming a UTC offset. Require
+one mapping per timestamp and compare the resulting roster with the exact
+ordered mapping basenames in metadata.json. Read the mapping names only.
+The independently captured ALL and CHANGE sequences must match on every
+timestamp, selected table and SHA-256 of the entire selected member, before
+timing any replay. The evidence includes a canonical manifest digest.
+
+* BlueBike uses all 1,440 JSON releases and observes bikes_available by id.
+* NMBS covers the seven daily GTFS releases. It projects trips, routes,
+  stops and service calendars under table-qualified primary keys. It excludes
+  stop times, overrides, transfers, exceptions, translations and agency rows.
+
+The compact profile reader admits up to 20 million projected rows across all
+releases. The alternative generic plan reader supports independently enumerated
+member rosters in `<prefix>.plan.json`. Its contract is in [source.py](source.py).
 
 * Set `record` to 10171157 and `prefix` to the selected population.
 * List the complete projection in `tables`. Each entry has a unique `name`,
@@ -76,7 +91,7 @@ case in the table. The strict input model is in [source.py](source.py).
   `instant_us` in UTC microseconds and `table`. Instants increase strictly
   across positions and match within each position.
 
-Both histories are validated and projected in memory before timing. Each
+For a generic plan both histories are validated and projected in memory before timing. Each
 selected member is limited to 128 MiB and each history to five million rows
 across releases. The parser accepts complete CSV or JSON snapshots only.
 If an archive uses XML, nested archives, sparse events, different framing or
@@ -119,8 +134,37 @@ separate requirements under the
 
 ## Availability
 
-The BuildBuddy inventory attempts on BlueBike and Madrid scale 1 returned
-HTTP 403 on both official Zenodo file endpoints. No public archive was
-validated, so reviewed plans are absent. Replay refuses to start without
-them. The four real series and all source-derived timing results remain
-unavailable. The offline unit tests use generated fixtures only.
+Initial archive requests returned HTTP 403. The worker now identifies the
+benchmark client to Zenodo. The successful inventories for BlueBike and
+NMBS establish source pins. Network status and admission of additional
+series remain independent of successful replay and qualification.
+
+## Source-only diagnostics and evidence boundaries
+
+Use `:vvc_probe` or `:kmi_probe` for field names and format diagnostics on
+the CHANGE carrier. The separate `:kmi_prefix` diagnostic only requests
+the first 32 MiB over HTTPS. It requires the exact published total size in
+the range response. A large results file before the first source can make
+the prefix insufficient. No range observation can qualify an archive.
+
+The distinct `:vvc_source_replay` and `:kmi_source_replay` targets admit
+only the independently pinned complete CHANGE carrier. They apply the
+same three journal controls over its original source files and report
+`paired=false`. Without the ALL archive they provide no evidence that a
+corresponding ALL experiment used those same inputs. They never treat
+generated RDF as a raw source or an explicit edit log. Full paired targets
+fail closed if the independent ALL pin is absent.
+
+The [preliminary paired source run](https://app.buildbuddy.io/invocation/a55263bc-4f5e-431a-b369-e7a6dee9ef42)
+matched selected source members at every timestamp before the additional
+ordered metadata check was introduced. The following observations cover
+only the natural projections in that run, including the initial load.
+
+| Population | Versions | Creates | Updates | Deletes | Full logical bytes | Delta logical bytes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| BlueBike | 1,440 | 117 | 1,117 | 0 | 4,919,497 | 61,952 |
+| NMBS | 7 | 51,066 | 208,324 | 6,713 | 30,079,810 | 34,825,626 |
+
+The NMBS delta journal **grew** versus complete snapshots. A changed record
+retains its previous and new value in the delta journal. This result rules
+out assuming a storage improvement for all observed histories.

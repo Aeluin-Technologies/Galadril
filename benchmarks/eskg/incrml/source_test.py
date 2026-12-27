@@ -2,6 +2,7 @@
 
 import hashlib
 import io
+import json
 import tarfile
 import unittest
 from pathlib import Path
@@ -63,6 +64,132 @@ class SourceTest(unittest.TestCase):
             ):
                 with self.assertRaises(ValueError):
                     extract(path, invalid, schema, 2)
+
+
+class BoardsTest(unittest.TestCase):
+    """Withdrawals require an explicit status on a known board."""
+
+    def test_explicit_message_lifecycle(self) -> None:
+        from eskg.incrml.traffic import Boards
+
+        source = Boards()
+        initial: dict[bytes, bytes] = {}
+        source.project(
+            b"<rssverkeersdata><rss_bord><abbameldanaam>x</abbameldanaam><inDienst>1</inDienst><technische_toestand><laatst_gewijzigd>other</laatst_gewijzigd></technische_toestand><bevestigde_boodschap><laatst_gewijzigd>t</laatst_gewijzigd></bevestigde_boodschap></rss_bord></rssverkeersdata>",
+            initial,
+        )
+        self.assertEqual(len(initial), 1)
+        withdrawn: dict[bytes, bytes] = {}
+        source.project(
+            b"<rssverkeersdata><rss_bord><abbameldanaam>x</abbameldanaam><inDienst>0</inDienst></rss_bord></rssverkeersdata>",
+            withdrawn,
+        )
+        self.assertFalse(withdrawn)
+        for bad in (
+            b"<rssverkeersdata/>",
+            b"<rssverkeersdata><rss_bord><abbameldanaam>x</abbameldanaam></rss_bord></rssverkeersdata>",
+            b"<!DOCTYPE x><rssverkeersdata/>",
+        ):
+            with self.assertRaises(ValueError):
+                source.project(bad, {})
+
+
+class HistoryTest(unittest.TestCase):
+    """A missing weather measurement never implies a historical deletion."""
+
+    def test_require_immutable_observations(self) -> None:
+        from eskg.incrml.weather import History
+
+        source = History()
+        a: dict[bytes, bytes] = {}
+        source.add(a, "sample", b"v1")
+        with self.assertRaises(ValueError):
+            source.add(a, "sample", b"v1")
+        with self.assertRaises(ValueError):
+            source.add({}, "sample", b"v2")
+        b: dict[bytes, bytes] = {}
+        source.add(b, "sample", b"v1")
+        self.assertEqual(a, b)
+
+
+class ReleaseScheduleTest(unittest.TestCase):
+    """Use only the filenames and sealed input bytes, irrespective of tar order."""
+
+    def test_require_all_source_bytes_and_mappings(self) -> None:
+        from eskg.incrml.release import capture, timestamped
+
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "control.tar.xz"
+            early, late = "2023-07-08T10:01:15", "2023-07-08T10:02:15"
+            with tarfile.open(path, "w:xz") as archive:
+                metadata = json.dumps(
+                    {
+                        "steps": [
+                            {
+                                "parameters": {
+                                    "mapping_file": f"shared/mapping_{stamp}.rml.ttl"
+                                }
+                            }
+                            for stamp in (early, late)
+                        ]
+                    }
+                ).encode()
+                info = tarfile.TarInfo("control/metadata.json")
+                info.size = len(metadata)
+                archive.addfile(info, io.BytesIO(metadata))
+                for stamp in (late, early):
+                    for name in (stamp, f"mapping_{stamp}.rml.ttl"):
+                        info = tarfile.TarInfo(f"control/data/shared/{name}")
+                        info.size = 1
+                        archive.addfile(info, io.BytesIO(b"x"))
+            names = frozenset({"station"})
+            result = capture(path, 2, names, timestamped, None)
+            self.assertEqual([x[0] for x in result.manifest], [early, late])
+            with self.assertRaises(ValueError):
+                capture(path, 3, names, timestamped, None)
+
+    def test_reject_reordered_manifest(self) -> None:
+        from eskg.incrml.release import verify_manifest
+
+        labels = ("2023-07-08T10:01:15", "2023-07-08T10:02:15")
+        metadata = json.dumps(
+            {
+                "steps": [
+                    {"parameters": {"mapping_file": f"mapping_{stamp}.rml.ttl"}}
+                    for stamp in reversed(labels)
+                ]
+            }
+        ).encode()
+        with self.assertRaises(ValueError):
+            verify_manifest(metadata, labels)
+
+    def test_cannot_infer_all_pin_from_change(self) -> None:
+        from eskg.incrml.release import Profile
+
+        profile = Profile(
+            changes="1" * 64,
+            tables=(
+                Table(
+                    name="station", kind="json", keys=("id",), values=("count",)
+                ),
+            ),
+        )
+        with self.assertRaises(ValueError):
+            profile.require_all()
+
+    def test_require_matched_mapping_per_capture(self) -> None:
+        from eskg.incrml.release import timeline
+
+        stamps = ("2023-07-08T10:01:15", "2023-07-08T10:02:15")
+        self.assertEqual(timeline(set(stamps), set(stamps), 2), stamps)
+        for data, mappings in (
+            (set(stamps), set()),
+            (set(stamps[:1]), set(stamps[:1])),
+            (set(stamps), set(stamps[1:])),
+            ({"bad"}, {"bad"}),
+        ):
+            with self.assertRaises(ValueError):
+                timeline(data, mappings, 2)
 
 
 if __name__ == "__main__":

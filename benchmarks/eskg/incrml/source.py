@@ -125,9 +125,10 @@ def _encode(values: tuple[JsonValue, ...]) -> bytes:
     ).encode()
 
 
-def _project(
+def project_table(
     body: bytes, table: Table, state: dict[bytes, bytes], remaining: int
 ) -> int:
+    """Append keyed observations, failing on any duplicate or invalid field."""
     for index, row in enumerate(_rows(body, table)):
         if index >= remaining:
             raise ValueError("Unpacked projection exceeds record budget")
@@ -204,7 +205,8 @@ def extract(
             state = states[entry.version]
             before = len(state)
             remaining -= (
-                _project(body, tables[entry.table], state, remaining) - before
+                project_table(body, tables[entry.table], state, remaining)
+                - before
             )
     if expected:
         raise ValueError("Missing source releases")
