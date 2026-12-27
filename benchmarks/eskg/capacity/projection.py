@@ -1,11 +1,11 @@
 """Private logged PostgreSQL benchmark projection on the migrated fixture."""
 
-from collections.abc import Iterator
+from collections.abc import Generator, Iterator
 from contextlib import contextmanager
 from time import monotonic_ns
 
 import psycopg
-from eskg.capacity.corpus import Population
+from eskg.capacity.corpus import Population, tuples
 from psycopg import sql
 
 Database = psycopg.Connection[tuple[object, ...]]
@@ -38,7 +38,7 @@ CREATE TEMP TABLE staged_fact(
 
 
 @contextmanager
-def connection(port: int, *, loading: bool = False) -> Iterator[Database]:
+def connection(port: int, *, loading: bool = False) -> Generator[Database]:
     """Restrict the client to a dedicated application session on the worker."""
     if not 0 < port <= 65535:
         raise ValueError("Invalid fixture port")
@@ -83,14 +83,13 @@ def load(conn: Database, data: Population) -> None:
             )
         with conn.cursor() as cur:
             with cur.copy("COPY staged_node FROM STDIN") as copy:
-                for key, kind in data.nodes:
-                    copy.write_row((int(key), int(kind)))
+                for node in tuples(data.nodes, 2):
+                    copy.write_row(node)
             with cur.copy(
                 "COPY staged_fact(instant,src,dst,relation) FROM STDIN"
             ) as copy:
-                for start in range(0, len(data.events), 50000):
-                    for row in data.events[start : start + 50000].tolist():
-                        copy.write_row(row)
+                for row in tuples(data.events, 4):
+                    copy.write_row(row)
         nodes = conn.execute(
             "INSERT INTO cap_entity SELECT 'capacity', id,kind FROM staged_node"
         ).rowcount
@@ -121,7 +120,7 @@ def change(conn: Database, count: int) -> None:
 def ancestry(conn: Database, count: int) -> None:
     """Overlay two disjoint ancestry branches with a shared final ancestor."""
     with conn.transaction(), conn.cursor() as cur:
-        rows = []
+        rows: list[tuple[int, int]] = []
         for i in range(count):
             base = 1 + 50 * i
             for branch in range(1 + i % 2):
@@ -158,7 +157,7 @@ def verify(conn: Database, data: Population, version: int) -> dict[str, int]:
             "SELECT id,kind FROM cap_entity WHERE tenant='capacity' ORDER BY id",
             size=4096,
         ),
-        ((int(i), int(t)) for i, t in data.nodes),
+        tuples(data.nodes, 2),
     )
     facts = _match(
         conn.cursor().stream(
@@ -178,10 +177,7 @@ def verify(conn: Database, data: Population, version: int) -> dict[str, int]:
                 1 + int(version == 2 and i % 100 == 0),
                 int(version == 2 and i % 100 == 0),
             )
-            for start in range(0, len(data.events), 50000)
-            for i, row in enumerate(
-                data.events[start : start + 50000].tolist(), start + 1
-            )
+            for i, row in enumerate(tuples(data.events, 4), 1)
         ),
     )
     if (nodes, facts) != (len(data.nodes), len(data.events)):

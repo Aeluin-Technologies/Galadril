@@ -1,9 +1,11 @@
 """Single-client and eight-client probes with complete private results."""
 
+from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from time import monotonic_ns
+from typing import TypeGuard
 
 from eskg.capacity.corpus import Population
 from eskg.capacity.projection import Database, connection
@@ -25,11 +27,24 @@ FIELDS = {
 }
 
 
+def _mapping(value: object) -> TypeGuard[Mapping[object, object]]:
+    return isinstance(value, dict)
+
+
+def _sequence(value: object) -> TypeGuard[Sequence[object]]:
+    return isinstance(value, list)
+
+
 def _plan(node: object) -> list[dict[str, object]]:
-    if not isinstance(node, dict):
+    if not _mapping(node):
         raise ValueError("Malformed PostgreSQL plan")
-    result = [{k: v for k, v in node.items() if k in FIELDS}]
-    for child in node.get("Plans", []):
+    result = [
+        {k: v for k, v in node.items() if isinstance(k, str) and k in FIELDS}
+    ]
+    children = node.get("Plans", [])
+    if not _sequence(children):
+        raise ValueError("Malformed plan children")
+    for child in children:
         result.extend(_plan(child))
     return result
 
@@ -47,9 +62,16 @@ def plans(conn: Database, frozen: list[Request]) -> dict[str, object]:
                     "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + query,
                     request.params(operation),
                 ).fetchone()
-                if not result or not isinstance(result[0], list):
+                if (
+                    not result
+                    or not _sequence(result[0])
+                    or len(result[0]) != 1
+                ):
                     raise ValueError("Missing analyzed plan")
-                by_stratum[request.stratum] = _plan(result[0][0]["Plan"])
+                root = result[0][0]
+                if not _mapping(root):
+                    raise ValueError("Invalid plan root")
+                by_stratum[request.stratum] = _plan(root["Plan"])
         evidence[operation] = by_stratum
     return evidence
 
@@ -64,7 +86,7 @@ class Sample:
     counts: dict[str, int]
 
 
-def _iteration(
+def iteration(
     port: int,
     data: Population,
     op: str,
@@ -73,8 +95,10 @@ def _iteration(
     phase: int,
     new: bool,
 ) -> list[Sample]:
+    """Execute one full pass in fixed client lanes."""
+
     def lane(index: int) -> list[Sample]:
-        samples = []
+        samples: list[Sample] = []
         with nullcontext(None) if new else connection(port) as pooled:
             for position in range(index, len(frozen), clients):
                 request = frozen[position]
@@ -124,7 +148,7 @@ def measure(
             for step, state in enumerate(("new_client", "warmup", "warm")):
                 name = f"{operation}-{clients}-{state}"
                 start = monotonic_ns()
-                samples = _iteration(
+                samples = iteration(
                     port,
                     data,
                     operation,

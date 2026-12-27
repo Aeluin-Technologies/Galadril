@@ -6,7 +6,7 @@ from itertools import islice
 from typing import LiteralString
 
 import numpy as np
-from eskg.capacity.corpus import Population
+from eskg.capacity.corpus import Population, integers, tuples
 from eskg.capacity.projection import Database
 
 TARGET_MS = {
@@ -79,7 +79,7 @@ def requests(data: Population, count: int) -> list[Request]:
     """Freeze a reproducible blend of hits by incidence rank and misses."""
     order = np.argsort(-data.degrees[:, 2], kind="stable")
     size = len(order)
-    frozen = []
+    frozen: list[Request] = []
     for i in range(count):
         bucket = i % 10
         if bucket == 0:
@@ -94,8 +94,10 @@ def requests(data: Population, count: int) -> list[Request]:
                     size // 10 + (i * 7919) % (size - size // 10),
                     "ordinary",
                 )
-            key = int(data.nodes[order[rank], 0])
-        valid = int(data.events[len(data.events) * (1 + i % 3) // 3 - 1, 0])
+            pos = integers(order[rank : rank + 1])[0]
+            key = integers(data.nodes[pos : pos + 1, 0])[0]
+        stop = len(data.events) * (1 + i % 3) // 3
+        valid = integers(data.events[stop - 1 : stop, 0])[0]
         frozen.append(
             Request(key, valid, 1 + (i // 3) % 2, 1 + 50 * i, 1 + i, label)
         )
@@ -110,7 +112,7 @@ def expected(
     if operation == "entity":
         pos = int(np.searchsorted(data.nodes[:, 0], key))
         if pos < len(data.nodes) and data.nodes[pos, 0] == key:
-            yield key, int(data.nodes[pos, 1])
+            yield key, integers(data.nodes[pos : pos + 1, 1])[0]
     elif operation == "depth":
         for depth in range(1, 21):
             for branch in range(1 + ((request.root - 1) // 50) % 2):
@@ -119,14 +121,19 @@ def expected(
     elif operation == "revision":
         yield request.revision, 3, 1
     elif operation == "two":
-        for i in data.incident(key, True):
-            for j in data.incident(int(data.events[i, 2]), True):
-                yield int(i + 1), int(j + 1), int(data.events[j, 2])
+        for i in integers(data.incident(key, True)):
+            for j in integers(
+                data.incident(integers(data.events[i : i + 1, 2])[0], True)
+            ):
+                yield i + 1, j + 1, integers(data.events[j : j + 1, 2])[0]
     elif operation in ("one", "snapshot"):
-        for i in np.union1d(
+        offsets = np.union1d(
             data.incident(key, True), data.incident(key, False)
+        )
+        observations = np.take(data.events, offsets, axis=0)
+        for i, (instant, src, dst, kind) in zip(
+            integers(offsets), tuples(observations, 4), strict=True
         ):
-            instant, src, dst, kind = data.events[i].tolist()
             ordinal = int(i + 1)
             if operation == "one":
                 yield ordinal, instant, src, dst, kind
@@ -157,24 +164,25 @@ def check_paths(
     if not 1 <= size <= 8192:
         raise ValueError("Invalid path block")
     frontier = data.incident(key, True)
-    targets = data.events[frontier, 2]
+    targets = np.take(data.events, frontier, axis=0)[:, 2]
     sources = data.events[:, 1]
     starts = np.searchsorted(sources, targets, sorter=data.outgoing)
     stops = np.searchsorted(
         sources, targets, side="right", sorter=data.outgoing
     )
     ends = np.cumsum(stops - starts, dtype=np.int64)
-    count = int(ends[-1]) if len(ends) else 0
+    count = integers(ends[-1:])[0] if len(ends) else 0
     unique: set[int] = set()
     for start in range(0, count, size):
         offsets = np.arange(start, min(start + size, count), dtype=np.int64)
         groups = np.searchsorted(ends, offsets, side="right")
-        second = data.outgoing[stops[groups] - (ends[groups] - offsets)]
-        destinations = data.events[second, 2].tolist()
+        indices = np.take(stops, groups) - (np.take(ends, groups) - offsets)
+        second = np.take(data.outgoing, indices)
+        destinations = integers(np.take(data.events, second, axis=0)[:, 2])
         wanted = list(
             zip(
-                (frontier[groups] + 1).tolist(),
-                (second + 1).tolist(),
+                integers(np.take(frontier, groups) + 1),
+                integers(second + 1),
                 destinations,
                 strict=True,
             )
@@ -226,7 +234,7 @@ def check_groups(
 ) -> dict[str, int]:
     """Verify every path byte in order, even when two first hops share an endpoint."""
     frontier = data.incident(key, True)
-    targets = data.events[frontier, 2]
+    targets = np.take(data.events, frontier, axis=0)[:, 2]
     sources = data.events[:, 1]
     starts = np.searchsorted(sources, targets, sorter=data.outgoing)
     stops = np.searchsorted(
@@ -238,9 +246,9 @@ def check_groups(
     unique: set[int] = set()
     count = 0
     intervals = zip(
-        (frontier[nonempty] + 1).tolist(),
-        starts[nonempty].tolist(),
-        stops[nonempty].tolist(),
+        integers(np.compress(nonempty, frontier) + 1),
+        integers(np.compress(nonempty, starts)),
+        integers(np.compress(nonempty, stops)),
         strict=True,
     )
     for (first, body), (ordinal, low, high) in zip(
@@ -255,7 +263,7 @@ def check_groups(
         count += high - low
         if low not in seen:
             seen.add(low)
-            unique.update(pairs[low:high, 1].tolist())
+            unique.update(integers(pairs[low:high, 1]))
     return {
         "rows": count,
         "frontier": len(frontier),
@@ -281,7 +289,7 @@ def execute(
         ).fetchone() != (3, True):
             raise ValueError("Durable publication missing")
         return {"rows": 1, "closure": 1}
-    unique = set()
+    unique: set[int] = set()
     count = outgoing = incoming = 0
     with conn.cursor() as cur:
         if operation == "two":

@@ -5,7 +5,7 @@ from time import monotonic_ns
 
 import psycopg
 from eskg.capacity.corpus import Population
-from eskg.capacity.measurements import Sample, _iteration
+from eskg.capacity.measurements import Sample, iteration
 from eskg.capacity.projection import Database, connection
 from eskg.capacity.queries import TARGET_MS, Request, execute
 from eskg.capacity.resources import emit, percentiles, sample
@@ -153,7 +153,7 @@ def _passes(
             before = sample()
             pages = _pages(admin, state)
             start = monotonic_ns()
-            rows = _iteration(
+            rows = iteration(
                 port, data, operation, frozen, clients, phase, False
             )
             wall = monotonic_ns() - start

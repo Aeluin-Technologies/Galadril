@@ -26,6 +26,7 @@ from eskg.tgb.temporal import (
     changes,
     connect,
     retrieve,
+    words,
 )
 
 SOURCES = 1024
@@ -41,28 +42,34 @@ def sample(index: Index) -> list[int]:
     roots, starts, counts = np.unique(
         index.heads, return_index=True, return_counts=True
     )
-    labels = index.records[index.offsets, 4]
-    mixed = roots[
-        np.minimum.reduceat(labels, starts)
-        != np.maximum.reduceat(labels, starts)
-    ]
+    labels = np.take(index.records[:, 4], index.offsets)
+    mixed = np.compress(
+        np.not_equal(
+            np.minimum.reduceat(labels, starts),
+            np.maximum.reduceat(labels, starts),
+        ),
+        roots,
+    )
     if len(mixed) < AFFECTED or len(roots) < 2 * SOURCES:
         raise ValueError("Insufficient mixed relation population")
-    selected = dict.fromkeys(
-        int(k)
-        for k in mixed[np.linspace(0, len(mixed) - 1, AFFECTED, dtype=np.int64)]
+    selected: dict[int, None] = dict.fromkeys(
+        words(
+            np.take(
+                mixed, np.linspace(0, len(mixed) - 1, AFFECTED, dtype=np.int64)
+            )
+        )
     )
-    selected[int(roots[np.argmax(counts)])] = None
+    hub = int(np.argmax(counts))
+    selected[words(roots[hub : hub + 1])[0]] = None
     remaining = np.delete(
         roots,
         np.searchsorted(roots, np.asarray(list(selected), dtype=np.uint64)),
     )
-    for key in remaining[
-        np.linspace(
-            0, len(remaining) - 1, SOURCES - len(selected), dtype=np.int64
-        )
-    ]:
-        selected[int(key)] = None
+    positions = np.linspace(
+        0, len(remaining) - 1, SOURCES - len(selected), dtype=np.int64
+    )
+    for key in words(np.take(remaining, positions)):
+        selected[key] = None
     if (
         len(selected) != SOURCES
         or sum(len(index.postings(k)) for k in selected) > 1_000_000
@@ -90,7 +97,7 @@ def replay(
                     index.records[:i, 4], return_counts=True
                 )
                 if (
-                    dict(zip(values.tolist(), counts.tolist(), strict=True))
+                    dict(zip(words(values), words(counts), strict=True))
                     != relations
                 ):
                     raise ValueError("Incorrect complete split relation counts")
@@ -146,7 +153,7 @@ def query(
     phase: str,
 ) -> None:
     """Time complete materialization and compare every occurrence outside the timer."""
-    bounds = (*summary.thresholds, int(index.records[-1, 0]))
+    bounds = (*summary.thresholds, words(index.records[-1:, 0])[0])
     times: dict[str, list[int]] = {}
     counts: Counter[str] = Counter()
     hits: Counter[str] = Counter()

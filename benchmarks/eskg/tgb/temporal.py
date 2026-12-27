@@ -1,9 +1,11 @@
 """A chronological occurrence spool, outgoing postings and isolated revision log."""
 
 import sqlite3
-from collections.abc import Iterator
+from array import array
+from collections.abc import Generator, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from itertools import batched
 from pathlib import Path
 
 import numpy as np
@@ -12,6 +14,25 @@ from numpy.typing import NDArray
 Records = NDArray[np.uint64]
 Event = tuple[int, int, int, int, int]
 CUTS = (5, 8, 12, 16, 20)
+
+
+def words(values: Records | NDArray[np.int64]) -> list[int]:
+    """Decode unsigned record words and nonnegative NumPy count vectors."""
+    if values.dtype.kind == "i" and np.any(values < 0):
+        raise ValueError("Unexpected negative value")
+    native = array("Q")
+    native.frombytes(values.astype(np.uint64, copy=False).tobytes())
+    return native.tolist()
+
+
+def _integers(rows: Iterable[tuple[object, ...]]) -> Iterator[tuple[int, ...]]:
+    for row in rows:
+        parsed: list[int] = []
+        for value in row:
+            if not isinstance(value, int):
+                raise ValueError("Expected SQLite integer")
+            parsed.append(value)
+        yield tuple(parsed)
 
 
 @dataclass(frozen=True)
@@ -52,12 +73,14 @@ class Index:
         path = folder / "outgoing"
         if path.stat().st_size != 4 * len(records):
             raise ValueError("Incomplete posting file")
-        offsets = np.fromfile(path, dtype="<i4")
+        offsets = np.fromfile(path, dtype="<i4").view(np.int32)
         if offsets.min() < 0 or offsets.max() >= len(records):
             raise ValueError("Foreign posting")
-        heads = np.asarray(records[offsets, 2], dtype=np.uint64)
+        heads = np.take(records[:, 2], offsets).astype(np.uint64, copy=False)
         if np.any(heads[1:] < heads[:-1]) or np.any(
-            (heads[1:] == heads[:-1]) & (offsets[1:] <= offsets[:-1])
+            np.logical_and(
+                np.equal(heads[1:], heads[:-1]), offsets[1:] <= offsets[:-1]
+            )
         ):
             raise ValueError("Duplicate or unordered postings")
         return cls(records, offsets, heads)
@@ -85,7 +108,7 @@ def changes(records: Records, offsets: list[int]) -> list[list[Change]]:
     """Create fresh occurrences, withdraw originals, restore and correct them."""
     batches: list[list[Change]] = [[], [], [], []]
     for i, offset in enumerate(offsets, 1):
-        instant, order, src, dst, kind = map(int, records[offset])
+        instant, order, src, dst, kind = words(records[offset : offset + 1])
         fresh = (instant, len(records) + i, src, dst, kind)
         original = (instant, order, src, dst, kind)
         batches[0].append(Change(8, fresh))
@@ -96,7 +119,7 @@ def changes(records: Records, offsets: list[int]) -> list[list[Change]]:
 
 
 @contextmanager
-def connect(folder: Path) -> Iterator[sqlite3.Connection]:
+def connect(folder: Path) -> Generator[sqlite3.Connection]:
     """Use a private on-worker log with one atomic commit per synthetic batch."""
     db = sqlite3.connect(folder / "overlay.sqlite", timeout=5)
     try:
@@ -123,9 +146,11 @@ def apply(db: sqlite3.Connection, batch: list[Change]) -> None:
     ) != len(batch):
         raise ValueError("Invalid edit batch")
     with db:
-        history = db.execute(
-            "SELECT known,size FROM batches ORDER BY known"
-        ).fetchall()
+        history = list(
+            _integers(
+                db.execute("SELECT known,size FROM batches ORDER BY known")
+            )
+        )
         step = len(history) + 1
         if step >= len(CUTS) or any(
             row != (cut, len(batch))
@@ -156,18 +181,22 @@ def retrieve(
 ) -> list[Event]:
     """Resolve the latest revision first, preserving occurrence multiplicity."""
     heads: dict[int, Event | None] = {}
-    for instant, order, src, dst, kind, deleted in db.execute(
-        """SELECT instant,ordinal,source,destination,relation,deleted
+    for instant, order, src, dst, kind, deleted in _integers(
+        db.execute(
+            """SELECT instant,ordinal,source,destination,relation,deleted
            FROM edits WHERE source=? AND known<=? ORDER BY ordinal,known DESC""",
-        (probe.source, known),
+            (probe.source, known),
+        )
     ):
         heads.setdefault(
             order, None if deleted else (instant, order, src, dst, kind)
         )
-    result = []
+    result: list[Event] = []
     if known >= CUTS[0]:
-        rows = index.records[index.postings(probe.source)]
-        for instant, order, src, dst, kind in rows.tolist():
+        rows = np.take(index.records, index.postings(probe.source), axis=0)
+        for instant, order, src, dst, kind in batched(
+            words(rows), 5, strict=True
+        ):
             if (
                 order not in heads
                 and probe.low <= instant <= probe.high
