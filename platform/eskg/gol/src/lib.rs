@@ -6,6 +6,7 @@
 #![deny(missing_docs)]
 
 mod admission;
+pub mod maintenance;
 mod model;
 #[cfg(test)]
 mod tests;

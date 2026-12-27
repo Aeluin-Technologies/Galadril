@@ -1,0 +1,198 @@
+//! Independent, synthetic admissions. No external publication authority.
+use std::collections::{BTreeMap, BTreeSet};
+
+use eskg_core::{
+    Dependency, DependencyRole as Role, Error, Justification, Key, Kind, Ref,
+};
+use galadril_ontology::certification::Pin;
+use galadril_ontology::rules::{Polarity, Program};
+
+use super::{Cut, State, Strategy};
+
+const PATH: &str = "
+    domain Node = A | B | C;
+    input Edge(Node, Node);
+    output Reach(Node, Node);
+    rule seed: Reach(?x, ?y) :- Edge(?x, ?y);
+    rule step: Reach(?x, ?z) :- Reach(?x, ?y), Edge(?y, ?z);
+    rule negative: !Reach(?x, ?y) :- !Edge(?x, ?y);";
+
+fn item(kind: Kind, key: &str) -> Result<Ref, Error> {
+    Ref::new("tenant", "issuer", kind, key, "1")
+}
+
+fn program() -> Result<Program, Error> {
+    Program::compile(PATH).map_err(|_| Error::InvalidTuple)
+}
+
+fn inputs(
+    program: &Program,
+    revision: u64,
+    rows: &[(&str, &str, &str)],
+) -> Result<Cut, Error> {
+    let mut claims = BTreeMap::new();
+    let mut proofs = Vec::new();
+    for &(key, x, y) in rows {
+        let observation = item(Kind::Observation, key)?;
+        let claim = item(Kind::Assertion, key)?;
+        let activity = item(Kind::Activity, key)?;
+        let source = item(Kind::Source, key)?;
+        proofs.push(Justification::new(
+            item(Kind::Evidence, &format!("o{key}"))?,
+            observation.clone(),
+            activity.clone(),
+            vec![Dependency::new(Role::Source, source)?],
+        )?);
+        proofs.push(Justification::new(
+            item(Kind::Evidence, &format!("c{key}"))?,
+            claim.clone(),
+            activity,
+            vec![Dependency::new(Role::Observation, observation)?],
+        )?);
+        let edge = program
+            .atom("Edge", &[x, y], Polarity::Support)
+            .map_err(|_| Error::InvalidTuple)?;
+        assert!(claims.insert(claim, edge).is_none());
+    }
+    Ok(Cut {
+        tenant: Key::new("tenant")?,
+        domain: Key::new("view")?,
+        tenant_pin: [1; 32],
+        pin: Pin::new([2; 32], [3; 32], [4; 32]).map_err(|_| Error::Scope)?,
+        revision,
+        claims,
+        proofs,
+    })
+}
+
+#[test]
+fn loss_of_one_citation_invalidates_descendants_when_membership_is_equal()
+-> Result<(), Error> {
+    let p = program()?;
+    let initial =
+        inputs(&p, 1, &[("1", "A", "B"), ("2", "A", "B"), ("3", "B", "C")])?;
+    let saved = State::rebuild(&p, initial)?;
+    let goal = p
+        .atom("Reach", &["A", "C"], Polarity::Support)
+        .map_err(|_| Error::InvalidTuple)?;
+    let source = item(Kind::Source, "1")?;
+    assert!(saved.affected(&source)?.contains(&goal));
+    let after = inputs(&p, 2, &[("2", "A", "B"), ("3", "B", "C")])?;
+    let update = saved.advance(&p, after.clone())?;
+    assert_eq!(update.strategy, Strategy::Revise);
+    assert!(update.inserted.is_empty() && update.removed.is_empty());
+    assert!(update.invalidated.contains(&goal));
+    assert!(update.next.affected(&source)?.is_empty());
+    assert!(saved.affected(&source)?.contains(&goal));
+    let cold = State::rebuild(&p, after.clone())?;
+    assert_eq!(cold.certificate(), update.next.certificate());
+    assert_eq!(cold.postings(), update.next.postings());
+    let recovered = State::recover(&p, after, cold.certificate())?;
+    assert_eq!(cold.output(), recovered.output());
+    let swapped = inputs(&p, 2, &[("1", "A", "B"), ("3", "B", "C")])?;
+    assert!(State::recover(&p, swapped, cold.certificate()).is_err());
+    Ok(())
+}
+
+#[test]
+fn foreign_discontinuous_and_unsupported_revisions_are_refused()
+-> Result<(), Error> {
+    let p = program()?;
+    let one = inputs(&p, 1, &[("1", "A", "B")])?;
+    let old = State::rebuild(&p, one.clone())?;
+    assert!(old.advance(&p, one).is_err());
+    let mut next = inputs(&p, 2, &[("1", "A", "B")])?;
+    next.domain = Key::new("other")?;
+    assert!(old.advance(&p, next).is_err());
+    let mut forged = inputs(&p, 2, &[("1", "A", "C")])?;
+    assert!(old.advance(&p, forged.clone()).is_err());
+    forged.proofs.clear();
+    assert!(State::rebuild(&p, forged).is_err());
+    let mut hypothesis = inputs(&p, 2, &[("2", "A", "C")])?;
+    let (_, atom) = hypothesis.claims.pop_first().ok_or(Error::Conflict)?;
+    assert!(
+        hypothesis
+            .claims
+            .insert(item(Kind::Hypothesis, "2")?, atom)
+            .is_none()
+    );
+    assert!(old.advance(&p, hypothesis).is_err());
+    Ok(())
+}
+
+#[test]
+fn opaque_selection_change_requires_fresh_obligations() -> Result<(), Error> {
+    let program = program()?;
+    for rows in [&[("1", "A", "B")][..], &[]] {
+        let old = State::rebuild(&program, inputs(&program, 1, rows)?)?;
+        let mut modified = inputs(&program, 2, rows)?;
+        let same = old.advance(&program, modified.clone())?;
+        assert!(!same.obligations_changed);
+        assert!(same.invalidated.is_empty() && same.refreshed.is_empty());
+        modified.pin =
+            Pin::new([2; 32], [3; 32], [5; 32]).map_err(|_| Error::Scope)?;
+        let fresh = old.advance(&program, modified)?;
+        assert!(fresh.obligations_changed);
+        assert_eq!(&fresh.invalidated, old.model().atoms());
+        assert_eq!(&fresh.refreshed, fresh.next.model().atoms());
+        assert_ne!(same.next.certificate(), fresh.next.certificate());
+    }
+    Ok(())
+}
+
+#[test]
+fn changing_archive_does_not_authorize_an_immutable_claim_rewrite()
+-> Result<(), Error> {
+    let p = program()?;
+    let old = State::rebuild(&p, inputs(&p, 1, &[("1", "A", "B")])?)?;
+    let mut altered = inputs(&p, 2, &[("1", "B", "A")])?;
+    altered.pin =
+        Pin::new([2; 32], [6; 32], [4; 32]).map_err(|_| Error::Scope)?;
+    assert!(old.advance(&p, altered).is_err());
+    Ok(())
+}
+
+#[test]
+fn old_addresses_cannot_resurface_after_an_empty_cut() -> Result<(), Error> {
+    use eskg_core::{Edit, Entry, Extent, Journal};
+    let p = program()?;
+    let first = inputs(&p, 1, &[("1", "A", "B")])?;
+    let mut journal = Journal::new("tenant", "view")?;
+    let mut pins = BTreeSet::new();
+    for proof in &first.proofs {
+        pins.extend([proof.id(), proof.output(), proof.activity()]);
+        pins.extend(proof.inputs().iter().map(Dependency::reference));
+    }
+    let entries = pins
+        .into_iter()
+        .map(|pin| {
+            let edit = Edit::write(None, pin.clone(), Extent::From(0));
+            if pin.kind() == Kind::Observation {
+                Entry::observed(edit, 1)
+            } else {
+                Entry::plain(edit)
+            }
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    journal.record(2, entries)?;
+    assert!(first.check_history(&journal, 7).is_err());
+    journal.publish(1, 3)?;
+    first.check_history(&journal, 7)?;
+    let old = item(Kind::Assertion, "1")?;
+    let retired = Ref::new("tenant", "issuer", Kind::Assertion, "1", "2")?;
+    journal
+        .record(4, vec![Entry::plain(Edit::retire(old.clone(), retired))?])?;
+    journal.publish(2, 5)?;
+    let empty = inputs(&p, 2, &[])?;
+    empty.check_history(&journal, 7)?;
+    let marker = item(Kind::Revision, "next")?;
+    journal.record(
+        6,
+        vec![Entry::plain(Edit::write(None, marker, Extent::Point(7)))?],
+    )?;
+    journal.publish(3, 7)?;
+    let reused = inputs(&p, 3, &[("1", "A", "C")])?;
+    assert_eq!(reused.check_history(&journal, 7), Err(Error::Conflict));
+    first.check_history(&journal, 7)?;
+    Ok(())
+}
