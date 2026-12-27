@@ -1,0 +1,21 @@
+[workspace]
+resolver = "3"
+
+[package]
+name = "recursive-control"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.94"
+publish = false
+
+[[bin]]
+name = "recursive-control"
+path = "main.rs"
+
+[dependencies]
+anyhow = "1"
+differential-dataflow = "=0.13.7"
+timely = { version = "=0.19.0", default-features = false }
+
+[lints.rust]
+unsafe_code = "forbid"

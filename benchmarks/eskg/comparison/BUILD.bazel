@@ -1,0 +1,178 @@
+# gazelle:ignore
+load("@rules_rust//rust:defs.bzl", "rust_test")
+load("//build:testing.bzl", "DOCKER_TEST_EXEC_PROPERTIES")
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
+load("//benchmarks/eskg:worker.bzl", "LINUX_IMAGE", "PUBLIC_WORKER")
+
+py_library(
+    name = "release",
+    testonly = True,
+    srcs = ["release.py"],
+    imports = ["../.."],
+    deps = ["//benchmarks/eskg:download"],
+)
+
+py_test(
+    name = "release_test",
+    size = "small",
+    srcs = ["release_test.py"],
+    deps = [":release"],
+)
+
+py_test(
+    name = "inventory",
+    size = "large",
+    srcs = ["inventory.py"],
+    exec_properties = PUBLIC_WORKER,
+    tags = ["manual", "benchmark", "requires-network"],
+    deps = [":release"],
+)
+
+py_library(
+    name = "corpus",
+    testonly = True,
+    srcs = ["corpus.py"],
+    data = ["oracle.sha256"],
+    imports = ["../.."],
+)
+
+py_test(
+    name = "corpus_test",
+    size = "small",
+    srcs = ["corpus_test.py"],
+    deps = [":corpus"],
+)
+
+py_test(
+    name = "souffle",
+    size = "enormous",
+    srcs = ["souffle.py"],
+    args = [
+        "$(rootpath //benchmarks/eskg/reasoning:baseline)",
+        "$(rootpath :paths.dl)",
+    ],
+    data = [
+        ":paths.dl",
+        "//benchmarks/eskg/reasoning:baseline",
+    ],
+    exec_properties = PUBLIC_WORKER,
+    tags = ["manual", "benchmark", "requires-network"],
+    deps = [
+        ":corpus",
+        ":release",
+    ],
+)
+
+rust_test(
+    name = "postgres_test",
+    size = "enormous",
+    srcs = ["postgres.rs"],
+    args = ["--nocapture"],
+    compile_data = ["oracle.sha256", "paths.sql"],
+    crate_root = "postgres.rs",
+    data = [
+        "//benchmarks/eskg/reasoning:baseline",
+        "//benchmarks/eskg/storage:provision",
+    ],
+    edition = "2024",
+    exec_properties = DOCKER_TEST_EXEC_PROPERTIES | {"test.container-image": LINUX_IMAGE},
+    tags = [
+        "manual",
+        "benchmark",
+        "integration",
+        "no-cache",
+        "no-sandbox",
+        "requires-docker",
+    ],
+    deps = [
+        "//benchmarks/eskg/storage:fixture",
+        "@crates//:anyhow",
+        "@crates//:sha2",
+        "@crates//:sqlx",
+        "@crates//:tokio",
+    ],
+)
+
+py_library(
+    name = "deltas",
+    testonly = True,
+    srcs = ["deltas.py"],
+    imports = ["../.."],
+    deps = [":corpus"],
+)
+
+py_test(
+    name = "deltas_test",
+    size = "small",
+    srcs = ["deltas_test.py"],
+    deps = [
+        ":corpus",
+        ":deltas",
+    ],
+)
+
+py_test(
+    name = "feldera",
+    size = "enormous",
+    srcs = ["feldera.py"],
+    args = [
+        "$(rootpath //benchmarks/eskg/reasoning:baseline)",
+        "$(rootpath :feldera.sql)",
+    ],
+    data = [
+        ":feldera.sql",
+        "//benchmarks/eskg/reasoning:baseline",
+    ],
+    exec_properties = DOCKER_TEST_EXEC_PROPERTIES | {
+        "test.EstimatedComputeUnits": "6",
+        "test.container-image": LINUX_IMAGE,
+    },
+    tags = [
+        "manual",
+        "benchmark",
+        "integration",
+        "no-cache",
+        "no-sandbox",
+        "requires-docker",
+    ],
+    deps = [
+        ":corpus",
+        ":deltas",
+        "@pip//httpx",
+        "@pip//pydantic",
+    ],
+)
+
+py_test(
+    name = "differential_test",
+    size = "enormous",
+    srcs = ["differential.py"],
+    main = "differential.py",
+    args = [
+        "$(rootpath //benchmarks/eskg/reasoning:baseline)",
+        "$(rootpath :differential/Cargo.toml)",
+    ],
+    data = [
+        "differential/Cargo.lock",
+        "differential/Cargo.toml",
+        "differential/main.rs",
+        "differential/tests.rs",
+        "//benchmarks/eskg/reasoning:baseline",
+    ],
+    exec_properties = DOCKER_TEST_EXEC_PROPERTIES | PUBLIC_WORKER | {
+        "test.EstimatedComputeUnits": "6",
+    },
+    tags = [
+        "manual",
+        "benchmark",
+        "integration",
+        "no-cache",
+        "no-sandbox",
+        "requires-docker",
+        "requires-network",
+    ],
+    deps = [
+        ":corpus",
+        ":deltas",
+    ],
+)
