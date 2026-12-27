@@ -281,3 +281,20 @@ rust_binary(
         ("kmi", "KMI"),
     ]
 ]
+
+[
+    py_test(
+        name = key + "_all_agreement",
+        size = "enormous",
+        srcs = ["run.py"],
+        args = [prefix, "agreement"],
+        exec_properties = PUBLIC_WORKER,
+        main = "run.py",
+        tags = ["manual", "benchmark", "requires-network"],
+        deps = [":baseline", "//benchmarks/eskg:download"],
+    )
+    for key, prefix in [
+        ("vvc", "VVC"),
+        ("kmi", "KMI"),
+    ]
+]

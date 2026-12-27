@@ -221,6 +221,40 @@ class ReleaseScheduleTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             profile.require_all()
 
+    def test_all_requires_exact_source_digest_and_clock(self) -> None:
+        from eskg.incrml.agreement import verify
+
+        stamp = "2023-07-08T10:01:15"
+        mapping = f"mapping_{stamp}.rml.ttl"
+        metadata = json.dumps(
+            {"steps": [{"parameters": {"mapping_file": mapping}}]}
+        ).encode()
+        commitment = hashlib.sha256(
+            json.dumps(
+                [(stamp, "boards", hashlib.sha256(b"raw").hexdigest())],
+                separators=(",", ":"),
+            ).encode()
+        ).hexdigest()
+        with TemporaryDirectory() as root:
+            path = Path(root) / "VVC-ALL.tar.xz"
+            for body in (b"raw", b"bad", None):
+                with tarfile.open(path, "w:xz") as archive:
+                    for name, content in [
+                        ("metadata.json", metadata),
+                        (f"data/run_1/{mapping}", b"mapping"),
+                        (f"data/run_1/{stamp}", body),
+                    ]:
+                        if content is None:
+                            continue
+                        entry = tarfile.TarInfo("VVC-ALL/" + name)
+                        entry.size = len(content)
+                        archive.addfile(entry, io.BytesIO(content))
+                if body == b"raw":
+                    verify(path, 1, "boards", commitment)
+                else:
+                    with self.assertRaises(ValueError):
+                        verify(path, 1, "boards", commitment)
+
     def test_require_matched_mapping_per_capture(self) -> None:
         from eskg.incrml.release import timeline
 

@@ -12,6 +12,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from eskg.download import fetch
+from eskg.incrml.agreement import EXPECTED, verify
 from eskg.incrml.bridge import latest, transcript
 from eskg.incrml.catalog import SERIES, Artifact, Series
 from eskg.incrml.controls import cases, validate_scenario
@@ -311,6 +312,14 @@ def main(prefix: str, action: str, trial: int = 0) -> None:
             diagnostics(
                 _acquire(Path(root), name, metadata, PROFILES[prefix].changes)
             )
+            return
+        if action == "agreement":
+            name, metadata = series.files()[0]
+            path = _acquire(
+                Path(root), name, metadata, PROFILES[prefix].require_all()
+            )
+            table, expected = EXPECTED[prefix]
+            verify(path, series.count, table, expected)
             return
         if action == "all_inventory":
             name, metadata = series.files()[0]
