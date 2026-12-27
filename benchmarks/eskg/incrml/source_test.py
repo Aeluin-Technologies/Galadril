@@ -97,23 +97,26 @@ class BoardsTest(unittest.TestCase):
 class HistoryTest(unittest.TestCase):
     """A missing weather measurement never implies a historical deletion."""
 
-    def test_weather_reordered_properties(self) -> None:
+    def test_weather_csv_identity(self) -> None:
         from eskg.incrml.weather import History
 
         source = History()
         a: dict[bytes, bytes] = {}
         b: dict[bytes, bytes] = {}
-        source.project(
-            b'{"features":[{"id":"abc","properties":{"a":1,"b":2}}]}', a
-        )
-        source.project(
-            b'{"features":[{"id":"abc","properties":{"b":2,"a":1}}]}', b
-        )
+        header = b"FID,the_geom,code,timestamp,air_pressure,air_temperature,relative_humidity,precipitation,wind_speed,wind_direction,qc_flags\n"
+        row = b"x,point,1,t,12,10,9,7,0,1,ok\n"
+        source.project(header + row, a)
+        source.project(header + row, b)
         self.assertEqual(a, b)
-        with self.assertRaises(ValueError):
-            source.project(
-                b'{"features":[{"id":"abc","properties":{"b":3,"a":1}}]}', {}
-            )
+        self.assertEqual(len(a), 1)
+        for invalid in (
+            row,
+            header,
+            header + row + row,
+            header + row.replace(b"12", b"13"),
+        ):
+            with self.assertRaises(ValueError):
+                source.project(invalid, {})
 
     def test_require_immutable_observations(self) -> None:
         from eskg.incrml.weather import History

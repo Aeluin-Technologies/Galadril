@@ -78,11 +78,11 @@ timing any replay. The evidence includes a canonical manifest digest.
   The XML control requires a fixed board roster and explicit service flags.
   The projection observes publication identity and service, omitting message text.
 * KMI expects immutable observation IDs. Only the SHA-256 digest of the
-  canonical observation properties is journaled alongside each ID. Missing
+  NUL-delimited ten non-FID fields is journaled alongside each FID. Missing
   historical measurements invalidate a full-history projection.
 
 The compact profile reader caps projected rows across releases at 20 million
-for BlueBike and NMBS and 100 million for KMI and VVC. It accepts up to
+for BlueBike and NMBS and 100 million for VVC. KMI accepts up to 288 million rows across 144 releases. It accepts up to
 256 MiB per weather source and 128 MiB for other members. The alternative generic plan reader supports independently enumerated
 member rosters in `<prefix>.plan.json`. Its contract is in [source.py](source.py).
 

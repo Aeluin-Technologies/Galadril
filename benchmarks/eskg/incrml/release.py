@@ -95,9 +95,9 @@ def capture(
     weather = tables == frozenset({"observations"})
     maximum = (256 if weather else 128) << 20
     remaining = (
-        100_000_000
-        if weather or tables == frozenset({"boards"})
-        else 20_000_000
+        288_000_000
+        if weather
+        else (100_000_000 if tables == frozenset({"boards"}) else 20_000_000)
     )
     with (
         lzma.LZMAFile(path, "rb") as decoded,
