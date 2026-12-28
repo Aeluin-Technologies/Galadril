@@ -13,6 +13,8 @@ pub(super) const ADMISSION: &str = "0123456789abcdef0123456789abcdef";
 #[derive(Default)]
 pub(super) struct Gateway {
     pub fail_issue: AtomicBool,
+    pub issuing: tokio::sync::Notify,
+    pub interrupt: tokio::sync::Notify,
     pub issued: Mutex<Vec<Value>>,
     pub restored: AtomicBool,
 }
@@ -79,6 +81,8 @@ impl AuthorizationPort for &Gateway {
             .map_err(|_| GolError::Unavailable)?
             .push(hash.clone());
         if self.fail_issue.swap(false, Ordering::SeqCst) {
+            self.issuing.notify_one();
+            self.interrupt.notified().await;
             return Err(GolError::Unavailable);
         }
         reply(json!({"checkpoint":"sealed-in-fixture"}))

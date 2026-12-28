@@ -26,14 +26,16 @@ struct Permit<'a>(&'a Owner, Option<RecoveryStep>);
 impl Guard for Permit<'_> {
     fn check(
         &self,
-        _: Rights,
+        rights: Rights,
         stage: Stage,
         _: &Command,
         _: Action<'_>,
         _: Option<&State>,
     ) -> bool {
         match self.1 {
-            Some(RecoveryStep::Complete) if stage == Stage::Commit => {
+            Some(RecoveryStep::Complete)
+                if stage == Stage::Commit && rights == Rights::Current =>
+            {
                 !self.0.deny_commit.swap(false, Ordering::SeqCst)
             },
             Some(RecoveryStep::ObserveResult) => {
@@ -74,7 +76,7 @@ impl RecoveryAuthority for Owner {
     }
 }
 
-fn input(tenant: &str, proof: &str) -> Result<PipelineCommand> {
+fn input(series: &str, proof: &str) -> Result<PipelineCommand> {
     let value = json!({
         "schema_version":1,"event_id":"51bfe5cd-5d50-4490-bb92-4ecfe01d0d83",
         "correlation_id":"7ff83e87-5017-40f3-b3d7-048ad68c89cd",
@@ -82,9 +84,34 @@ fn input(tenant: &str, proof: &str) -> Result<PipelineCommand> {
         "tenant_id":"tenant0","pipeline":"tenant0/trial/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "step":"estimate","step_type":"causal","resource_class":"causal",
         "lineage":proof,
-        "payload":{"record":{"tenant_id":"tenant0","storage_path":"s3://lake/tenant0/raw/file","series":tenant}}
+        "payload":{"record":{"tenant_id":"tenant0","storage_path":"s3://lake/tenant0/raw/file","series":series}}
     });
     Ok(PipelineCommand::decode(&serde_json::to_vec(&value)?)?)
+}
+
+// Observe the database clock without holding either business lock. Only
+// an expired owner may be replaced, including after an unclean restart.
+async fn expired(
+    conn: &mut sqlx::PgConnection,
+    execution: &ExecutionCommand,
+) -> Result<Option<String>> {
+    tokio::time::timeout(Duration::from_secs(20),async {
+        loop {
+            let mut tx=tenant(conn,"tenant0").await?;
+            sqlx::query("SELECT set_config('app.eskg_domain','oats',true)")
+                .execute(&mut *tx).await?;
+            let (remaining,prepared):(f64,Option<String>)=sqlx::query_as(
+                "SELECT EXTRACT(epoch FROM lease_expires_at - clock_timestamp())::float8,
+                        prepared_result_wire
+                 FROM public.pipeline_executions
+                 WHERE idempotency_key=$1 AND status='running' AND study_anchor IS NOT NULL
+                   AND result IS NULL AND result_checkpoint IS NULL")
+                .bind(execution.idempotency_key()).fetch_one(&mut *tx).await?;
+            tx.commit().await?;
+            if remaining<=0.0{return Ok(prepared);}
+            tokio::time::sleep(Duration::try_from_secs_f64(remaining)?).await;
+        }
+    }).await?
 }
 
 #[tokio::test]
@@ -110,7 +137,7 @@ async fn recover_pending_checkpoint_and_completed_study() -> Result<()> {
         db.get_host().await?,
         options.get_port()
     );
-    let duration = LeaseDuration::new(Duration::from_secs(2))?;
+    let duration = LeaseDuration::new(Duration::from_secs(8))?;
     let ledger = PostgresExecutionLedger::connect(
         &url,
         NonZeroU32::new(2).ok_or(Refused)?,
@@ -162,12 +189,20 @@ async fn recover_pending_checkpoint_and_completed_study() -> Result<()> {
     ensure!(ledger.effect_result(&lease).await.is_err());
 
     // Lose the first checkpoint acknowledgement. Only one contender may stage.
-    tokio::time::sleep(Duration::from_millis(2100)).await;
+    ensure!(expired(&mut conn, &execution).await?.is_none());
     gate.fail_issue.store(true, Ordering::SeqCst);
-    let (first_try, competitor) = tokio::join!(
-        recover(input("oats", "authorized")?),
-        recover(input("oats", "authorized")?)
-    );
+    let first_input = input("oats", "authorized")?;
+    let second_input = input("oats", "authorized")?;
+    let (first_try, competitor) =
+        tokio::time::timeout(Duration::from_secs(15), async {
+            tokio::join!(recover(first_input), async {
+                gate.issuing.notified().await;
+                let other = recover(second_input).await;
+                gate.interrupt.notify_one();
+                other
+            })
+        })
+        .await?;
     ensure!(first_try.is_err() && competitor.is_err());
     ensure!(
         !gate.fail_issue.load(Ordering::SeqCst),
@@ -191,11 +226,12 @@ async fn recover_pending_checkpoint_and_completed_study() -> Result<()> {
                 .await?,
         )
     };
-    tokio::time::sleep(Duration::from_millis(2100)).await;
+    let mut conn = connect(&options).await?;
+    let prepared = expired(&mut conn, &execution).await?.ok_or(Refused)?;
     owner.deny_commit.store(true, Ordering::SeqCst);
     ensure!(recover().await.is_err());
     ensure!(!owner.deny_commit.load(Ordering::SeqCst));
-    tokio::time::sleep(Duration::from_millis(2100)).await;
+    ensure!(expired(&mut conn, &execution).await? == Some(prepared));
     owner.deny_send.store(true, Ordering::SeqCst);
     ensure!(recover().await.is_err());
     ensure!(!owner.deny_send.load(Ordering::SeqCst));
