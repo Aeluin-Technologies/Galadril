@@ -25,7 +25,10 @@ py_library(
     name = "planning",
     srcs = ["__init__.py"],
     imports = ["../.."],
-    visibility = ["//platform/amarth/tests:__pkg__"],
+    visibility = [
+        "//benchmarks/science/amarth_calibration:__pkg__",
+        "//platform/amarth/tests:__pkg__",
+    ],
     deps = [
         ":power",
         ":proposal",
