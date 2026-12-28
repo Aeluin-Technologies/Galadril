@@ -1,6 +1,7 @@
 """Retrospective checks on the already exposed, frozen triad benchmark."""
 
 import json
+import struct
 from dataclasses import dataclass
 from hashlib import sha256
 from statistics import fmean
@@ -9,7 +10,7 @@ from time import perf_counter_ns
 from eskg.capacity.resources import sample
 from pydantic import TypeAdapter
 from science.evidence import create, publish
-from science.registers.checks import Panel, Plan, design, grade
+from science.registers.checks import Panel, Plan, budget, design, grade
 from science.registers.cohorts import ENVIRONMENTS, SUBJECTS
 from science.registers.collection import collect
 from science.registers.cover import Unverified
@@ -23,6 +24,15 @@ _STREAMS = {
     "stable": "9eb786ae9ff484040b5461ae643c53f4b7b3fdb19b694cfd37eee20844552737",
     "direct_damage": "155a10506e2f254d8652d76981fc36d55b57b941bfbe66e1b1fedbf6190916a1",
     "bridge_damage": "19fbc430d88482b31a87a20965a150b84ac14591a70d538f56c1186ff2bb2a2a",
+}
+
+
+# Ordered 32-byte booking pins and big-endian binary64 factual responses
+# extracted from the three original trial files at 626a4043.
+_READOUTS = {
+    "stable": "e2831090624acad91fbf894cff13a3e6ed248474a2b661dcc922254f7b933e25",
+    "direct_damage": "bd9bff27d4079b883e220b3ac5d7709beb501f0c43b053de3c542432431dd760",
+    "bridge_damage": "cb27a4d0821d35ea9e4163fa4fe147288b207294a5431ab2571c8fcc5ba5f004",
 }
 
 
@@ -44,12 +54,17 @@ def _inputs(profile: str, provider: Provider) -> list[Panel]:
     if digest != _STREAMS[profile]:
         raise ValueError("Not the registered stream")
     panels: list[Panel] = []
+    readouts = sha256()
     for i, frame in enumerate(frames):
         window = slice(i * SUBJECTS, (i + 1) * SUBJECTS)
         pins = tuple(r.anchor.pin for r in items[window])
         observations = responses_for(pins, frame.truth)
+        for pin, value in zip(pins, observations, strict=True):
+            readouts.update(bytes.fromhex(pin) + struct.pack(">d", value))
         draws = tuple(r.draws for r in states[window])
         panels.append(Panel(pins, observations, draws))
+    if readouts.hexdigest() != _READOUTS[profile]:
+        raise ValueError("Unregistered response stream")
     return panels
 
 
@@ -79,7 +94,7 @@ def _evaluate(profile: str, rows: list[Review]) -> dict[str, object]:
         raise ValueError("Incomplete design")
     failed = represented = unsupported = wrong = zero_wrong = 0
     random_miss: list[float] = []
-    budgets: list[int] = []
+    costs = [budget(row.plan) for row in rows]
     outcomes: list[dict[str, object]] = []
     for review in rows:
         plan = review.plan
@@ -104,7 +119,6 @@ def _evaluate(profile: str, rows: list[Review]) -> dict[str, object]:
             raise ValueError("Contradiction on retained support")
         wrong += int(error)
         zero_wrong += int(error and not plan.selected)
-        budgets.append(len(plan.selected))
         if plan.unresolved_fraction is not None:
             random_miss.append(plan.unresolved_fraction)
         outcomes.append(
@@ -121,7 +135,8 @@ def _evaluate(profile: str, rows: list[Review]) -> dict[str, object]:
         "environments": len(rows),
         "failures": failed,
         "ambiguous_solved": len(random_miss),
-        "budgets": budgets,
+        "budgets": [n for n, _ in costs],
+        "gap_to_full_support": [gap for _, gap in costs],
         "random_unresolved": fmean(random_miss)
         if random_miss and not failed
         else None,

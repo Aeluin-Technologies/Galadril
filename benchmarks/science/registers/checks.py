@@ -62,6 +62,14 @@ class Diagnostic:
     target: Label
 
 
+def budget(plan: Plan | None) -> tuple[int | None, int | None]:
+    """Keep the original slot even when optimality could not be verified."""
+    if plan is None:
+        return None, None
+    checks = len(plan.selected)
+    return checks, SUBJECTS - checks
+
+
 def classify(value: float | None) -> Label:
     """Describe only the raw empirical sign, with no practical threshold."""
     if value is None:

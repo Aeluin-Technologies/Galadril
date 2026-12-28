@@ -3,7 +3,7 @@
 import unittest
 from itertools import combinations, product
 
-from science.registers.checks import Panel, classify, design, grade
+from science.registers.checks import Panel, budget, classify, design, grade
 from science.registers.cover import solve
 
 
@@ -46,6 +46,8 @@ class CheckTest(unittest.TestCase):
         roster = Panel(pins, responses, draws)
         first = design(roster)
         self.assertEqual(len(first.selected), 1)
+        self.assertEqual(budget(first), (1, 23))
+        self.assertEqual(budget(None), (None, None))
         self.assertEqual(first.discordant, 4096)
         self.assertEqual(first.unresolved_fraction, 0.0)
         direct = grade(roster, first, (1,) * 12 + (0,) * 12)
@@ -65,6 +67,7 @@ class CheckTest(unittest.TestCase):
         panel = Panel(pins, responses, ("0" * 128,) * 12 + ("2" * 128,) * 12)
         plan = design(panel)
         self.assertEqual(plan.selected, ())
+        self.assertEqual(budget(plan), (0, 24))
         report = grade(panel, plan, (0,) * 12 + (1,) * 12)
         self.assertFalse(report.represented)
         self.assertEqual(report.projected, "negative")
