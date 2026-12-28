@@ -3,7 +3,8 @@
 import unittest
 from dataclasses import replace
 
-from static_panel import summarize, Counts, evaluate, measure, truth
+from report import summarize
+from static_panel import Counts, evaluate, measure, truth
 
 
 class PanelTest(unittest.TestCase):
