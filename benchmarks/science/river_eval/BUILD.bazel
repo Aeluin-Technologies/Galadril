@@ -90,8 +90,16 @@ py_binary(
     name = "project_histories",
     testonly = True,
     srcs = ["projection.py"],
+    data = [
+        "smoke.sha256",
+        "//benchmarks/science/pilot:river_pair",
+    ],
     main = "projection.py",
-    deps = [":forward", ":river_eval"],
+    deps = [
+        ":forward",
+        ":river_eval",
+        "@rules_python//python/runfiles",
+    ],
 )
 
 py_binary(
@@ -104,12 +112,8 @@ py_binary(
 genrule(
     name = "prepare_forward",
     testonly = True,
-    srcs = [
-        "smoke.sha256",
-        "//benchmarks/science/pilot:river_pair",
-    ],
     outs = ["histories.jsonl"],
-    cmd = "$(location :project_histories) $(location smoke.sha256) $(locations //benchmarks/science/pilot:river_pair) > $@",
+    cmd = "$(location :project_histories) > $@",
     exec_properties = {
         "container-image": LINUX_IMAGE,
         "network": "off",
@@ -162,5 +166,6 @@ py_test(
         ":grading",
         ":river_eval",
         "//benchmarks/science:evidence",
+        "@rules_python//python/runfiles",
     ],
 )
