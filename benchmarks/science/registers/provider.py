@@ -18,17 +18,20 @@ class _Library(Protocol):
 
 
 @runtime_checkable
-class _Fit(Protocol):
+class Fittable(Protocol):
     def fit(self, x: list[tuple[int, ...]], y: list[int]) -> object: ...
 
 
 @runtime_checkable
-class _Logistic(Protocol):
+class Predictor(Protocol):
     def predict_proba(self, x: list[tuple[int, ...]]) -> object: ...
 
     @property
     def classes_(self) -> object: ...
 
+
+@runtime_checkable
+class _Logistic(Predictor, Protocol):
     @property
     def coef_(self) -> object: ...
 
@@ -41,7 +44,8 @@ class _Array(Protocol):
     def tolist(self) -> object: ...
 
 
-def _values(raw: object) -> object:
+def array_values(raw: object) -> object:
+    """Extract the values from an official classifier's fitted array."""
     if not isinstance(raw, _Array):
         raise ValueError("Expected fitted model array")
     return raw.tolist()
@@ -68,7 +72,7 @@ class Provider:
         """Return one observation-bound prediction per candidate."""
         raw = self.implementation.predict_proba([r.fields() for r in roster])
         matrix = TypeAdapter(list[list[float]]).validate_python(
-            _values(raw), strict=True
+            array_values(raw), strict=True
         )
         model = sha256(self.artifact).hexdigest()
         scores: list[Score] = []
@@ -88,19 +92,19 @@ def train() -> Provider:
     if version("scikit-learn") != "1.9.1" or not isinstance(library, _Library):
         raise ValueError("Unsupported comparison model")
     model = library.LogisticRegression()
-    if not isinstance(model, _Fit):
+    if not isinstance(model, Fittable):
         raise TypeError("Unavailable logistic regression")
     x, y = development()
     if model.fit(x, y) is not model or not isinstance(model, _Logistic):
         raise TypeError("Unavailable fitted artifact")
     labels = TypeAdapter(list[int]).validate_python(
-        _values(model.classes_), strict=True
+        array_values(model.classes_), strict=True
     )
     coefficients = TypeAdapter(list[list[float]]).validate_python(
-        _values(model.coef_), strict=True
+        array_values(model.coef_), strict=True
     )
     intercept = TypeAdapter(list[float]).validate_python(
-        _values(model.intercept_), strict=True
+        array_values(model.intercept_), strict=True
     )
     (weights,) = coefficients
     if (

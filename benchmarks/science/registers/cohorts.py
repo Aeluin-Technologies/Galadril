@@ -55,7 +55,10 @@ class Truth:
         return self.baseline + self.assigned
 
 
-def _records(rng: Random, active: int, damage: float, alias: str) -> Comparison:
+def comparison_fields(
+    rng: Random, active: int, damage: float, alias: str
+) -> Comparison:
+    """Measure one relationship on a fresh and disjoint feature bundle."""
     index = tuple(rng.randrange(k) for k in _ALPHABET)
     other = tuple(rng.randrange(k) for k in _ALPHABET)
     receipt = tuple(
@@ -71,7 +74,7 @@ def development() -> tuple[list[tuple[int, ...]], list[int]]:
     labels = [0, 1] * 4096
     rng.shuffle(labels)
     return (
-        [_records(rng, z, 0.2, "").fields() for z in labels],
+        [comparison_fields(rng, z, 0.2, "").fields() for z in labels],
         labels,
     )
 
@@ -93,7 +96,7 @@ def cohort(
         z = allocate.randrange(2)
         p, q, em, er, ey = (noise.gauss(0, 1) for _ in range(5))
         readout = p + q + em + er
-        comparison = _records(source, z, damage, alias)
+        comparison = comparison_fields(source, z, damage, alias)
         rows.append((comparison, Truth(comparison.pin(), z, readout / 4 + ey)))
     Random(tape(*prefix, "order")).shuffle(rows)
     return tuple(r for r, _ in rows), tuple(t for _, t in rows)
