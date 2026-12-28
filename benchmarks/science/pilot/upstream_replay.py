@@ -1,9 +1,8 @@
 """Require exact agreement with every archived industrial control."""
 
-import os
 from pathlib import Path
-from shutil import copyfile
 
+from science.evidence import publish
 from science.pilot.diagnostics import control_changes
 
 
@@ -15,12 +14,12 @@ def main() -> None:
         package / "results/gcastle-coolant.json",
         package / "results/gcastle-probe.json",
     )
-    evidence = Path(os.environ["TEST_UNDECLARED_OUTPUTS_DIR"])
     changed: list[str] = []
     for expected in references:
         actual = package / "replay" / expected.name
-        copyfile(actual, evidence / expected.name)
-        if actual.read_bytes() != expected.read_bytes():
+        payload = actual.read_bytes()
+        publish(expected.name, payload)
+        if payload != expected.read_bytes():
             control_changes(expected, actual)
             changed.append(expected.name)
     if changed:
