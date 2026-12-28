@@ -63,11 +63,49 @@ on the slope. All four upper paired bootstrap bounds were below zero for
 the declared 1.05 margin. This comparison checks the same LinearDML model
 through two call paths. It does not choose between estimators.
 
-**Amarth interval calibration remains unavailable.** The adapter exposes no
+**The v1 interval verdict remains unavailable.** The original adapter exposed no
 intervals. The direct provider's coverage cannot fill these six missing
 cells. The calibration verdict remains unavailable despite numerical
 agreement. Nonrandom assignment, nonempty adjustment sets, weak overlap,
 the four-estimator comparison and operational performance remain open.
+
+## Interval evidence on new streams
+
+The [prospective protocol](../../../../../benchmarks/science/amarth_calibration/INTERVALS.md)
+at 829922d1 fixes two independent streams, without changing the model,
+the original targets or their recorded results. The
+[first descriptive panel](https://app.buildbuddy.io/invocation/15ec591d-4437-4f3a-a02b-7b31f42b0f2c)
+at 2e34b1d9 included 100 draws per surface. All 200 pairs returned the
+observed-modifier average interval and both pointwise intervals. Every
+endpoint agreed exactly with direct EconML. Maximum discrepancy for point
+predictions, slopes and tests was below 9e-16. This checks extraction only.
+Calibration uses a separate stream. Interval discrepancy statistics refer
+only to complete pairs. Any incomplete pair fails agreement. Missing
+pointwise evidence cannot distinguish support refusal from extraction
+failure. Randomized assignment comes from this generator. No corresponding
+assumption is inferred from observational data.
+
+## What goes through GOL
+
+| Study | Scientific check | GOL boundary | Persistence |
+|---|---|---|---|
+| Finite identification | Exact rationals against bounded Rust identification | One aggregate Identification receipt after the numerical gate | Private test artifacts |
+| Paired trial | DoWhy and exact conditional randomization | Mechanism, Identification and Estimate for each revision | Private PostgreSQL journal |
+| Hydrology and industrial pilot | Frozen upstream controls and historical files | Separate GOL package and observer tests | Test artifacts |
+| Static discovery and LinearDML | Direct library and synthetic truth comparisons | None in the timed comparison | Test artifacts |
+
+The [finite control](https://app.buildbuddy.io/invocation/649f2a38-8db6-4e23-8204-7b32cc14e100)
+at d139a19be compares 2,048 primary questions (1,536 functionals and 512
+obstructions) and 10,240 auxiliary probes. Maximum numerical error was
+2.054e-15. The [frozen manifest](../../../../../platform/amarth/tests/fixtures/finite-v1.md)
+binds 2,048 source tables in order. The peer checks all three artifact
+digests and framing before any GOL operation. Its positive path checks
+2,050 obligations at Read and Release. Reversing the selection retains
+the same set of obligations but must fail at Read before Release.
+The host controls the grants. No individual identification certificate,
+empirical theorem, PostgreSQL publication or service credential follows
+from this aggregate read. The 88 historical external IDC exceptions
+remain separate.
 
 ## Private study with GOL
 
