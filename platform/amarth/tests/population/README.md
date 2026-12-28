@@ -86,6 +86,9 @@ event and knowledge coordinates.
 GOL checks the incoming hypothesis. This test issues no GOL receipt for the
 downstream effect and publishes nothing to ESKG. The worker and the host
 are trusted test components. Network isolation does not isolate them from
-one another. The in-memory grant test is synchronous. Durable recovery,
+one another. The launcher calls the declared worker by its fixed path
+relative to the Bazel runfiles root. The test deliberately sets the old
+environment override to a failing command and requires both real fits.
+The in-memory grant test is synchronous. Durable recovery,
 a live service authority, distributed revocation and an investigation
 with naturally ambiguous units remain separate qualifications.
