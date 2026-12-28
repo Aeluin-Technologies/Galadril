@@ -189,3 +189,51 @@ in a separate private action. Match its response digest to the actual matrix
 and compare AUROC to the four published pilot values in window order.
 Identical ranks may coexist with changed coefficient bytes. Neither check
 substitutes for the other.
+
+## Replication record on the historical pilot branch
+
+The [graded replay](https://app.buildbuddy.io/invocation/4314c41c-4047-4c7e-ac4f-a016646c09f7)
+on `7904f9301a47ebc110694d57f3c6b9c5dd62758d` passed nine targets and
+failed `linux_replay` and `upstream_replay`. The two Linux runs below test
+repeatability of selected predictions on the same source. They cannot
+override the failed comparisons or qualify a later investigation engine.
+
+* [First run](https://app.buildbuddy.io/invocation/9f032816-02d1-442d-a695-500c3b014597)
+  and [Bazel build](https://app.buildbuddy.io/invocation/a909ce5b-9661-4efd-98c0-2f0d62390102).
+* [Second run](https://app.buildbuddy.io/invocation/79a7197a-37d1-4387-aec4-ce5a7971db62)
+  and [Bazel build](https://app.buildbuddy.io/invocation/a9904009-8984-497b-9e70-c4e7c93a7fae).
+
+Both runners checked tree `b2105dd9c67fdab6bf87469276a9b1c5f1168dc3`.
+Each used a fresh Bazel output base and the following command on BuildBuddy
+Linux only. Record the signed commit and tree as build metadata. Use a
+private path for the execution log. Retain only the action label, executor,
+cache status, duration and output digest for this comparison.
+
+```bash
+bazel --output_base="$private_dir/base" build --config=ci --config=ci-test \
+  --noannounce_rc --compilation_mode=fastbuild --nostamp \
+  --noremote_local_fallback --spawn_strategy=remote --strategy=Genrule=remote \
+  --modify_execution_info='^Genrule$=+no-cache' --remote_download_toplevel \
+  --execution_log_json_file="$private_dir/log.json" \
+  --build_metadata=COMMIT_SHA=7904f9301a47ebc110694d57f3c6b9c5dd62758d \
+  --build_metadata=SOURCE_TREE=b2105dd9c67fdab6bf87469276a9b1c5f1168dc3 \
+  //benchmarks/science/pilot:{predict_discovery,predict_forecast,predict_river,var_1,var_2,var_3,var_4,official_prediction_0,official_prediction_1,official_prediction_2,official_prediction_3,official_prediction_4,official_prediction_5}
+```
+
+The [paired digests](replay-7904f9301.tsv) cover exactly 13 distinct
+successful remote Genrule executions per build. Every selected spawn had a
+cache miss. All 13 matched across runs. Only seven have comparable historic
+stream digests. The river stream matched, while the industrial discovery
+stream, forecast stream and four VAR matrices differed. Six individual
+upstream batches lack historical digests. The published aggregates cannot
+stand in for their individual bytes.
+
+In the graded run, Probe changed from 4/32/5 to 6/38/3 true positives,
+false positives and misses. F1 rose from 0.178 to 0.226 while directed SHD
+increased from 36 to 40. Both timed localization modes returned no ranking
+in 14 attempts each. For the 20 comparable forecasts the largest absolute
+MAE difference was below 8e-14 and five forecasts were unavailable.
+The four VAR AUROCs were unchanged. Hardware, numerical libraries and
+ordering remain potential explanations. Two executions sharing a platform
+cannot isolate them. The 11 CPUs reported by the controllers also preclude
+a claim against the eight-vCPU performance profile.
