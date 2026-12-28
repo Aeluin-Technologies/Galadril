@@ -12,6 +12,7 @@ use std::io::{self, Read};
 use std::num::NonZeroU32;
 
 use eskg_science::{Dossier, Guards, Obligation, Slot};
+pub use finite::review_finite;
 use galadril_ontology::authorization::{Clearance, Computation, Flow};
 use galadril_ontology::connection::{Connection, Stage};
 use galadril_ontology::knowledge::{
@@ -25,9 +26,20 @@ use galadril_ontology::{
 use sha2::{Digest, Sha256};
 use study_receipts::{Evidence, Presentation, SCHEMA};
 
-pub use finite::review_finite;
-
 type Error = Box<dyn std::error::Error>;
+
+/// A checked grant reached the read boundary and no release was attempted.
+/// A setup error or a malformed obligation set must not pass a negative probe.
+#[derive(Debug)]
+struct ReadRefusal;
+
+impl std::fmt::Display for ReadRefusal {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str("scientific presentation rejected during read")
+    }
+}
+
+impl std::error::Error for ReadRefusal {}
 
 struct Study {
     subject: (&'static str, &'static str),
@@ -122,13 +134,18 @@ fn review(
         &mut context()?,
         &manifest,
         |stage, obligations| {
-            stages.push(stage);
             // Distinct input guards plus the result and query guards.
-            (required.len() == roots.len() + 2 && obligations == &required)
-                .then_some(partition)
+            let valid =
+                required.len() == roots.len() + 2 && obligations == &required;
+            stages.push((stage, valid));
+            valid.then_some(partition)
         },
-    )?;
-    if stages != [Stage::Read, Stage::Release] ||
+    );
+    if checked.is_err() && stages == [(Stage::Read, true)] {
+        return Err(Box::new(ReadRefusal));
+    }
+    let checked = checked?;
+    if stages != [(Stage::Read, true), (Stage::Release, true)] ||
         checked.kind() != source.kind()
     {
         return Err("unreviewed result".into());
