@@ -1,6 +1,7 @@
 """Tests for Vision's ESKG-to-Amarth observation bridge."""
 
 import asyncio
+import hashlib
 import json
 from collections.abc import AsyncGenerator, Iterator, Sequence
 from contextlib import asynccontextmanager
@@ -15,6 +16,7 @@ from unittest.mock import AsyncMock, Mock, patch
 import pytest
 from amarth.observations import CausalLink, ObservationWindow, WindowEvidence
 from amarth.router import AmarthRouter, AnalysisResult
+from amarth.study import Investigation, Report, investigate
 from galadril_ontology import (
     GatewayGolClient,
     GolDenied,
@@ -398,9 +400,10 @@ async def test_relationship_observation_uses_the_bounded_window(
 
 @pytest.mark.anyio
 @pytest.mark.usefixtures("admitted_sql_transport")
-async def test_simulation_is_preserved_without_certifying_counterfactuals() -> (
-    None
-):
+@pytest.mark.parametrize("substitution", ["none", "plan", "document", "window"])
+async def test_simulation_is_preserved_without_certifying_counterfactuals(
+    substitution: str,
+) -> None:
     """Run an explicit additive study through the public Vision coordinator."""
     client = _Client()
     runner = _causal_runner(client, k_max=2)
@@ -444,20 +447,48 @@ async def test_simulation_is_preserved_without_certifying_counterfactuals() -> (
             (start + timedelta(seconds=i), "State", values, "one", str(i))
         )
     window = (("one",), tuple(row[4] for row in rows), tuple(rows), (), (), ())
+
+    def produce(
+        plan: Investigation,
+        inputs: ObservationWindow,
+        *,
+        predecessor: str | None,
+    ) -> Report:
+        if substitution == "plan":
+            plan = plan.model_copy(update={"control": -0.75})
+        if substitution == "window":
+            inputs = inputs.model_copy(
+                update={"start": inputs.start - timedelta(seconds=1)}
+            )
+        report = investigate(plan, inputs, predecessor=predecessor)
+        if substitution == "document":
+            return report.model_copy(update={"evidence": "f" * 64})
+        return report
+
     with (
+        patch("galadril_vision.causal.runner.investigate", new=produce),
         patch.object(runner, "_graph_window", return_value=window),
         patch(
             "galadril_vision.causal.runner._make_cache_key",
             new=_cache_revision,
         ),
     ):
-        result = await runner.run(
+        job = runner.run(
             spec=spec,
             at=start + timedelta(minutes=30),
             target_outcome="State.y",
         )
+        if substitution != "none":
+            with pytest.raises(GolDenied):
+                await job
+            assert not any(
+                "INSERT INTO causal_runs" in query
+                for query, _ in client.connection.calls
+            )
+            return
+        result = await job
     assert result["status"] == "success"
-    assert result["cache_key"] == "revision-16"
+    assert result["cache_key"] == "revision-18"
     (stored,) = (
         args[-1]
         for query, args in client.connection.calls
@@ -1456,7 +1487,7 @@ async def test_legacy_router_uses_distinct_cache_revision() -> None:
     ):
         result = await _causal_runner(client).run()
     assert result["reason"] == "empty_slice"
-    assert result["cache_key"] == "revision-17"
+    assert result["cache_key"] == "revision-19"
 
 
 @pytest.mark.anyio
@@ -2691,7 +2722,19 @@ async def test_predictions_are_not_accepted_as_factual_intervention_evidence() -
 
 @pytest.mark.anyio
 @pytest.mark.usefixtures("admitted_sql_transport")
-@pytest.mark.parametrize("scope", ["ok", "different", "unsigned", "revoked"])
+@pytest.mark.parametrize(
+    "scope",
+    [
+        "ok",
+        "different",
+        "unsigned",
+        "revoked",
+        "question",
+        "legacy",
+        "duration",
+        "withdrawn_at_write",
+    ],
+)
 async def test_causal_revision_checks_predecessor_before_writing(
     scope: str,
 ) -> None:
@@ -2715,7 +2758,9 @@ async def test_causal_revision_checks_predecessor_before_writing(
                     if scope == "different"
                     else "entity:one",
                     "status": "success",
-                    "investigation": '{"version":1}',
+                    "investigation": '{"version":1}'
+                    if scope == "legacy"
+                    else parent,
                 },
             }
             return Mock(
@@ -2726,6 +2771,15 @@ async def test_causal_revision_checks_predecessor_before_writing(
     async def authorize(
         effects: Sequence[GolEffect], *, tenant_id: str | None = None
     ) -> AsyncGenerator[tuple[str | None, ...]]:
+        if any(effect.operation == "write" for effect in effects):
+            dependency, output = effects
+            assert (
+                dependency.operation == "read"
+                and dependency.receipt == "signed"
+            )
+            assert output.operation == "write"
+            if scope == "withdrawn_at_write":
+                raise GolDenied("revoked at commit")
         for effect in effects:
             if effect.operation == "read":
                 assert (
@@ -2755,6 +2809,22 @@ async def test_causal_revision_checks_predecessor_before_writing(
             ],
         },
     }
+    plan = Investigation.model_validate(params["investigation"])
+    previous = plan.model_copy(
+        update={
+            "previous_run": None,
+            "control": -1.0 if scope == "question" else 0.0,
+        }
+    )
+    parent = investigate(
+        previous,
+        ObservationWindow(
+            start=datetime(2026, 1, 1, tzinfo=UTC),
+            end=datetime(2026, 1, 2, tzinfo=UTC),
+            bucket=timedelta(hours=2 if scope == "duration" else 1),
+            observations=(),
+        ),
+    ).model_dump_json()
     runner = AmarthCausalRunner(
         pg=client.pg,
         graph=_graph_scope(),
@@ -2778,7 +2848,13 @@ async def test_causal_revision_checks_predecessor_before_writing(
         if scope != "ok":
             with pytest.raises(GolDenied):
                 await runner.run()
-            assert client.connection.statements == 1
+            if scope == "withdrawn_at_write":
+                assert not any(
+                    "INSERT INTO causal_runs" in query
+                    for query, _ in client.connection.calls
+                )
+            else:
+                assert client.connection.statements == 1
             return
         response = await runner.run()
     assert response["status"] == "success" and response["cache_key"] != key
@@ -2792,6 +2868,11 @@ async def test_causal_revision_checks_predecessor_before_writing(
     assert isinstance(value, dict) and isinstance(value["investigation"], str)
     assert (
         key in value["investigation"] and "abstained" in value["investigation"]
+    )
+    report = Report.model_validate_json(value["investigation"])
+    assert (
+        report.dossier.predecessor
+        == hashlib.sha256(parent.encode()).hexdigest()
     )
     assert value["persisted_edges"] == "0"
     assert value["validated_effects"] == value["causal_links"] == "0"

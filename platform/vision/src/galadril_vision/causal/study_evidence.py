@@ -1,10 +1,12 @@
 """Bind the serialized causal report to the exact admitted observations."""
 
 import hashlib
+from dataclasses import dataclass
 
-import orjson
+from amarth.dossier import question_key
 from amarth.observations import ObservationWindow
-from amarth.study import Report
+from amarth.study import Investigation, Report, method_identity
+from galadril_ontology import GolDenied, GolEffect
 from galadril_vision.common.exceptions import GaladrilVisionError
 
 
@@ -12,30 +14,65 @@ class CausalJobError(GaladrilVisionError):
     """Raised when a causal job fails."""
 
 
-def study_identity(window: ObservationWindow) -> str:
-    """Bind the cache to the admitted scalar evidence, not just to a time range."""
-    digest = hashlib.sha256()
-    for row in window.observations:
-        digest.update(
-            orjson.dumps(
-                (
-                    row.observation_id,
-                    row.graph_node_id,
-                    row.observed_at,
-                    row.observation_type,
-                    row.scalar_values,
-                ),
-                option=orjson.OPT_SORT_KEYS,
-            )
+@dataclass(frozen=True, slots=True)
+class Predecessor:
+    """Keep the original read for reauthorization alongside the document digest."""
+
+    read: GolEffect
+    document: str
+    receipt: str
+
+    @classmethod
+    def bind(
+        cls,
+        read: GolEffect,
+        raw: str,
+        plan: Investigation,
+        bucket_seconds: float,
+    ) -> "Predecessor":
+        """Check the same question after GOL admission, before any cache lookup."""
+        encoded = raw.encode()
+        if not read.receipt or len(encoded) > 1_048_576:
+            raise GolDenied("Invalid investigation predecessor")
+        try:
+            parent = Report.model_validate_json(encoded, strict=True)
+        except ValueError:
+            raise GolDenied("Invalid investigation predecessor") from None
+        if parent.dossier.question != question_key(plan, bucket_seconds):
+            raise GolDenied("Invalid investigation predecessor")
+        return cls(
+            read=read,
+            document=hashlib.sha256(encoded).hexdigest(),
+            receipt=hashlib.sha256(read.receipt.encode()).hexdigest(),
         )
-    return digest.hexdigest()
 
 
-def study_summary(report: Report) -> dict[str, object]:
-    """Keep hypotheses and simulations inside the signed study document."""
-    document = report.model_dump_json()
-    if len(document.encode()) > 1_048_576:
+def study_summary(
+    report: Report,
+    plan: Investigation,
+    window: ObservationWindow,
+    source: str,
+    predecessor: str | None,
+) -> dict[str, object]:
+    """Validate the actual bytes to sign against the request pinned before analysis."""
+    document = report.model_dump_json(warnings="error")
+    encoded = document.encode()
+    if len(encoded) > 1_048_576:
         raise CausalJobError("Investigation exceeds evidence budget")
+    try:
+        checked = Report.model_validate_json(encoded, strict=True)
+    except ValueError:
+        raise GolDenied("Invalid investigation result") from None
+    if (
+        checked.plan != plan
+        or checked.methods != method_identity(plan)
+        or checked.bucket_seconds != window.bucket.total_seconds()
+        or checked.dossier.start != window.start
+        or checked.dossier.end != window.end
+        or checked.dossier.source != source
+        or checked.dossier.predecessor != predecessor
+    ):
+        raise GolDenied("Investigation inputs changed")
     return {
         "investigation": document,
         "root_estimates": [],

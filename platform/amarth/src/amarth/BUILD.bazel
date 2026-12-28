@@ -12,6 +12,7 @@ py_library(
         "decision_memory.py",
         "decision_policy.py",
         "decision_prediction.py",
+        "dossier.py",
         "experiment.py",
         "intervention.py",
         "learning/__init__.py",

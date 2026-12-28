@@ -9,9 +9,11 @@ import pandas as pd
 
 from amarth.causal.alignment import aligned, grid
 from amarth.causal.search import SEARCH, association, discover, object_search
+from amarth.dossier import Basis, Cohort, assemble, assess_method, source_digest
 from amarth.experiment import (
     Investigation,
     Method,
+    Projection,
     Record,
     Report,
     ScientificMethod,
@@ -133,32 +135,7 @@ def _admit_record(scope: Scope, contract: Method, result: Record) -> Record:
         or record.target not in scope.frame.columns
     ):
         raise ValueError("Method reported a variable outside its projection")
-    if record.kind in ("identification", "total"):
-        _check_contrast(scope, record)
     return record
-
-
-def _check_contrast(scope: Scope, record: Record) -> None:
-    """Bind the decision and estimate to the plan's one complete-case cohort."""
-    # Investigation requires an outcome lag of zero.
-    lag = next(
-        v.lag for v in scope.plan.variables if v.name == scope.plan.treatment
-    )
-    if (
-        record.source != scope.plan.treatment
-        or record.target != scope.plan.outcome
-        or record.lag != lag
-        or record.samples != len(scope.frame)
-    ):
-        raise ValueError("Method substituted the study contrast or cohort")
-    if record.status == "abstained":
-        return
-    if record.kind == "identification":
-        numbers = (record.value, record.lower, record.upper, record.probability)
-        if record.status != "identified" or any(n is not None for n in numbers):
-            raise ValueError("Expected a symbolic identification decision")
-    elif record.status != "estimated" or record.value is None:
-        raise ValueError("Expected a numerical total estimate")
 
 
 def _provider_records(
@@ -176,29 +153,15 @@ def _provider_records(
         for record in method.evaluate(private)
     )
 
-    decision: Record | None = None
-    seen_total = False
-    for record in records:
-        if record.kind == "identification":
-            if decision is not None or seen_total:
-                raise ValueError("Duplicate or late identification decision")
-            decision = record
-        elif record.kind == "total":
-            if seen_total:
-                raise ValueError("Duplicate total for the same contrast")
-            seen_total = True
-            if record.status == "estimated" and (
-                decision is None or decision.status != "identified"
-            ):
-                raise ValueError(
-                    "Estimated total requires prior identification"
-                )
+    assess_method(
+        scope.plan, len(scope.frame), contract.name, list(enumerate(records))
+    )
     return records
 
 
 def _evaluate(
     scope: Scope, methods: tuple[ScientificMethod, ...]
-) -> list[Record]:
+) -> tuple[list[Record], tuple[Cohort, ...]]:
     plan = scope.plan
     findings: list[Record] = []
     cohorts: dict[str, pd.Index] = {}
@@ -252,7 +215,13 @@ def _evaluate(
         if type(method) in (AdditiveModel, ConditionalEffect)
     }
     findings.extend(_compare(scope, findings, cohorts, native_methods))
-    return findings
+    return findings, tuple(
+        Cohort(
+            samples=len(rows),
+            positions=sha256(rows.to_numpy(dtype="<i8").tobytes()).hexdigest(),
+        )
+        for rows in cohorts.values()
+    )
 
 
 def configured_methods(plan: Investigation) -> tuple[ScientificMethod, ...]:
@@ -272,13 +241,21 @@ def investigate(
     window: ObservationWindow,
     *,
     methods: tuple[ScientificMethod, ...] | None = None,
+    predecessor: str | None = None,
 ) -> Report:
     """Run bounded discovery and test only explicitly hypothesized mechanisms."""
     engines = configured_methods(plan) if methods is None else methods
     names = {engine.contract.name for engine in engines}
     if not engines or SEARCH.name in names or len(names) != len(engines):
         raise ValueError("Invalid scientific composition")
+    basis = Basis(
+        source=source_digest(window),
+        start=window.start,
+        end=window.end,
+        predecessor=predecessor,
+    )
     records: list[Record] = []
+    selection: list[Cohort] = []
     digest = sha256()
     for scale in plan.scales:
         data = grid(plan, window, scale)
@@ -307,11 +284,21 @@ def investigate(
                     "no_structural_assumptions",
                 )
             )
-        records.extend(_evaluate(scope, engines))
-    return Report(
+        findings, cohorts = _evaluate(scope, engines)
+        records.extend(findings)
+        selection.extend(cohorts)
+    projection = Projection(
         plan=plan,
         methods=(SEARCH, *(m.contract for m in engines)),
         evidence=digest.hexdigest(),
         bucket_seconds=window.bucket.total_seconds(),
         records=tuple(records),
+    )
+    return Report(
+        plan=projection.plan,
+        methods=projection.methods,
+        evidence=projection.evidence,
+        bucket_seconds=projection.bucket_seconds,
+        records=projection.records,
+        dossier=assemble(projection, basis, tuple(selection)),
     )
