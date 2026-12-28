@@ -65,3 +65,22 @@ No core tuple validator is fabricated from local checks.
 Run `//platform/eskg/gol:gol_test` in the repository's remote profile. Tests
 use only synthetic authority revisions, a closed profile and fixture host
 responses. They cannot establish production authorization.
+
+## Split-register development profile
+
+The test-only [register peer](register_profile.rs) compiles a finite GOL rule
+that joins intake and receipt fields by nominal role. It checks each derived
+closure with GOL's verifier before returning either row. The profile includes
+two fixed receipt layouts with the birth and issuance fields exchanged.
+Each output row gives the layout number followed by zero-based receipt
+positions for cohort, region and birth, in that order. Ambiguous or missing
+matches fail the entire projection.
+
+The binary reads no observations, hidden identities, outcomes or labels.
+It models a static administrative mandate using a synthetic scope. It grants
+no access and verifies no live deployment. In the factorial experiment,
+compare against the same mapping exported directly and against a positional
+control. A gain over positional matching alone measures the value of knowing
+the roles. It cannot establish an advantage over a matched lookup.
+Run `//platform/eskg/gol:register_profile_test` on BuildBuddy for all 24
+permutations, malformed roles and the exact two-row protocol.
