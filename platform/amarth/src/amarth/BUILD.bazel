@@ -49,6 +49,7 @@ py_library(
         "@pip//pandas",
         "@pip//pydantic",
         "@pip//scikit_learn",
+        "@pip//scipy",  # keep
         "@pip//structlog",
     ],
 )
