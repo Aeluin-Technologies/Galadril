@@ -110,8 +110,13 @@ the signed statistic from the earliest supporting window at that lag.
 For example, lags 1 and 5 give lag 1 even when their signs differ. A
 historical summary with an unsupported lag or a conflicting statistic
 fails validation. Preserve the archive and recompute from authorized
-source windows. Vision uses separate cache generations 15 (discovery)
+source windows. Vision uses separate cache generations 17 (discovery)
 and 16 (explicit study) to avoid reusing pre-change conclusions.
+Discovery collects the admitted window before lookup. Its key covers
+ordered observations and vectors, scope sizes and the multiset of
+relationships. A change to a retained relationship receipt can invalidate
+reuse even if its numerical features remain unchanged. The key cannot
+authenticate an observation or serialize revocation with publication.
 
 The private `AmarthRouter.discover_pcmci_windows` profile retains every
 positive-lag MCI test, including self-history and nonsignificant cells.
