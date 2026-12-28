@@ -1,4 +1,5 @@
-//! Public study, simulated correction, real journal and controlled host rights.
+//! Public study, simulated correction, real journal and controlled host
+//! rights.
 
 pub mod support;
 
@@ -102,8 +103,8 @@ async fn publication_survives_retry_and_preserves_history() -> Result<()> {
     );
     host.deny.set(None);
     ensure!(
-        transact(&mut journal, &approved, &first, Action::Record).await?
-            == pending
+        transact(&mut journal, &approved, &first, Action::Record).await? ==
+            pending
     );
     let State::Active(original) =
         transact(&mut journal, &approved, &first, publish).await?
@@ -122,8 +123,8 @@ async fn publication_survives_retry_and_preserves_history() -> Result<()> {
         .recorded_at();
     let revision = new.candidate(at);
     ensure!(
-        revision.output != original.result.output
-            && revision.proof != original.result.proof
+        revision.output != original.result.output &&
+            revision.proof != original.result.proof
     );
     let State::Active(current) =
         transact(&mut journal, &next, &second, Action::Activate(&revision))
@@ -132,20 +133,20 @@ async fn publication_survives_retry_and_preserves_history() -> Result<()> {
         anyhow::bail!("missing correction")
     };
     ensure!(
-        original.head.position == 1
-            && current.head.position == 2
-            && original.known_at <= current.known_at
+        original.head.position == 1 &&
+            current.head.position == 2 &&
+            original.known_at <= current.known_at
     );
     drop(conn);
     let mut reopened = connect(&options).await?;
     let mut journal = PgJournal(&mut reopened);
     ensure!(
-        transact(&mut journal, &next, &second, Action::Read).await?
-            == State::Active(current)
+        transact(&mut journal, &next, &second, Action::Read).await? ==
+            State::Active(current)
     );
     ensure!(
-        transact(&mut journal, &approved, &first, publish).await?
-            == State::Active(original)
+        transact(&mut journal, &approved, &first, publish).await? ==
+            State::Active(original)
     );
     for denied in [Rights::Historical, Rights::Current] {
         host.deny.set(Some(denied));

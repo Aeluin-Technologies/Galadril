@@ -3,6 +3,8 @@
 
 mod anchor;
 mod layout;
+#[cfg(test)]
+mod tests;
 
 use std::collections::BTreeSet;
 use std::io::{self, Read};
@@ -31,6 +33,8 @@ struct Study {
     partition: Partition,
     control: [u8; 32],
     kinds: &'static [&'static str],
+    classification: Classification,
+    seal_override: Option<[u8; 32]>,
 }
 
 fn endpoint(
@@ -81,12 +85,14 @@ fn review(
     let values = [bytes.as_slice()];
     let payload =
         view.observe(&mut context()?, &aliases, view.requirements(), &values)?;
-    let obligation = Sha256::new()
-        .chain_update(kind)
-        .chain_update(&bytes)
-        .finalize();
-    let seal =
-        Dependency::new(partition, obligation.into(), gate.sink.clone())?;
+    let obligation = study.seal_override.unwrap_or_else(|| {
+        Sha256::new()
+            .chain_update(kind)
+            .chain_update(&bytes)
+            .finalize()
+            .into()
+    });
+    let seal = Dependency::new(partition, obligation, gate.sink.clone())?;
     let manifest = ScientificInput {
         producer: &source,
         run: &run,
@@ -102,7 +108,7 @@ fn review(
         partition,
         evidence: proposed,
     };
-    let mut required = BTreeSet::from([study.control, obligation.into()]);
+    let mut required = BTreeSet::from([study.control, obligation]);
     required.extend(original.roster.iter().copied());
     let mut stages = Vec::new();
     let checked = Slot::review(
@@ -145,9 +151,9 @@ fn slots(
     let control = Dependency::new(
         partition,
         study.control,
-        Flow::new(Classification::Restricted),
+        Flow::new(study.classification),
     )?;
-    let sink = Flow::new(Classification::Restricted);
+    let sink = Flow::new(study.classification);
     let route = Connection {
         purpose: "audit".parse()?,
         destination: "laboratory".parse()?,
@@ -217,6 +223,8 @@ pub fn run() -> Result<Vec<ResultKind>, Error> {
         count: 72,
         partition: Partition::new([1; 32], [2; 32])?,
         control: [3; 32],
+        classification: Classification::Restricted,
+        seal_override: None,
         kinds: &["Mechanism", "Identification", "Estimate"],
     };
     inspect(&study, original.evidence(), proposed.evidence())
@@ -238,6 +246,8 @@ fn trial(input: Evidence<'_>, run: &'static str) -> Result<Study, Error> {
         run,
         count: 72,
         partition,
+        classification: Classification::Restricted,
+        seal_override: None,
         control: Sha256::new()
             .chain_update(b"paired.trial/tenant0/audit/laboratory/")
             .chain_update(run)
