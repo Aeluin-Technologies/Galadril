@@ -75,6 +75,23 @@ _ENV = {
 ]
 
 py_test(
+    name = "witnesses",
+    size = "medium",
+    srcs = ["witnesses.py"],
+    env = _ENV,
+    exec_properties = REFERENCE_WORKER,
+    tags = ["manual", "benchmark"],
+    deps = [
+        "//benchmarks/eskg/capacity:resources",
+        "//benchmarks/science:evidence",
+        "//platform/amarth/src/amarth",
+        "@pip//numpy",
+        "@pip//scipy",  # keep: marginal test loaded via its public protocol
+        "@pip//statsmodels",  # keep: conditional test loaded via its public protocol
+    ],
+)
+
+py_test(
     name = "evidence_test",
     size = "medium",
     srcs = ["evidence_test.py"],
