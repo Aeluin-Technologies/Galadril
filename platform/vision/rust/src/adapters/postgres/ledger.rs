@@ -176,20 +176,7 @@ impl PostgresExecutionLedger {
         let command = lease.command();
         let tenant = command.publication().tenant_id();
         let mut transaction = self.tenant_transaction(tenant).await?;
-        let authorized: bool = sqlx::query_scalar(
-            "SELECT public.vision_lock_execution_fence($1, $2, $3, $4, $5)",
-        )
-        .bind(command.idempotency_key())
-        .bind(lease.dispatch_token())
-        .bind(tenant)
-        .bind(command.publication().revision_id())
-        .bind(command.attempt())
-        .fetch_one(&mut *transaction)
-        .await?;
-        if !authorized {
-            return Err(LedgerError::LeaseLost);
-        }
-
+        lock_fence(&mut transaction, lease).await?;
         Ok(transaction)
     }
 
@@ -233,40 +220,15 @@ impl PostgresExecutionLedger {
         }
 
         let mut transaction = self.effect_transaction(&lease).await?;
-        let updated = sqlx::query(
-            "UPDATE public.pipeline_executions
-             SET status = 'completed', result_wire = $3, result_checkpoint = $4,
-                 result = ($3::text)::jsonb, error = NULL,
-                 prepared_result_wire = NULL, prepared_admission_sha256 = NULL,
-                 prepared_native_input_sha256 = NULL, prepared_native_capability = NULL,
-                 prepared_native_authorization = NULL,
-                 updated_at = pg_catalog.clock_timestamp()
-             WHERE idempotency_key = $1 AND tenant_id = $2 AND (
-                 ($5::bytea IS NULL AND prepared_native_input_sha256 IS NULL
-                   AND (prepared_result_wire IS NULL OR prepared_result_wire = $3))
-                 OR (prepared_native_input_sha256 = $5
-                   AND prepared_native_capability = $6 AND prepared_result_wire = $3
-                   AND ((prepared_native_authorization IS NULL
-                         AND $8::text IS NULL AND prepared_admission_sha256 = $7)
-                        OR prepared_native_authorization = $8)
-                   AND NOT sink_effect_committed)
-             )",
+        store_completion(
+            &mut transaction,
+            command,
+            result,
+            checkpoint,
+            evidence,
+            recovery,
         )
-        .bind(command.idempotency_key())
-        .bind(command.publication().tenant_id())
-        .bind(result.as_str())
-        .bind(checkpoint.as_str())
-        .bind(evidence.map(VerifiedNativeInput::input_digest)
-            .or_else(|| recovery.map(|(scope, _)| scope.input_digest())))
-        .bind(evidence.map(VerifiedNativeInput::capability)
-            .or_else(|| recovery.map(|(scope, _)| scope.capability())))
-        .bind(evidence.map(VerifiedNativeInput::admission_digest))
-        .bind(recovery.map(|(_, proof)| proof.as_str()))
-        .execute(&mut *transaction)
         .await?;
-        if updated.rows_affected() != 1 {
-            return Err(LedgerError::ScopeConflict);
-        }
         transaction.commit().await?;
         Ok(())
     }
@@ -399,7 +361,7 @@ impl PostgresExecutionLedger {
     }
 }
 
-fn decode_completed(
+pub(super) fn decode_completed(
     command: &ExecutionCommand,
     row: &PgRow,
 ) -> Result<CompletedResult, LedgerError> {
@@ -457,26 +419,7 @@ impl ExecutionLedger for PostgresExecutionLedger {
         let publication = command.publication();
         let mut transaction =
             self.tenant_transaction(publication.tenant_id()).await?;
-        let row = sqlx::query(
-            "SELECT attempt, result_wire, result_checkpoint,
-                    CASE WHEN result_wire IS NULL THEN result END AS result
-             FROM public.pipeline_executions
-             WHERE idempotency_key = $1 AND tenant_id = $2
-               AND publication_revision = $3 AND command_id = $4
-               AND correlation_id = $5 AND pipeline = $6 AND step = $7
-               AND sink_payload_sha256 IS NOT DISTINCT FROM $8
-               AND lease_token IS NOT NULL AND status = 'completed'",
-        )
-        .bind(command.idempotency_key())
-        .bind(publication.tenant_id())
-        .bind(publication.revision_id())
-        .bind(command.command_id().to_string())
-        .bind(command.correlation_id().to_string())
-        .bind(command.execution_identity())
-        .bind(command.step())
-        .bind(command.sink_payload_fingerprint())
-        .fetch_optional(&mut *transaction)
-        .await?;
+        let row = load_completed(&mut transaction, command).await?;
         transaction.commit().await?;
         row.as_ref()
             .map(|row| decode_completed(command, row))
@@ -531,18 +474,7 @@ impl ExecutionLedger for PostgresExecutionLedger {
     async fn renew(&self, lease: &ExecutionLease) -> Result<(), LedgerError> {
         let command = lease.command();
         let mut transaction = self.effect_transaction(lease).await?;
-        sqlx::query(
-            "UPDATE public.pipeline_executions
-             SET lease_expires_at = pg_catalog.clock_timestamp()
-                    + pg_catalog.make_interval(secs => $3),
-                 updated_at = pg_catalog.clock_timestamp()
-             WHERE idempotency_key = $1 AND tenant_id = $2",
-        )
-        .bind(command.idempotency_key())
-        .bind(command.publication().tenant_id())
-        .bind(f64::from(self.lease_duration.seconds()))
-        .execute(&mut *transaction)
-        .await?;
+        renew_token(&mut transaction, command, self.lease_duration).await?;
         transaction.commit().await?;
 
         Ok(())
@@ -610,24 +542,7 @@ impl ExecutionLedger for PostgresExecutionLedger {
         }
 
         let mut transaction = self.effect_transaction(lease).await?;
-        let updated = sqlx::query(
-            "UPDATE public.pipeline_executions
-             SET prepared_result_wire = $3, prepared_admission_sha256 = $4
-             WHERE idempotency_key = $1 AND tenant_id = $2
-               AND prepared_native_input_sha256 IS NULL
-               AND (prepared_result_wire IS NULL OR (
-                   prepared_result_wire = $3 AND prepared_admission_sha256 = $4
-               ))",
-        )
-        .bind(command.idempotency_key())
-        .bind(command.publication().tenant_id())
-        .bind(result.as_str())
-        .bind(hash.as_slice())
-        .execute(&mut *transaction)
-        .await?;
-        if updated.rows_affected() != 1 {
-            return Err(LedgerError::ScopeConflict);
-        }
+        store_stage(&mut transaction, command, result, hash).await?;
         transaction.commit().await?;
         Ok(())
     }
@@ -640,17 +555,7 @@ impl ExecutionLedger for PostgresExecutionLedger {
         let command = lease.command();
         let hash = admission_fingerprint(admission.as_str())?;
         let mut transaction = self.effect_transaction(lease).await?;
-        let row: Option<(String, Vec<u8>, bool)> = sqlx::query_as(
-            "SELECT prepared_result_wire, prepared_admission_sha256,
-                    prepared_native_input_sha256 IS NOT NULL
-             FROM public.pipeline_executions
-             WHERE idempotency_key = $1 AND tenant_id = $2
-               AND prepared_result_wire IS NOT NULL",
-        )
-        .bind(command.idempotency_key())
-        .bind(command.publication().tenant_id())
-        .fetch_optional(&mut *transaction)
-        .await?;
+        let row = load_stage(&mut transaction, command).await?;
         transaction.commit().await?;
 
         let Some((raw, original_admission, native)) = row else {
@@ -932,4 +837,164 @@ impl From<sqlx::Error> for LedgerError {
     fn from(_error: sqlx::Error) -> Self {
         Self::Storage
     }
+}
+
+pub(super) async fn lock_fence(
+    conn: &mut sqlx::PgConnection,
+    lease: &ExecutionLease,
+) -> Result<(), LedgerError> {
+    let command = lease.command();
+    let tenant = command.publication().tenant_id();
+    let authorized: bool = sqlx::query_scalar(
+        "SELECT public.vision_lock_execution_fence($1, $2, $3, $4, $5)",
+    )
+    .bind(command.idempotency_key())
+    .bind(lease.dispatch_token())
+    .bind(tenant)
+    .bind(command.publication().revision_id())
+    .bind(command.attempt())
+    .fetch_one(conn)
+    .await?;
+    if !authorized {
+        return Err(LedgerError::LeaseLost);
+    }
+    Ok(())
+}
+
+pub(super) async fn store_completion(
+    conn: &mut sqlx::PgConnection,
+    command: &ExecutionCommand,
+    result: &ResultWire,
+    checkpoint: &ResultCheckpoint,
+    evidence: Option<&VerifiedNativeInput>,
+    recovery: Option<(&VerifiedNativeRecovery, &NativeAuthorization)>,
+) -> Result<(), LedgerError> {
+    let updated = sqlx::query(
+            "UPDATE public.pipeline_executions
+             SET status = 'completed', result_wire = $3, result_checkpoint = $4,
+                 result = ($3::text)::jsonb, error = NULL,
+                 prepared_result_wire = NULL, prepared_admission_sha256 = NULL,
+                 prepared_native_input_sha256 = NULL, prepared_native_capability = NULL,
+                 prepared_native_authorization = NULL,
+                 updated_at = pg_catalog.clock_timestamp()
+             WHERE idempotency_key = $1 AND tenant_id = $2 AND (
+                 ($5::bytea IS NULL AND prepared_native_input_sha256 IS NULL
+                   AND (prepared_result_wire IS NULL OR prepared_result_wire = $3))
+                 OR (prepared_native_input_sha256 = $5
+                   AND prepared_native_capability = $6 AND prepared_result_wire = $3
+                   AND ((prepared_native_authorization IS NULL
+                         AND $8::text IS NULL AND prepared_admission_sha256 = $7)
+                        OR prepared_native_authorization = $8)
+                   AND NOT sink_effect_committed)
+             )",
+        )
+        .bind(command.idempotency_key())
+        .bind(command.publication().tenant_id())
+        .bind(result.as_str())
+        .bind(checkpoint.as_str())
+        .bind(evidence.map(VerifiedNativeInput::input_digest)
+            .or_else(|| recovery.map(|(scope, _)| scope.input_digest())))
+        .bind(evidence.map(VerifiedNativeInput::capability)
+            .or_else(|| recovery.map(|(scope, _)| scope.capability())))
+        .bind(evidence.map(VerifiedNativeInput::admission_digest))
+        .bind(recovery.map(|(_, proof)| proof.as_str()))
+        .execute(conn)
+        .await?;
+    if updated.rows_affected() != 1 {
+        return Err(LedgerError::ScopeConflict);
+    }
+    Ok(())
+}
+
+pub(super) async fn renew_token(
+    conn: &mut sqlx::PgConnection,
+    command: &ExecutionCommand,
+    duration: LeaseDuration,
+) -> Result<(), LedgerError> {
+    sqlx::query(
+        "UPDATE public.pipeline_executions
+             SET lease_expires_at = pg_catalog.clock_timestamp()
+                    + pg_catalog.make_interval(secs => $3),
+                 updated_at = pg_catalog.clock_timestamp()
+             WHERE idempotency_key = $1 AND tenant_id = $2",
+    )
+    .bind(command.idempotency_key())
+    .bind(command.publication().tenant_id())
+    .bind(f64::from(duration.seconds()))
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+pub(super) async fn store_stage(
+    conn: &mut sqlx::PgConnection,
+    command: &ExecutionCommand,
+    result: &ResultWire,
+    hash: [u8; 32],
+) -> Result<(), LedgerError> {
+    let updated = sqlx::query(
+        "UPDATE public.pipeline_executions
+             SET prepared_result_wire = $3, prepared_admission_sha256 = $4
+             WHERE idempotency_key = $1 AND tenant_id = $2
+               AND prepared_native_input_sha256 IS NULL
+               AND (prepared_result_wire IS NULL OR (
+                   prepared_result_wire = $3 AND prepared_admission_sha256 = $4
+               ))",
+    )
+    .bind(command.idempotency_key())
+    .bind(command.publication().tenant_id())
+    .bind(result.as_str())
+    .bind(hash.as_slice())
+    .execute(conn)
+    .await?;
+    if updated.rows_affected() != 1 {
+        return Err(LedgerError::ScopeConflict);
+    }
+    Ok(())
+}
+
+pub(super) async fn load_stage(
+    conn: &mut sqlx::PgConnection,
+    command: &ExecutionCommand,
+) -> Result<Option<(String, Vec<u8>, bool)>, LedgerError> {
+    let row: Option<(String, Vec<u8>, bool)> = sqlx::query_as(
+        "SELECT prepared_result_wire, prepared_admission_sha256,
+                    prepared_native_input_sha256 IS NOT NULL
+             FROM public.pipeline_executions
+             WHERE idempotency_key = $1 AND tenant_id = $2
+               AND prepared_result_wire IS NOT NULL",
+    )
+    .bind(command.idempotency_key())
+    .bind(command.publication().tenant_id())
+    .fetch_optional(conn)
+    .await?;
+    Ok(row)
+}
+
+pub(super) async fn load_completed(
+    conn: &mut sqlx::PgConnection,
+    command: &ExecutionCommand,
+) -> Result<Option<PgRow>, LedgerError> {
+    let publication = command.publication();
+    let row = sqlx::query(
+        "SELECT attempt, result_wire, result_checkpoint,
+                    CASE WHEN result_wire IS NULL THEN result END AS result
+             FROM public.pipeline_executions
+             WHERE idempotency_key = $1 AND tenant_id = $2
+               AND publication_revision = $3 AND command_id = $4
+               AND correlation_id = $5 AND pipeline = $6 AND step = $7
+               AND sink_payload_sha256 IS NOT DISTINCT FROM $8
+               AND lease_token IS NOT NULL AND status = 'completed'",
+    )
+    .bind(command.idempotency_key())
+    .bind(publication.tenant_id())
+    .bind(publication.revision_id())
+    .bind(command.command_id().to_string())
+    .bind(command.correlation_id().to_string())
+    .bind(command.execution_identity())
+    .bind(command.step())
+    .bind(command.sink_payload_fingerprint())
+    .fetch_optional(conn)
+    .await?;
+    Ok(row)
 }
