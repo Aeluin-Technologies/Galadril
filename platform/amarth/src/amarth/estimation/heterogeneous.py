@@ -164,7 +164,7 @@ class EmbeddingConfounderEstimator:
         """Initializes the HTE estimator.
 
         Args:
-            discrete_treatment: True if the treatment is categorical/boolean.
+            discrete_treatment: Require binary treatment coded as 0 and 1.
             max_embedding_components: Maximum PCA dimensions passed to DML.
             refutation_simulations: Bounded DoWhy subset refits; zero disables.
             n_jobs: Thread limit for LightGBM. DoWhy draws subsets serially
@@ -206,8 +206,8 @@ class EmbeddingConfounderEstimator:
         Return None if identification or conditional adjustment fails.
 
         Raises:
-            UnsupportedTreatmentContrast: The empirical treatment range in an
-                observed adjustment stratum excludes a requested endpoint.
+            UnsupportedTreatmentContrast: The observed treatment range excludes
+                an endpoint or discrete arms disagree with the binary profile.
             ValueError: A legacy embedding argument is supplied, roles are
                 ambiguous, or the DAG and observed scalar data disagree.
         """
@@ -234,7 +234,14 @@ class EmbeddingConfounderEstimator:
         )
         if conditioning is None:
             return None
-        _require_support(df, treatment, modifier_name, conditioning, contrast)
+        _require_support(
+            df,
+            treatment,
+            modifier_name,
+            conditioning,
+            contrast,
+            binary=self.discrete_treatment,
+        )
 
         model_y, model_t, cv_folds = self._build_nuisance_models(n_samples)
 
@@ -545,12 +552,14 @@ def _require_support(
     modifier: str,
     conditioning: tuple[str, ...],
     contrast: tuple[float, float],
+    *,
+    binary: bool,
 ) -> None:
     """Reject range violations on the joint projection of repeated levels.
 
     A continuous column with entirely distinct measurements must not hide a
     violation on a repeated covariate. Keep singleton cells of repeated axes.
-    Passing this necessary check cannot certify positivity between observations.
+    This empirical no-extrapolation rule cannot certify population positivity.
     """
     control, intervention = contrast
     if (
@@ -561,6 +570,12 @@ def _require_support(
         raise ValueError("Invalid treatment contrast")
     low, high = sorted(contrast)
     doses = frame[treatment]
+    # The discrete provider reports a single 0-to-1 effect. A third arm or
+    # a gap between 0 and 2 would invalidate the unit contrast interpretation.
+    if binary and (
+        (low, high) != (0.0, 1.0) or not doses.isin([0.0, 1.0]).all()
+    ):
+        raise UnsupportedTreatmentContrast(modifier_only=False)
     if doses.min() > low or doses.max() < high:
         raise UnsupportedTreatmentContrast(modifier_only=False)
     levels = [name for name in conditioning if not frame[name].is_unique]
