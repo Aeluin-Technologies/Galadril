@@ -30,8 +30,8 @@ from amarth.experiment import (
 from amarth.inquiry import (
     ContrastRequest,
     RevisionPlan,
-    propose_contrasts,
     propose,
+    propose_contrasts,
 )
 from amarth.observations import ObservationWindow
 from amarth.structural import AdditiveModel, ConditionalEffect
