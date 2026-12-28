@@ -25,6 +25,11 @@ pub(super) struct Admission {
 #[async_trait::async_trait]
 pub(super) trait Gate: Sync {
     async fn recheck(&self, expected: &Admission) -> Result<()>;
+    async fn persist(
+        &self,
+        expected: &Admission,
+        receipt: &mut Receipt,
+    ) -> Result<()>;
 }
 
 #[derive(Deserialize)]
@@ -49,7 +54,7 @@ fn atom(
     Ok(program.atom(name, &arguments, polarity)?)
 }
 
-fn snapshot(row: &Instance, program: &Program) -> Result<Snapshot> {
+pub(super) fn inputs(row: &Instance, program: &Program) -> Result<Vec<Atom>> {
     let source = row
         .body
         .fields
@@ -78,6 +83,11 @@ fn snapshot(row: &Instance, program: &Program) -> Result<Snapshot> {
             )
         })
         .collect::<Result<Vec<_>>>()?;
+    Ok(facts)
+}
+
+pub(super) fn snapshot(row: &Instance, program: &Program) -> Result<Snapshot> {
+    let facts = inputs(row, program)?;
     let tenant = hash(b"galadril.knowledge.tenant.v1\0", &row.tenant_id)?;
     let scope = Scope::new(tenant, program.digest()?, row.revision)?;
     Ok(program.snapshot(scope, &facts)?)

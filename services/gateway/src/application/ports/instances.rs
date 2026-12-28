@@ -71,9 +71,32 @@ pub trait CommitGuard: Send + Sync {
     async fn recheck(&self, previous: Option<&Instance>) -> Result<()>;
 }
 
+/// Private, host-admitted projection. The principal is independent of the
+/// owner. A supplied anchor requires exact recovery, never recreation.
+pub struct Projection<'a> {
+    pub scope: &'a InstanceScope,
+    pub principal: &'a str,
+    pub current: &'a Instance,
+    pub authority: [u8; 32],
+    pub predecessor: [u8; 32],
+    pub recover: Option<[u8; 32]>,
+    pub state: &'a eskg_gol::maintenance::State,
+}
+
 /// Transactional store. Reads return internal candidates for fresh admission.
 #[async_trait::async_trait]
 pub trait InstanceStore: Send + Sync {
+    /// Confirm the exact certified cut under live historical and present
+    /// rights. No adapter may substitute a missing proof with an empty
+    /// result.
+    async fn publish_knowledge(
+        &self,
+        _projection: Projection<'_>,
+        _access: &dyn CommitGuard,
+    ) -> Result<[u8; 32]> {
+        anyhow::bail!("Knowledge persistence unavailable")
+    }
+
     async fn get(
         &self,
         scope: &InstanceScope,

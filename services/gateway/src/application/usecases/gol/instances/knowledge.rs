@@ -5,6 +5,7 @@
 
 mod custody;
 mod live;
+mod projection;
 mod solve;
 #[cfg(test)]
 mod tests;
@@ -72,8 +73,10 @@ impl Question {
         admitted: &solve::Admission,
     ) -> Result<Value> {
         let row = history.rows.last().context("No active anchor")?;
-        let (status, receipt) =
+        let (status, mut receipt) =
             solve::solve(admitted, gate, history, self).await?;
+        gate.persist(admitted, &mut receipt).await?;
+        gate.recheck(admitted).await?;
         let proof = match &self.proof {
             Some(token) => token.clone(),
             None => {

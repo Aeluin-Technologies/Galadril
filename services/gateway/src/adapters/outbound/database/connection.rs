@@ -345,6 +345,14 @@ impl Database {
         Ok(transaction)
     }
 
+    /// The private journal starts its own transaction and sets both RLS keys
+    /// before touching any journal row. Do not share the session with readers.
+    pub(super) async fn journal_session(
+        &self,
+    ) -> Result<PoolConnection<Postgres>> {
+        Ok(self.pool.acquire().await?)
+    }
+
     /// Exposes the unscoped pool only to security integration tests.
     #[cfg(test)]
     pub fn system(&self) -> &PgPool {

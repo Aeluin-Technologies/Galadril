@@ -10,6 +10,7 @@ rust_library(
         "//benchmarks/eskg/incrml:__pkg__",
         "//benchmarks/eskg/reasoning:__pkg__",
         "//platform/eskg:__subpackages__",
+        "//services/gateway:__pkg__",
     ],
     deps = [
         "//platform/eskg/core",

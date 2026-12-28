@@ -90,6 +90,21 @@ async fn lock_source(
 
 #[async_trait::async_trait]
 impl InstanceStore for PgInstanceStore {
+    async fn publish_knowledge(
+        &self,
+        projection: crate::application::ports::instances::Projection<'_>,
+        access: &dyn CommitGuard,
+    ) -> Result<[u8; 32]> {
+        static CAPACITY: tokio::sync::Semaphore =
+            tokio::sync::Semaphore::const_new(2);
+        let _slot = CAPACITY.try_acquire()?;
+        tokio::time::timeout(
+            Duration::from_secs(30),
+            super::knowledge::publish(&self.database, projection, access),
+        )
+        .await?
+    }
+
     async fn get(
         &self,
         scope: &InstanceScope,

@@ -78,6 +78,14 @@ struct Policy(AtomicBool);
 
 #[async_trait::async_trait]
 impl Gate for Policy {
+    async fn persist(
+        &self,
+        expected: &Admission,
+        _: &mut Receipt,
+    ) -> Result<()> {
+        self.recheck(expected).await
+    }
+
     async fn recheck(&self, _: &Admission) -> Result<()> {
         ensure!(!self.0.load(Ordering::SeqCst), "Denied");
         Ok(())
@@ -472,5 +480,61 @@ async fn revocation_during_page_publication_suppresses_the_reply() -> Result<()>
         .await;
     ensure!(gate.0.load(Ordering::SeqCst));
     ensure!(outcome.is_err());
+    Ok(())
+}
+
+#[test]
+fn occurrence_custody_and_retraction_survive_the_gol_bridge() -> Result<()> {
+    use eskg_core::Key;
+    use eskg_gol::maintenance::{Cut, State};
+    use galadril_ontology::certification::Pin;
+    let input = admission()?;
+    let cut = |row: &Instance| -> Result<Cut> {
+        let mut cut = Cut {
+            tenant: super::projection::checked(Key::new(&row.tenant_id))?,
+            domain: super::projection::checked(Key::new("paths"))?,
+            tenant_pin: [1; 32],
+            pin: Pin::new(
+                selector().collection,
+                input.archive,
+                super::custody::hash(b"record", row)?,
+            )?,
+            revision: row.revision,
+            claims: BTreeMap::new(),
+            proofs: Vec::new(),
+        };
+        super::projection::occurrences(&mut cut, row, &input.program)?;
+        Ok(cut)
+    };
+    let initial = cut(&row(1, CHAIN))?;
+    assert_eq!(initial.claims.len(), 2);
+    assert_eq!(initial.proofs.len(), 4);
+    let active = super::projection::checked(State::rebuild(
+        &input.program,
+        initial.clone(),
+    ))?;
+    assert!(!active.postings().is_empty());
+    let restored = super::projection::checked(State::recover(
+        &input.program,
+        initial,
+        active.certificate(),
+    ))?;
+    assert!(
+        State::recover(
+            &input.program,
+            cut(&row(1, "[]"))?,
+            active.certificate()
+        )
+        .is_err()
+    );
+    let empty = cut(&row(2, "[]"))?;
+    let delta = super::projection::checked(
+        restored.advance(&input.program, empty.clone()),
+    )?;
+    let reference =
+        super::projection::checked(State::rebuild(&input.program, empty))?;
+    assert!(!delta.removed.is_empty());
+    assert_eq!(reference.output(), delta.next.output());
+    assert_eq!(reference.postings(), delta.next.postings());
     Ok(())
 }

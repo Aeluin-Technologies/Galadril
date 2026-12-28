@@ -151,6 +151,14 @@ impl Live<'_> {
 
 #[async_trait::async_trait]
 impl Gate for Live<'_> {
+    async fn persist(
+        &self,
+        expected: &Admission,
+        receipt: &mut super::Receipt,
+    ) -> Result<()> {
+        super::projection::publish(self, expected, receipt).await
+    }
+
     async fn recheck(&self, expected: &Admission) -> Result<()> {
         let fresh = self.admit().await?;
         ensure!(
