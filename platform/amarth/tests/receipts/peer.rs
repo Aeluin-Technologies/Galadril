@@ -149,11 +149,9 @@ fn slots(
     let view =
         ListView::check(&schema, &module, &ty, &ty, ListPosition::Read)?;
     let partition = study.partition;
-    let control = Obligation::new(
-        partition,
-        study.control,
-        Flow::new(study.classification),
-    )?;
+    let input_flow = Flow::new(Classification::Confidential);
+    let control =
+        Obligation::new(partition, study.control, input_flow.clone())?;
     let sink = Flow::new(study.classification);
     let route = Connection {
         purpose: "audit".parse()?,
@@ -162,7 +160,7 @@ fn slots(
     let dependencies = admitted
         .roster
         .iter()
-        .map(|id| Obligation::new(partition, *id, sink.clone()))
+        .map(|id| Obligation::new(partition, *id, input_flow.clone()))
         .collect::<Result<Vec<_>, _>>()?;
     let guards = Guards {
         control: &control,
