@@ -730,6 +730,48 @@ mod tests {
     };
 
     #[test]
+    fn study_input_requires_the_complete_signed_scope() -> Result<()> {
+        let key = "a".repeat(64);
+        let mut input = json!({
+            "operation":"read", "destination":"causal_state", "purpose":"causal_analysis",
+            "target":"sample::CausalRun", "instanceId":"run", "receipt":"signed",
+            "proposal":{"cache_key":key,"target":"entity:e","status":"success","investigation":"private"}
+        });
+        let pinned = |data: &serde_json::Value| {
+            super::study_input(&serde_json::from_value(data.clone())?)
+        };
+        let parent = pinned(&input)?
+            .ok_or_else(|| anyhow::anyhow!("Missing input pin"))?;
+        assert_eq!(parent.target, "stored:study_input");
+        assert_eq!(parent.instance_id, "e");
+        assert!(parent.revision.starts_with(&format!("{key}:")));
+        input["operation"] = json!("write");
+        assert!(pinned(&input)?.is_none());
+        input["operation"] = json!("read");
+        input["readFields"] = json!(["status", "target", "cache_key"]);
+        assert!(pinned(&input)?.is_none());
+        input["readFields"] = json!(["investigation"]);
+        assert!(pinned(&input).is_err());
+        input["readFields"] =
+            json!(["status", "investigation", "cache_key", "target"]);
+        assert!(pinned(&input)?.is_some_and(|pin| pin == parent));
+        for (field, invalid) in [
+            ("status", "skipped"),
+            ("target", "entity:"),
+            ("target", "pipeline:e"),
+            ("cache_key", "bad"),
+            ("investigation", ""),
+        ] {
+            let mut changed = input.clone();
+            changed["proposal"][field] = json!(invalid);
+            assert!(pinned(&changed).is_err());
+        }
+        input["receipt"] = serde_json::Value::Null;
+        assert!(pinned(&input).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn observation_ids_use_only_the_admitted_resource_coordinate() -> Result<()>
     {
         let signed = json!({"id":"spoof","kind":"review","event_time":"1970-01-01T00:00:01Z"});
