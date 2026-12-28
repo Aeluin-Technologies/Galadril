@@ -110,6 +110,7 @@ class KnowledgeRequest(_Tuple):
 
     program: _Name = Field(repr=False)
     instance_id: InstanceId = Field(repr=False)
+    expected_revision: str = Field(pattern=r"^[1-9][0-9]{0,19}$", repr=False)
     proof: _Proof | None = Field(default=None, repr=False)
     previous_proof: _Proof | None = Field(default=None, repr=False)
 
@@ -135,6 +136,7 @@ class KnowledgeRequest(_Tuple):
             raise ValueError("Invalid predecessor")
         return cls(
             instance_id=instance_id,
+            expected_revision=str(revision),
             program=query.program,
             predicate=query.predicate,
             arguments=query.arguments,

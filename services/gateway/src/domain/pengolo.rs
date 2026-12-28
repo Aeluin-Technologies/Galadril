@@ -66,6 +66,9 @@ impl GraphContext {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct FieldConsent {
     pub selected_fields: Vec<String>,
+    /// Select exactly one reviewed conclusion instead of scalar fields.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deduction: bool,
     pub expected_revision: u64,
     pub expected_digest: String,
     pub consent: bool,
@@ -82,6 +85,7 @@ impl FieldConsent {
                 self.expected_digest.bytes().all(
                     |c| c.is_ascii_digit() || matches!(c, b'a'..=b'f')
                 ) &&
+                (!self.deduction || self.selected_fields.len() == 1) &&
                 (1..=16).contains(&self.selected_fields.len()) &&
                 self.selected_fields.iter().all(|field| {
                     field.len() <= 128 &&

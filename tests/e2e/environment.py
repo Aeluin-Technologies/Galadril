@@ -982,6 +982,7 @@ def configuration_archive(
                 "database/docker-entrypoint-initdb.d/004-create-galadril-app.sh",
                 "004-create-galadril-app.sh",
             ),
+            ("platform/eskg/postgres/schema.sql", "005-eskg-v2.sql"),
             (
                 "infrastructure/docker/init-scripts/01-init-spicedb.sh",
                 "010-init-spicedb.sh",

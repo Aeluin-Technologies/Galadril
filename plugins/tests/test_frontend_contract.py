@@ -1099,6 +1099,38 @@ def _business_context() -> dict[str, object]:
     }
 
 
+def test_only_reviewed_deductions_can_be_selected() -> None:
+    question: dict[str, object] = {
+        "root": "Asset",
+        "name": "canReach",
+        "program": "Paths",
+        "predicate": "Reach",
+        "arguments": ["A", "C"],
+    }
+
+    def parse(*questions: dict[str, object]) -> FrontendDescriptor:
+        context = {**_business_context(), "model_questions": list(questions)}
+        return FrontendDescriptor.model_validate(
+            {**_descriptor(), "business_context": context}
+        )
+
+    approved = parse(question)
+    assert approved.business_context is not None
+    assert approved.business_context.model_questions[0].name == "canReach"
+    with pytest.raises(ValidationError):
+        parse(question, question)
+    changes: tuple[dict[str, object], ...] = (
+        {"root": "Assignment"},
+        {"name": "category"},
+        {"name": "token"},
+        {"arguments": []},
+        {"proof": "opaque"},
+    )
+    for change in changes:
+        with pytest.raises(ValidationError):
+            parse({**question, **change})
+
+
 def test_business_context_requires_a_packaged_ontology() -> None:
     descriptor = {**_descriptor(), "business_context": _business_context()}
     source = _manifest({_CAPABILITY: descriptor})

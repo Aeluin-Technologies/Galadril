@@ -5,6 +5,7 @@
 
 mod custody;
 mod live;
+mod projection;
 mod solve;
 #[cfg(test)]
 mod tests;
@@ -24,11 +25,33 @@ use crate::application::ports::instances::{InstanceScope, InstanceStore};
 use crate::application::usecases::instances::Installation;
 use crate::application::usecases::pengolo::Principal;
 
+/// Only the host can choose a model transfer. Public queries always target the
+/// browser.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Audience {
+    #[default]
+    Browser,
+    Model,
+}
+
+impl Audience {
+    fn channel(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Browser => ("browser", "ontology_exploration"),
+            Self::Model => ("llm", "extraction"),
+        }
+    }
+}
+
 /// A query may select an atom, never provide the rules or premises.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Question {
     pub(crate) instance_id: String,
+    #[serde(default, deserialize_with = "present_token")]
+    expected_revision: Option<String>,
+    #[serde(skip)]
+    audience: Audience,
     program: String,
     predicate: String,
     arguments: Vec<String>,
@@ -49,6 +72,33 @@ fn present_token<'de, D: serde::Deserializer<'de>>(
 }
 
 impl Question {
+    pub(crate) fn for_model(
+        row: &Instance,
+        declaration: &galadril_registry::domain::frontend::ModelQuestion,
+    ) -> Self {
+        Self {
+            instance_id: row.instance_id.clone(),
+            expected_revision: Some(row.revision.to_string()),
+            audience: Audience::Model,
+            program: declaration.program.clone(),
+            predicate: declaration.predicate.clone(),
+            arguments: declaration.arguments.clone(),
+            proof: None,
+            previous_proof: None,
+        }
+    }
+
+    fn require_revision(&self, row: &Instance) -> Result<()> {
+        ensure!(
+            row.instance_id == self.instance_id &&
+                self.expected_revision
+                    .as_ref()
+                    .is_none_or(|pin| pin == &row.revision.to_string()),
+            "Stale knowledge anchor"
+        );
+        Ok(())
+    }
+
     fn validate(&self) -> Result<Name> {
         ensure!(
             self.proof.is_none() || self.previous_proof.is_none(),
@@ -72,8 +122,13 @@ impl Question {
         admitted: &solve::Admission,
     ) -> Result<Value> {
         let row = history.rows.last().context("No active anchor")?;
-        let (status, receipt) =
+        let (status, mut receipt) =
             solve::solve(admitted, gate, history, self).await?;
+        gate.persist(admitted, &mut receipt).await?;
+        gate.recheck(admitted).await?;
+        if self.audience == Audience::Model {
+            return Ok(json!(status));
+        }
         let proof = match &self.proof {
             Some(token) => token.clone(),
             None => {
@@ -136,6 +191,7 @@ impl GolService {
     ) -> Result<Value> {
         static CAPACITY: Semaphore = Semaphore::const_new(8);
         let _slot = CAPACITY.try_acquire().context("Knowledge capacity")?;
+        question.require_revision(row)?;
         let name = question.validate()?;
         let signer = self
             .backend()?
@@ -155,6 +211,7 @@ impl GolService {
             store,
             history: &history,
             name,
+            audience: question.audience,
         };
         let admitted = gate.admit().await?;
         question.answer(signer, &history, &gate, &admitted).await

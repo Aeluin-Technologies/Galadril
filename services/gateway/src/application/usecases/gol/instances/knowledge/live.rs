@@ -25,6 +25,7 @@ pub(super) struct Live<'a> {
     pub store: &'a dyn InstanceStore,
     pub history: &'a History,
     pub name: Name,
+    pub audience: super::Audience,
 }
 
 fn is_observation_anchor(description: &SymbolDescription) -> bool {
@@ -38,6 +39,13 @@ fn is_observation_anchor(description: &SymbolDescription) -> bool {
 }
 
 impl Live<'_> {
+    fn operation(&self) -> InstanceOperation {
+        match self.audience {
+            super::Audience::Browser => InstanceOperation::Read,
+            super::Audience::Model => InstanceOperation::Model,
+        }
+    }
+
     pub(super) async fn admit(&self) -> Result<Admission> {
         let row = self.history.rows.last().context("No active anchor")?;
         let pin = &row.definition;
@@ -47,7 +55,7 @@ impl Live<'_> {
                 self.actor.user,
                 self.actor.context,
                 row,
-                InstanceOperation::Read,
+                self.operation(),
             )
             .await?;
         let decision = self
@@ -75,12 +83,8 @@ impl Live<'_> {
             "Stale anchor"
         );
         let flow = decision.state.current_label()?;
-        check_sink(
-            decision.backend,
-            &flow,
-            "browser",
-            "ontology_exploration",
-        )?;
+        let (destination, purpose) = self.audience.channel();
+        check_sink(decision.backend, &flow, destination, purpose)?;
         check_sink(decision.backend, &flow, "registry", "persistence")?;
         Ok(Admission {
             program,
@@ -105,9 +109,9 @@ impl Live<'_> {
                 admission: decision,
                 object: resource(row, target)?,
                 revision: &revision,
-                operation: InstanceOperation::Read,
+                operation: self.operation(),
             };
-            data.check(description, InstanceOperation::Read).await?;
+            data.check(description, self.operation()).await?;
             let read =
                 data.access(description.target.clone(), Operation::Read)?;
             let snapshot = data.snapshot(&read).await?;
@@ -151,6 +155,14 @@ impl Live<'_> {
 
 #[async_trait::async_trait]
 impl Gate for Live<'_> {
+    async fn persist(
+        &self,
+        expected: &Admission,
+        receipt: &mut super::Receipt,
+    ) -> Result<()> {
+        super::projection::publish(self, expected, receipt).await
+    }
+
     async fn recheck(&self, expected: &Admission) -> Result<()> {
         let fresh = self.admit().await?;
         ensure!(
@@ -164,14 +176,20 @@ impl Gate for Live<'_> {
     }
 }
 
-/// Storage and browser delivery have separate allowlists. The durable
-/// envelope retains the exact label including all purpose restrictions.
+/// Storage, model transfer and browser delivery have separate allowlists. The
+/// durable envelope retains the exact label including all purpose
+/// restrictions.
 fn check_sink(
     backend: &Backend,
     flow: &Flow,
     destination: &str,
     purpose: &str,
 ) -> Result<()> {
+    let kind = if destination == "llm" {
+        SinkKind::External
+    } else {
+        SinkKind::Internal
+    };
     let destination =
         destination.parse::<galadril_ontology::QualifiedName>()?;
     let purpose = purpose.parse::<galadril_ontology::QualifiedName>()?;
@@ -181,7 +199,7 @@ fn check_sink(
         .get(&destination)
         .context("Unknown channel")?;
     ensure!(
-        sink.kind == SinkKind::Internal && sink.purposes.contains(&purpose),
+        sink.kind == kind && sink.purposes.contains(&purpose),
         "Unapproved disclosure"
     );
     let mut clearance = Clearance::new(sink.clearance);

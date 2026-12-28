@@ -17,7 +17,7 @@ from galadril_plugin_sdk.knowledge import (
 from pydantic import JsonValue
 
 
-def _review(
+def review_proposal(
     approved: InstanceCommit, query: KnowledgeQuery, previous_proof: str | None
 ) -> tuple[InstanceCommit, KnowledgeQuery]:
     """Fail before a durable write for malformed host or observation inputs."""
@@ -59,7 +59,7 @@ async def certify_proposal(
             request ID and identical command. Never switch to a different
             query or discard the predecessor as an automatic fallback.
     """
-    command, question = _review(approved, query, previous_proof)
+    command, question = review_proposal(approved, query, previous_proof)
     saved = await client.commit_proposal(
         result, output_key=output_key, approved=command
     )

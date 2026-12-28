@@ -3,13 +3,15 @@ load("//benchmarks/eskg:worker.bzl", "LINUX_IMAGE")
 load("//build:testing.bzl", "DOCKER_TEST_EXEC_PROPERTIES")
 load("//build/quality:rust.bzl", "engineering_rust_docs")
 
+exports_files(["schema.sql"], visibility = ["//database:__pkg__"])
+
 rust_library(
     name = "postgres",
     srcs = glob(["src/**/*.rs"]),
     crate_name = "eskg_postgres",
     crate_root = "src/lib.rs",
     edition = "2024",
-    visibility = ["//platform/eskg:__subpackages__"],
+    visibility = ["//platform/eskg:__subpackages__", "//services/gateway:__pkg__"],
     deps = [
         "//platform/eskg/core",
         "//platform/eskg/gol",

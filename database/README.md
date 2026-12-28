@@ -47,3 +47,27 @@ The image test verifies both platforms and their SBOM and provenance attestation
 The image is included in `bazel run //:push`, which CI invokes on `main` after
 `bazel test //...` succeeds. Building and testing never publish an image.
 Database publication preserves the `latest` and Git commit SHA tags.
+
+## ESKG v2 publication journal
+
+The Bazel database image installs the [operator migration](../platform/eskg/postgres/schema.sql)
+as 005-eskg-v2.sql on a fresh data directory, after creating the roles.
+For an existing database, take a restorable backup, pause knowledge
+publication and check that the namespace is vacant. Apply the same file once
+with a dedicated migration role that owns the schema, distinct from
+galadril_app. Supply the connection through the operator's usual libpq
+configuration. Never run this as a service startup action.
+
+```sh
+psql -X -v ON_ERROR_STOP=1 -c "SELECT current_database(),current_user,to_regnamespace('eskg')"
+psql -X -v ON_ERROR_STOP=1 -f platform/eskg/postgres/schema.sql
+psql -X -v ON_ERROR_STOP=1 -c "SELECT relname,relrowsecurity,relforcerowsecurity,pg_get_userbyid(relowner) FROM pg_class WHERE relnamespace='eskg'::regnamespace AND relkind='r' ORDER BY relname"
+```
+
+All seven tables must force row security. Check fsync and synchronous_commit
+are on. An existing namespace requires verification against the installed
+version before enabling writes. A schema collision aborts the transaction.
+No stored instance becomes evidence by migration alone. Retain the GOL
+ledger, authority history and protected proof pages with the database.
+On rollback stop publication and preserve those records for reconciliation.
+Never drop the schema or reset the epoch to restore access.

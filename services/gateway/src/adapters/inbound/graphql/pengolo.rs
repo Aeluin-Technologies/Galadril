@@ -535,12 +535,15 @@ pub struct Upload {
     pub headers: Vec<UploadHeader>,
 }
 
-/// User-selected scalar names pinned to the displayed root.
+/// User-selected scalar names or one approved conclusion on the displayed
+/// root.
 #[derive(Debug, Clone, Serialize, GraphQLInputObject)]
 #[serde(rename_all = "camelCase")]
 #[graphql(name = "PengoloFieldConsentInput")]
 pub struct FieldConsentInput {
     pub selected_fields: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deduction: Option<bool>,
     pub expected_revision: Long,
     pub expected_digest: String,
     pub consent: bool,
@@ -939,7 +942,7 @@ mod tests {
         let root = "12345678-1234-1234-1234-123456789abc";
         let variables = serde_json::from_value(serde_json::json!({"input":{
             "idempotencyKey":root, "prompt":"Associations", "modelAlias":"fixture", "temporary":true,
-            "pluginContext":{"facts":{"selectedFields":["category"],"expectedRevision":1,"expectedDigest":"a".repeat(64),"consent":true},"instanceId":root, "workspaceId":root,"revision":root, "version":"1.0.0", "capabilityId":"sample.catalog"}
+            "pluginContext":{"facts":{"deduction":true,"selectedFields":["canReach"],"expectedRevision":1,"expectedDigest":"a".repeat(64),"consent":true},"instanceId":root, "workspaceId":root,"revision":root, "version":"1.0.0", "capabilityId":"sample.catalog"}
         }}))?;
         let (result, errors) = juniper::execute_sync(
             "query($input:PengoloSendInput!) { pluginRoot(input:$input) }",

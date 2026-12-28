@@ -131,6 +131,30 @@ class PluginToolTest(unittest.IsolatedAsyncioTestCase):
                 response.clear()
                 response.update(snapshot)
 
+            selection = FieldConsent.model_validate(
+                {**request, "deduction": True}
+            )
+            unavailable = '{"status":"unavailable"}'
+            self.assertEqual(await read_facts(deps, selection), unavailable)
+            response["deduction"] = True
+            for status in ("supported", "refuted", "unknown", "conflicting"):
+                response["fields"] = {"category": status}
+                memory, record = await WorkingFacts.open(deps, selection)
+                self.assertIn(status, record)
+                self.assertNotIn("sha256", record)
+                self.assertEqual(await read_facts(deps, consent), unavailable)
+                response["fields"] = {"category": "inferred"}
+                with self.assertRaises(ValueError):
+                    await memory.check(deps)
+            with self.assertRaises(ValidationError):
+                FieldConsent.model_validate(
+                    {
+                        **request,
+                        "deduction": True,
+                        "selectedFields": ["category", "serial"],
+                    }
+                )
+
     async def test_exact_references_preserve_pins_and_discard_scope(
         self,
     ) -> None:

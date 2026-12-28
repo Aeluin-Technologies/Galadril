@@ -255,10 +255,13 @@ class FieldConsent(BaseModel):
     )
     expected_digest: Digest = Field(alias="expectedDigest")
     consent: bool = Field(strict=True)
+    deduction: bool = Field(default=False, strict=True)
 
     @model_validator(mode="after")
     def explicit(self) -> "FieldConsent":
         """Reject absent consent and ambiguous selections."""
+        if self.deduction and len(self.selected_fields) != 1:
+            raise ValueError("A conclusion requires exclusive consent")
         if not self.consent or len(set(self.selected_fields)) != len(
             self.selected_fields
         ):

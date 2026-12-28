@@ -246,6 +246,9 @@ rust_binary(
         normal = True,
     ) + [
         "//platform/document-compiler",
+        "//platform/eskg/core",
+        "//platform/eskg/gol",
+        "//platform/eskg/postgres",
         "//platform/execution/protocol",
         "//platform/registry",
         "//platform/telemetry",

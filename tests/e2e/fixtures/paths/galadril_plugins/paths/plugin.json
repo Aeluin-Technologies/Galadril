@@ -66,6 +66,9 @@
         "version": 1,
         "ontology_id": "paths.network",
         "roots": ["Graph"],
+        "model_questions": [
+          {"root": "Graph", "name": "canReach", "program": "Paths", "predicate": "Reach", "arguments": ["A", "C"]}
+        ],
         "documents": false,
         "max_nodes": 1
       }

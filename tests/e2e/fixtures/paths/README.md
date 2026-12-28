@@ -36,3 +36,27 @@ a field-level denial. The operator also removes the only concrete object
 grant during revision 3. Both fresh and recovered queries must fail until
 that grant is restored. The conflict cannot derive unrelated reachability,
 and proof possession grants no model transfer.
+
+The lifecycle also checks the operator journal, reverse postings, unscoped
+application reads and fencing of a five-position component. A separate
+reader grant permits a single reviewed status to reach Scribe. The fixture
+model returns a digest of its projected input. The test compares that digest
+with the exact revision and conflicting status and removes the reader grant
+before re-reading the temporary generation.
+
+Run `//tests/e2e:knowledge_pipeline_test` for the upstream producer boundary.
+It uses Gateway upload, JVM Intake, Kafka, native Rust Vision with the
+deterministic CPU model, durable pipeline results, a scoped Paths installation
+and PostgreSQL. The fixture's source A routes to classifier bucket C. This
+is a statement about one observed routing decision. The operator checks
+the actual stored event and source grants and approves the corresponding
+edge. Repeating the approved command must yield one revision and one
+publication. The plugin worker and approval host run in the test process.
+These checks do not measure prediction quality or production deployment.
+
+The PostgreSQL resolver runs as galadril_app with the tenant bound inside
+a read-only transaction. Compare the active published revision through
+Gateway and check both raw and pipeline permissions in SpiceDB. Require
+refusal for a different database scope, a changed notification and a
+simulated withdrawal between admission and release. A separate privileged
+probe counts revisions and activations after retry.

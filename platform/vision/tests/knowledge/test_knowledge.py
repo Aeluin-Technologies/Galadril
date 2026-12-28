@@ -3,6 +3,7 @@
 from unittest import IsolatedAsyncioTestCase, main
 
 import httpx
+from galadril_pipeline.events import StepResult
 from galadril_plugin_runtime.instances import (
     GatewayInstances,
     InstanceRejected,
@@ -22,7 +23,7 @@ from galadril_plugin_sdk.knowledge import (
     Observation,
     Observations,
 )
-from galadril_vision.knowledge import certify_proposal
+from galadril_vision.knowledge import Capture, certify_capture, certify_proposal
 from pydantic import JsonValue, TypeAdapter, ValidationError
 
 _OBJECT = TypeAdapter(dict[str, JsonValue])
@@ -151,6 +152,79 @@ class KnowledgeTests(IsolatedAsyncioTestCase):
             }
         return httpx.Response(200, json={"data": result})
 
+    async def test_capture_is_bound_to_the_authorized_event_and_review(
+        self,
+    ) -> None:
+        approved = _approval(self.row)
+        event = StepResult.model_validate(
+            {
+                "tenant_id": "tenant",
+                "pipeline": "tenant/route/published",
+                "step": "infer",
+                "step_type": "inference",
+                "resource_class": "cpu",
+                "duration_seconds": 0.1,
+                "event_id": approved.request_id,
+                "command_id": self.row.instance_id,
+                "correlation_id": self.row.workspace_id,
+                "status": "completed",
+                "output": {
+                    "record": {
+                        "tenant_id": "tenant",
+                        "storage_path": "s3://lake/private",
+                    },
+                    "data": {
+                        "model_name": "reviewed",
+                        "prediction": {"label": "A", "confidence": 0.1},
+                    },
+                },
+            }
+        )
+        capture = Capture.review(event, approved)
+        self.assertNotIn("private", repr(capture))
+        current = event
+        reads = 0
+
+        async def resolve() -> StepResult:
+            nonlocal reads
+            reads += 1
+            return current
+
+        async def submit() -> KnowledgeResult:
+            return await certify_capture(
+                self.client,
+                capture,
+                resolve,
+                _output(self.row),
+                output_key="graph",
+                approved=approved,
+                query=_QUERY,
+            )
+
+        changes: tuple[dict[str, object], ...] = (
+            {"tenant_id": "other"},
+            {"pipeline": "tenant/route/other"},
+            {"status": "failed"},
+            {"admission": "transient-authority"},
+            {"output": {}},
+            {"event_id": self.row.instance_id},
+        )
+        for change in changes:
+            current = StepResult.model_validate(
+                {**event.model_dump(), **change}
+            )
+            with self.assertRaises(InstanceRejected):
+                await submit()
+        self.assertEqual(self.requests, [])
+        reads = 0
+        current = event
+        self.assertEqual((await submit()).status, "supported")
+        self.assertGreaterEqual(reads, 2)
+        event.output.clear()
+        with self.assertRaises(InstanceRejected):
+            await submit()
+        self.assertEqual(len(self.requests), 2)
+
     async def test_exact_approval_query_recovery_and_revocation(self) -> None:
         answer = await certify_proposal(
             self.client,
@@ -168,6 +242,7 @@ class KnowledgeTests(IsolatedAsyncioTestCase):
         )
         expected = {
             "operation": "knowledge",
+            "expected_revision": str(self.row.revision),
             "instance_id": self.row.instance_id,
             "program": "Paths",
             "predicate": "Reach",
@@ -342,7 +417,7 @@ class KnowledgeTests(IsolatedAsyncioTestCase):
                 KnowledgeQuery(
                     program="Paths", predicate="Reach", arguments=bad
                 )
-        for invalid in ("0", "01", "-1", str(2**64)):
+        for invalid in ("0", "01", "-1", "18446744073709551616"):
             with self.assertRaises(ValidationError):
                 KnowledgeResult.model_validate(_answer(invalid))
         for status in ("supported", "refuted", "conflicting", "unknown"):

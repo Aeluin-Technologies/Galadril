@@ -67,6 +67,7 @@ async fn only_consented_nonsecret_root_fields_leave_the_model_boundary()
     let context = QueryContext::default();
     let user = actor(&context);
     let mut consent = crate::domain::pengolo::FieldConsent {
+        deduction: false,
         selected_fields: vec!["title".into()],
         expected_revision: root.revision,
         expected_digest: root.definition.sha256.clone(),

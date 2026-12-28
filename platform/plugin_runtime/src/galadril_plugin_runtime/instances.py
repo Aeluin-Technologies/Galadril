@@ -193,6 +193,11 @@ class GatewayInstances:
         self._http = http
         self._token = token
 
+    def require_tenant(self, tenant_id: str) -> None:
+        """Reject a foreign producer before requesting a Gateway credential."""
+        if tenant_id != self._settings.tenant_id:
+            raise InstanceRejected()
+
     async def _invoke(
         self, request: dict[str, JsonValue], *, field: _Field = "pluginContext"
     ) -> str:

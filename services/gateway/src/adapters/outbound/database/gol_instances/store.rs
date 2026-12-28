@@ -9,7 +9,7 @@ use super::super::connection::Database;
 use super::{ledger, links};
 use crate::application::ports::instances::{
     CommitGuard, Conflict, InstanceCommit, InstanceQuery, InstanceScope,
-    InstanceStore,
+    InstanceStore, Origin,
 };
 
 #[cfg(test)]
@@ -90,6 +90,42 @@ async fn lock_source(
 
 #[async_trait::async_trait]
 impl InstanceStore for PgInstanceStore {
+    async fn origin(
+        &self,
+        scope: &InstanceScope,
+        row: &Instance,
+    ) -> Result<Origin> {
+        let mut tx = scoped_transaction(&self.database, scope).await?;
+        // Before project writers were introduced, every record was personal.
+        let (writer, request): (String, String) = sqlx::query_as(
+            "SELECT COALESCE(writer_id, owner_id), request_id
+             FROM gol_instance_revisions
+             WHERE instance_id=$1 AND revision=$2 AND payload=$3",
+        )
+        .bind(&row.instance_id)
+        .bind(i64::try_from(row.revision)?)
+        .bind(Json(row))
+        .fetch_one(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(Origin { writer, request })
+    }
+
+    async fn publish_knowledge(
+        &self,
+        projection: crate::application::ports::instances::Projection<'_>,
+        access: &dyn CommitGuard,
+    ) -> Result<[u8; 32]> {
+        static CAPACITY: tokio::sync::Semaphore =
+            tokio::sync::Semaphore::const_new(2);
+        let _slot = CAPACITY.try_acquire()?;
+        tokio::time::timeout(
+            Duration::from_secs(30),
+            super::knowledge::publish(&self.database, projection, access),
+        )
+        .await?
+    }
+
     async fn get(
         &self,
         scope: &InstanceScope,

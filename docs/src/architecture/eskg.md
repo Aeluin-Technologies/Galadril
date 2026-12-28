@@ -1,5 +1,7 @@
 # ESKG graph contract (v1)
 
+For certified plugin observations, see the [ESKG v2 integration](eskg-v2.md).
+
 The instance graph records evidence, identities, and temporal structure.
 Registry owns ontology definitions and their immutable revisions. An ontology
 resource is never an instance-graph vertex label or an authorization namespace.

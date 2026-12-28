@@ -38,6 +38,7 @@ class _SelectedFacts(BaseModel):
     )
     revision: int = Field(ge=1, le=2**53 - 1)
     sha256: Digest
+    deduction: bool = False
     fields: dict[Name, str | bool] = Field(
         min_length=1, max_length=16, repr=False
     )
@@ -73,7 +74,16 @@ async def read_facts(deps: Dependencies, consent: FieldConsent) -> str:
             raise ValueError("Facts unavailable")
         facts = _SelectedFacts.model_validate_json(response.content)
         if (
-            facts.revision != consent.expected_revision
+            facts.deduction != consent.deduction
+            or facts.revision != consent.expected_revision
+            or (
+                facts.deduction
+                and any(
+                    value
+                    not in ("supported", "refuted", "unknown", "conflicting")
+                    for value in facts.fields.values()
+                )
+            )
             or facts.sha256 != consent.expected_digest
             or set(facts.fields) != set(consent.selected_fields)
             or any(
@@ -89,7 +99,11 @@ async def read_facts(deps: Dependencies, consent: FieldConsent) -> str:
             outcome = _Outcome.STALE_OR_UNRELATED
             raise ValueError("Unrelated response")
         outcome = _Outcome.VERIFIED
-        return facts.model_dump_json()
+        if facts.deduction:
+            return json.dumps(
+                {"revision": facts.revision, "conclusion": facts.fields}
+            )
+        return facts.model_dump_json(exclude_defaults=True)
     except httpx.TimeoutException:
         outcome = _Outcome.TIMEOUT
         return '{"status":"unavailable"}'
@@ -203,6 +217,10 @@ def plugin_toolset(
     tools = FunctionToolset[Dependencies](
         tools=[current_references, related_instances], timeout=35
     )
+    if consent is not None and consent.deduction:
+        # The host injects and rechecks the sole approved answer. No tool
+        # can replace the selected proposition or expand its neighborhood.
+        return FunctionToolset[Dependencies](tools=[], timeout=35)
     if consent is not None:
 
         @tools.tool

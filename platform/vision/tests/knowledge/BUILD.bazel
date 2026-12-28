@@ -8,6 +8,7 @@ py_test(
     srcs = ["test_knowledge.py"],
     legacy_create_init = False,
     deps = [
+        "//platform/pipeline/src/galadril_pipeline",
         "//platform/plugin_runtime:instances",
         "//platform/plugin_sdk",
         "//platform/vision/src/galadril_vision/knowledge",

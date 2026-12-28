@@ -1009,6 +1009,7 @@ test("certified knowledge rechecks a saved proof and clears it on denial", async
     if (request.operation === "knowledge") {
       expect(request).toEqual({
         operation: "knowledge",
+        expected_revision: String(instance.revision),
         instance_id: instance.instance_id,
         program: "Paths",
         predicate: "Reach",

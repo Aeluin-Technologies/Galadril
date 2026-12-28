@@ -230,3 +230,65 @@ does not inject conclusions into inference or causal pipelines.
 The transport tests in `//platform/vision/tests/knowledge:test_knowledge`
 use the production client and an in-memory HTTP transport. Live authorization,
 storage and proof verification require the Gateway integration suite.
+
+### Reviewed inference captures
+
+An authorized host can also use `Capture.review` and `certify_capture`.
+First load the complete committed inference and its original publication
+through the source owner. Pin the source, model revision, quality and time
+evidence in the producer's durable store. Use the inference event UUID as
+the GOL request ID. Review the exact projection and target with a separate
+decision. The private comparison digest covers the entire result and
+approved command. Preserve the digest with that decision.
+
+```python
+from galadril_vision.knowledge import Capture, certify_capture
+
+capture = Capture.review(await resolve_authorized_result(), reviewed_commit)
+answer = await certify_capture(
+    client, capture, resolve_authorized_result, proposal,
+    output_key=approved_output_key,
+    approved=reviewed_commit,
+    query=question,
+)
+```
+
+The host supplies the resolver independently of the plugin. It must load
+the original durable result and reauthorize the pipeline, source and
+transfer on every call. Reject a missing, superseded or unverifiable event.
+The helper compares the approved pin before writing, after the commit and
+before returning a conclusion. A broker message, cached callback or digest
+alone cannot authorize this transfer. If revocation races with the commit,
+withhold the answer and reconcile the separately committed observation.
+The host owns withdrawal of previously approved disclosures. The helper
+does not create a subscription or automatically convert predictions into
+facts.
+
+For the native Vision ledger use
+`//platform/vision/src/galadril_vision/knowledge:postgres`. Keep the
+authorization callback and the publication coordinates in the trusted
+host. Use the existing tenant transaction and an independently reviewed
+source path. Open a new transaction for each resolution.
+
+```python
+from galadril_vision.knowledge.postgres import read_inference
+
+async def resolve_authorized_result():
+    async with postgres.tenant_connection(review.tenant_id) as connection:
+        return await read_inference(
+            connection, notification,
+            tenant_id=review.tenant_id,
+            pipeline_id=review.pipeline_id,
+            revision=review.published_revision_id,
+            step=review.step,
+            storage_path=review.source_path,
+            authorize=review.reauthorize_transfer,
+        )
+```
+
+The callback checks the same caller, publication, source, model and
+destination before the query and again before disclosure. The adapter
+requires active row security, an exact leased completion and a matching
+native result wire and JSON audit row. It refuses ambiguous or legacy
+entries, transient admissions and mismatched notifications. Never use a
+maintenance role or derive a transfer grant from a Kafka message.

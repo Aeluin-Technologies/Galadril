@@ -217,6 +217,10 @@ host approval paths for writes.
 
 ## Certified knowledge on a plugin instance
 
+The SDK sends `expected_revision` on every read so a stale caller cannot
+trigger publication at a newer head. See [ESKG v2](../../docs/src/architecture/eskg-v2.md)
+for journal setup, locator migration and optional model questions.
+
 Declare an entity with a String field named `observations` and an anchored
 rules block in the same published module. The trusted host reads and replaces
 one complete active instance. The existing instance body limit also applies to

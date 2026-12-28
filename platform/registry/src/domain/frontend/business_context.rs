@@ -31,6 +31,35 @@ pub struct DocumentImportRule {
     pub source_digest_field: Option<String>,
 }
 
+/// A single proposition approved for explicit, per-generation model transfer.
+/// The host resolves the named program against the current ontology.
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModelQuestion {
+    /// Eligible root entity.
+    pub root: String,
+    /// Consent label distinct from scalar fields.
+    pub name: String,
+    /// Installed GOL program.
+    pub program: String,
+    /// Ground predicate.
+    pub predicate: String,
+    /// Ordered constants, including deliberate repetitions.
+    pub arguments: Vec<String>,
+}
+
+impl ModelQuestion {
+    fn valid(&self) -> bool {
+        (1..=8).contains(&self.arguments.len()) &&
+            [&self.name, &self.program, &self.predicate]
+                .into_iter()
+                .chain(&self.arguments)
+                .all(|item| {
+                    item.len() <= 64 && item.parse::<Name>().is_ok()
+                })
+    }
+}
+
 /// A release may request a bounded subset of a published ontology.
 /// The host still resolves each symbol and authorizes each operation.
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
@@ -54,6 +83,10 @@ pub struct BusinessContext {
     /// selection.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub model_fields: BTreeMap<String, Vec<String>>,
+    /// Only the status of an explicitly selected proposition may be
+    /// transferred.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub model_questions: Vec<ModelQuestion>,
     /// Maximum number of nodes in one projection, including the root.
     pub max_nodes: u8,
     /// Only logical slots and intended uses may appear in the descriptor.
@@ -116,6 +149,21 @@ impl BusinessContext {
                 "Invalid model field declaration"
             );
         }
+        let mut questions = BTreeSet::new();
+        ensure!(
+            self.model_questions.len() <= 16 &&
+                self.model_questions.iter().all(|q| {
+                    self.roots.contains(&q.root) &&
+                        q.valid() &&
+                        self.eligible_field(&q.name) &&
+                        !self
+                            .model_fields
+                            .get(&q.root)
+                            .is_some_and(|fields| fields.contains(&q.name)) &&
+                        questions.insert((&q.root, &q.name))
+                }),
+            "Invalid model question declaration"
+        );
         let mut imports = BTreeSet::new();
         ensure!(
             self.document_imports.len() <= 16 &&

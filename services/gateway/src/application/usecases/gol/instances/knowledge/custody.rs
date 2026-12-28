@@ -35,7 +35,16 @@ impl Selector {
         request: &Question,
     ) -> Result<Self> {
         let collection = hash(
-            b"galadril.knowledge.collection.v1\0",
+            // Preserve the published browser certificate format. The model
+            // channel has its own domain and never accepts a browser proof.
+            match request.audience {
+                super::Audience::Browser => {
+                    b"galadril.knowledge.collection.v1\0"
+                },
+                super::Audience::Model => {
+                    b"galadril.knowledge.llm.extraction.v2\0"
+                },
+            },
             &(
                 &row.tenant_id,
                 &row.actor_id,
@@ -62,11 +71,13 @@ impl Selector {
 pub(super) struct Receipt {
     selector: Selector,
     first: u64,
-    last: u64,
+    pub(super) last: u64,
     dependencies: [u8; 32],
     execution: [u8; 32],
     pub flow: Flow,
     pub certificate: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkpoint: Option<super::projection::Checkpoint>,
 }
 
 impl Receipt {
@@ -201,6 +212,7 @@ impl History {
             dependencies: dependencies(&self.rows)?,
             flow: proof.flow().clone(),
             certificate: URL_SAFE_NO_PAD.encode(proof.bytes()),
+            checkpoint: None,
         })
     }
 }

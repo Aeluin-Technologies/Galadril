@@ -20,6 +20,19 @@ EXTENSION_INITIALIZATION = (
 class DockerfileContractTest(unittest.TestCase):
     """Protects the network contract of the database image."""
 
+    def test_journal_migration_matches_live_fixture_after_role_creation(
+        self,
+    ) -> None:
+        """Both installation paths must use the operator-owned schema verbatim."""
+        root = DOCKERFILE.parent
+        scripts = root / "build_context" / "docker-entrypoint-initdb.d"
+        role = scripts / ROLE_INITIALIZATION.name
+        journal = scripts / "005-eskg-v2.sql"
+        source = root.parent / "platform" / "eskg" / "postgres" / "schema.sql"
+        self.assertEqual(role.read_bytes(), ROLE_INITIALIZATION.read_bytes())
+        self.assertLess(role.name, journal.name)
+        self.assertEqual(journal.read_bytes(), source.read_bytes())
+
     def test_ldconfig_retries_only_emulator_segfaults(self) -> None:
         wrapper = DOCKERFILE.parent / "ldconfig-retry.sh"
         for failures, status, expected, attempts in [

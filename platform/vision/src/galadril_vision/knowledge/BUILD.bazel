@@ -5,13 +5,30 @@ py_library(
     name = "knowledge",
     srcs = [
         "__init__.py",
+        "capture.py",
         "host.py",
     ],
     imports = ["../.."],
     visibility = ["//visibility:public"],
     deps = [
+        "//platform/pipeline/src/galadril_pipeline",
+        "//platform/pipeline/src/galadril_pipeline/config",
         "//platform/plugin_runtime:instances",
         "//platform/plugin_sdk",
         "@pip//pydantic",
+    ],
+)
+
+py_library(
+    name = "postgres",
+    srcs = ["postgres.py"],
+    imports = ["../.."],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":knowledge",
+        "//platform/pipeline/src/galadril_pipeline",
+        "//platform/plugin_runtime:instances",
+        "@pip//psycopg",
+        "@pip//psycopg_binary",  # keep
     ],
 )

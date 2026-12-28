@@ -287,6 +287,14 @@ export const eligibleFields = (
   );
 };
 
+/** Show only release-approved propositions for this exact root type. */
+export const eligibleQuestions = (
+  root: LinkedRecord,
+  context: BusinessContext,
+) =>
+  context.modelQuestions?.filter((question) => question.root === root.symbol) ??
+  [];
+
 /** Send names and immutable coordinates only. Gateway must re-admit the exact values. */
 export const fieldConsent = (
   root: LinkedRecord,
@@ -296,13 +304,21 @@ export const fieldConsent = (
 ) => {
   if (!selected.length) return undefined;
   const available = eligibleFields(root, context);
+  const deduction = eligibleQuestions(root, context).some(({ name }) =>
+    selected.includes(name),
+  );
   if (
     !consent ||
     selected.length > 16 ||
-    !selected.every((name) => available.some((field) => field.name === name))
+    (deduction
+      ? selected.length !== 1
+      : !selected.every((name) =>
+          available.some((field) => field.name === name),
+        ))
   )
     reject();
   return {
+    ...(deduction ? { deduction: true } : {}),
     selectedFields: unique([...selected]),
     expectedRevision: root.revision,
     expectedDigest: root.sha256,

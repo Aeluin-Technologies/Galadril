@@ -4,6 +4,7 @@ import {
   pluginQuestion,
   fieldConsent,
   eligibleFields,
+  eligibleQuestions,
   type LinkedRecord,
 } from "~/utils/plugin-instances";
 import {
@@ -31,7 +32,11 @@ const options = computed(() =>
 const selected = ref("");
 const prompt = ref("");
 const fields = computed(() => eligibleFields(props.root, props.context));
+const questions = computed(() => eligibleQuestions(props.root, props.context));
 const shared = ref<string[]>([]);
+const deduction = computed(() =>
+  questions.value.some(({ name }) => shared.value.includes(name)),
+);
 const approved = ref(false);
 const resetConsent = () => {
   approved.value = false;
@@ -56,6 +61,19 @@ const clear = () => {
   shared.value = [];
   answer.value = "";
 };
+watch(
+  () => [
+    props.root,
+    props.context,
+    session.value?.subject,
+    session.value?.tenant,
+  ],
+  () => {
+    clear();
+    emit("denied");
+  },
+  { flush: "sync" },
+);
 onBeforeUnmount(clear);
 onDeactivated(clear);
 
@@ -178,7 +196,7 @@ const ask = async () => {
         maxlength="32768"
       />
       <fieldset
-        v-if="fields.length"
+        v-if="fields.length || questions.length"
         class="cds--fieldset studio-extension-group"
       >
         <legend class="cds--label">{{ $t("instances.fields") }}</legend>
@@ -186,20 +204,41 @@ const ask = async () => {
           v-for="field in fields"
           :key="field.name"
           :model-value="shared.includes(field.name)"
-          :disabled="pending"
+          :disabled="pending || deduction"
           :label="field.name + ' · ' + field.value"
           class="studio-extension-value whitespace-pre-wrap"
           @update:model-value="toggle(field.name, $event)"
+        />
+        <UiCheckbox
+          v-for="question in questions"
+          :key="question.name"
+          :model-value="shared.includes(question.name)"
+          :disabled="
+            pending || (!!shared.length && !shared.includes(question.name))
+          "
+          :label="
+            $t('instances.conclusionChoice', {
+              name: question.name,
+              program: question.program,
+              predicate: question.predicate,
+              args: question.arguments.join(', '),
+            })
+          "
+          class="studio-extension-value whitespace-pre-wrap"
+          @update:model-value="toggle(question.name, $event)"
         />
         <UiCheckbox
           v-if="shared.length"
           v-model="approved"
           :disabled="pending"
           :label="
-            $t('instances.consent', {
-              model: selected,
-              revision: root.revision,
-            })
+            $t(
+              deduction ? 'instances.conclusionConsent' : 'instances.consent',
+              {
+                model: selected,
+                revision: root.revision,
+              },
+            )
           "
         />
       </fieldset>
