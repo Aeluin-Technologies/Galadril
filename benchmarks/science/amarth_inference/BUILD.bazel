@@ -1,10 +1,23 @@
 load("@rules_python//python:defs.bzl", "py_library", "py_test")
 load("@rules_rust//rust:defs.bzl", "rust_binary")
-load(":audit/references.bzl", "PY313", "environment", "reference_test")
+load(":audit/references.bzl", "PY311", "PY313", "environment", "reference_test")
 
 environment("y0", PY313)
 
+environment("ananke", PY311)
+
 reference_test("y0_official", "y0", PY313)
+
+py_test(
+    name = "ananke_reference_test",
+    size = "small",
+    srcs = [
+        "audit/ananke_reference.py",
+        "audit/ananke_reference_test.py",
+    ],
+    imports = ["../.."],
+    main = "audit/ananke_reference_test.py",
+)
 
 genrule(
     name = "native_reports",
