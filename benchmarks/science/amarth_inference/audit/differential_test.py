@@ -63,3 +63,7 @@ class DifferentialTest(unittest.TestCase):
         rows = [(False, False), (True, True), (False, None), (True, False)]
         self.assertEqual(summarize(rows), (1, 1, 1, 1))
         self.assertEqual(summarize([(False, None)] * 384), (0, 0, 0, 384))
+
+
+if __name__ == "__main__":
+    unittest.main()
