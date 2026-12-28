@@ -2,6 +2,9 @@
 
 import unittest
 from dataclasses import replace
+from unittest.mock import patch
+
+from amarth.discovery.constraint import StaticDesign
 
 from report import summarize
 from static_panel import Counts, evaluate, measure, truth
@@ -53,12 +56,87 @@ class PanelTest(unittest.TestCase):
             score=measure(trial.method, expected, None),
             control=Counts(0, 0, 3),
         )
-        result = summarize([success, missing])
+        # Fabricate archive records from development data, never draw holdout rows.
+        result = summarize(
+            [
+                replace(success if i % 2 else missing, split=2, repetition=i)
+                for i in range(1, 101)
+            ]
+        )
         self.assertFalse(result.clean_replay)
         self.assertFalse(result.recovery_thresholds)
         self.assertEqual(result.skeleton.recall, 0.5)
         self.assertEqual(result.accepted_skeleton.recall, 1.0)
         self.assertEqual(result.control_difference, (0.0, 0.0))
+
+    def test_adapter_errors(self) -> None:
+        """A broken adapter cannot erase a successful independent replay."""
+        for error in (
+            RuntimeError("crash"),
+            ValueError("Invalid endpoint axes"),
+            ValueError("Unsupported causal-learn version"),
+        ):
+            with (
+                self.subTest(error=error),
+                patch("static_panel.fit_static", side_effect=error),
+            ):
+                row = evaluate(1, 0, 1)[0]
+                self.assertIsNotNone(row.reference)
+                self.assertIsNone(row.actual)
+                self.assertEqual(row.status, "failed")
+                self.assertEqual(row.reference_status, "ok")
+                self.assertTrue(row.adapter_status.startswith("failed:"))
+        with patch(
+            "static_panel.fit_static",
+            side_effect=ValueError("Singular covariance"),
+        ):
+            row = evaluate(1, 0, 1)[0]
+            self.assertEqual(row.status, "abstained")
+            self.assertIsNotNone(row.reference)
+
+    def test_reference_errors(self) -> None:
+        """The direct call may fail without preventing adapter execution."""
+        with patch("static_panel._official", side_effect=RuntimeError("crash")):
+            row = evaluate(1, 0, 1)[0]
+        self.assertIsNotNone(row.actual)
+        self.assertIsNone(row.reference)
+        self.assertEqual(row.status, "failed")
+        self.assertEqual(row.adapter_status, "ok")
+        self.assertTrue(row.reference_status.startswith("failed:"))
+
+    def test_refusal_reason(self) -> None:
+        """Field names in validation text cannot authorize a refusal."""
+        with self.assertRaises(ValueError) as problem:
+            StaticDesign.model_validate({"causal_sufficiency": False})
+        with patch("static_panel.StaticDesign", side_effect=problem.exception):
+            self.assertEqual(evaluate(4, 0, 1)[0].status, "unexpected_refusal")
+
+    def test_archive_shape(self) -> None:
+        """Require complete holdout coverage even on all-refusal records."""
+        row = evaluate(1, 0, 1)[0]
+        archive = [replace(row, repetition=i, split=2) for i in range(1, 101)]
+        invalid = [
+            [],
+            archive[:-1],
+            [replace(t, split=0) for t in archive],
+            [
+                replace(
+                    t,
+                    score=None,
+                    control=None,
+                    status="refused",
+                    actual=None,
+                    reference=None,
+                )
+                for t in archive
+            ],
+            [replace(t, case=5) for t in archive],
+        ]
+        for index, records in enumerate(invalid):
+            with self.subTest(index=index), self.assertRaises(ValueError):
+                summarize(records)
+        invalid_match = replace(archive[0], reference=None)
+        self.assertFalse(summarize([invalid_match, *archive[1:]]).clean_replay)
 
     def test_replay(self) -> None:
         """Use only the development split to exercise all official providers."""
