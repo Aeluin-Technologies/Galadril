@@ -11,6 +11,16 @@ py_library(
 )
 
 py_library(
+    name = "panel",
+    srcs = ["panel.py"],
+    imports = ["../.."],
+    deps = [
+        ":proposal",
+        "//platform/amarth/src/amarth",
+    ],
+)
+
+py_library(
     name = "power",
     srcs = ["power.py"],
     imports = ["../.."],
@@ -30,6 +40,7 @@ py_library(
         "//platform/amarth/tests:__pkg__",
     ],
     deps = [
+        ":panel",
         ":power",
         ":proposal",
     ],

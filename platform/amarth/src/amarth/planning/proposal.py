@@ -1,4 +1,4 @@
-"""Private, prospective cost of exactly one independently approved contrast."""
+"""Bind an independent price schedule to a replayed study transition."""
 
 from dataclasses import dataclass
 from hashlib import sha256
@@ -13,14 +13,7 @@ from amarth.study import FollowUpReview, review_follow_up
 type _Count = Annotated[int, Field(ge=0, le=2**63 - 1)]
 
 
-class Basis(BaseModel):
-    """External design and prices, fixed before independent acquisition.
-
-    The protocol digest binds the environment, population, response scale,
-    horizon and all assumptions of the balanced Gaussian profile. The owner
-    must authenticate this declaration separately from both study documents.
-    """
-
+class _Registration(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         strict=True,
@@ -29,6 +22,21 @@ class Basis(BaseModel):
         revalidate_instances="always",
         hide_input_in_errors=True,
     )
+
+    def digest(self) -> str:
+        """Hash the validated v1 encoding, including every resource limit."""
+        checked = type(self).model_validate(self, strict=True)
+        return sha256(checked.model_dump_json().encode()).hexdigest()
+
+
+class Basis(_Registration):
+    """External design and prices, fixed before independent acquisition.
+
+    The protocol digest binds the environment, population, response scale,
+    horizon and all assumptions of the balanced Gaussian profile. The owner
+    must authenticate this declaration separately from both study documents.
+    """
+
     profile: Literal["fixed_balanced_gaussian_v1"]
     parent_run: Digest
     parent_sha256: Digest
@@ -42,10 +50,25 @@ class Basis(BaseModel):
     available: _Count
     capacity: _Count
 
-    def digest(self) -> str:
-        """Hash the validated v1 encoding, including every resource limit."""
-        checked = Basis.model_validate(self, strict=True)
-        return sha256(checked.model_dump_json().encode()).hexdigest()
+
+class PanelBasis(_Registration):
+    """Quote each complete column once for a fixed independent cohort.
+
+    The externally approved protocol binds the field meanings, population,
+    sample count, collection process and analysis assumptions. Prices are
+    additive whole-cohort costs in one accounting unit.
+    """
+
+    profile: Literal["fixed_observational_panel_v1"]
+    parent_run: Digest
+    parent_sha256: Digest
+    child_sha256: Digest
+    protocol_sha256: Digest
+    prices: tuple[
+        tuple[Name, Annotated[int, Field(ge=1, le=2**63 - 1)]], ...
+    ] = Field(min_length=2, max_length=12)
+    accounting_unit: Name
+    available: _Count
 
 
 @dataclass(frozen=True, slots=True)
@@ -96,6 +119,24 @@ def _fingerprint(document: str) -> str:
     return sha256(encoded).hexdigest()
 
 
+def bound_review(
+    parent_run: str,
+    parent_raw: str,
+    child_raw: str,
+    checked: Basis | PanelBasis,
+    expected_digest: str,
+) -> FollowUpReview:
+    """Check a validated registration against both documents before replay."""
+    if (
+        checked.digest() != expected_digest
+        or checked.parent_run != parent_run
+        or checked.parent_sha256 != _fingerprint(parent_raw)
+        or checked.child_sha256 != _fingerprint(child_raw)
+    ):
+        raise ValueError("Unbound planning input")
+    return review_follow_up(parent_run, parent_raw, child_raw)
+
+
 def propose_budget(
     parent_run: str,
     parent_raw: str,
@@ -106,14 +147,9 @@ def propose_budget(
 ) -> Review:
     """Bind the plan before scientific work and charge one shared contrast."""
     checked = Basis.model_validate(basis, strict=True)
-    if (
-        checked.digest() != expected_digest
-        or checked.parent_run != parent_run
-        or checked.parent_sha256 != _fingerprint(parent_raw)
-        or checked.child_sha256 != _fingerprint(child_raw)
-    ):
-        raise ValueError("Unbound planning input")
-    review = review_follow_up(parent_run, parent_raw, child_raw)
+    review = bound_review(
+        parent_run, parent_raw, child_raw, checked, expected_digest
+    )
     if not review.requests:
         return Review(review, checked, None)
     if (

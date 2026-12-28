@@ -6,6 +6,7 @@ from pathlib import Path
 from random import Random
 from statistics import mean, median
 from time import perf_counter
+from typing import TYPE_CHECKING
 from unittest.mock import patch
 
 import pytest
@@ -13,6 +14,9 @@ from amarth.experiment import Method, Record, Scope
 from amarth.observations import Observation, ObservationWindow
 from amarth.study import Investigation, Report, investigate
 from pydantic import ValidationError
+
+if TYPE_CHECKING:
+    from amarth.planning import PanelBasis
 
 _ASSUMPTIONS = ["causal_sufficiency", "linear_additive", "independent_errors"]
 
@@ -965,6 +969,146 @@ def test_one_budget_for_all_reviewed_rivals(
     )
     skipped = review_budget(key, old, new, observed, observed.digest())
     assert not skipped.follow_up.requests and skipped.quote is None
+
+
+def _panel_basis(
+    documents: tuple[str, str, str],
+    prices: tuple[tuple[str, int], ...],
+    available: int,
+) -> "PanelBasis":
+    from hashlib import sha256
+
+    from amarth.planning import PanelBasis
+
+    key, parent, child = documents
+    return PanelBasis(
+        profile="fixed_observational_panel_v1",
+        parent_run=key,
+        parent_sha256=sha256(parent.encode()).hexdigest(),
+        child_sha256=sha256(child.encode()).hexdigest(),
+        protocol_sha256="b" * 64,
+        prices=prices,
+        accounting_unit="credit",
+        available=available,
+    )
+
+
+def test_review_panel_keeps_every_cheapest_measurement() -> None:
+    """Compare every price ordering with the three pairwise sums."""
+    from itertools import product
+
+    from amarth.planning import review_panel
+
+    graphs = [_graph("common", "zx zm zy"), _graph("collider", "xz mz yz")]
+    docs = _transition(_plan(graphs=graphs))
+    for x, m, y in product((1, 2, 4), repeat=3):
+        costs = {("m", "x"): m + x, ("m", "y"): m + y, ("x", "y"): x + y}
+        prices = (("z", 1), ("x", x), ("m", m), ("y", y))
+        basis = _panel_basis(docs, prices, 5)
+        result = review_panel(*docs, basis, basis.digest())
+        assert result.follow_up.report.model_dump_json() == docs[2]
+        quote = result.quote
+        assert quote is not None and quote.requires_review
+        assert quote.cost == min(costs.values())
+        assert quote.shortfall == max(0, quote.cost - 5)
+        assert quote.panels == tuple(
+            panel for panel, price in costs.items() if price == quote.cost
+        )
+
+
+def test_review_panel_can_beat_the_union_of_pairwise_minima() -> None:
+    """The cheapest witness per pair overspends the shared budget."""
+    from amarth.planning import review_panel
+
+    graphs = [
+        _graph("a", "xy mz"),
+        _graph("b", "xz my"),
+        _graph("c", "xy xz mz"),
+    ]
+    docs = _transition(_plan(graphs=graphs))
+    prices = (("x", 1), ("m", 2), ("y", 4), ("z", 8))
+    basis = _panel_basis(docs, prices, 11)
+    result = review_panel(*docs, basis, basis.digest())
+    guide = result.follow_up.report.dossier.revision_plan
+    assert guide is not None
+    tariff = dict(prices)
+
+    def cost(columns: tuple[str, str]) -> int:
+        return sum(tariff[c] for c in columns)
+
+    greedy: set[str] = set()
+    for probe in guide.probes:
+        assert all(not w.given for w in probe.alternatives)
+        pairs = (w.variables for w in probe.alternatives)
+        greedy.update(min(pairs, key=cost))
+    assert sum(tariff[c] for c in greedy) == 13
+    quote = result.quote
+    assert quote is not None and quote.shortfall == 0
+    assert quote.panels == (("m", "x", "z"),) and quote.cost == 11
+
+
+def test_review_panel_shares_columns_without_erasing_unresolved_pairs() -> None:
+    """Cover every witnessed pair while retaining a randomized request."""
+    from amarth.planning import review_panel
+
+    graphs = [
+        _graph("common", "zx zm zy"),
+        _graph("collider", "xz mz yz"),
+        _graph("mixed", "xz mz zy"),
+        _graph("chain", "xz zm zy"),
+    ]
+    docs = _transition(_plan(graphs=graphs))
+    prices = (("x", 3), ("m", 2), ("y", 7), ("z", 1))
+    basis = _panel_basis(docs, prices, 11)
+    result = review_panel(*docs, basis, basis.digest())
+    (pending,) = result.follow_up.requests
+    assert (pending.no_path, pending.path_possible) == ("common", "chain")
+    quote = result.quote
+    assert quote is not None and quote.requires_review
+    assert quote.panels == (("m", "x", "y"),)
+    assert quote.cost == 12 and quote.shortfall == 1
+    funded = basis.model_copy(update={"available": 12})
+    complete = review_panel(*docs, funded, funded.digest()).quote
+    assert complete is not None and complete.shortfall == 0
+    assert complete.panels == quote.panels and complete.cost == quote.cost
+    with pytest.raises(ValueError, match="Unbound"):
+        review_panel(*docs, funded, basis.digest())
+    with pytest.raises(ValueError, match="Unbound"):
+        review_panel(docs[0], docs[1], docs[2] + " ", basis, basis.digest())
+
+
+def test_review_panel_prices_conditioners_and_checks_schedules() -> None:
+    from amarth.planning import review_panel
+
+    graphs = [_graph("chain", "xm my"), _graph("star", "xm xy")]
+    docs = _transition(_plan(graphs=graphs))
+    prices = (("x", 3), ("m", 2), ("y", 7), ("z", 1))
+    basis = _panel_basis(docs, prices, 12)
+    quote = review_panel(*docs, basis, basis.digest()).quote
+    assert quote is not None and quote.panels == (("m", "x", "y"),)
+    assert quote.cost == 12
+    for invalid in (
+        prices[:-1],
+        (*prices, ("z", 2)),
+        (*prices[:-1], ("hidden", 2)),
+        (*prices[:-1], ("z", 0)),
+        (*prices[:-1], ("z", True)),
+    ):
+        with pytest.raises(ValueError):
+            bad = _panel_basis(docs, invalid, 12)
+            review_panel(*docs, bad, bad.digest())
+    huge = _panel_basis(docs, (("x", 2**63 - 1), *prices[1:]), 12)
+    with pytest.raises(ValueError, match="accounting range"):
+        review_panel(*docs, huge, huge.digest())
+    multiple = _transition(_plan(graphs=graphs, scales=[1, 2]))
+    unsupported = _panel_basis(multiple, prices, 12)
+    with pytest.raises(ValueError, match="Unsupported observational panel"):
+        review_panel(*multiple, unsupported, unsupported.digest())
+    fork = _graph("fork", "mx my")
+    tied = _transition(_plan(graphs=[graphs[0], fork]))
+    uninformative = _panel_basis(tied, prices, 12)
+    result = review_panel(*tied, uninformative, uninformative.digest())
+    assert result.quote is None and len(result.follow_up.requests) == 1
 
 
 def test_renaming_does_not_choose_the_next_observation() -> None:
