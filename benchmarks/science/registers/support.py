@@ -25,13 +25,18 @@ class Projection:
     ranked: Coverage
 
 
-def _weights(law: tuple[float, ...]) -> _Weights:
+def validate_law(law: tuple[float, ...]) -> None:
+    """Require full normalized support over the five registered states."""
     if (
         len(law) != 5
         or any(not 0 < p < 1 for p in law)
         or not isclose(fsum(law), 1.0, abs_tol=1e-12, rel_tol=0)
     ):
         raise ValueError("Expected five positive normalized triad masses")
+
+
+def _weights(law: tuple[float, ...]) -> _Weights:
+    validate_law(law)
     ratios = tuple(p.as_integer_ratio() for p in law)
     # Binary denominators are powers of two. Use exact integer comparisons
     # to keep true ties stable even for infrequent assignments.
