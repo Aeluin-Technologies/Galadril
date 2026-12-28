@@ -1880,7 +1880,7 @@ requires-dist = [
 
 [[package]]
 name = "galadril-mcp-service"
-version = "0.1.0"
+version = "0.2.0"
 source = { editable = "services/mcp" }
 dependencies = [
     { name = "galadril-mcp-core" },

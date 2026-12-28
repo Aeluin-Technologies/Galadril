@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "id": "survey",
+  "version": "1.2.0",
+  "capabilities": [
+    {
+      "id": "survey.mcp.catalog",
+      "kind": "mcp",
+      "plugin_id": "survey",
+      "plugin_version": "1.2.0",
+      "name": "Survey catalog",
+      "description": "Search the synthetic survey dataset.",
+      "targets": ["scribe"],
+      "parameters_schema": {"type": "object", "additionalProperties": false}
+    }
+  ],
+  "bindings": {
+    "survey.mcp.catalog": {
+      "scribe": "galadril_plugins.survey.tools",
+      "mcp_provider": "galadril_plugins.survey.provider"
+    }
+  }
+}
