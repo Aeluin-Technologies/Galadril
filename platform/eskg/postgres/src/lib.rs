@@ -8,11 +8,13 @@
 
 mod application;
 mod binding;
+mod effect;
 mod maintenance;
 mod postgres;
 mod receipt;
 
 pub use application::*;
 pub use binding::*;
+pub use effect::{PgCoupled, PgEffect};
 pub use maintenance::{Maintenance, MaintenancePermit};
 pub use postgres::PgJournal;
