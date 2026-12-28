@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 from science.causrca import Recording, recordings
 from science.causrca_eval import truth
 from science.causrca_eval.investigation import BATCHES, Grade, Pair, evaluate
-from science.causrca_eval.runner import _SYSTEMS, _events
+from science.causrca_eval.runner import SYSTEMS, project_prefix
 from science.evidence import publish
 
 
@@ -36,14 +36,14 @@ def main() -> None:
     inventory = recordings(source)
     bound: list[tuple[Recording, Pair]] = []
     with TemporaryDirectory() as work:
-        for system, (batch, count) in zip(_SYSTEMS, BATCHES, strict=True):
+        for system, (batch, count) in zip(SYSTEMS, BATCHES, strict=True):
             cases = [
                 c for c in inventory if c.system == system and c.split == "test"
             ]
             for index, case in zip(range(count), cases, strict=True):
                 pair = pairs[len(bound)]
                 prefix = Path(work) / f"{batch}-{index}.csv"
-                _events(source, case, prefix)
+                project_prefix(source, case, prefix)
                 if (pair.batch, pair.ordinal) != (batch, index) or sha256(
                     prefix.read_bytes()
                 ).hexdigest() != pair.prefix_sha256:
