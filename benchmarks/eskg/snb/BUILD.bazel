@@ -1,0 +1,39 @@
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
+load("//benchmarks/eskg:worker.bzl", "PUBLIC_WORKER")
+
+py_library(
+    name = "manifest",
+    testonly = True,
+    srcs = ["manifest.py"],
+    imports = ["../.."],
+)
+
+py_test(
+    name = "manifest_test",
+    size = "small",
+    srcs = ["manifest_test.py"],
+    deps = [":manifest"],
+)
+
+[
+    py_test(
+        name = workload + "_sf" + scale + "_inventory",
+        size = "enormous",
+        srcs = ["inventory.py"],
+        args = [workload, scale],
+        exec_properties = PUBLIC_WORKER | {"test.EstimatedComputeUnits": "4"},
+        main = "inventory.py",
+        tags = [
+            "benchmark",
+            "manual",
+            "requires-network",
+        ],
+        deps = [
+            ":manifest",
+            "//benchmarks/eskg:download",
+            "@pip//pyarrow",
+        ],
+    )
+    for workload in ["interactive", "bi"]
+    for scale in ["1", "10"]
+]

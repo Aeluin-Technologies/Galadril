@@ -1,0 +1,110 @@
+# gazelle:ignore
+load("@rules_python//python:defs.bzl", "py_binary", "py_library", "py_test")
+load("//benchmarks/eskg:worker.bzl", "PUBLIC_WORKER")
+
+py_library(
+    name = "archive",
+    testonly = True,
+    srcs = ["archive.py"],
+    imports = ["../.."],
+    deps = [
+        "//benchmarks/eskg:download",
+        "@pip//pyarrow",
+    ],
+)
+
+py_test(
+    name = "inventory_test",
+    size = "small",
+    srcs = ["inventory_test.py"],
+    deps = [":archive"],
+)
+
+[
+    py_test(
+        name = key + "_inventory",
+        size = "enormous",
+        srcs = ["inventory.py"],
+        args = graphs,
+        exec_properties = PUBLIC_WORKER,
+        main = "inventory.py",
+        tags = ["manual", "benchmark", "requires-network"],
+        deps = [":archive"],
+    )
+    for key, graphs in [
+        ("patents", ["cit-Patents"]),
+        ("weights", ["test-sssp-directed", "test-sssp-undirected", "kgs", "datagen-7_5-fb"]),
+        ("graph500", ["graph500-23"]),
+    ]
+]
+
+py_library(
+    name = "validation",
+    srcs = ["validation.py"],
+    imports = ["../.."],
+    deps = ["@pip//numpy", "@pip//pyarrow"],
+)
+
+py_test(
+    name = "validation_test",
+    size = "small",
+    srcs = ["validation_test.py"],
+    deps = [":validation"],
+)
+
+py_library(
+    name = "controls",
+    srcs = ["controls.py"],
+    imports = ["../.."],
+    deps = [":validation", "@pip//numpy", "@pip//pyarrow", "@pip//scipy"],
+)
+
+py_test(
+    name = "controls_test",
+    size = "small",
+    srcs = ["controls_test.py"],
+    deps = [":controls", ":validation", "@pip//numpy"],
+)
+
+py_binary(
+    name = "compare",
+    testonly = True,
+    srcs = ["compare.py"],
+    deps = [":validation"],
+)
+
+py_library(
+    name = "worker",
+    srcs = ["worker.py"],
+    imports = ["../.."],
+    deps = [":controls", ":validation", "@pip//pyarrow"],
+)
+
+py_test(
+    name = "worker_test",
+    size = "small",
+    srcs = ["worker_test.py"],
+    deps = [":worker"],
+)
+
+[
+    py_test(
+        name = key + "_control",
+        size = "enormous",
+        srcs = ["release.py"],
+        args = graphs,
+        exec_properties = PUBLIC_WORKER | {
+            "test.EstimatedComputeUnits": units,
+        },
+        main = "release.py",
+        tags = ["manual", "benchmark", "requires-network"],
+        deps = [":archive", ":worker"],
+    )
+    for key, graphs, units in [
+        ("patents", ["cit-Patents"], "3"),
+        ("fixtures", ["test-sssp-directed", "test-sssp-undirected"], "1"),
+        ("kgs", ["kgs"], "2"),
+        ("datagen", ["datagen-7_5-fb"], "3"),
+        ("graph500", ["graph500-23"], "6"),
+    ]
+]

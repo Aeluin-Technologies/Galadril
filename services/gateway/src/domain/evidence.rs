@@ -92,6 +92,9 @@ pub struct EvidenceRow {
     pub source_id: String,
     pub event_id: String,
     pub event_time_ms: i64,
+    /// Full precision for the storage cursor only.
+    #[serde(skip)]
+    pub event_time_us: i64,
     pub unit_id: String,
     pub title: String,
     pub text: String,
@@ -99,6 +102,31 @@ pub struct EvidenceRow {
     pub facts: Vec<EvidenceFact>,
     #[serde(default)]
     pub score: f64,
+}
+
+/// Exclusive position in the tenant's complete storage order.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EvidencePosition {
+    /// UTC microseconds, including ties at millisecond precision.
+    pub micros: i64,
+    /// Source namespace of the unit.
+    pub source: String,
+    /// Canonical authorized event.
+    pub event: String,
+    /// Evidence unit within that event.
+    pub unit: String,
+}
+
+impl From<&EvidenceRow> for EvidencePosition {
+    fn from(row: &EvidenceRow) -> Self {
+        Self {
+            micros: row.event_time_us,
+            source: row.source_id.clone(),
+            event: row.event_id.clone(),
+            unit: row.unit_id.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]

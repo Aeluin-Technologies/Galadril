@@ -1,0 +1,82 @@
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
+load("//benchmarks/eskg:worker.bzl", "PUBLIC_WORKER")
+
+py_library(
+    name = "scenarios",
+    srcs = ["scenarios.py"],
+    imports = ["../.."],
+)
+
+py_test(
+    name = "scenarios_test",
+    size = "small",
+    srcs = ["scenarios_test.py"],
+    deps = [":scenarios"],
+)
+
+py_library(
+    name = "source",
+    srcs = ["source.py"],
+    data = ["source.tsv"],
+    imports = ["../.."],
+)
+
+py_test(
+    name = "source_test",
+    size = "small",
+    srcs = ["source_test.py"],
+    deps = [":source"],
+)
+
+py_test(
+    name = "inventory",
+    size = "large",
+    srcs = ["inventory.py"],
+    exec_properties = PUBLIC_WORKER,
+    tags = ["manual", "benchmark", "requires-network"],
+    deps = [
+        ":scenarios",
+        ":source",
+        "//benchmarks/eskg:download",
+    ],
+)
+
+py_library(
+    name = "materialize",
+    srcs = ["materialize.py", "queries.py", "seed.py", "successor.py"],
+    imports = ["../.."],
+    deps = [":scenarios"],
+)
+
+py_test(
+    name = "materialize_test",
+    size = "small",
+    srcs = ["materialize_test.py"],
+    deps = [":materialize"],
+)
+
+py_test(
+    name = "madrid",
+    size = "large",
+    srcs = [
+        "inventory.py",
+        "madrid.py",
+        "oxigraph.py",
+    ],
+    exec_properties = PUBLIC_WORKER,
+    main = "madrid.py",
+    tags = ["manual", "benchmark", "requires-network"],
+    deps = [
+        ":materialize",
+        ":scenarios",
+        ":source",
+        "//benchmarks/eskg:download",
+    ],
+)
+
+py_test(
+    name = "successor_test",
+    size = "small",
+    srcs = ["successor_test.py"],
+    deps = [":materialize", ":scenarios"],
+)

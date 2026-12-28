@@ -1,0 +1,1290 @@
+[
+  {
+    "event": "process",
+    "in_blocks": 45936,
+    "out_blocks": 7480,
+    "peak_rss_kib": 31048,
+    "phase": "initial",
+    "system_s": 0.147272,
+    "user_s": 0.390293
+  },
+  {
+    "available_bytes": 2081394688,
+    "capacity_bytes": 2510086144,
+    "device": 65040,
+    "event": "scratch",
+    "phase": "initial"
+  },
+  {
+    "event": "process",
+    "in_blocks": 53936,
+    "out_blocks": 65960,
+    "peak_rss_kib": 46696,
+    "phase": "source",
+    "system_s": 0.573989,
+    "user_s": 0.5577679999999999
+  },
+  {
+    "available_bytes": 2051530752,
+    "capacity_bytes": 2510086144,
+    "device": 65040,
+    "event": "scratch",
+    "phase": "source"
+  },
+  {
+    "archive": "68179db0db4fefb866d061624d6a610bfc5ea93140c27f3c98f0ace85e550f23",
+    "event": "source",
+    "profile": "raw-mysql-seed",
+    "revision": "f391cf3d3594eb1671ae6f85e619036cdab3915c"
+  },
+  {
+    "event": "process",
+    "in_blocks": 57656,
+    "out_blocks": 123128,
+    "peak_rss_kib": 126236,
+    "phase": "engine",
+    "system_s": 1.293142,
+    "user_s": 0.8876529999999999
+  },
+  {
+    "available_bytes": 2059677696,
+    "capacity_bytes": 2510086144,
+    "device": 65040,
+    "event": "scratch",
+    "phase": "engine"
+  },
+  {
+    "count": 86,
+    "event": "rules"
+  },
+  {
+    "event": "process",
+    "in_blocks": 57712,
+    "out_blocks": 280176,
+    "peak_rss_kib": 126236,
+    "phase": "materialized",
+    "system_s": 1.850531,
+    "user_s": 2.447031
+  },
+  {
+    "available_bytes": 1979293696,
+    "capacity_bytes": 2510086144,
+    "device": 65040,
+    "event": "scratch",
+    "phase": "materialized"
+  },
+  {
+    "bytes": 80359206,
+    "emission_ns": 2117267503,
+    "event": "materialization",
+    "load_ns": 2260823083,
+    "sha256": "b42d0bf40b07b4b8ff16c920930c7702c0ee8dd4171b65065d82a32219195db2",
+    "triples": 390225
+  },
+  {
+    "event": "process",
+    "in_blocks": 57712,
+    "out_blocks": 280216,
+    "peak_rss_kib": 251588,
+    "phase": "loaded",
+    "system_s": 3.150568,
+    "user_s": 3.408677
+  },
+  {
+    "available_bytes": 2059653120,
+    "capacity_bytes": 2510086144,
+    "device": 65040,
+    "event": "scratch",
+    "phase": "loaded"
+  },
+  {
+    "bag_sha256": "40a497d854436f7d6d6ded1d48e739298ae5873269f0c1ed690b90c96a5b6a42",
+    "event": "query",
+    "initial_ns": 177000,
+    "name": "queries/simple/q1.rq",
+    "ordered_sha256": "ff34b1f5e671ada955f42e17376780d682b1c75fb4521c56dcec938dd53c085f",
+    "query_sha256": "e02fee83eee4bde16cd4a4575a84aafc8e1b878be5363eb283078c1e9d767256",
+    "rows": 58540,
+    "variables": [
+      "shape",
+      "shape_pt_lat",
+      "shape_pt_lon",
+      "shape_pt_sequence"
+    ],
+    "wall_ns": 411819329
+  },
+  {
+    "bag_sha256": "17724de238751d62a57d444839b65334d37a1e9dc92f312ff686b64741d5c948",
+    "event": "query",
+    "initial_ns": 151400,
+    "name": "queries/simple/q2.rq",
+    "ordered_sha256": "0531ee60fdb01caffa72c36af05099828868553c9edd08f1b946528d00a646f8",
+    "query_sha256": "722c034f885cd94f0707814d821b714fea00bd78769b46b8eb42a48d7039faf8",
+    "rows": 1262,
+    "variables": [
+      "stop",
+      "wheelchairAccesible"
+    ],
+    "wall_ns": 6786295
+  },
+  {
+    "bag_sha256": "ebe7d035c6e7f0a5c0ab9df8516aae94bdc03953db05b999d66ca0f0b3264e0b",
+    "event": "query",
+    "initial_ns": 774951,
+    "name": "queries/simple/q3.rq",
+    "ordered_sha256": "39a8d569fe1ac67b2173db48837fa88c0eca7ff2487210ce05360c444657a35f",
+    "query_sha256": "d85a365a0f0e1b0328a8dc2ec04e5eae3cfa1fedb7c5c277e4e1943ea0ed2098",
+    "rows": 734,
+    "variables": [
+      "location",
+      "stop"
+    ],
+    "wall_ns": 3892043
+  },
+  {
+    "bag_sha256": "f1dc021d70c6267fe594179e9e9a31f18846761425a255a9ac4a71021731c1a9",
+    "event": "query",
+    "initial_ns": 67100,
+    "name": "queries/simple/q4.rq",
+    "ordered_sha256": "6a2f90e7bac6b910223900f62b394ce732c6c716ec92b2ec9b4ae7c6b326767f",
+    "query_sha256": "ef07dde6bc80328f40ce71425f0e4685b3cf7c27f3c4e670e4e207f3155f5223",
+    "rows": 13,
+    "variables": [
+      "agency",
+      "route"
+    ],
+    "wall_ns": 149951
+  },
+  {
+    "bag_sha256": "87fb298640058366f7c74a365a3f6d96eb297cc37997cc75aecd70abdd2cf245",
+    "event": "query",
+    "initial_ns": 72629,
+    "name": "queries/simple/q5.rq",
+    "ordered_sha256": "68aa808408cde3897e75b943234b805d172932432fb6948684da8800de3ef32a",
+    "query_sha256": "6c0872163f2137f45056536b22fce42d04dbf865579a9649f22cc0114b10a974",
+    "rows": 70,
+    "variables": [
+      "date",
+      "service",
+      "serviceRule"
+    ],
+    "wall_ns": 547170
+  },
+  {
+    "bag_sha256": "c255ae7347b2997ec5d615ee53449a169e57ed116f4376a6b3dbb30ac8bc0944",
+    "event": "query",
+    "initial_ns": 69740,
+    "name": "queries/simple/q6.rq",
+    "ordered_sha256": "26ca03af9c210ce941da0d435a08b05dee86ad3a8449d814799cfe0646667f15",
+    "query_sha256": "cc8a2baebc5d95a34adfa1524ade73c2a8392cbff5373f033227962ceeacaee9",
+    "rows": 1,
+    "variables": [
+      "nRoutes"
+    ],
+    "wall_ns": 83250
+  },
+  {
+    "bag_sha256": "fabdcda24bff70a19cf22842d7e98dd50c54751e5d8d3ca9af11c83509e68890",
+    "event": "query",
+    "initial_ns": 47700,
+    "name": "queries/simple/q7.rq",
+    "ordered_sha256": "668c2cc8c3c7be9e287903a9661d45a2fde85275878baeb51e68abfd1b47db66",
+    "query_sha256": "0472cc93f6f610dea4373995c5e6781b428e0d004c760d31c6091567809717d9",
+    "rows": 2348,
+    "variables": [
+      "trip",
+      "stop"
+    ],
+    "wall_ns": 12218959
+  },
+  {
+    "bag_sha256": "f46288f684ef9e907825be8f8ca0ca1faaebc2a1a8358e3d73ada263658d8b82",
+    "event": "query",
+    "initial_ns": 159937,
+    "name": "queries/simple/q8.rq",
+    "ordered_sha256": "b0a3be3c6b098ab911b42e6a25367c6e72c93f460e28c9a4563d073468300acb",
+    "query_sha256": "e326d91f0bae38c5bd06b0ab7527a85fe38cafd75f7fa817067b846647848a7d",
+    "rows": 2,
+    "variables": [
+      "service"
+    ],
+    "wall_ns": 365088
+  },
+  {
+    "bag_sha256": "7a8eb30594189c48b74b0f684ed66e5d0457eee8dcea670a7ac5259736d3f5da",
+    "event": "query",
+    "initial_ns": 59860,
+    "name": "queries/simple/q9.rq",
+    "ordered_sha256": "81d1ed2dd970c7352ff727613ef4a9c2d6cca1848ff207fa163e858a8b989c41",
+    "query_sha256": "60cb2b2c4d5b58115d7a0c1ca00bc01002b9a605766c08b397555bcb4e830ae4",
+    "rows": 13,
+    "variables": [
+      "longName"
+    ],
+    "wall_ns": 100510
+  },
+  {
+    "bag_sha256": "858700b408762f69682e10fe6260d2bf2a968751d63b23d4ec137018afb9de05",
+    "event": "query",
+    "initial_ns": 2991692,
+    "name": "queries/simple/q10.rq",
+    "ordered_sha256": "39569795d8add44bb0a645d7245a38c7208632b0c6e3c0bd75baebc81ae6d39d",
+    "query_sha256": "c2560768a852a7ce07740ba04f2c17718d22884efbcf43cf7c1699cba1b721ce",
+    "rows": 2234,
+    "variables": [
+      "sequence",
+      "stopTime"
+    ],
+    "wall_ns": 9521077
+  },
+  {
+    "bag_sha256": "6deab26b9eda54195e35868e2fb5aac3e4f87ab3b157c421d5aa328ab112a672",
+    "event": "query",
+    "initial_ns": 2272242,
+    "name": "queries/simple/q11.rq",
+    "ordered_sha256": "9292cc9998c3b0f7201a0aa19e23ad6ce8c7e32920d85f9066e56999185460e9",
+    "query_sha256": "42e7fb15a7a63c6a06f81b5dd0e609d8c031d858fbd5860a01e23b7a475412ae",
+    "rows": 26,
+    "variables": [
+      "p",
+      "stop",
+      "str"
+    ],
+    "wall_ns": 4965704
+  },
+  {
+    "bag_sha256": "707c547fd30a7d3c366731d47510d38aea1e5a6f639cfad795e1d60bea202f11",
+    "event": "query",
+    "initial_ns": 78790,
+    "name": "queries/simple/q12.rq",
+    "ordered_sha256": "3d42d41ed45a5ecc6d339f45605c4c4a1cd4d3a8d010c83d5fe85a951741ea53",
+    "query_sha256": "e4bc135239148349385d912f069889e8dac47d940d14cb689c20e12366b65d5f",
+    "rows": 26,
+    "variables": [
+      "longName",
+      "route",
+      "shortName"
+    ],
+    "wall_ns": 201850
+  },
+  {
+    "bag_sha256": "79994a2a2da44f34e8345a0a6226fa89c7aad9c75e40861f1d656f68319d06ba",
+    "event": "query",
+    "initial_ns": 53891,
+    "name": "queries/q1.rq",
+    "ordered_sha256": "3b16252acb26eb0e030e95755567794e449a0e1e493d5b2b9806361179578616",
+    "query_sha256": "726b9ad0c5d786148513a8cf4d1cb9572ca4677ced94df7ef353f9a32f826b2c",
+    "rows": 58540,
+    "variables": [
+      "shape",
+      "shapePoint",
+      "shape_pt_lat",
+      "shape_pt_lon",
+      "shape_pt_sequence"
+    ],
+    "wall_ns": 432917187
+  },
+  {
+    "bag_sha256": "7f15af7d764260478b6fda99faf4e4abfd406b8ac730e7c6dedc77fd1a92b9be",
+    "event": "query",
+    "initial_ns": 269621,
+    "name": "queries/q2.rq",
+    "ordered_sha256": "4449e5453a083c63351e6e92ba5c8d001e59814bb43867f6056f65e6654708c5",
+    "query_sha256": "d656e9ce0a89153ec37494dc701ad44d6a3829e9b80e3fe4d19767031ed0ca24",
+    "rows": 870,
+    "variables": [
+      "stop",
+      "stopDescription",
+      "stopLat",
+      "stopLong",
+      "wheelchairAccesible"
+    ],
+    "wall_ns": 10358988
+  },
+  {
+    "bag_sha256": "c1529723d4c73e0822baf64e9d6d6f1c7ccf30cc342a967e42b408923eebfc7c",
+    "event": "query",
+    "initial_ns": 87401583,
+    "name": "queries/q3.rq",
+    "ordered_sha256": "067a9d362d0e78b405fb17cb5c522b971dc5e0097a324c7799546bcd8303308d",
+    "query_sha256": "68789fa3102aa158188e9d87bf677eda0c0324ed90a35691d9ddd8362b3199cf",
+    "rows": 734,
+    "variables": [
+      "location",
+      "stop",
+      "stopDescription",
+      "stopLat",
+      "stopLong",
+      "wheelchairAccessible"
+    ],
+    "wall_ns": 94675308
+  },
+  {
+    "bag_sha256": "9fa3f185d2959d5976733a8a93813bb48d15a1813a515cb959c4a8f1cff6900d",
+    "event": "query",
+    "initial_ns": 247660,
+    "name": "queries/q4.rq",
+    "ordered_sha256": "0b67642bd33910fcefd7cbdb6a63ffa3568a4f1610398f115abba21997133ec1",
+    "query_sha256": "077d4aefdfdc93ef251b8bc66b950ad024111fec9457d3b5e1b19d3bfa842b38",
+    "rows": 13,
+    "variables": [
+      "agency",
+      "agencyName",
+      "agencyPage",
+      "agencyPhone",
+      "route",
+      "routeDescription",
+      "routeLongName",
+      "routeShortName"
+    ],
+    "wall_ns": 416280
+  },
+  {
+    "bag_sha256": "80f406f4e3de0f062b54ba0e333bfc14c90e1408ca64fc99c442fe94c3ca39e8",
+    "event": "query",
+    "initial_ns": 86150,
+    "name": "queries/q5.rq",
+    "ordered_sha256": "99755fd94de5701bbabdfdceadd1658fb75d5ad834823661afdbac89f4449a38",
+    "query_sha256": "53170f556f93511397f8bec3e5ba778af4b4081f8de253938386b6951cb52b6e",
+    "rows": 14,
+    "variables": [
+      "service",
+      "serviceRule",
+      "date"
+    ],
+    "wall_ns": 313831
+  },
+  {
+    "bag_sha256": "c255ae7347b2997ec5d615ee53449a169e57ed116f4376a6b3dbb30ac8bc0944",
+    "event": "query",
+    "initial_ns": 144131,
+    "name": "queries/q6.rq",
+    "ordered_sha256": "26ca03af9c210ce941da0d435a08b05dee86ad3a8449d814799cfe0646667f15",
+    "query_sha256": "af3cf7f382f293966fac427eaad11f6c739cdb9c5aad8142e3ac3ed2bbbe1347",
+    "rows": 1,
+    "variables": [
+      "nRoutes"
+    ],
+    "wall_ns": 159240
+  },
+  {
+    "bag_sha256": "9db3e59a7ecbb15db728693d11083b6335b8ec9f2b2ce540c13ac13ff6f088a1",
+    "event": "query",
+    "initial_ns": 75977633,
+    "name": "queries/q7.rq",
+    "ordered_sha256": "aa57cb4200a51c740ec743e93cd9c5ba3de141aa42885dd39e8051127f62dbd8",
+    "query_sha256": "6ff129a40784d2719acf0427d9e7f754c4d861c0e4892b8c3cfd761d01ceae93",
+    "rows": 2,
+    "variables": [
+      "routeShortName",
+      "routeDescription",
+      "tripShortName",
+      "stopDescription",
+      "stopLat",
+      "stopLong"
+    ],
+    "wall_ns": 76734103
+  },
+  {
+    "bag_sha256": "2f22acd8ea15e9169b68f21c7b058ac3ea6e8ea3aa418678f9552ac4f2995419",
+    "event": "query",
+    "initial_ns": 6527814,
+    "name": "queries/q8.rq",
+    "ordered_sha256": "ded9d19703313b03444e05f995be401abaff3d02871f521067cbfac768989004",
+    "query_sha256": "6e047465c77441e0cc91382a36716f750173e3c38df5594e95bcaaf00ce56b4d",
+    "rows": 35460,
+    "variables": [
+      "route",
+      "routeDescription",
+      "routeShortName",
+      "service",
+      "serviceRule",
+      "stop",
+      "stopDescription",
+      "stopTime",
+      "trip",
+      "tripShortName"
+    ],
+    "wall_ns": 213003932
+  },
+  {
+    "bag_sha256": "8df3e3a7e825746fb8724914cb550a31d4428b5c7df686e3469e7a2e33d0a95b",
+    "event": "query",
+    "initial_ns": 255061,
+    "name": "queries/q9.rq",
+    "ordered_sha256": "d1c600f3a21dd62a841f4d2466e8ce99f221348d955be97ba3a712d087474160",
+    "query_sha256": "59ac6006d315114e059bc9e6b5c747d4eea915f9d6708d546a196f9a0edca3c0",
+    "rows": 151439,
+    "variables": [
+      "lat",
+      "route",
+      "service",
+      "shape",
+      "shapePoint",
+      "trip",
+      "tripShortName"
+    ],
+    "wall_ns": 1235420133
+  },
+  {
+    "bag_sha256": "0ac66653309f77f63d11cd02e934e626e0be81f5557835a019df01c74e1f4cb9",
+    "event": "query",
+    "initial_ns": 6772535,
+    "name": "queries/q10.rq",
+    "ordered_sha256": "f474b508c4feccbdf899feff05c688291d6a55b59488c4f1a56c8c5bd0ecf9b5",
+    "query_sha256": "aa4c59c92e04a6af02b6d997c3cf0c6d90d3241d9d4028fedcea3dc494ea4779",
+    "rows": 1,
+    "variables": [
+      "count"
+    ],
+    "wall_ns": 6816755
+  },
+  {
+    "bag_sha256": "6400721cef85cacdd7ead1da2b969748d8d22f2f77de23276b4656a00d14a619",
+    "event": "query",
+    "initial_ns": 319443,
+    "name": "queries/q11.rq",
+    "ordered_sha256": "a0ba0245257eece058fb3e297e938ead7756904a7341621305c4436dd7e7998c",
+    "query_sha256": "b32cbe336f415983607e40f0458d2a487a81202bc7ff2b42005f78beb792bad9",
+    "rows": 130,
+    "variables": [
+      "calendarRule",
+      "endDate",
+      "service",
+      "startDate",
+      "trip"
+    ],
+    "wall_ns": 9457720
+  },
+  {
+    "bag_sha256": "96b1b887c84056c143ef41ee202671b1c2fabd2a3a3620eb9ea077af6db72297",
+    "event": "query",
+    "initial_ns": 655511,
+    "name": "queries/q12.rq",
+    "ordered_sha256": "fe79a2cbfee8c8f14fba110c7ecf021205f9b6be34f6ebd7a386f38bd7928db7",
+    "query_sha256": "46b1b3a412b70e3521ec859b90903cf7af4e1498512f88989cea105093dddcfb",
+    "rows": 6,
+    "variables": [
+      "longName",
+      "count"
+    ],
+    "wall_ns": 699451
+  },
+  {
+    "bag_sha256": "b3247569fccd1ff909083fc7f52a06953cb29a9ab6e5ea1b341eeb958faba07a",
+    "event": "query",
+    "initial_ns": 1132501,
+    "name": "queries/q13.rq",
+    "ordered_sha256": "2b9c3f18bd32f2a83d24da16085a688e30a13338996e576202b893e4c8638897",
+    "query_sha256": "3f364af1d38f84bf508181d1fc1c06a1bf1639b5e32aa1b4615b1644f27c5666",
+    "rows": 734,
+    "variables": [
+      "accName",
+      "name",
+      "parStation",
+      "stop"
+    ],
+    "wall_ns": 7780826
+  },
+  {
+    "bag_sha256": "8f2c685ee4e849edf0c883865827b611a422d477d1f25f7aab78cf675f54ef90",
+    "event": "query",
+    "initial_ns": 14506141,
+    "name": "queries/q14.rq",
+    "ordered_sha256": "33054d6b735c3f4de8cc4ac28a299f1683ad60a06c80acd465a632e7b83a91d5",
+    "query_sha256": "8d6e6524959d8d8985c316ff9e978c84d50e5f3899a40f149ed73b54f5098549",
+    "rows": 2234,
+    "variables": [
+      "route",
+      "sequence",
+      "stop",
+      "stopName",
+      "stopTime",
+      "trip"
+    ],
+    "wall_ns": 25477908
+  },
+  {
+    "bag_sha256": "2d7175382c448c089d167965e115733d8f421d5649e42ca1409c9ed8906a1bc9",
+    "event": "query",
+    "initial_ns": 122559,
+    "name": "queries/q15.rq",
+    "ordered_sha256": "9a561044a27ffe80e8524e18a7d1d86e3061c38fc7e3aece43902dc959c39b0a",
+    "query_sha256": "ab8f05a65675b5482b2bf50b364531073bd586ff9c40e93fd894dcbfb70e36fa",
+    "rows": 2769,
+    "variables": [
+      "p",
+      "stop",
+      "str"
+    ],
+    "wall_ns": 14725261
+  },
+  {
+    "bag_sha256": "578adb75477fb88c769ba6ac6d284d1c9dca2cedf2bf808641dd2b766d80d5c6",
+    "event": "query",
+    "initial_ns": 125460,
+    "name": "queries/q16.rq",
+    "ordered_sha256": "5f31f4d1d06656fc1e2fe1367af46dd61c8e4843f2156dc3bf67170c076d18e4",
+    "query_sha256": "8c1c5ca4ea923227f5996806dc6df03caa6425605ee11ed9a7fa8cf7b776419e",
+    "rows": 476,
+    "variables": [
+      "trip",
+      "service",
+      "route",
+      "serviceRule",
+      "servDate"
+    ],
+    "wall_ns": 5851014
+  },
+  {
+    "bag_sha256": "bc3d8ceac81fd0a3119d3febb770bcb18d54b179a58767b248fc4e5f3d13e368",
+    "event": "query",
+    "initial_ns": 152731,
+    "name": "queries/q17.rq",
+    "ordered_sha256": "84fe5e14ff41a5aedfa41ee4e9b0989c0147d0136c27d2384febccda952d484c",
+    "query_sha256": "b766d0d7b38a3333408345768e33fdd4cab2e785ce0dc58d646cf0f48c1be956",
+    "rows": 855,
+    "variables": [
+      "routeName",
+      "routeType",
+      "trip",
+      "startTime",
+      "endTime"
+    ],
+    "wall_ns": 8775177
+  },
+  {
+    "bag_sha256": "02dce6571fc774b278f21e12352b4ca6710bbbb66ce18f9a69a730fc5123d499",
+    "event": "query",
+    "initial_ns": 135030,
+    "name": "queries/q18.rq",
+    "ordered_sha256": "15078c5a466cc62768287048d6902ae2f55c88667102c04dfce9307bc16d8af2",
+    "query_sha256": "81a7a014e460a8acccdee1fe253eda7d7201c1dcf95323dcbdda2b08c9d80a3a",
+    "rows": 64,
+    "variables": [
+      "longName",
+      "route",
+      "service",
+      "serviceRule",
+      "shortName",
+      "trip"
+    ],
+    "wall_ns": 495230
+  },
+  {
+    "degenerate": false,
+    "deltas": 0,
+    "eligible": 13,
+    "event": "projection",
+    "operation": "create",
+    "percent": 0,
+    "routes": 13,
+    "row_counts": {
+      "AGENCY": 1,
+      "CALENDAR": 5,
+      "CALENDAR_DATES": 70,
+      "FEED_INFO": 1,
+      "FREQUENCIES": 855,
+      "ROUTES": 13,
+      "SHAPES": 58540,
+      "STOPS": 1262,
+      "STOP_TIMES": 2364,
+      "TRIPS": 130
+    },
+    "selected": 0,
+    "services": 5,
+    "sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+    "trips": 130
+  },
+  {
+    "degenerate": false,
+    "deltas": 0,
+    "eligible": 13,
+    "event": "projection",
+    "operation": "create",
+    "percent": 1,
+    "routes": 13,
+    "row_counts": {
+      "AGENCY": 1,
+      "CALENDAR": 5,
+      "CALENDAR_DATES": 70,
+      "FEED_INFO": 1,
+      "FREQUENCIES": 855,
+      "ROUTES": 13,
+      "SHAPES": 58540,
+      "STOPS": 1262,
+      "STOP_TIMES": 2364,
+      "TRIPS": 130
+    },
+    "selected": 0,
+    "services": 5,
+    "sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+    "trips": 130
+  },
+  {
+    "degenerate": false,
+    "deltas": 9,
+    "eligible": 13,
+    "event": "projection",
+    "operation": "create",
+    "percent": 5,
+    "routes": 14,
+    "row_counts": {
+      "AGENCY": 1,
+      "CALENDAR": 5,
+      "CALENDAR_DATES": 70,
+      "FEED_INFO": 1,
+      "FREQUENCIES": 923,
+      "ROUTES": 14,
+      "SHAPES": 58540,
+      "STOPS": 1262,
+      "STOP_TIMES": 2428,
+      "TRIPS": 138
+    },
+    "selected": 1,
+    "services": 5,
+    "sha256": "a3443e82eafa69786f73129a1440ad018811a189068733aa9d9c9dc6c401947d",
+    "trips": 138
+  },
+  {
+    "degenerate": false,
+    "deltas": 27,
+    "eligible": 13,
+    "event": "projection",
+    "operation": "create",
+    "percent": 25,
+    "routes": 16,
+    "row_counts": {
+      "AGENCY": 1,
+      "CALENDAR": 5,
+      "CALENDAR_DATES": 70,
+      "FEED_INFO": 1,
+      "FREQUENCIES": 1031,
+      "ROUTES": 16,
+      "SHAPES": 58540,
+      "STOPS": 1262,
+      "STOP_TIMES": 2708,
+      "TRIPS": 154
+    },
+    "selected": 3,
+    "services": 5,
+    "sha256": "36eefbd3abdf0520a6d0fac8352587b0d24705dd5b3ee9605871a32dba75a3b6",
+    "trips": 154
+  },
+  {
+    "degenerate": false,
+    "deltas": 81,
+    "eligible": 13,
+    "event": "projection",
+    "operation": "create",
+    "percent": 50,
+    "routes": 20,
+    "row_counts": {
+      "AGENCY": 1,
+      "CALENDAR": 5,
+      "CALENDAR_DATES": 70,
+      "FEED_INFO": 1,
+      "FREQUENCIES": 1357,
+      "ROUTES": 20,
+      "SHAPES": 58540,
+      "STOPS": 1262,
+      "STOP_TIMES": 3656,
+      "TRIPS": 204
+    },
+    "selected": 7,
+    "services": 5,
+    "sha256": "a5dbd8b71a2ac2219a3d70377cde1c4eae1843c872697b75a417abb4c8d23faa",
+    "trips": 204
+  },
+  {
+    "degenerate": false,
+    "deltas": 116,
+    "eligible": 13,
+    "event": "projection",
+    "operation": "create",
+    "percent": 75,
+    "routes": 23,
+    "row_counts": {
+      "AGENCY": 1,
+      "CALENDAR": 5,
+      "CALENDAR_DATES": 70,
+      "FEED_INFO": 1,
+      "FREQUENCIES": 1584,
+      "ROUTES": 23,
+      "SHAPES": 58540,
+      "STOPS": 1262,
+      "STOP_TIMES": 4280,
+      "TRIPS": 236
+    },
+    "selected": 10,
+    "services": 5,
+    "sha256": "cfb05155009dc59dbad6f8b71f0cdeb40718b47e2cf546e1a8c3b5f6c43354c7",
+    "trips": 236
+  },
+  {
+    "degenerate": false,
+    "deltas": 143,
+    "eligible": 13,
+    "event": "projection",
+    "operation": "create",
+    "percent": 100,
+    "routes": 26,
+    "row_counts": {
+      "AGENCY": 1,
+      "CALENDAR": 5,
+      "CALENDAR_DATES": 70,
+      "FEED_INFO": 1,
+      "FREQUENCIES": 1710,
+      "ROUTES": 26,
+      "SHAPES": 58540,
+      "STOPS": 1262,
+      "STOP_TIMES": 4728,
+      "TRIPS": 260
+    },
+    "selected": 13,
+    "services": 5,
+    "sha256": "6ce403070c4fa90a9d60131649c4fd33d3c45623d79049ce26c4da496223996a",
+    "trips": 260
+  },
+  {
+    "degenerate": false,
+    "deltas": 0,
+    "eligible": 5,
+    "event": "projection",
+    "operation": "modify",
+    "percent": 0,
+    "routes": 13,
+    "row_counts": {
+      "AGENCY": 1,
+      "CALENDAR": 5,
+      "CALENDAR_DATES": 70,
+      "FEED_INFO": 1,
+      "FREQUENCIES": 855,
+      "ROUTES": 13,
+      "SHAPES": 58540,
+      "STOPS": 1262,
+      "STOP_TIMES": 2364,
+      "TRIPS": 130
+    },
+    "selected": 0,
+    "services": 5,
+    "sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+    "trips": 130
+  },
+  {
+    "degenerate": false,
+    "deltas": 0,
+    "eligible": 5,
+    "event": "projection",
+    "operation": "modify",
+    "percent": 1,
+    "routes": 13,
+    "row_counts": {
+      "AGENCY": 1,
+      "CALENDAR": 5,
+      "CALENDAR_DATES": 70,
+      "FEED_INFO": 1,
+      "FREQUENCIES": 855,
+      "ROUTES": 13,
+      "SHAPES": 58540,
+      "STOPS": 1262,
+      "STOP_TIMES": 2364,
+      "TRIPS": 130
+    },
+    "selected": 0,
+    "services": 5,
+    "sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+    "trips": 130
+  },
+  {
+    "degenerate": false,
+    "deltas": 0,
+    "eligible": 5,
+    "event": "projection",
+    "operation": "modify",
+    "percent": 5,
+    "routes": 13,
+    "row_counts": {
+      "AGENCY": 1,
+      "CALENDAR": 5,
+      "CALENDAR_DATES": 70,
+      "FEED_INFO": 1,
+      "FREQUENCIES": 855,
+      "ROUTES": 13,
+      "SHAPES": 58540,
+      "STOPS": 1262,
+      "STOP_TIMES": 2364,
+      "TRIPS": 130
+    },
+    "selected": 0,
+    "services": 5,
+    "sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+    "trips": 130
+  },
+  {
+    "degenerate": false,
+    "deltas": 2,
+    "eligible": 5,
+    "event": "projection",
+    "operation": "modify",
+    "percent": 25,
+    "routes": 13,
+    "row_counts": {
+      "AGENCY": 1,
+      "CALENDAR": 5,
+      "CALENDAR_DATES": 70,
+      "FEED_INFO": 1,
+      "FREQUENCIES": 855,
+      "ROUTES": 13,
+      "SHAPES": 58540,
+      "STOPS": 1262,
+      "STOP_TIMES": 2364,
+      "TRIPS": 130
+    },
+    "selected": 1,
+    "services": 5,
+    "sha256": "4d7df050500c7d657e1d5f8469889878f79f124e10a9aeb184cb23d573cd4e5b",
+    "trips": 130
+  },
+  {
+    "degenerate": false,
+    "deltas": 6,
+    "eligible": 5,
+    "event": "projection",
+    "operation": "modify",
+    "percent": 50,
+    "routes": 13,
+    "row_counts": {
+      "AGENCY": 1,
+      "CALENDAR": 5,
+      "CALENDAR_DATES": 70,
+      "FEED_INFO": 1,
+      "FREQUENCIES": 855,
+      "ROUTES": 13,
+      "SHAPES": 58540,
+      "STOPS": 1262,
+      "STOP_TIMES": 2364,
+      "TRIPS": 130
+    },
+    "selected": 3,
+    "services": 5,
+    "sha256": "56dc60fd1dd3f2849c56d6ccc847c2973d38054c7fafa63868aa8adc8c24db6e",
+    "trips": 130
+  },
+  {
+    "degenerate": false,
+    "deltas": 8,
+    "eligible": 5,
+    "event": "projection",
+    "operation": "modify",
+    "percent": 75,
+    "routes": 13,
+    "row_counts": {
+      "AGENCY": 1,
+      "CALENDAR": 5,
+      "CALENDAR_DATES": 70,
+      "FEED_INFO": 1,
+      "FREQUENCIES": 855,
+      "ROUTES": 13,
+      "SHAPES": 58540,
+      "STOPS": 1262,
+      "STOP_TIMES": 2364,
+      "TRIPS": 130
+    },
+    "selected": 4,
+    "services": 5,
+    "sha256": "df809b50618c08a8a74bdb238291014fec5a8c9f3ad999db4e89b8f7381f5d1a",
+    "trips": 130
+  },
+  {
+    "degenerate": false,
+    "deltas": 10,
+    "eligible": 5,
+    "event": "projection",
+    "operation": "modify",
+    "percent": 100,
+    "routes": 13,
+    "row_counts": {
+      "AGENCY": 1,
+      "CALENDAR": 5,
+      "CALENDAR_DATES": 70,
+      "FEED_INFO": 1,
+      "FREQUENCIES": 855,
+      "ROUTES": 13,
+      "SHAPES": 58540,
+      "STOPS": 1262,
+      "STOP_TIMES": 2364,
+      "TRIPS": 130
+    },
+    "selected": 5,
+    "services": 5,
+    "sha256": "e35ad737ae80f969becdca0ae4758740ea523c00012ba45c15d8c82bb063c9f1",
+    "trips": 130
+  },
+  {
+    "degenerate": false,
+    "deltas": 0,
+    "eligible": 13,
+    "event": "projection",
+    "operation": "delete",
+    "percent": 0,
+    "routes": 13,
+    "row_counts": {
+      "AGENCY": 1,
+      "CALENDAR": 5,
+      "CALENDAR_DATES": 70,
+      "FEED_INFO": 1,
+      "FREQUENCIES": 855,
+      "ROUTES": 13,
+      "SHAPES": 58540,
+      "STOPS": 1262,
+      "STOP_TIMES": 2364,
+      "TRIPS": 130
+    },
+    "selected": 0,
+    "services": 5,
+    "sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+    "trips": 130
+  },
+  {
+    "degenerate": false,
+    "deltas": 0,
+    "eligible": 13,
+    "event": "projection",
+    "operation": "delete",
+    "percent": 1,
+    "routes": 13,
+    "row_counts": {
+      "AGENCY": 1,
+      "CALENDAR": 5,
+      "CALENDAR_DATES": 70,
+      "FEED_INFO": 1,
+      "FREQUENCIES": 855,
+      "ROUTES": 13,
+      "SHAPES": 58540,
+      "STOPS": 1262,
+      "STOP_TIMES": 2364,
+      "TRIPS": 130
+    },
+    "selected": 0,
+    "services": 5,
+    "sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+    "trips": 130
+  },
+  {
+    "degenerate": false,
+    "deltas": 9,
+    "eligible": 13,
+    "event": "projection",
+    "operation": "delete",
+    "percent": 5,
+    "routes": 12,
+    "row_counts": {
+      "AGENCY": 1,
+      "CALENDAR": 5,
+      "CALENDAR_DATES": 70,
+      "FEED_INFO": 1,
+      "FREQUENCIES": 827,
+      "ROUTES": 12,
+      "SHAPES": 52622,
+      "STOPS": 1233,
+      "STOP_TIMES": 2132,
+      "TRIPS": 122
+    },
+    "selected": 1,
+    "services": 5,
+    "sha256": "d7fc30ba2c7142e57cd23c272b01324eb245c7d0ec204b2bbdc85c4eb47c7406",
+    "trips": 122
+  },
+  {
+    "degenerate": false,
+    "deltas": 27,
+    "eligible": 13,
+    "event": "projection",
+    "operation": "delete",
+    "percent": 25,
+    "routes": 10,
+    "row_counts": {
+      "AGENCY": 1,
+      "CALENDAR": 5,
+      "CALENDAR_DATES": 70,
+      "FEED_INFO": 1,
+      "FREQUENCIES": 687,
+      "ROUTES": 10,
+      "SHAPES": 44266,
+      "STOPS": 1172,
+      "STOP_TIMES": 1684,
+      "TRIPS": 106
+    },
+    "selected": 3,
+    "services": 5,
+    "sha256": "350d2eca7cb8826c718a9fbce28bf7b9372a9a41bbe3d529e52b424d3b4ac932",
+    "trips": 106
+  },
+  {
+    "degenerate": false,
+    "deltas": 79,
+    "eligible": 13,
+    "event": "projection",
+    "operation": "delete",
+    "percent": 50,
+    "routes": 6,
+    "row_counts": {
+      "AGENCY": 1,
+      "CALENDAR": 5,
+      "CALENDAR_DATES": 70,
+      "FEED_INFO": 1,
+      "FREQUENCIES": 391,
+      "ROUTES": 6,
+      "SHAPES": 32468,
+      "STOPS": 1078,
+      "STOP_TIMES": 980,
+      "TRIPS": 58
+    },
+    "selected": 7,
+    "services": 5,
+    "sha256": "050075a76a02b2dd094e9f5fa3beeb95690f6aa57ccf088325da26ee52face50",
+    "trips": 58
+  },
+  {
+    "degenerate": false,
+    "deltas": 106,
+    "eligible": 13,
+    "event": "projection",
+    "operation": "delete",
+    "percent": 75,
+    "routes": 3,
+    "row_counts": {
+      "AGENCY": 1,
+      "CALENDAR": 5,
+      "CALENDAR_DATES": 70,
+      "FEED_INFO": 1,
+      "FREQUENCIES": 200,
+      "ROUTES": 3,
+      "SHAPES": 14125,
+      "STOPS": 982,
+      "STOP_TIMES": 332,
+      "TRIPS": 34
+    },
+    "selected": 10,
+    "services": 5,
+    "sha256": "2a94cc53feb46d4527c475195f28e460e2ead7815a5956f4e110791a3307a63b",
+    "trips": 34
+  },
+  {
+    "degenerate": false,
+    "deltas": 148,
+    "eligible": 13,
+    "event": "projection",
+    "operation": "delete",
+    "percent": 100,
+    "routes": 0,
+    "row_counts": {
+      "AGENCY": 1,
+      "CALENDAR": 0,
+      "CALENDAR_DATES": 0,
+      "FEED_INFO": 1,
+      "FREQUENCIES": 0,
+      "ROUTES": 0,
+      "SHAPES": 0,
+      "STOPS": 931,
+      "STOP_TIMES": 0,
+      "TRIPS": 0
+    },
+    "selected": 13,
+    "services": 0,
+    "sha256": "54e4c8db57e1f68267ffb39342b8cec440cb71b4ea4190a27ebd2886a2d75a6c",
+    "trips": 0
+  },
+  {
+    "degenerate": true,
+    "deltas": 0,
+    "eligible": 13,
+    "event": "projection",
+    "operation": "mixed",
+    "percent": 0,
+    "routes": 13,
+    "row_counts": {
+      "AGENCY": 1,
+      "CALENDAR": 5,
+      "CALENDAR_DATES": 70,
+      "FEED_INFO": 1,
+      "FREQUENCIES": 855,
+      "ROUTES": 13,
+      "SHAPES": 58540,
+      "STOPS": 1262,
+      "STOP_TIMES": 2364,
+      "TRIPS": 130
+    },
+    "selected": 0,
+    "services": 5,
+    "sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+    "trips": 130
+  },
+  {
+    "degenerate": true,
+    "deltas": 0,
+    "eligible": 13,
+    "event": "projection",
+    "operation": "mixed",
+    "percent": 1,
+    "routes": 13,
+    "row_counts": {
+      "AGENCY": 1,
+      "CALENDAR": 5,
+      "CALENDAR_DATES": 70,
+      "FEED_INFO": 1,
+      "FREQUENCIES": 855,
+      "ROUTES": 13,
+      "SHAPES": 58540,
+      "STOPS": 1262,
+      "STOP_TIMES": 2364,
+      "TRIPS": 130
+    },
+    "selected": 0,
+    "services": 5,
+    "sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+    "trips": 130
+  },
+  {
+    "degenerate": true,
+    "deltas": 9,
+    "eligible": 13,
+    "event": "projection",
+    "operation": "mixed",
+    "percent": 5,
+    "routes": 14,
+    "row_counts": {
+      "AGENCY": 1,
+      "CALENDAR": 5,
+      "CALENDAR_DATES": 70,
+      "FEED_INFO": 1,
+      "FREQUENCIES": 883,
+      "ROUTES": 14,
+      "SHAPES": 58540,
+      "STOPS": 1262,
+      "STOP_TIMES": 2596,
+      "TRIPS": 138
+    },
+    "selected": 1,
+    "services": 5,
+    "sha256": "370480f8910962dbc684a36200762af8019f7e6ccf738e39fc561b64da02a7bd",
+    "trips": 138
+  },
+  {
+    "degenerate": false,
+    "deltas": 38,
+    "eligible": 13,
+    "event": "projection",
+    "operation": "mixed",
+    "percent": 25,
+    "routes": 13,
+    "row_counts": {
+      "AGENCY": 1,
+      "CALENDAR": 9,
+      "CALENDAR_DATES": 126,
+      "FEED_INFO": 1,
+      "FREQUENCIES": 807,
+      "ROUTES": 13,
+      "SHAPES": 57472,
+      "STOPS": 1244,
+      "STOP_TIMES": 2452,
+      "TRIPS": 130
+    },
+    "selected": 3,
+    "services": 9,
+    "sha256": "d314338f39e016b1c5f870fe85819cac82f16c64faa93646abebec72a696b5d5",
+    "trips": 130
+  },
+  {
+    "degenerate": false,
+    "deltas": 81,
+    "eligible": 13,
+    "event": "projection",
+    "operation": "mixed",
+    "percent": 50,
+    "routes": 14,
+    "row_counts": {
+      "AGENCY": 1,
+      "CALENDAR": 9,
+      "CALENDAR_DATES": 126,
+      "FEED_INFO": 1,
+      "FREQUENCIES": 909,
+      "ROUTES": 14,
+      "SHAPES": 57134,
+      "STOPS": 1237,
+      "STOP_TIMES": 2620,
+      "TRIPS": 138
+    },
+    "selected": 7,
+    "services": 9,
+    "sha256": "d2aa543c47907b6d62417c33ce5b77d245986543908caa8bf5e21c7906837727",
+    "trips": 138
+  },
+  {
+    "degenerate": false,
+    "deltas": 131,
+    "eligible": 13,
+    "event": "projection",
+    "operation": "mixed",
+    "percent": 75,
+    "routes": 14,
+    "row_counts": {
+      "AGENCY": 1,
+      "CALENDAR": 9,
+      "CALENDAR_DATES": 126,
+      "FEED_INFO": 1,
+      "FREQUENCIES": 873,
+      "ROUTES": 14,
+      "SHAPES": 51871,
+      "STOPS": 1203,
+      "STOP_TIMES": 2372,
+      "TRIPS": 138
+    },
+    "selected": 10,
+    "services": 9,
+    "sha256": "78b56fc28b31ba023f39fa5f5eef2afb8ad805914a8a4e4572317d7e5a2722bf",
+    "trips": 138
+  },
+  {
+    "degenerate": false,
+    "deltas": 191,
+    "eligible": 13,
+    "event": "projection",
+    "operation": "mixed",
+    "percent": 100,
+    "routes": 14,
+    "row_counts": {
+      "AGENCY": 1,
+      "CALENDAR": 9,
+      "CALENDAR_DATES": 126,
+      "FEED_INFO": 1,
+      "FREQUENCIES": 844,
+      "ROUTES": 14,
+      "SHAPES": 44368,
+      "STOPS": 1170,
+      "STOP_TIMES": 2356,
+      "TRIPS": 130
+    },
+    "selected": 13,
+    "services": 9,
+    "sha256": "694ad9ec28cc462f6c0f59770f5534a5f117819e6440871248a6d455733971b3",
+    "trips": 130
+  },
+  {
+    "event": "process",
+    "in_blocks": 57928,
+    "out_blocks": 280216,
+    "peak_rss_kib": 332532,
+    "phase": "completed",
+    "system_s": 3.228984,
+    "user_s": 6.315415
+  },
+  {
+    "available_bytes": 2059653120,
+    "capacity_bytes": 2510086144,
+    "device": 65040,
+    "event": "scratch",
+    "phase": "completed"
+  }
+]

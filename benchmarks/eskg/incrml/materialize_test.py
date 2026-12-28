@@ -1,0 +1,71 @@
+"""Paired source controls, ordered versions and replay equivalence."""
+
+import unittest
+from contextlib import redirect_stdout
+from io import StringIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from eskg.incrml.materialize import Snapshot, match_sources, replay
+from eskg.incrml.report import record
+
+
+class MaterializeTest(unittest.TestCase):
+    """Use a hand-written timeline including one silent release."""
+
+    def setUp(self) -> None:
+        self.history = (
+            Snapshot(1, {b"a": b"red", b"b": b"old"}),
+            Snapshot(2, {b"a": b"blue", b"c": b"new"}),
+            Snapshot(3, {b"a": b"blue", b"c": b"new"}),
+        )
+
+    def test_complete_replay(self) -> None:
+        with TemporaryDirectory() as root:
+            result = replay(self.history, Path(root))
+        self.assertEqual(len(result), 3)
+        self.assertEqual(
+            [row.changes for row in result],
+            [(2, 0, 0), (1, 1, 1), (0, 0, 0)],
+        )
+        self.assertEqual(result[1].snapshot, result[2].snapshot)
+        self.assertGreater(result[2].full.written, result[2].implicit.written)
+        self.assertEqual(result[1].implicit.written, result[1].explicit.written)
+
+    def test_ambiguous_pairs(self) -> None:
+        self.assertEqual(
+            match_sources(self.history, self.history, 3), self.history
+        )
+        for other in (
+            self.history[:-1],
+            self.history[::-1],
+            (self.history[0], self.history[0], self.history[2]),
+            (self.history[0], Snapshot(2, {b"a": b"blue"}), self.history[2]),
+        ):
+            with self.assertRaises(ValueError):
+                match_sources(self.history, other, 3)
+
+    def test_report_denominators(self) -> None:
+        with TemporaryDirectory() as root:
+            output = Path(root) / "report.jsonl"
+            result = replay(self.history, Path(root))
+            with redirect_stdout(StringIO()):
+                record(output, "example", result)
+            _, replaced, identical, summary = output.read_text(
+                encoding="utf-8"
+            ).splitlines()
+            self.assertIn('"prior_records": 2', replaced)
+            self.assertIn('"changed_records": 3', replaced)
+            self.assertIn('"changed_records": 0', identical)
+            self.assertIn('"explicit_including_generation"', summary)
+            self.assertNotIn("blue", summary)
+
+    def test_no_overwrite_on_rerun(self) -> None:
+        with TemporaryDirectory() as root:
+            replay(self.history, Path(root))
+            with self.assertRaises(FileExistsError):
+                replay(self.history, Path(root))
+
+
+if __name__ == "__main__":
+    unittest.main()

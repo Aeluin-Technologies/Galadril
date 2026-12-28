@@ -1,0 +1,55 @@
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_test")
+load("//benchmarks/eskg:worker.bzl", "LINUX_IMAGE")
+
+rust_binary(
+    name = "baseline",
+    srcs = [
+        "main.rs",
+        "tests.rs",
+    ],
+    edition = "2024",
+    deps = [
+        "@crates//:anyhow",
+        "@crates//:galadril-ontology",
+    ],
+)
+
+rust_test(
+    name = "baseline_test",
+    size = "large",
+    timeout = "long",
+    crate = ":baseline",
+    exec_properties = {"test.container-image": LINUX_IMAGE},
+)
+
+py_library(
+    name = "measure",
+    testonly = True,
+    srcs = ["measure.py"],
+    imports = ["../.."],
+)
+
+py_test(
+    name = "measure_test",
+    size = "small",
+    srcs = ["measure_test.py"],
+    deps = [":measure"],
+)
+
+py_test(
+    name = "paired",
+    size = "large",
+    srcs = ["measure.py"],
+    args = ["$(rootpath :baseline)"],
+    data = [":baseline"],
+    exec_properties = {
+        "test.container-image": LINUX_IMAGE,
+        "test.workload-isolation-type": "firecracker",
+    },
+    main = "measure.py",
+    tags = [
+        "benchmark",
+        "manual",
+    ],
+)

@@ -1,0 +1,22 @@
+load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
+load("//build/quality:rust.bzl", "engineering_rust_docs")
+
+rust_library(
+    name = "gol",
+    srcs = glob(["src/**/*.rs"]),
+    compile_data = ["canonical.gol"],
+    crate_name = "eskg_gol",
+    visibility = ["//platform/eskg:__subpackages__"],
+    deps = [
+        "//platform/eskg/core",
+        "@crates//:galadril-ontology",
+        "@crates//:serde_json",
+    ],
+)
+
+rust_test(
+    name = "gol_test",
+    crate = ":gol",
+)
+
+engineering_rust_docs(["gol"])

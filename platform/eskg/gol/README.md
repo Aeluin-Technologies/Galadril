@@ -1,0 +1,65 @@
+# ESKG canonical GOL adapter
+
+This isolated crate validates complete, active GOL instances for private
+reasoning. The [canonical package](canonical.gol) implements a bounded profile
+of the [twelve object proposal](../../../docs/src/architecture/eskg-research/ontology.md).
+It imports the standard Attitude enumeration. It installs no definitions, opens
+no routes and makes no service calls.
+
+## Model binding
+
+Compile the bundled sources with `Model::compile` and an independently chosen
+GOL SecurityEnvironment. The archive covers the canonical package and the
+four GOL standard modules. The adapter opens that archive by its GOLC header
+pin. A host must compare the pin with an independently authenticated approved
+publication and bind its source, deployment, profile and permissions. A locally
+computed digest alone cannot establish trust.
+
+GOL restricts local invariant contracts to effect-free projects. For the
+canonical declarations the adapter additionally analyzes the same source and
+its exact import closure without the effectful, unimported gol.operations.
+It compares each symbol projection with the five-module project and uses
+GOL's own local invariant contracts and instance validator. These projections
+remain private. Extending the package with effects or protected declarations
+requires a new review of that boundary and authorized full metadata access.
+
+## Host contract
+
+- Supply an authenticated `Manifest` for one decision and a matching core
+  `Ref` and GOL `Instance`. The definition ID is the local declaration name
+  and its revision identifies the immutable host manifest. The issuer binds
+  workspace, installation, owner and collection. This profile uses canonical
+  GOL instance UUIDs as object keys and positive decimal row revisions.
+- Implement `Host::check` before validation and again over the complete ordered
+  resolution. Verify the model dictionary, exact cut, caller, all metadata and
+  value rights, referenced documents, controls, host handles, and completeness
+  under current policy. Opaque handles include immutable payload, procedure,
+  statement, source, support, candidate and change manifests. Require a unique
+  proposition per statement ID in the pinned model. No string conveys rights.
+- Implement `Host::resolve` against the same snapshot. The adapter checks each
+  endpoint's expected GOL symbol, active publication identity and scoped core
+  address. All editions and control obligations remain with the host. A
+  refusal, unavailable endpoint or stale manifest fails the whole operation.
+- Retain the checked row and its named occurrences. The acquisition profile
+  uses a buyer, one to 32 sellers, a target and an event. Price and currency
+  belong to the whole relation. Use another reviewed predicate for different
+  roles. The host checks real-world constraints such as participation,
+  currency scale, source custody, and whether event and relation refer to
+  the same occurrence.
+- For an independently authenticated, validated and GOL-decoded
+  `gol.operations.EvidenceRevision`, `Checked::check_contribution` checks the
+  proposition namespace, ID, validity and attitude. A hypothesis stays a
+  candidate. An observation alone never authorizes positive support. Keep the
+  original observation time separate from production, recording and first
+  availability. Sequence, withdrawal and assessment remain the responsibility
+  of the standard GOL history over a complete admitted partition.
+
+The adapter does not implement a production authorization provider, temporal
+publication, proof checking, materialization, inference, instance migration,
+or a transactional writer. The host must enforce predecessor rules, key
+uniqueness, exact references and current rights atomically at each effect.
+No core tuple validator is fabricated from local checks.
+
+Run `//platform/eskg/gol:gol_test` in the repository's remote profile. Tests
+use only synthetic authority revisions, a closed profile and fixture host
+responses. They cannot establish production authorization.

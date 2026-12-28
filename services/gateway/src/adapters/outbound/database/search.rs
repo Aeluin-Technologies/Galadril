@@ -227,39 +227,80 @@ impl SearchStore for PgSearchStore {
         tenant: &str,
         filter: &crate::domain::evidence::ValidatedEvidenceFilter,
         query: Option<&str>,
-        offset: u32,
+        after: Option<&crate::domain::evidence::EvidencePosition>,
         limit: usize,
     ) -> Result<Vec<crate::domain::evidence::EvidenceRow>> {
         let filter = filter.fields();
+        let resume_time = after
+            .map(|p| {
+                sqlx::types::time::OffsetDateTime::from_unix_timestamp_nanos(
+                    i128::from(p.micros) * 1000,
+                )
+            })
+            .transpose()?;
         let mut tx = self.database.tenant(tenant).await?;
         let rows=sqlx::query(r#"
             SELECT COALESCE(p.source_id,e.properties->>'record_id',e.event_id) AS source_id,
                    e.event_id,e.event_time,COALESCE(p.unit_id,e.event_id) AS unit_id,
-                   COALESCE(p.metadata,e.properties->'source_metadata','{}'::jsonb) AS metadata,
+                   public_source.metadata,
                    COALESCE(p.text,'') AS text,COALESCE(p.facts,'[]'::jsonb) AS facts
             FROM eskg_events e
             LEFT JOIN LATERAL (
                 SELECT source_id,unit_id,text,metadata,facts FROM pipeline_evidence pe
-                WHERE pe.tenant_id=e.tenant_id AND pe.event_id=e.event_id
-                ORDER BY unit_id
+                WHERE pe.tenant_id=e.tenant_id AND pe.event_id=e.event_id AND pe.event_time=e.event_time
+                ORDER BY unit_id,source_id
                 LIMIT CASE WHEN $9::text IS NULL THEN 1 ELSE 128 END
             ) p ON TRUE
+            CROSS JOIN LATERAL (
+                SELECT COALESCE(p.metadata,e.properties->'source_metadata') AS descriptors
+            ) raw
+            CROSS JOIN LATERAL (
+                SELECT COALESCE(jsonb_object_agg(key,value),'{}'::jsonb) AS metadata
+                FROM jsonb_each(CASE WHEN jsonb_typeof(raw.descriptors)='object'
+                    THEN raw.descriptors ELSE '{}'::jsonb END)
+                WHERE CASE
+                    WHEN key='participants' AND jsonb_typeof(value)='array'
+                        THEN jsonb_array_length(value)<=100 AND NOT EXISTS (
+                            SELECT 1 FROM jsonb_array_elements(value) AS member(item)
+                            WHERE jsonb_typeof(item)<>'string' OR length(item#>>'{}')>320
+                        )
+                    WHEN key IN ('source_kind','name','filename','mime')
+                        THEN jsonb_typeof(value)='string' AND octet_length(value#>>'{}')<=32768
+                    ELSE key IN ('title','originator','correlation_id','occurred_at')
+                         AND jsonb_typeof(value)='string' AND length(value#>>'{}')<=1024
+                END
+            ) public_source
             WHERE e.tenant_id=$1 AND e.event_time>=to_timestamp($2::double precision/1000)
               AND e.event_time<to_timestamp($3::double precision/1000)
-              AND ($4::text IS NULL OR lower(COALESCE(p.metadata,e.properties->'source_metadata')->>'originator')=$4)
-              AND ($5::text IS NULL OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(COALESCE(COALESCE(p.metadata,e.properties->'source_metadata')->'participants','[]'::jsonb)) address WHERE lower(address)=$5))
-              AND ($6::text IS NULL OR COALESCE(p.metadata,e.properties->'source_metadata')->>'correlation_id'=$6)
+              AND ($4::text IS NULL OR lower(public_source.metadata->>'originator')=$4)
+              AND ($5::text IS NULL OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(COALESCE(public_source.metadata->'participants','[]'::jsonb)) address WHERE lower(address)=$5))
+              AND ($6::text IS NULL OR public_source.metadata->>'correlation_id'=$6)
               AND ($7::text IS NULL OR EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE(e.properties->'document_evidence','[]'::jsonb)) doc WHERE doc->>'source_id'=$7))
               AND ($8::text IS NULL OR e.properties->>'ontology_id'=$8)
-              AND ($9::text IS NULL OR (p.unit_id IS NOT NULL AND (search_text_matches(p.text,$9) OR search_text_matches(p.metadata::text,$9))))
-            ORDER BY e.event_time,e.event_id,p.unit_id
-            LIMIT $10 OFFSET $11
-        "#).bind(tenant).bind(filter.from_ms).bind(filter.until_ms).bind(&filter.originator).bind(&filter.participant).bind(&filter.correlation_id).bind(&filter.document_id).bind(&filter.ontology_id).bind(query).bind(Self::clamp_limit(limit)).bind(i64::from(offset)).fetch_all(&mut *tx).await.context("Evidence candidates unavailable")?;
+              AND ($9::text IS NULL OR (p.unit_id IS NOT NULL AND (search_text_matches(p.text,$9) OR search_text_matches(public_source.metadata::text,$9))))
+              AND ($11::text IS NULL OR
+                  (e.event_time,e.event_id,COALESCE(p.unit_id,e.event_id),COALESCE(p.source_id,e.properties->>'record_id',e.event_id)) >=
+                  ($13::timestamptz,$11,$12::text,$14::text))
+            ORDER BY e.event_time,e.event_id,COALESCE(p.unit_id,e.event_id),COALESCE(p.source_id,e.properties->>'record_id',e.event_id)
+            LIMIT $10
+        "#).bind(tenant).bind(filter.from_ms).bind(filter.until_ms).bind(&filter.originator).bind(&filter.participant).bind(&filter.correlation_id).bind(&filter.document_id).bind(&filter.ontology_id).bind(query).bind(Self::clamp_limit(limit) + i64::from(after.is_some()))
+            .bind(after.map(|p| p.event.as_str()))
+            .bind(after.map(|p| p.unit.as_str()))
+            .bind(resume_time)
+            .bind(after.map(|p| p.source.as_str()))
+            .fetch_all(&mut *tx).await.context("Evidence candidates unavailable")?;
         let mut results = Vec::with_capacity(rows.len());
         for row in rows {
             let metadata: Value = row.try_get("metadata")?;
             results.push(crate::domain::evidence::EvidenceRow {
                 source_id: row.try_get("source_id")?,
+                event_time_us: i64::try_from(
+                    row.try_get::<sqlx::types::time::OffsetDateTime, _>(
+                        "event_time",
+                    )?
+                    .unix_timestamp_nanos() /
+                        1000,
+                )?,
                 event_id: row.try_get("event_id")?,
                 event_time_ms: Self::to_ms(row.try_get("event_time")?),
                 unit_id: row.try_get("unit_id")?,
@@ -274,6 +315,16 @@ impl SearchStore for PgSearchStore {
                 facts: serde_json::from_value(row.try_get("facts")?)?,
                 score: 0.,
             });
+        }
+        if let Some(position) = after {
+            anyhow::ensure!(
+                results.first().is_some_and(|row| {
+                    &crate::domain::evidence::EvidencePosition::from(row) ==
+                        position
+                }),
+                "Evidence query unavailable"
+            );
+            let _anchor = results.remove(0);
         }
         tx.commit()
             .await

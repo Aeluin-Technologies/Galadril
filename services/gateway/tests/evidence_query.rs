@@ -38,9 +38,16 @@ fn evidence_queries_require_a_bounded_period_and_well_formed_filters()
 #[test]
 fn evidence_projection_retains_event_provenance_and_rank_status()
 -> anyhow::Result<()> {
-    let row: evidence::EvidenceRow = serde_json::from_value(
+    let mut row: evidence::EvidenceRow = serde_json::from_value(
         serde_json::json!({"sourceId":"mail","eventId":"event","eventTimeMs":1,"unitId":"a".repeat(64),"title":"Subject","text":"Body","metadata":{},"facts":[{"subject":"Alice","predicate":"sent","object":"message"}]}),
     )?;
+    row.event_time_us = 1_003;
+    let position = evidence::EvidencePosition::from(&row);
+    assert_eq!(position.micros, 1_003);
+    assert_eq!(position.source, "mail");
+    assert_eq!(position.event, "event");
+    assert_eq!(position.unit, row.unit_id);
+    assert!(serde_json::to_value(&row)?.get("eventTimeUs").is_none());
     let page = evidence::EvidencePage {
         items: vec![row],
         after: None,

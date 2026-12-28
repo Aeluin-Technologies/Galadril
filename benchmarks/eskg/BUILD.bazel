@@ -1,0 +1,23 @@
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
+
+py_library(
+    name = "download",
+    testonly = True,
+    srcs = [
+        "__init__.py",
+        "download.py",
+    ],
+    imports = [".."],
+    visibility = ["//benchmarks/eskg:__subpackages__"],
+    deps = ["@pip//httpx"],
+)
+
+py_test(
+    name = "download_test",
+    size = "small",
+    srcs = ["download_test.py"],
+    deps = [
+        ":download",
+        "@pip//httpx",
+    ],
+)

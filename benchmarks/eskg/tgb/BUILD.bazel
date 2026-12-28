@@ -1,0 +1,79 @@
+# gazelle:ignore
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
+load("//benchmarks/eskg:worker.bzl", "PUBLIC_WORKER")
+
+py_library(
+    name = "source",
+    srcs = ["source.py"],
+    imports = ["../.."],
+)
+
+py_test(
+    name = "source_test",
+    size = "small",
+    srcs = ["source_test.py"],
+    deps = [":source"],
+)
+
+[
+    py_test(
+        name = key + "_inventory",
+        size = "enormous",
+        srcs = ["inventory.py"],
+        args = [dataset],
+        exec_properties = PUBLIC_WORKER,
+        main = "inventory.py",
+        tags = ["manual", "benchmark", "requires-network"],
+        deps = [
+            ":source",
+            "//benchmarks/eskg:download",
+        ],
+    )
+    for key, dataset in [("github", "thgl-github"), ("polecat", "tkgl-polecat")]
+]
+
+py_library(
+    name = "replay",
+    srcs = ["replay.py"],
+    imports = ["../.."],
+    deps = [":source"],
+)
+
+py_test(
+    name = "replay_test",
+    size = "small",
+    srcs = ["replay_test.py"],
+    deps = [":replay"],
+)
+
+py_library(
+    name = "revisions",
+    srcs = ["revisions.py"],
+    imports = ["../.."],
+)
+
+py_test(
+    name = "revisions_test",
+    size = "small",
+    srcs = ["revisions_test.py"],
+    deps = [":revisions"],
+)
+
+[
+    py_test(
+        name = key + "_replay",
+        size = "enormous",
+        srcs = ["run.py"],
+        args = [dataset],
+        exec_properties = PUBLIC_WORKER,
+        main = "run.py",
+        tags = ["manual", "benchmark", "requires-network"],
+        deps = [
+            ":replay",
+            ":revisions",
+            ":source",
+            "//benchmarks/eskg:download",
+        ],
+    )
+    for key, dataset in [("github", "thgl-github"), ("polecat", "tkgl-polecat")]
+]

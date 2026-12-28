@@ -27,6 +27,21 @@ async fn evidence_filters_use_canonical_events_and_keep_tenants_separate()
     for unit in ["a".repeat(64), "b".repeat(64)] {
         sqlx::query("INSERT INTO pipeline_evidence(tenant_id,source_id,unit_id,event_id,event_time,checksum,text,metadata,facts,profile_id,embedding,pipeline_id,revision_id) VALUES('tenant_a','mail-1',$1,'event-1',to_timestamp(1),$2,'Examens', $3,'[]',$2,ARRAY[0.1::real],'mail',$2)").bind(unit).bind("c".repeat(64)).bind(serde_json::json!({"title":"Examens","originator":"alice@example.org","participants":["Bob@Example.org"],"correlation_id":"thread"})).execute(&mut *tx).await?;
     }
+    sqlx::query(
+        "UPDATE pipeline_evidence SET metadata=metadata || $1 WHERE tenant_id='tenant_a'",
+    )
+    .bind(serde_json::json!({
+        "gol_receipt": "custodyneedle",
+        "gol_value": {"value":"custodyneedle"},
+        "gol_instance_id": "private",
+        "gol_provenance": {"symbol_key":"private"},
+        "unknown": "custodyneedle",
+        "filename": "x".repeat(1025),
+        "name": {"internal":"custodyneedle"}
+    }))
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query("UPDATE eskg_events SET properties=jsonb_set(properties,'{source_metadata,gol_value}',to_jsonb('custodyneedle'::text)) WHERE event_id='event-2'").execute(&mut *tx).await?;
     // A reprocessed passage retains its facts but clears obsolete vectors.
     let updated = sqlx::query(
         "UPDATE pipeline_evidence SET profile_id=NULL, embedding=NULL WHERE tenant_id='tenant_a' AND unit_id=$1",
@@ -77,7 +92,7 @@ async fn evidence_filters_use_canonical_events_and_keep_tenants_separate()
     };
     let validated = filter.clone().validated()?;
     let page = store
-        .evidence_page("tenant_a", &validated, None, 0, 20)
+        .evidence_page("tenant_a", &validated, None, None, 20)
         .await?;
     anyhow::ensure!(
         page.len() == 1 &&
@@ -86,20 +101,97 @@ async fn evidence_filters_use_canonical_events_and_keep_tenants_separate()
                     row.event_time_ms == 1000)
     );
     let search = store
-        .evidence_page("tenant_a", &validated, Some("Examens"), 0, 20)
+        .evidence_page("tenant_a", &validated, Some("Examens"), None, 20)
         .await?;
     anyhow::ensure!(search.len() == 2);
+    let start = crate::domain::evidence::EvidencePosition::from(
+        search.first().context("missing evidence unit")?,
+    );
+    let tail = store
+        .evidence_page(
+            "tenant_a",
+            &validated,
+            Some("Examens"),
+            Some(&start),
+            20,
+        )
+        .await?;
+    anyhow::ensure!(
+        tail.len() == 1 &&
+            tail.first().map(|row| &row.unit_id) ==
+                search.last().map(|row| &row.unit_id)
+    );
+    let hidden = store
+        .evidence_page("tenant_a", &validated, Some("custodyneedle"), None, 20)
+        .await?;
+    anyhow::ensure!(
+        hidden.is_empty(),
+        "Private custody metadata influenced matching"
+    );
+    let descriptor = store
+        .evidence_page("tenant_a", &validated, Some("alice"), None, 20)
+        .await?;
+    anyhow::ensure!(descriptor.len() == 2);
+    let mut next = filter.clone();
+    next.from_ms = 2000;
+    next.until_ms = 3000;
+    let fallback = store
+        .evidence_page("tenant_a", &next.validated()?, None, None, 20)
+        .await?;
+    anyhow::ensure!(matches!(fallback.as_slice(), [event]
+        if event.title == "Examens" && event.metadata.get("gol_value").is_none()));
+    for row in page.iter().chain(&search) {
+        assert_eq!(
+            row.metadata,
+            serde_json::json!({
+                "title": "Examens",
+                "originator": "alice@example.org",
+                "participants": ["Bob@Example.org"],
+                "correlation_id": "thread",
+                "filename": "x".repeat(1025),
+            })
+        );
+    }
+    check_partition_observations(&database, &store).await?;
+    // The same event ID can occur twice inside one millisecond. Unit IDs
+    // from different sources can also coincide at the original time.
+    let mut tx = database.tenant("tenant_a").await?;
+    sqlx::query("INSERT INTO eskg_events SELECT tenant_id,event_id,event_type,event_time+interval '1 microsecond',properties FROM eskg_events WHERE tenant_id='tenant_a' AND event_id='event-1'")
+        .execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO pipeline_evidence(tenant_id,source_id,unit_id,event_id,event_time,checksum,text,metadata,facts,profile_id,embedding,pipeline_id,revision_id)
+        SELECT tenant_id,'mail-2',unit_id,event_id,event_time,checksum,text,metadata,facts,profile_id,embedding,pipeline_id,revision_id
+        FROM pipeline_evidence WHERE tenant_id='tenant_a' AND source_id='mail-1' AND unit_id=$1")
+        .bind("b".repeat(64)).execute(&mut *tx).await?;
+    tx.commit().await?;
+    let resumed = store
+        .evidence_page(
+            "tenant_a",
+            &validated,
+            Some("Examens"),
+            Some(&start),
+            20,
+        )
+        .await?;
+    assert!(
+        matches!(resumed.as_slice(), [left,right] if left.source_id=="mail-1" && right.source_id=="mail-2" && left.unit_id==right.unit_id)
+    );
+    let rest = store
+        .evidence_page("tenant_a", &validated, None, Some(&start), 20)
+        .await?;
+    assert!(
+        matches!(rest.as_slice(), [last] if last.event_time_us==1_000_001 && last.unit_id=="event-1")
+    );
     let mut other = filter;
     other.originator = Some("other@example.org".into());
     anyhow::ensure!(
         store
-            .evidence_page("tenant_a", &other.validated()?, None, 0, 20)
+            .evidence_page("tenant_a", &other.validated()?, None, None, 20)
             .await?
             .is_empty()
     );
     anyhow::ensure!(
         store
-            .evidence_page("tenant_b", &validated, Some("Examens"), 0, 20)
+            .evidence_page("tenant_b", &validated, Some("Examens"), None, 20)
             .await?
             .is_empty()
     );
@@ -111,7 +203,6 @@ async fn evidence_filters_use_canonical_events_and_keep_tenants_separate()
     .await?;
     anyhow::ensure!(rows.is_empty());
     tx.commit().await?;
-    check_partition_observations(&database, &store).await?;
     Ok(())
 }
 

@@ -1,0 +1,176 @@
+[
+  {
+    "graph": "datagen-7_5-fb",
+    "whole_control_wall_ns": 40516527284
+  },
+  {
+    "algorithm": "bfs",
+    "algorithm_ns": 13667931701,
+    "edges": 34185747,
+    "evidence": "supplemental-scipy-all-vertices",
+    "graph": "datagen-7_5-fb",
+    "isolated_load_plus_compute_and_output_ns": 34754200525,
+    "output_ns": 146633096,
+    "reference_read_ns": 116217087,
+    "shared_load_ns": 20939635728,
+    "validation_ns": 82919094,
+    "vertices": 633432
+  },
+  {
+    "algorithm": "cdlp",
+    "edges": 34185747,
+    "evidence": "reference-domain-and-coverage-only",
+    "graph": "datagen-7_5-fb",
+    "reference_read_ns": 1050588208,
+    "shared_load_ns": 20939635728,
+    "vertices": 633432
+  },
+  {
+    "algorithm": "lcc",
+    "edges": 34185747,
+    "evidence": "reference-domain-and-coverage-only",
+    "graph": "datagen-7_5-fb",
+    "reference_read_ns": 579413287,
+    "shared_load_ns": 20939635728,
+    "vertices": 633432
+  },
+  {
+    "algorithm": "pr",
+    "edges": 34185747,
+    "evidence": "reference-domain-and-coverage-only",
+    "graph": "datagen-7_5-fb",
+    "reference_read_ns": 124622459,
+    "shared_load_ns": 20939635728,
+    "vertices": 633432
+  },
+  {
+    "algorithm": "sssp",
+    "algorithm_ns": 2230264429,
+    "edges": 34185747,
+    "evidence": "supplemental-scipy-all-vertices",
+    "graph": "datagen-7_5-fb",
+    "isolated_load_plus_compute_and_output_ns": 23268644828,
+    "output_ns": 98744671,
+    "reference_read_ns": 66881171,
+    "shared_load_ns": 20939635728,
+    "validation_ns": 74092200,
+    "vertices": 633432
+  },
+  {
+    "algorithm": "wcc",
+    "algorithm_ns": 1186721960,
+    "edges": 34185747,
+    "evidence": "supplemental-scipy-all-vertices",
+    "graph": "datagen-7_5-fb",
+    "isolated_load_plus_compute_and_output_ns": 22172643747,
+    "output_ns": 46286059,
+    "reference_read_ns": 42028152,
+    "shared_load_ns": 20939635728,
+    "validation_ns": 45995693,
+    "vertices": 633432
+  },
+  {
+    "graph": "kgs",
+    "whole_control_wall_ns": 23394648377
+  },
+  {
+    "algorithm": "bfs",
+    "algorithm_ns": 5356831779,
+    "edges": 17891698,
+    "evidence": "supplemental-scipy-all-vertices",
+    "graph": "kgs",
+    "isolated_load_plus_compute_and_output_ns": 20491609731,
+    "output_ns": 134746849,
+    "reference_read_ns": 74181766,
+    "shared_load_ns": 15000031103,
+    "validation_ns": 32115347,
+    "vertices": 832247
+  },
+  {
+    "algorithm": "cdlp",
+    "edges": 17891698,
+    "evidence": "reference-domain-and-coverage-only",
+    "graph": "kgs",
+    "reference_read_ns": 57570380,
+    "shared_load_ns": 15000031103,
+    "vertices": 832247
+  },
+  {
+    "algorithm": "lcc",
+    "edges": 17891698,
+    "evidence": "reference-domain-and-coverage-only",
+    "graph": "kgs",
+    "reference_read_ns": 109573379,
+    "shared_load_ns": 15000031103,
+    "vertices": 832247
+  },
+  {
+    "algorithm": "pr",
+    "edges": 17891698,
+    "evidence": "reference-domain-and-coverage-only",
+    "graph": "kgs",
+    "reference_read_ns": 68930016,
+    "shared_load_ns": 15000031103,
+    "vertices": 832247
+  },
+  {
+    "algorithm": "sssp",
+    "algorithm_ns": 1155680933,
+    "edges": 17891698,
+    "evidence": "supplemental-scipy-all-vertices",
+    "graph": "kgs",
+    "isolated_load_plus_compute_and_output_ns": 16285932235,
+    "output_ns": 130220199,
+    "reference_read_ns": 74475377,
+    "shared_load_ns": 15000031103,
+    "validation_ns": 66872879,
+    "vertices": 832247
+  },
+  {
+    "algorithm": "wcc",
+    "algorithm_ns": 625894240,
+    "edges": 17891698,
+    "evidence": "supplemental-scipy-all-vertices",
+    "graph": "kgs",
+    "isolated_load_plus_compute_and_output_ns": 15688657869,
+    "output_ns": 62732526,
+    "reference_read_ns": 53592183,
+    "shared_load_ns": 15000031103,
+    "validation_ns": 379368551,
+    "vertices": 832247
+  },
+  {
+    "graph": "test-sssp-directed",
+    "whole_control_wall_ns": 43291090
+  },
+  {
+    "algorithm": "sssp",
+    "algorithm_ns": 3556680,
+    "edges": 13,
+    "evidence": "supplemental-scipy-all-vertices",
+    "graph": "test-sssp-directed",
+    "isolated_load_plus_compute_and_output_ns": 40684320,
+    "output_ns": 15020790,
+    "reference_read_ns": 674290,
+    "shared_load_ns": 22106850,
+    "validation_ns": 1334780,
+    "vertices": 10
+  },
+  {
+    "graph": "test-sssp-undirected",
+    "whole_control_wall_ns": 3818480
+  },
+  {
+    "algorithm": "sssp",
+    "algorithm_ns": 1199650,
+    "edges": 14,
+    "evidence": "supplemental-scipy-all-vertices",
+    "graph": "test-sssp-undirected",
+    "isolated_load_plus_compute_and_output_ns": 2745780,
+    "output_ns": 203430,
+    "reference_read_ns": 412660,
+    "shared_load_ns": 1342700,
+    "validation_ns": 377560,
+    "vertices": 12
+  }
+]
