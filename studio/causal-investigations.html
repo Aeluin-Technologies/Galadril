@@ -35,10 +35,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "light";
-            window.path_to_searchindex_js = "../searchindex-e7628c8b.js";
+            window.path_to_searchindex_js = "../searchindex-e719973d.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-254b0cb0.js"></script>
+        <script src="../toc-d28a770f.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -360,10 +360,16 @@ that a hypothesis is true.</p>
 data or singular mechanisms lead to abstention. A private exogenous latent
 disturbance can be absorbed into the noise of its sole child. The checks
 cannot establish causal sufficiency, adequate overlap in every stratum,
-exchangeability across objects or stability across scales. Comparisons
-require identical sets of complete buckets. Disjoint intervals flag
-a disagreement for review. Check cohort composition and missing data
-before interpreting the difference.</p>
+exchangeability across objects or stability across scales. In search v2 a
+numerical comparison requires one total per graph from the same supported
+method and estimand on identical ordered complete buckets. An estimated
+total requires a preceding identification decision for that contrast in
+the same method response. Each provider sees a separate numerical copy.
+An unbound extension or ambiguous pair yields a comparison abstention.
+Disjoint marginal intervals flag a descriptive difference for review.
+They supply no joint test of the contrast and cannot refute a graph.
+Check cohort composition and missing data before interpreting the result.
+Matching row counts alone cannot authenticate a provider’s actual fit.</p>
 <h2 id="reuse-in-plugins"><a class="header" href="#reuse-in-plugins">Reuse in plugins</a></h2>
 <p>An installed plugin can contribute this dashboard source.</p>
 <pre><code class="language-json">{"id":"study","label":"Evidence","grain":"study_record","input":{

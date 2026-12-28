@@ -1,0 +1,305 @@
+<!DOCTYPE HTML>
+<html lang="en" class="light sidebar-visible" dir="ltr">
+    <head>
+        <!-- Book generated using mdBook -->
+        <meta charset="UTF-8">
+        <title>Qualification - Galadril Documentation</title>
+
+
+        <!-- Custom HTML head -->
+
+        <meta name="description" content="Documentation for Galadril project.">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta name="theme-color" content="#ffffff">
+
+        <link rel="icon" href="../../favicon-de23e50b.svg">
+        <link rel="shortcut icon" href="../../favicon-8114d1fc.png">
+        <link rel="stylesheet" href="../../css/variables-8adf115d.css">
+        <link rel="stylesheet" href="../../css/general-e96d0476.css">
+        <link rel="stylesheet" href="../../css/chrome-d279d366.css">
+        <link rel="stylesheet" href="../../css/print-9e4910d8.css" media="print">
+
+        <!-- Fonts -->
+        <link rel="stylesheet" href="../../fonts/fonts-9644e21d.css">
+
+        <!-- Highlight.js Stylesheets -->
+        <link rel="stylesheet" id="mdbook-highlight-css" href="../../highlight-493f70e1.css">
+        <link rel="stylesheet" id="mdbook-tomorrow-night-css" href="../../tomorrow-night-4c0ae647.css">
+        <link rel="stylesheet" id="mdbook-ayu-highlight-css" href="../../ayu-highlight-3fdfc3ac.css">
+
+        <!-- Custom theme stylesheets -->
+
+
+        <!-- Provide site root and default themes to javascript -->
+        <script>
+            const path_to_root = "../../";
+            const default_light_theme = "light";
+            const default_dark_theme = "light";
+            window.path_to_searchindex_js = "../../searchindex-e719973d.js";
+        </script>
+        <!-- Start loading toc.js asap -->
+        <script src="../../toc-d28a770f.js"></script>
+    </head>
+    <body>
+    <div id="mdbook-help-container">
+        <div id="mdbook-help-popup">
+            <h2 class="mdbook-help-title">Keyboard shortcuts</h2>
+            <div>
+                <p>Press <kbd>←</kbd> or <kbd>→</kbd> to navigate between chapters</p>
+                <p>Press <kbd>S</kbd> or <kbd>/</kbd> to search in the book</p>
+                <p>Press <kbd>?</kbd> to show this help</p>
+                <p>Press <kbd>Esc</kbd> to hide this help</p>
+            </div>
+        </div>
+    </div>
+    <div id="mdbook-body-container">
+        <!-- Work around some values being stored in localStorage wrapped in quotes -->
+        <script>
+            try {
+                let theme = localStorage.getItem('mdbook-theme');
+                let sidebar = localStorage.getItem('mdbook-sidebar');
+
+                if (theme.startsWith('"') && theme.endsWith('"')) {
+                    localStorage.setItem('mdbook-theme', theme.slice(1, theme.length - 1));
+                }
+
+                if (sidebar.startsWith('"') && sidebar.endsWith('"')) {
+                    localStorage.setItem('mdbook-sidebar', sidebar.slice(1, sidebar.length - 1));
+                }
+            } catch (e) { }
+        </script>
+
+        <!-- Set the theme before any content is loaded, prevents flash -->
+        <script>
+            const default_theme = window.matchMedia("(prefers-color-scheme: dark)").matches ? default_dark_theme : default_light_theme;
+            let theme;
+            try { theme = localStorage.getItem('mdbook-theme'); } catch(e) { }
+            if (theme === null || theme === undefined) { theme = default_theme; }
+            const html = document.documentElement;
+            html.classList.remove('light')
+            html.classList.add(theme);
+            html.classList.add("js");
+        </script>
+
+        <input type="checkbox" id="mdbook-sidebar-toggle-anchor" class="hidden">
+
+        <!-- Hide / unhide sidebar before it is displayed -->
+        <script>
+            let sidebar = null;
+            const sidebar_toggle = document.getElementById("mdbook-sidebar-toggle-anchor");
+            if (document.body.clientWidth >= 1080) {
+                try { sidebar = localStorage.getItem('mdbook-sidebar'); } catch(e) { }
+                sidebar = sidebar || 'visible';
+            } else {
+                sidebar = 'hidden';
+                sidebar_toggle.checked = false;
+            }
+            if (sidebar === 'visible') {
+                sidebar_toggle.checked = true;
+            } else {
+                html.classList.remove('sidebar-visible');
+            }
+        </script>
+
+        <nav id="mdbook-sidebar" class="sidebar" aria-label="Table of contents">
+            <!-- populated by js -->
+            <mdbook-sidebar-scrollbox class="sidebar-scrollbox"></mdbook-sidebar-scrollbox>
+            <noscript>
+                <iframe class="sidebar-iframe-outer" src="../../toc.html"></iframe>
+            </noscript>
+            <div id="mdbook-sidebar-resize-handle" class="sidebar-resize-handle">
+                <div class="sidebar-resize-indicator"></div>
+            </div>
+        </nav>
+
+        <div id="mdbook-page-wrapper" class="page-wrapper">
+
+            <div class="page">
+                <div id="mdbook-menu-bar-hover-placeholder"></div>
+                <div id="mdbook-menu-bar" class="menu-bar sticky">
+                    <div class="left-buttons">
+                        <label id="mdbook-sidebar-toggle" class="icon-button" for="mdbook-sidebar-toggle-anchor" title="Toggle Table of Contents" aria-label="Toggle Table of Contents" aria-controls="mdbook-sidebar">
+                            <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M0 96C0 78.3 14.3 64 32 64H416c17.7 0 32 14.3 32 32s-14.3 32-32 32H32C14.3 128 0 113.7 0 96zM0 256c0-17.7 14.3-32 32-32H416c17.7 0 32 14.3 32 32s-14.3 32-32 32H32c-17.7 0-32-14.3-32-32zM448 416c0 17.7-14.3 32-32 32H32c-17.7 0-32-14.3-32-32s14.3-32 32-32H416c17.7 0 32 14.3 32 32z"/></svg></span>
+                        </label>
+                        <button id="mdbook-theme-toggle" class="icon-button" type="button" title="Change theme" aria-label="Change theme" aria-haspopup="true" aria-expanded="false" aria-controls="mdbook-theme-list">
+                            <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 576 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M371.3 367.1c27.3-3.9 51.9-19.4 67.2-42.9L600.2 74.1c12.6-19.5 9.4-45.3-7.6-61.2S549.7-4.4 531.1 9.6L294.4 187.2c-24 18-38.2 46.1-38.4 76.1L371.3 367.1zm-19.6 25.4l-116-104.4C175.9 290.3 128 339.6 128 400c0 3.9 .2 7.8 .6 11.6c1.8 17.5-10.2 36.4-27.8 36.4H96c-17.7 0-32 14.3-32 32s14.3 32 32 32H240c61.9 0 112-50.1 112-112c0-2.5-.1-5-.2-7.5z"/></svg></span>
+                        </button>
+                        <ul id="mdbook-theme-list" class="theme-popup" aria-label="Themes" role="menu">
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-default_theme">Auto</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-light">Light</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-rust">Rust</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-coal">Coal</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-navy">Navy</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-ayu">Ayu</button></li>
+                        </ul>
+                        <button id="mdbook-search-toggle" class="icon-button" type="button" title="Search (`/`)" aria-label="Toggle Searchbar" aria-expanded="false" aria-keyshortcuts="/ s" aria-controls="mdbook-searchbar">
+                            <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M416 208c0 45.9-14.9 88.3-40 122.7L502.6 457.4c12.5 12.5 12.5 32.8 0 45.3s-32.8 12.5-45.3 0L330.7 376c-34.4 25.2-76.8 40-122.7 40C93.1 416 0 322.9 0 208S93.1 0 208 0S416 93.1 416 208zM208 352c79.5 0 144-64.5 144-144s-64.5-144-144-144S64 128.5 64 208s64.5 144 144 144z"/></svg></span>
+                        </button>
+                    </div>
+
+                    <h1 class="menu-title">Galadril Documentation</h1>
+
+                    <div class="right-buttons">
+                        <a href="../../print.html" title="Print this book" aria-label="Print this book">
+                            <span class=fa-svg id="print-button"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M128 0C92.7 0 64 28.7 64 64v96h64V64H354.7L384 93.3V160h64V93.3c0-17-6.7-33.3-18.7-45.3L400 18.7C388 6.7 371.7 0 354.7 0H128zM384 352v32 64H128V384 368 352H384zm64 32h32c17.7 0 32-14.3 32-32V256c0-35.3-28.7-64-64-64H64c-35.3 0-64 28.7-64 64v96c0 17.7 14.3 32 32 32H64v64c0 35.3 28.7 64 64 64H384c35.3 0 64-28.7 64-64V384zm-16-88c-13.3 0-24-10.7-24-24s10.7-24 24-24s24 10.7 24 24s-10.7 24-24 24z"/></svg></span>
+                        </a>
+                        <a href="https://github.com/RealHinome/Galadril/tree/main/docs" title="Git repository" aria-label="Git repository">
+                            <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 496 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M165.9 397.4c0 2-2.3 3.6-5.2 3.6-3.3.3-5.6-1.3-5.6-3.6 0-2 2.3-3.6 5.2-3.6 3-.3 5.6 1.3 5.6 3.6zm-31.1-4.5c-.7 2 1.3 4.3 4.3 4.9 2.6 1 5.6 0 6.2-2s-1.3-4.3-4.3-5.2c-2.6-.7-5.5.3-6.2 2.3zm44.2-1.7c-2.9.7-4.9 2.6-4.6 4.9.3 2 2.9 3.3 5.9 2.6 2.9-.7 4.9-2.6 4.6-4.6-.3-1.9-3-3.2-5.9-2.9zM244.8 8C106.1 8 0 113.3 0 252c0 110.9 69.8 205.8 169.5 239.2 12.8 2.3 17.3-5.6 17.3-12.1 0-6.2-.3-40.4-.3-61.4 0 0-70 15-84.7-29.8 0 0-11.4-29.1-27.8-36.6 0 0-22.9-15.7 1.6-15.4 0 0 24.9 2 38.6 25.8 21.9 38.6 58.6 27.5 72.9 20.9 2.3-16 8.8-27.1 16-33.7-55.9-6.2-112.3-14.3-112.3-110.5 0-27.5 7.6-41.3 23.6-58.9-2.6-6.5-11.1-33.3 2.6-67.9 20.9-6.5 69 27 69 27 20-5.6 41.5-8.5 62.8-8.5s42.8 2.9 62.8 8.5c0 0 48.1-33.6 69-27 13.7 34.7 5.2 61.4 2.6 67.9 16 17.7 25.8 31.5 25.8 58.9 0 96.5-58.9 104.2-114.8 110.5 9.2 7.9 17 22.9 17 46.4 0 33.7-.3 75.4-.3 83.6 0 6.5 4.6 14.4 17.3 12.1C428.2 457.8 496 362.9 496 252 496 113.3 383.5 8 244.8 8zM97.2 352.9c-1.3 1-1 3.3.7 5.2 1.6 1.6 3.9 2.3 5.2 1 1.3-1 1-3.3-.7-5.2-1.6-1.6-3.9-2.3-5.2-1zm-10.8-8.1c-.7 1.3.3 2.9 2.3 3.9 1.6 1 3.6.7 4.3-.7.7-1.3-.3-2.9-2.3-3.9-2-.6-3.6-.3-4.3.7zm32.4 35.6c-1.6 1.3-1 4.3 1.3 6.2 2.3 2.3 5.2 2.6 6.5 1 1.3-1.3.7-4.3-1.3-6.2-2.2-2.3-5.2-2.6-6.5-1zm-11.4-14.7c-1.6 1-1.6 3.6 0 5.9 1.6 2.3 4.3 3.3 5.6 2.3 1.6-1.3 1.6-3.9 0-6.2-1.4-2.3-4-3.3-5.6-2z"/></svg></span>
+                        </a>
+                        <a href="https://github.com/RealHinome/Galadril/tree/main/docs/src/science/amarth/qualification.md" title="Suggest an edit" aria-label="Suggest an edit" rel="edit">
+                            <span class=fa-svg id="git-edit-button"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M421.7 220.3l-11.3 11.3-22.6 22.6-205 205c-6.6 6.6-14.8 11.5-23.8 14.1L30.8 511c-8.4 2.5-17.5 .2-23.7-6.1S-1.5 489.7 1 481.2L38.7 353.1c2.6-9 7.5-17.2 14.1-23.8l205-205 22.6-22.6 11.3-11.3 33.9 33.9 62.1 62.1 33.9 33.9zM96 353.9l-9.3 9.3c-.9 .9-1.6 2.1-2 3.4l-25.3 86 86-25.3c1.3-.4 2.5-1.1 3.4-2l9.3-9.3H112c-8.8 0-16-7.2-16-16V353.9zM453.3 19.3l39.4 39.4c25 25 25 65.5 0 90.5l-14.5 14.5-22.6 22.6-11.3 11.3-33.9-33.9-62.1-62.1L314.3 67.7l11.3-11.3 22.6-22.6 14.5-14.5c25-25 65.5-25 90.5 0z"/></svg></span>
+                        </a>
+
+                    </div>
+                </div>
+
+                <div id="mdbook-search-wrapper" class="hidden">
+                    <form id="mdbook-searchbar-outer" class="searchbar-outer">
+                        <div class="search-wrapper">
+                            <input type="search" id="mdbook-searchbar" name="searchbar" placeholder="Search this book ..." aria-controls="mdbook-searchresults-outer" aria-describedby="searchresults-header">
+                            <div class="spinner-wrapper">
+                                <span class=fa-svg id="fa-spin"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M304 48c0-26.5-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48s48-21.5 48-48zm0 416c0-26.5-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48s48-21.5 48-48zM48 304c26.5 0 48-21.5 48-48s-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48zm464-48c0-26.5-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48s48-21.5 48-48zM142.9 437c18.7-18.7 18.7-49.1 0-67.9s-49.1-18.7-67.9 0s-18.7 49.1 0 67.9s49.1 18.7 67.9 0zm0-294.2c18.7-18.7 18.7-49.1 0-67.9S93.7 56.2 75 75s-18.7 49.1 0 67.9s49.1 18.7 67.9 0zM369.1 437c18.7 18.7 49.1 18.7 67.9 0s18.7-49.1 0-67.9s-49.1-18.7-67.9 0s-18.7 49.1 0 67.9z"/></svg></span>
+                            </div>
+                        </div>
+                    </form>
+                    <div id="mdbook-searchresults-outer" class="searchresults-outer hidden">
+                        <div id="mdbook-searchresults-header" class="searchresults-header"></div>
+                        <ul id="mdbook-searchresults">
+                        </ul>
+                    </div>
+                </div>
+
+                <!-- Apply ARIA attributes after the sidebar and the sidebar toggle button are added to the DOM -->
+                <script>
+                    document.getElementById('mdbook-sidebar-toggle').setAttribute('aria-expanded', sidebar === 'visible');
+                    document.getElementById('mdbook-sidebar').setAttribute('aria-hidden', sidebar !== 'visible');
+                    Array.from(document.querySelectorAll('#mdbook-sidebar a')).forEach(function(link) {
+                        link.setAttribute('tabIndex', sidebar === 'visible' ? 0 : -1);
+                    });
+                </script>
+
+                <div id="mdbook-content" class="content">
+                    <main>
+                        <h1 id="qualification-of-investigations-and-eskg-publication"><a class="header" href="#qualification-of-investigations-and-eskg-publication">Qualification of investigations and ESKG publication</a></h1>
+<p>This annex defines proposed acceptance protocols. No fresh execution is implied. Historical comparisons are retrospective. Freeze a signed, immutable run manifest before opening any new test labels or outputs. Register changes as separate protocols, with a reason and a fresh evaluation set. Keep development, validation, exposed regressions and untouched tests in separate ledgers.</p>
+<h2 id="evidence-at-the-consolidation-boundary"><a class="header" href="#evidence-at-the-consolidation-boundary">Evidence at the consolidation boundary</a></h2>
+<p>Galadril <code>886ab416301d8df50052e2cd7efde1efd8bb221f</code> contains the following records. Paths under <code>benchmarks/science/pilot/results/</code> identify the raw graded archives. Retain the five input and five output digests in <code>SHA256SUMS</code>, including newline conventions.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Historical task</th><th>Observations and limits</th></tr>
+</thead>
+<tbody>
+<tr><td>Industrial discovery, <code>discovery.json</code></td><td>On real_op 31410, 1,024 samples at 250 ms, forward hold, PCMCI lags 1–3 collapsed to ordered pairs. Coolant TP/FP/FN 1/1/1, F1 0.5. Hydraulics 0/2/0, F1 0 and undefined recall. Probe 4/32/5, F1 8/45. Directed SHD 2, 2, 36. Official gCastle SHD 2, undefined, 20. Its probe FPR 1.0741 reflects reciprocal-edge accounting and has no probability interpretation.</td></tr>
+<tr><td>Timed diagnosis, <code>autonomous.json</code>, <code>expert.json</code></td><td>Each benchmark residual method produced 0/14 rankings. Nine windows lacked channels. The other five had rank deficiency in autonomous mode and unidentified residual scale in expert mode. These controls do not establish an Amarth ranking API. In <code>causrca_eval/baseline.jsonl</code> preserve both autonomous upstream disagreements documented in its README. Coolant Prec@1 was 0.08 vs 0.04 published and hydraulics MAP@3 was 0.17954 vs 0.18360.</td></tr>
+<tr><td>River discovery, <code>river.json</code></td><td>East confounder triple 0 was incomplete. Final fixed F1 for East random 0, flood confounder 0, flood random 0 and matched East random 68 was 2/3, 2/3, 1/2 and 1/2. Respective SHD was 1, 2, 4 and 2. First East random 0 at 65 rows scored F1 0 despite official max F1 0.5. Keep all intermediate prefixes.</td></tr>
+<tr><td>Forecast, <code>forecast.json</code></td><td>The single-origin comparison used 128 preceding samples and four 15-minute steps. Ten of fifteen station windows supported both point methods. Persistence beat AR(3) on MAE in nine. No probabilistic forecast was measured.</td></tr>
+<tr><td>Service schedule, <code>benchmarks/OPERATIONS.md</code> lines 514–534, 565–605, 655–683, 730–end</td><td>A 964.193 s paired phase skipped machine analysis. The initial logs cannot prove the exact cause. Preserve <code>empty_slice</code> separately from an unclassified skip, pending timeout and provenance refusal. At 15 minutes Ray and Local verified 48/192 and 80/192 respectively. With a one-hour window an interrupted parent invocation retained a passing Local test log for 192 rows. A separate Ray run stalled at 96, a restart attempt reached 144 with a provenance refusal, and the post-correction Ray run at <code>86ab33396</code> verified 192/192 over seven phases. These are service observations across two tenants, never 192 correct causal answers.</td></tr>
+</tbody>
+</table>
+</div>
+<p>Also preserve the following branch evidence against its original source identity.</p>
+<ul>
+<li><code>85851f3ae:platform/amarth/{TEMPORAL,REGIMES}.md</code> reports PCMCI+ 6/0/3 including three missed self-links, recall 2/3 and F1 0.8. RPCMCI abstained on all three sign switches, one fractional solution and two unsuccessful optimizations. Three direction reversals yielded 18/0/0 conditional on acceptance. One LPCMCI latent fixture cannot establish accuracy.</li>
+<li><code>be07d8e0f:docs/science/amarth/providers/Inference.md</code> records ID 325 positive and 59 negative agreements. IDC has 212 positive, 84 negative agreements and 88 y0 KeyErrors from lost vertices, including 80 native functionals and eight native obstructions. All 88 remain unresolved by that provider. Preserve failed keys, replay and checksums. These 768 questions require independent confirmation and expansion to at least 1,000 distinct questions.</li>
+<li><code>34b7994fb:platform/amarth/PAIRED_TRIAL.md</code>, <code>PAIRED_RESULT.md</code> and <code>tests/fixtures/yates.replay.json</code> freeze <a href="https://raw.githubusercontent.com/kwstat/agridat/b29a5fa74ae44b96bca7388e4652084251728eda/data/yates.oats.txt">the oats source</a>. Require 72 distinct addresses and all doses in each of 18 whole plots. Conditioning on variety and intermediate allocations leaves 36 subplots. The 0.6 vs 0 cwt/acre contrast is +11 lb per 1/80 acre, with DoWhy 11.000000000000025. The exact two-sided sharp-null p is 2/262144 under the stated assignment law. The block sensitivity interval [8.187873632470406, 13.812126367529594] assumes six independent Gaussian block means. Reuse the protocol and verify the original archive byte-for-byte. For the correction test keep the historical source immutable, issue a separate explicitly synthetic correction of +1 lb on the first high-dose grain entry in frozen pair order, authenticate the new revision and expect a +1/18 lb change in the paired mean. Recompute the entire test and interval. The historical adapter’s fixed digest must continue rejecting substitutions. The correction requires its own authorized source binding.</li>
+</ul>
+<h2 id="reproduction-before-changing-methods"><a class="header" href="#reproduction-before-changing-methods">Reproduction before changing methods</a></h2>
+<p>Use BuildBuddy Linux runners exclusively. The macOS sandbox scripts in <code>benchmarks/science/pilot/study.sh</code> and <code>river_eval/smoke.sh</code> describe the old protocol. Reuse the Bazel pilot coordinator and worker in separate isolated actions with the exact source locks, reviewed scorer sources, Python lock, native libraries, seed 15876410, single-thread math and newline framing. The worker receives only one role’s projected data and registered parameters. Deny network, corpus, grading keys, split identities and prior results. Negative probes must fail to access them. Archive all predictions before the private grader runs. Recompute request identities, verify complete ordered outputs and compare every archive including the two gCastle reports and the 13 river reference hashes. Report byte equality and scientific agreement separately. A floating-point or environment discrepancy keeps exact reproduction open. An alternate Linux baseline cannot retroactively replace the historical record.</p>
+<p>Each run binds the complete Git tree, dependency locks, provider versions and parameters, hardware, corpus bytes, transformations, aliases, split and eligibility digests, independent units, estimands, seed streams, time and memory limits, denied or missing inputs, raw results, adjudication and invocation URL. Keep raw manifests private. Count planned, eligible, attempted, successful, abstained, failed and timed-out cases separately. A dependency error cannot become a scientific abstention. Compare methods with matched information, cost and units. Freeze the best admissible reference on validation only. Report paired deltas, support and intervals clustered by independent unit. Flag an undefined denominator or insufficient independent units explicitly.</p>
+<h2 id="external-data-contracts"><a class="header" href="#external-data-contracts">External data contracts</a></h2>
+<ol>
+<li><strong>Industry.</strong> Use <a href="https://zenodo.org/records/15876410">Mehling et al., Zenodo 1.0.0, 2025</a> with <code>causrca/lock.json</code> and <a href="https://github.com/causalgraph/causRCA/tree/d932ab7ad91abe889b67e4d87186d0fccec7fbc1">reference d932ab7</a>. Split 170 real normal recordings by the locked suffix policy 145/11/14. For 100 hardware-in-the-loop faults group repeats by scenario, preserving 2_3. Coolant, hydraulics and probe validation scenarios are 28, 18 and 6. Exposed tests 35, 20 and 7 remain regressions. Lock fresh evaluation by reserving previously unexamined scenario groups after a disclosure audit. If none exist, report retrospective scores only. Never train on a group’s future or on full-run aggregates containing test cases. Grade timed diagnosis using only the inclusive prefix, and autonomous change detection separately using delay and false alarms per monitored hour. Compare autonomous recency, expert priority with the declared graph, and admissible Amarth candidates under matching information. Define Top-k as any true manipulated variable in the first k, report all-cause recovery as well, and retain official Prec@k and MAP separately. For m causes official Prec@k requires all m within m+k−1 ranks. Fixed tie break by frozen alias. All eligible abstentions count as misses. Require Top-1 ≥60% and Top-3 ≥80%, stratifying by scenario, subsystem, environment, horizon and noise. Report alternative mechanisms, requested evidence and non-identification whenever a change lacks a valid intervention design.</li>
+<li><strong>Hydrology.</strong> Use <a href="https://proceedings.iclr.cc/paper_files/paper/2025/hash/a205fda871b0f6c1e18a7ad7325eb6cf-Abstract-Conference.html">Stein et al., ICLR 2025</a>, <code>rivers/lock.json</code> and <a href="https://github.com/CausalRivers/causalrivers/tree/a30154fbb9a2e03bae133c643d7e978df63b3766">reference a30154f</a>. Keep Bavaria for development with last year for validation, East for separate testing and 2024 flood for shift. Exclude exposed triples and report station overlap. Freeze graph membership by station tuple and digest, retain family multiplicity, score adjacency in [effect,cause] order excluding diagonal. Static topology offers no lag truth. Reproduce historical six-hour interpolated discovery in isolation. For new causal and forecast runs require compatible sampling, fit transforms only on prior observations, purge overlapping future horizons, and preserve gaps. Use rolling origins every four steps after 128 raw samples, forecast horizons 1–4, paired by station and origin. Compare matched annual windows, mark mechanism challenges separately from distribution shifts and publish the revised hypothesis set. East and flood share stations. Block by basin and time, report dependence and avoid IID claims.</li>
+<li><strong>ACIC 2016.</strong> Pin the <a href="https://github.com/vdorie/aciccomp">official aciccomp2016 package</a> and verify truth definitions against <a href="https://arxiv.org/pdf/1707.02641">Dorie et al.</a>. The black-box competition used 77 designs × 100 realizations with shared real covariates and simulated assignment and response. Its primary estimand is sample ATT. Use scenario-level splits by sorted one-based official scenario index modulo five, 0 test, 1 validation, remaining development. Evaluate all 100 replicates per selected scenario. Keep unobserved potentials and conditional means exclusively in the grader. Report SATT error, interval coverage and overlap by design. Score ATE or conditional-effect error separately only with corresponding truth. Neither a changed estimand nor the same covariate population demonstrates transport.</li>
+<li><strong>Published statistical benchmarks.</strong> For <a href="https://pubmed.ncbi.nlm.nih.gov/15845847/">Sachs et al., Science 2005</a> keep reported contexts separate, hold out whole conditions and grade agreement against each named reference graph separately. Treat missing reference edges as uncertain where annotation is incomplete. For <a href="https://www.nature.com/articles/s42003-025-07764-y">CausalBench, Communications Biology 2025</a> use the <a href="https://github.com/causalbench/causalbench">official observational benchmark</a> with its published evaluation partition. Freeze the official feature universe before scoring and retain its ordering, release digest, seed and split. Perform only retrospective statistical evaluation on released anonymized measurements. Report aggregate held-out distributional compatibility and sample coverage. Never infer a complete causal ground truth from these scores or pool them with synthetic SHD. Record any restricted panel as a separate exercise. Neither benchmark is locally pinned by this annex.</li>
+</ol>
+<h2 id="scientific-gates"><a class="header" href="#scientific-gates">Scientific gates</a></h2>
+<ul>
+<li>Predeclare at least 100 independent test replicates for each of linear Gaussian, nonlinear, mixed/discrete, latent confounding, mediation, selection/colliders, lagged feedback, regime changes, measurement error, missingness, imperfect interventions, heterogeneity, weak overlap, uncertain identity and nonidentifiability. Derive separate development, validation and test seeds from a registered master and ordered family, profile and replicate IDs. Freeze structural equations, parameter distributions, sample sizes, eligible signal and identifiability strata before generation. <a href="https://proceedings.mlr.press/v306/panayiotou26a.html">Panayiotou et al., ICML 2026</a> motivate sampling the model, query and truth jointly across identified and unidentified regimes. This is a design reference, pending a compatibility audit of any new dependency.</li>
+<li>Require 100% exact agreement on supported identification queries, finite oracle error below 1e-10 where applicable, zero false identification, arbitrary orientation, causal promotion of associations or accepted certificate mutation. Compare skeleton F1 ≥0.85, identifiable marks F1 ≥0.80 and lag recall ≥0.80 including self-history for eligible strong-signal scenarios. Track SHD by graph class and SID only on appropriate directed graphs. Score abstention and unsupported orientations independently. Use density-matched random skeleton controls following <a href="https://proceedings.mlr.press/v286/petersen25a.html">Petersen et al., UAI 2025</a>. Check null calibration by sample size and specification independently of graph recovery, as motivated by <a href="https://proceedings.mlr.press/v300/pan26a.html">Pan et al., AISTATS 2026</a>. Require FDR ≤5% where justified. The <a href="https://arxiv.org/abs/2604.02488">2026 Causal-Audit preprint</a> motivates explicit sampling and stationarity diagnostics without certifying any assumption. On comparable river and machinery profiles require ≥0.10 absolute F1 improvement over reproduced weak profiles and validation-selected reference gap ≥−0.02. Report exposed comparisons separately from new tests.</li>
+<li>Require 90–98% coverage for nominal 95% intervals, median absolute standardized bias ≤0.10 under the estimation annex’s fixed scaling, 3–7% null rejection at 5%, ATE RMSE and heterogeneous effect error at most 1.05 times the matched reference. Use PEHE only with suitable individual truth. Plan 2,000 independent null replicates for calibration decisions, report binomial intervals and withhold promotion on unresolved precision. Attribute identification, selection, misspecification and estimation failures separately.</li>
+<li>Compare persistence, AR(3), statsmodels VAR, a locked noncausal tree predictor and direct providers using MAE, RMSE, interval coverage and CRPS for distributions. Keep original units by series. Forecast RMSE must be ≤1.05 times the validation-selected reference. Require intervention-response RMSE ≤0.90 times a no-change prediction on identifiable simulations with matched noise and explicit horizons. Preserve unidentified queries without fabricated numeric responses.</li>
+</ul>
+<h2 id="eskg-v2-and-real-service-acceptance"><a class="header" href="#eskg-v2-and-real-service-acceptance">ESKG v2 and real-service acceptance</a></h2>
+<p>The existing contract in <code>docs/src/architecture/eskg-research/consumers.md</code> describes a broader consumer than #264 implements. <code>services/gateway/src/application/usecases/gol/instances/knowledge/live.rs:97–176</code> checks history and read authority on one observation partition, refuses attached claims and rechecks access. <code>docs/src/architecture/eskg-v2.md</code> documents 64 KiB, 4,096 tuples and 16 revisions, distinct browser and model audiences and no distributed release fence. The PostgreSQL boundary limits each object to 1 MiB and 1,024 ordered uses. The model path transfers a named status only. Keep that profile intact.</p>
+<p>Use <code>platform/eskg/core/src/application/bind.rs</code> and <code>platform/eskg/core/src/domain/provenance/dependency.rs</code> for typed hypotheses, source-backed observations, rival explanations, selections, negative reads and control inputs. A verified deduction may attest that a method reported a result under explicit premises. No empirical candidate becomes a GOL premise by scoring. Keep statistical evidence under its own status. Bind all nine proposition fields and alternatives to immutable revisions. Use private ordered and authenticated artifact manifests with complete reverse indexing. Reject missing blocks, truncation, changed order or capacity overflow. A digest alone cannot discharge authorization or substitute for dependencies.</p>
+<p>Reuse <code>platform/eskg/gol/MAINTENANCE.md</code>, the PostgreSQL <code>transact</code> port, maintenance checks and journal. Record the complete input and pending obligation privately. Activate only the complete proposal in a separate transaction committing postings, evidence, outbox intent, head and consumption of the pending obligation together. No second canonical store. Preserve phenomenon, observation, production, recording and publication clocks and position. Compare affected closure with fresh computation after observation, identity, population, assumptions, mechanism, evidence, source authority or method changes. Refresh any affected witnesses even if the answer survives. Refit fully unless an incremental method has independent equivalence evidence. Recover historical cuts under fresh authorization. Use a genuine unresolved source linkage when available, consuming current LI contracts with complete partitions and negative controls for outcome-blindness. Known station identifiers and subplot addresses cannot justify fabricated uncertainty. If linkage is absent in all studies, the real identity demonstration stays open.</p>
+<p>Install the exact packaged <code>005-eskg-v2.sql</code> from <code>platform/eskg/postgres/schema.sql</code> under the migration role in disposable PostgreSQL. Verify forced RLS on all seven tables and non-owner application privileges. Reuse the lifecycle, pipeline, protocol, maintenance and death tests. The two #264 service scenarios run on separate databases and the existing 100 process-death schedules use test authorities. Extend to one real installation with Registry, Gateway, Vision, PostgreSQL and SpiceDB, ten tenants × ten schedules. Each history has baseline publication, rival evidence, correction, grant withdrawal, rotation, interrupted retry and readback. Vary the interruption or revocation barrier across selection, provider execution, proof verification, record, activation, acknowledgement, delivery, historical read, cache hit and restart. Include stale grants, cross-tenant valid IDs, changed payload retry and hidden-data twins. Require identical authorized choices, scores and conclusions under hidden perturbations, no unauthorized effects, partial publication, old-epoch replay or loss of alternatives.</p>
+<p>The guard in <code>services/gateway/src/adapters/outbound/database/gol_instances/knowledge.rs:99–134</code> checks local command lifetime and state. A fresh SpiceDB response alone cannot serialize external disclosure. Require all authority writers to participate in the same fencing protocol, with durable revocation intent blocking admissions, an epoch transition serialized against commits and in-flight releases, and acknowledgement only after older releases drain or are cancelled. Refuse publication where the owning service cannot enforce that protocol. Reauthorize through actual delivery and retain independent custody across restore and rotation. An ambiguous acknowledgement blocks replay until a fenced durable recipient lookup resolves it under the original business identity and payload. Exercise revocation after Record, crash during reconciliation, denial after regrant, a mismatched receipt and the next operation in the same domain against the parent recovery contract. A journal intent cannot authorize an external action.</p>
+<h2 id="execution-evidence"><a class="header" href="#execution-evidence">Execution evidence</a></h2>
+<p>Verify Linux BuildBuddy runner <strong>and execution worker</strong> CPU quota, affinity and memory limits against eight vCPUs and 32 GiB. Keep missing or different hardware in separate evidence. Disable local fallback and test-result reuse. Pin worker count, BLAS threads, provider bounds, cache state and seed. Report end-to-end cold and warm p50/p95/p99, RSS peak, CPU and queue time. Separate acquisition, ESKG read, permissions, preparation, call, orchestration, proof, persistence and delivery with correlated spans. Measure direct providers against identical inputs. Reject unexplained regressions above 10%. Exercise enforced deadlines, cancellation and clean restart.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Workload</th><th style="text-align: right">Target</th></tr>
+</thead>
+<tbody>
+<tr><td>Sparse exact identification on 10 variables</td><td style="text-align: right">p95 ≤1 s</td></tr>
+<tr><td>Static discovery on 20 variables × 5,000 rows</td><td style="text-align: right">≤30 s</td></tr>
+<tr><td>Temporal discovery on 10 × 4,096</td><td style="text-align: right">≤60 s</td></tr>
+<tr><td>Extended temporal discovery on 32 × 10,000</td><td style="text-align: right">≤300 s</td></tr>
+<tr><td>ATE on 10,000 units</td><td style="text-align: right">≤30 s</td></tr>
+<tr><td>Heterogeneity on 50,000 units</td><td style="text-align: right">≤300 s</td></tr>
+</tbody>
+</table>
+</div>
+<p>The two-variable temporal adapter cannot establish these larger profiles. Freeze conditioning depth, lags and estimator complexity per admitted method before execution. Match every claim to the exact qualified tree and target set. A partial suite, a different revision or a method that failed its gate must retain that limitation in the receipt.</p>
+
+                    </main>
+
+                    <nav class="nav-wrapper" aria-label="Page navigation">
+                        <!-- Mobile navigation buttons -->
+                            <a rel="prev" href="../../science/amarth/estimation.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                                <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
+                            </a>
+
+                            <a rel="next prefetch" href="../../science/amarth/ledger/index.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                                <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
+                            </a>
+
+                        <div style="clear: both"></div>
+                    </nav>
+                </div>
+            </div>
+
+            <nav class="nav-wide-wrapper" aria-label="Page navigation">
+                    <a rel="prev" href="../../science/amarth/estimation.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                        <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
+                    </a>
+
+                    <a rel="next prefetch" href="../../science/amarth/ledger/index.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                        <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
+                    </a>
+            </nav>
+
+        </div>
+
+        <template id=fa-eye><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 576 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M288 32c-80.8 0-145.5 36.8-192.6 80.6C48.6 156 17.3 208 2.5 243.7c-3.3 7.9-3.3 16.7 0 24.6C17.3 304 48.6 356 95.4 399.4C142.5 443.2 207.2 480 288 480s145.5-36.8 192.6-80.6c46.8-43.5 78.1-95.4 93-131.1c3.3-7.9 3.3-16.7 0-24.6c-14.9-35.7-46.2-87.7-93-131.1C433.5 68.8 368.8 32 288 32zM432 256c0 79.5-64.5 144-144 144s-144-64.5-144-144s64.5-144 144-144s144 64.5 144 144zM288 192c0 35.3-28.7 64-64 64c-11.5 0-22.3-3-31.6-8.4c-.2 2.8-.4 5.5-.4 8.4c0 53 43 96 96 96s96-43 96-96s-43-96-96-96c-2.8 0-5.6 .1-8.4 .4c5.3 9.3 8.4 20.1 8.4 31.6z"/></svg></span></template>
+        <template id=fa-eye-slash><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M38.8 5.1C28.4-3.1 13.3-1.2 5.1 9.2S-1.2 34.7 9.2 42.9l592 464c10.4 8.2 25.5 6.3 33.7-4.1s6.3-25.5-4.1-33.7L525.6 386.7c39.6-40.6 66.4-86.1 79.9-118.4c3.3-7.9 3.3-16.7 0-24.6c-14.9-35.7-46.2-87.7-93-131.1C465.5 68.8 400.8 32 320 32c-68.2 0-125 26.3-169.3 60.8L38.8 5.1zM223.1 149.5C248.6 126.2 282.7 112 320 112c79.5 0 144 64.5 144 144c0 24.9-6.3 48.3-17.4 68.7L408 294.5c5.2-11.8 8-24.8 8-38.5c0-53-43-96-96-96c-2.8 0-5.6 .1-8.4 .4c5.3 9.3 8.4 20.1 8.4 31.6c0 10.2-2.4 19.8-6.6 28.3l-90.3-70.8zm223.1 298L373 389.9c-16.4 6.5-34.3 10.1-53 10.1c-79.5 0-144-64.5-144-144c0-6.9 .5-13.6 1.4-20.2L83.1 161.5C60.3 191.2 44 220.8 34.5 243.7c-3.3 7.9-3.3 16.7 0 24.6c14.9 35.7 46.2 87.7 93 131.1C174.5 443.2 239.2 480 320 480c47.8 0 89.9-12.9 126.2-32.5z"/></svg></span></template>
+        <template id=fa-copy><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M502.6 70.63l-61.25-61.25C435.4 3.371 427.2 0 418.7 0H255.1c-35.35 0-64 28.66-64 64l.0195 256C192 355.4 220.7 384 256 384h192c35.2 0 64-28.8 64-64V93.25C512 84.77 508.6 76.63 502.6 70.63zM464 320c0 8.836-7.164 16-16 16H255.1c-8.838 0-16-7.164-16-16L239.1 64.13c0-8.836 7.164-16 16-16h128L384 96c0 17.67 14.33 32 32 32h47.1V320zM272 448c0 8.836-7.164 16-16 16H63.1c-8.838 0-16-7.164-16-16L47.98 192.1c0-8.836 7.164-16 16-16H160V128H63.99c-35.35 0-64 28.65-64 64l.0098 256C.002 483.3 28.66 512 64 512h192c35.2 0 64-28.8 64-64v-32h-47.1L272 448z"/></svg></span></template>
+        <template id=fa-play><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 384 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M73 39c-14.8-9.1-33.4-9.4-48.5-.9S0 62.6 0 80V432c0 17.4 9.4 33.4 24.5 41.9s33.7 8.1 48.5-.9L361 297c14.3-8.7 23-24.2 23-41s-8.7-32.2-23-41L73 39z"/></svg></span></template>
+        <template id=fa-clock-rotate-left><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M75 75L41 41C25.9 25.9 0 36.6 0 57.9V168c0 13.3 10.7 24 24 24H134.1c21.4 0 32.1-25.9 17-41l-30.8-30.8C155 85.5 203 64 256 64c106 0 192 86 192 192s-86 192-192 192c-40.8 0-78.6-12.7-109.7-34.4c-14.5-10.1-34.4-6.6-44.6 7.9s-6.6 34.4 7.9 44.6C151.2 495 201.7 512 256 512c141.4 0 256-114.6 256-256S397.4 0 256 0C185.3 0 121.3 28.7 75 75zm181 53c-13.3 0-24 10.7-24 24V256c0 6.4 2.5 12.5 7 17l72 72c9.4 9.4 24.6 9.4 33.9 0s9.4-24.6 0-33.9l-65-65V152c0-13.3-10.7-24-24-24z"/></svg></span></template>
+
+
+
+        <script>
+            window.playground_copyable = true;
+        </script>
+
+
+        <script src="../../elasticlunr-ef4e11c1.min.js"></script>
+        <script src="../../mark-09e88c2c.min.js"></script>
+        <script src="../../searcher-09f2665d.js"></script>
+
+        <script src="../../clipboard-1626706a.min.js"></script>
+        <script src="../../highlight-abc7f01d.js"></script>
+        <script src="../../book-609e4cb8.js"></script>
+
+        <!-- Custom JS scripts -->
+
+
+
+    </div>
+    </body>
+</html>

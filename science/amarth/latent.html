@@ -1,0 +1,369 @@
+<!DOCTYPE HTML>
+<html lang="en" class="light sidebar-visible" dir="ltr">
+    <head>
+        <!-- Book generated using mdBook -->
+        <meta charset="UTF-8">
+        <title>Latent structure and measurement - Galadril Documentation</title>
+
+
+        <!-- Custom HTML head -->
+
+        <meta name="description" content="Documentation for Galadril project.">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta name="theme-color" content="#ffffff">
+
+        <link rel="icon" href="../../favicon-de23e50b.svg">
+        <link rel="shortcut icon" href="../../favicon-8114d1fc.png">
+        <link rel="stylesheet" href="../../css/variables-8adf115d.css">
+        <link rel="stylesheet" href="../../css/general-e96d0476.css">
+        <link rel="stylesheet" href="../../css/chrome-d279d366.css">
+        <link rel="stylesheet" href="../../css/print-9e4910d8.css" media="print">
+
+        <!-- Fonts -->
+        <link rel="stylesheet" href="../../fonts/fonts-9644e21d.css">
+
+        <!-- Highlight.js Stylesheets -->
+        <link rel="stylesheet" id="mdbook-highlight-css" href="../../highlight-493f70e1.css">
+        <link rel="stylesheet" id="mdbook-tomorrow-night-css" href="../../tomorrow-night-4c0ae647.css">
+        <link rel="stylesheet" id="mdbook-ayu-highlight-css" href="../../ayu-highlight-3fdfc3ac.css">
+
+        <!-- Custom theme stylesheets -->
+
+
+        <!-- Provide site root and default themes to javascript -->
+        <script>
+            const path_to_root = "../../";
+            const default_light_theme = "light";
+            const default_dark_theme = "light";
+            window.path_to_searchindex_js = "../../searchindex-e719973d.js";
+        </script>
+        <!-- Start loading toc.js asap -->
+        <script src="../../toc-d28a770f.js"></script>
+    </head>
+    <body>
+    <div id="mdbook-help-container">
+        <div id="mdbook-help-popup">
+            <h2 class="mdbook-help-title">Keyboard shortcuts</h2>
+            <div>
+                <p>Press <kbd>←</kbd> or <kbd>→</kbd> to navigate between chapters</p>
+                <p>Press <kbd>S</kbd> or <kbd>/</kbd> to search in the book</p>
+                <p>Press <kbd>?</kbd> to show this help</p>
+                <p>Press <kbd>Esc</kbd> to hide this help</p>
+            </div>
+        </div>
+    </div>
+    <div id="mdbook-body-container">
+        <!-- Work around some values being stored in localStorage wrapped in quotes -->
+        <script>
+            try {
+                let theme = localStorage.getItem('mdbook-theme');
+                let sidebar = localStorage.getItem('mdbook-sidebar');
+
+                if (theme.startsWith('"') && theme.endsWith('"')) {
+                    localStorage.setItem('mdbook-theme', theme.slice(1, theme.length - 1));
+                }
+
+                if (sidebar.startsWith('"') && sidebar.endsWith('"')) {
+                    localStorage.setItem('mdbook-sidebar', sidebar.slice(1, sidebar.length - 1));
+                }
+            } catch (e) { }
+        </script>
+
+        <!-- Set the theme before any content is loaded, prevents flash -->
+        <script>
+            const default_theme = window.matchMedia("(prefers-color-scheme: dark)").matches ? default_dark_theme : default_light_theme;
+            let theme;
+            try { theme = localStorage.getItem('mdbook-theme'); } catch(e) { }
+            if (theme === null || theme === undefined) { theme = default_theme; }
+            const html = document.documentElement;
+            html.classList.remove('light')
+            html.classList.add(theme);
+            html.classList.add("js");
+        </script>
+
+        <input type="checkbox" id="mdbook-sidebar-toggle-anchor" class="hidden">
+
+        <!-- Hide / unhide sidebar before it is displayed -->
+        <script>
+            let sidebar = null;
+            const sidebar_toggle = document.getElementById("mdbook-sidebar-toggle-anchor");
+            if (document.body.clientWidth >= 1080) {
+                try { sidebar = localStorage.getItem('mdbook-sidebar'); } catch(e) { }
+                sidebar = sidebar || 'visible';
+            } else {
+                sidebar = 'hidden';
+                sidebar_toggle.checked = false;
+            }
+            if (sidebar === 'visible') {
+                sidebar_toggle.checked = true;
+            } else {
+                html.classList.remove('sidebar-visible');
+            }
+        </script>
+
+        <nav id="mdbook-sidebar" class="sidebar" aria-label="Table of contents">
+            <!-- populated by js -->
+            <mdbook-sidebar-scrollbox class="sidebar-scrollbox"></mdbook-sidebar-scrollbox>
+            <noscript>
+                <iframe class="sidebar-iframe-outer" src="../../toc.html"></iframe>
+            </noscript>
+            <div id="mdbook-sidebar-resize-handle" class="sidebar-resize-handle">
+                <div class="sidebar-resize-indicator"></div>
+            </div>
+        </nav>
+
+        <div id="mdbook-page-wrapper" class="page-wrapper">
+
+            <div class="page">
+                <div id="mdbook-menu-bar-hover-placeholder"></div>
+                <div id="mdbook-menu-bar" class="menu-bar sticky">
+                    <div class="left-buttons">
+                        <label id="mdbook-sidebar-toggle" class="icon-button" for="mdbook-sidebar-toggle-anchor" title="Toggle Table of Contents" aria-label="Toggle Table of Contents" aria-controls="mdbook-sidebar">
+                            <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M0 96C0 78.3 14.3 64 32 64H416c17.7 0 32 14.3 32 32s-14.3 32-32 32H32C14.3 128 0 113.7 0 96zM0 256c0-17.7 14.3-32 32-32H416c17.7 0 32 14.3 32 32s-14.3 32-32 32H32c-17.7 0-32-14.3-32-32zM448 416c0 17.7-14.3 32-32 32H32c-17.7 0-32-14.3-32-32s14.3-32 32-32H416c17.7 0 32 14.3 32 32z"/></svg></span>
+                        </label>
+                        <button id="mdbook-theme-toggle" class="icon-button" type="button" title="Change theme" aria-label="Change theme" aria-haspopup="true" aria-expanded="false" aria-controls="mdbook-theme-list">
+                            <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 576 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M371.3 367.1c27.3-3.9 51.9-19.4 67.2-42.9L600.2 74.1c12.6-19.5 9.4-45.3-7.6-61.2S549.7-4.4 531.1 9.6L294.4 187.2c-24 18-38.2 46.1-38.4 76.1L371.3 367.1zm-19.6 25.4l-116-104.4C175.9 290.3 128 339.6 128 400c0 3.9 .2 7.8 .6 11.6c1.8 17.5-10.2 36.4-27.8 36.4H96c-17.7 0-32 14.3-32 32s14.3 32 32 32H240c61.9 0 112-50.1 112-112c0-2.5-.1-5-.2-7.5z"/></svg></span>
+                        </button>
+                        <ul id="mdbook-theme-list" class="theme-popup" aria-label="Themes" role="menu">
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-default_theme">Auto</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-light">Light</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-rust">Rust</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-coal">Coal</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-navy">Navy</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-ayu">Ayu</button></li>
+                        </ul>
+                        <button id="mdbook-search-toggle" class="icon-button" type="button" title="Search (`/`)" aria-label="Toggle Searchbar" aria-expanded="false" aria-keyshortcuts="/ s" aria-controls="mdbook-searchbar">
+                            <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M416 208c0 45.9-14.9 88.3-40 122.7L502.6 457.4c12.5 12.5 12.5 32.8 0 45.3s-32.8 12.5-45.3 0L330.7 376c-34.4 25.2-76.8 40-122.7 40C93.1 416 0 322.9 0 208S93.1 0 208 0S416 93.1 416 208zM208 352c79.5 0 144-64.5 144-144s-64.5-144-144-144S64 128.5 64 208s64.5 144 144 144z"/></svg></span>
+                        </button>
+                    </div>
+
+                    <h1 class="menu-title">Galadril Documentation</h1>
+
+                    <div class="right-buttons">
+                        <a href="../../print.html" title="Print this book" aria-label="Print this book">
+                            <span class=fa-svg id="print-button"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M128 0C92.7 0 64 28.7 64 64v96h64V64H354.7L384 93.3V160h64V93.3c0-17-6.7-33.3-18.7-45.3L400 18.7C388 6.7 371.7 0 354.7 0H128zM384 352v32 64H128V384 368 352H384zm64 32h32c17.7 0 32-14.3 32-32V256c0-35.3-28.7-64-64-64H64c-35.3 0-64 28.7-64 64v96c0 17.7 14.3 32 32 32H64v64c0 35.3 28.7 64 64 64H384c35.3 0 64-28.7 64-64V384zm-16-88c-13.3 0-24-10.7-24-24s10.7-24 24-24s24 10.7 24 24s-10.7 24-24 24z"/></svg></span>
+                        </a>
+                        <a href="https://github.com/RealHinome/Galadril/tree/main/docs" title="Git repository" aria-label="Git repository">
+                            <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 496 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M165.9 397.4c0 2-2.3 3.6-5.2 3.6-3.3.3-5.6-1.3-5.6-3.6 0-2 2.3-3.6 5.2-3.6 3-.3 5.6 1.3 5.6 3.6zm-31.1-4.5c-.7 2 1.3 4.3 4.3 4.9 2.6 1 5.6 0 6.2-2s-1.3-4.3-4.3-5.2c-2.6-.7-5.5.3-6.2 2.3zm44.2-1.7c-2.9.7-4.9 2.6-4.6 4.9.3 2 2.9 3.3 5.9 2.6 2.9-.7 4.9-2.6 4.6-4.6-.3-1.9-3-3.2-5.9-2.9zM244.8 8C106.1 8 0 113.3 0 252c0 110.9 69.8 205.8 169.5 239.2 12.8 2.3 17.3-5.6 17.3-12.1 0-6.2-.3-40.4-.3-61.4 0 0-70 15-84.7-29.8 0 0-11.4-29.1-27.8-36.6 0 0-22.9-15.7 1.6-15.4 0 0 24.9 2 38.6 25.8 21.9 38.6 58.6 27.5 72.9 20.9 2.3-16 8.8-27.1 16-33.7-55.9-6.2-112.3-14.3-112.3-110.5 0-27.5 7.6-41.3 23.6-58.9-2.6-6.5-11.1-33.3 2.6-67.9 20.9-6.5 69 27 69 27 20-5.6 41.5-8.5 62.8-8.5s42.8 2.9 62.8 8.5c0 0 48.1-33.6 69-27 13.7 34.7 5.2 61.4 2.6 67.9 16 17.7 25.8 31.5 25.8 58.9 0 96.5-58.9 104.2-114.8 110.5 9.2 7.9 17 22.9 17 46.4 0 33.7-.3 75.4-.3 83.6 0 6.5 4.6 14.4 17.3 12.1C428.2 457.8 496 362.9 496 252 496 113.3 383.5 8 244.8 8zM97.2 352.9c-1.3 1-1 3.3.7 5.2 1.6 1.6 3.9 2.3 5.2 1 1.3-1 1-3.3-.7-5.2-1.6-1.6-3.9-2.3-5.2-1zm-10.8-8.1c-.7 1.3.3 2.9 2.3 3.9 1.6 1 3.6.7 4.3-.7.7-1.3-.3-2.9-2.3-3.9-2-.6-3.6-.3-4.3.7zm32.4 35.6c-1.6 1.3-1 4.3 1.3 6.2 2.3 2.3 5.2 2.6 6.5 1 1.3-1.3.7-4.3-1.3-6.2-2.2-2.3-5.2-2.6-6.5-1zm-11.4-14.7c-1.6 1-1.6 3.6 0 5.9 1.6 2.3 4.3 3.3 5.6 2.3 1.6-1.3 1.6-3.9 0-6.2-1.4-2.3-4-3.3-5.6-2z"/></svg></span>
+                        </a>
+                        <a href="https://github.com/RealHinome/Galadril/tree/main/docs/src/science/amarth/latent.md" title="Suggest an edit" aria-label="Suggest an edit" rel="edit">
+                            <span class=fa-svg id="git-edit-button"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M421.7 220.3l-11.3 11.3-22.6 22.6-205 205c-6.6 6.6-14.8 11.5-23.8 14.1L30.8 511c-8.4 2.5-17.5 .2-23.7-6.1S-1.5 489.7 1 481.2L38.7 353.1c2.6-9 7.5-17.2 14.1-23.8l205-205 22.6-22.6 11.3-11.3 33.9 33.9 62.1 62.1 33.9 33.9zM96 353.9l-9.3 9.3c-.9 .9-1.6 2.1-2 3.4l-25.3 86 86-25.3c1.3-.4 2.5-1.1 3.4-2l9.3-9.3H112c-8.8 0-16-7.2-16-16V353.9zM453.3 19.3l39.4 39.4c25 25 25 65.5 0 90.5l-14.5 14.5-22.6 22.6-11.3 11.3-33.9-33.9-62.1-62.1L314.3 67.7l11.3-11.3 22.6-22.6 14.5-14.5c25-25 65.5-25 90.5 0z"/></svg></span>
+                        </a>
+
+                    </div>
+                </div>
+
+                <div id="mdbook-search-wrapper" class="hidden">
+                    <form id="mdbook-searchbar-outer" class="searchbar-outer">
+                        <div class="search-wrapper">
+                            <input type="search" id="mdbook-searchbar" name="searchbar" placeholder="Search this book ..." aria-controls="mdbook-searchresults-outer" aria-describedby="searchresults-header">
+                            <div class="spinner-wrapper">
+                                <span class=fa-svg id="fa-spin"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M304 48c0-26.5-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48s48-21.5 48-48zm0 416c0-26.5-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48s48-21.5 48-48zM48 304c26.5 0 48-21.5 48-48s-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48zm464-48c0-26.5-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48s48-21.5 48-48zM142.9 437c18.7-18.7 18.7-49.1 0-67.9s-49.1-18.7-67.9 0s-18.7 49.1 0 67.9s49.1 18.7 67.9 0zm0-294.2c18.7-18.7 18.7-49.1 0-67.9S93.7 56.2 75 75s-18.7 49.1 0 67.9s49.1 18.7 67.9 0zM369.1 437c18.7 18.7 49.1 18.7 67.9 0s18.7-49.1 0-67.9s-49.1-18.7-67.9 0s-18.7 49.1 0 67.9z"/></svg></span>
+                            </div>
+                        </div>
+                    </form>
+                    <div id="mdbook-searchresults-outer" class="searchresults-outer hidden">
+                        <div id="mdbook-searchresults-header" class="searchresults-header"></div>
+                        <ul id="mdbook-searchresults">
+                        </ul>
+                    </div>
+                </div>
+
+                <!-- Apply ARIA attributes after the sidebar and the sidebar toggle button are added to the DOM -->
+                <script>
+                    document.getElementById('mdbook-sidebar-toggle').setAttribute('aria-expanded', sidebar === 'visible');
+                    document.getElementById('mdbook-sidebar').setAttribute('aria-hidden', sidebar !== 'visible');
+                    Array.from(document.querySelectorAll('#mdbook-sidebar a')).forEach(function(link) {
+                        link.setAttribute('tabIndex', sidebar === 'visible' ? 0 : -1);
+                    });
+                </script>
+
+                <div id="mdbook-content" class="content">
+                    <main>
+                        <h1 id="latent-mechanisms-measurement-and-discriminating-observations"><a class="header" href="#latent-mechanisms-measurement-and-discriminating-observations">Latent mechanisms, measurement and discriminating observations</a></h1>
+<h2 id="scope-and-inheritance"><a class="header" href="#scope-and-inheritance">Scope and inheritance</a></h2>
+<p>This design adds evidence to a scientific proposition. It separates a discrepancy, a model that could explain it, a fitted representation and a claim identified within that model. A discrepancy may remain unexplained. No fitting procedure may invent a physical label, a person, a new ESKG observation or a causal edge from a residual.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Audited source</th><th>Decision and boundary</th></tr>
+</thead>
+<tbody>
+<tr><td>Galadril <code>886ab4163</code>, <code>platform/eskg/core/src/domain/identity.rs</code></td><td>Reuse the tenant and issuer scoped kinds Measurement, Hypothesis, Evidence, Run, Decision and Revision. These addresses alone provide no authorization.</td></tr>
+<tr><td><code>34b7994fb</code>, under <code>platform/amarth/src/amarth/</code>, <code>experiment.py:64–118</code>, <code>structural.py:22–35</code>, <code>trials/proposal.py:64</code></td><td>Preserve immutable candidate DAGs and explicit latent declarations. The adjustment path absorbs a hidden root with one child and refuses shared hidden disturbances. Retain the refusal for this estimator and route other questions to identification over their actual graph. Preserve the field experiment’s observed-only design.</td></tr>
+<tr><td><code>ca39db518</code>, <code>discovery/constraint.py</code> and <code>571be56f8</code>, <code>discovery/temporal.py</code> under that Python package</td><td>Reuse offline FCI on 3–4 independent-unit Gaussian columns and experimental LPCMCI on two regular continuous series of 256–4,096 ticks. Keep each endpoint, conflict, separator when available, lag, statistic and native test semantics. The temporal profile declares stationarity, adequate history and valid serial tests. Neither profile allows selection bias. A wider profile needs separate qualification.</td></tr>
+<tr><td><code>def9681ce</code> on <code>feat/usi-amarth-d3</code>, outside the open consolidation stack, <code>platform/amarth/native/latent/src/hypothesis.rs:9–99,135–150,205–236</code></td><td>Reuse Mechanism, Alternative, Search, Evidence and the role and motif checks with their checked graph dependency. The verifier checks a declared DAG triple and scope. A host must still resolve manifests, lineage, release permission and temporal admissibility. Keep unresolved PAG and ADMG evidence in their own graph types. Never fabricate a DAG to enter this verifier.</td></tr>
+<tr><td>Same commit, <code>measurement.rs:108,201</code>, <code>inclusion.rs</code>, <code>frequencies.rs</code>, <code>filter.rs</code>, <code>regime.rs</code></td><td>Keep bounded constraints, calibration checks, the finite inclusion witness and the binary forward oracle. The existing Verus scope covers bounded integer arithmetic. It excludes sampling, floating point, permissions and causal validity. Retain exhaustive path and panel fixtures.</td></tr>
+<tr><td><code>34b7994fb</code>, <code>optimization_contract.py:142–249</code>, <code>decision_memory.py:36–113,270</code></td><td>Reuse constraints, candidate scoring and registration of decisions. Approval, reported execution and feedback remain separate events. The planner can propose and register only.</td></tr>
+</tbody>
+</table>
+</div>
+<p>Preserve <code>docs/science/amarth/Amarth-Latent-Factors.md</code>, <code>docs/science/amarth/providers/Latent.md</code> and <code>benchmarks/science/amarth_latent/</code> from <code>def9681ce</code> with their original commit attribution. Historical evidence below comes from those artifacts. No result here constitutes a fresh execution.</p>
+<h2 id="contract-for-one-revision"><a class="header" href="#contract-for-one-revision">Contract for one revision</a></h2>
+<p>Use the common versioned GOL proposal and reference its exact question, population, estimand, time horizon and intervention. Rust validates the following typed payloads before dispatch and again before publication. Python adapters consume authorized projections with strict, finite typed arrays. A proposed payload here describes a contract to implement.</p>
+<ul>
+<li><strong>Discrepancy</strong> binds a null prediction, training and confirmation unit sets, prediction timestamps, observation revisions, signed deviation, test family, uncertainty, missingness and selection assumptions, direction, power and refutation threshold. Missing information, incompatible assumptions or numerical failure yields an inconclusive diagnostic with a reason.</li>
+<li><strong>Explanation</strong> binds graph revision, query-relative roles, model-local latent coordinates, indicator occurrences, causal and measurement relations, sign or scale anchors, inclusion process, allowed lags, measurement units, regime schedule and candidate mechanism laws. Require supporting evidence, a list of conflicts that can be empty, a falsifiable implication, a rival introducing no hidden factor and either a feasible discriminator or a record of the finite search exhausted. Several explanations may hold together. No automatic normalization over rivals.</li>
+<li><strong>Representation</strong> additionally binds the provider, compiled contract and dependency versions, training protocol, likelihood, fit diagnostics, invariances, residual error, expiry and recovery class. Recovery classes include unresolved, subspace up to permutation and within-block invertible maps, component up to permutation and invertible scalar maps, linear scale and sign ambiguity, and externally calibrated coordinate. Record which transformations preserve the estimand. A fit alone never replaces an identification certificate.</li>
+<li><strong>Plan</strong> references the candidate set, target distinction, allowed measurements and interventions, alternatives, per-model predictions, design assumptions, stopping rule, costs, power and decision criterion. Preserve ties, omitted unsupported comparisons and the no-action alternative. Distinguish an exhausted search from interrupted or denied work. The latter cannot establish equivalence.</li>
+</ul>
+<p>Each payload binds the same immutable study cut, valid and record times, authority epoch, allowed selector revisions, observation membership, independent unit assignments, coherent LI partition, calibration and source provenance. Carry dependencies through predicted outcomes, exclusions, failed checks, scores and plans. Admission precedes any fitting, feature selection or ranking. Denied data must have no influence even on the candidate set. Validate reference kind, content, scope, revision and complete transitive support. A matching digest alone cannot discharge these obligations.</p>
+<p>Project independently per admitted LI partition and retain sensitivity by partition unless compatible calibrated laws permit marginalization. Never use a prediction to update its own identity evidence. Revoke dependent release, invalidate through ESKG and replay affected trajectories from an admissible checkpoint when an observation, selection, identity, permission, method or calibration changes. Seal one complete revision through the host’s fenced publication path. If current authority and atomicity cannot be established, refuse release. No local canonical history, implicit intervention grant or stale cached answer.</p>
+<h2 id="which-explanations-the-data-can-distinguish"><a class="header" href="#which-explanations-the-data-can-distinguish">Which explanations the data can distinguish</a></h2>
+<p>For a fixed identity partition, let (H_t) denote hidden state, (X_t) true quantities, (R_t) regime, (C_t) observed context, (Y_{jt}) readings and (S_t,M_{jt}) inclusion and availability. Specify</p>
+<p>[
+H_t=f_{R_t}(H_{t-1},X_{&lt;t},C_t,U_t),\qquad
+Y_{jt}=g_{j,C_t}(X_t,H_t,V_{jt}),\qquad
+(S_t,M_t)\sim K(\cdot\mid H_t,X_t,C_t,\text{past}).
+]</p>
+<p>Only admitted readings with both indicators true enter the study. Keep unavailable values, a measured zero and a nonexistent unit distinct. Specify contemporaneous ordering, dependence of shocks and sensor errors, calibration, censoring, initial law and sampling frame. An analysis of irregular data needs an appropriate transition model. Never manufacture regularity using future values.</p>
+<p>For the approved family of experiments (\mathcal D), two models are equivalent for this investigation when their admissible observable laws are identical for every (d\in\mathcal D). A point claim (T) requires constant (T) across the entire compatible class under the identification assumptions. Two witnesses with the same laws and different (T) refute point identification. Agreement among a finite catalogue bounds only that catalogue. An identified set requires a justified model class and a valid bounding argument.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Candidate</th><th>Admissible evidence</th><th>Rival and discriminating information</th></tr>
+</thead>
+<tbody>
+<tr><td>Direct effect of temperature on vibration</td><td>Explicit response law, timing and admissible adjustment or assignment</td><td>Compare a common input with a controlled temperature variation under stable operating conditions.</td></tr>
+<tr><td>Anonymous shared process behind temperature, vibration and power</td><td>Reflective measurement assumptions and distinct instruments</td><td>Compare sensor cross-talk and operating load. Seek a fourth calibrated indicator, independent sensor replicates and a recorded load schedule. Three readings alone cannot test a four-indicator restriction.</td></tr>
+<tr><td>Unmeasured mediator or moderator</td><td>Separate post-treatment paths from baseline effect modification and require support</td><td>Measure the intermediate state between treatment and outcome, or repeat treatment contrasts in supported baseline strata. A mediator cannot be included automatically as a baseline adjustment.</td></tr>
+<tr><td>Regime, additional lag or changed mechanism</td><td>Training-only schedule or a prespecified change rule, aligned contexts and held-out predictions</td><td>Compare stationary, longer-memory, changed-transition, changed-emission, selection and nonlinear measured-only rivals. Measure the same units with an external reference across contexts.</td></tr>
+<tr><td>Selection or calibration error</td><td>Sampling frame, assay revision, error structure and paired standards</td><td>Compare eligible and observed units, repeated readings and negative controls. An unavailable eligible frame can preclude population claims.</td></tr>
+</tbody>
+</table>
+</div>
+<p>A bidirected edge in a latent projection can encode an unobserved common cause path. A PAG represents a class and may leave endpoints ambiguous. Neither gives the number, identity or semantic interpretation of hidden variables. Even an identified predictive representation requires a separate mapping to a physical quantity.</p>
+<h3 id="measurement-checks"><a class="header" href="#measurement-checks">Measurement checks</a></h3>
+<p>Under a prespecified standardized reflective model (Y_i=\lambda_i H+\epsilon_i), unit variance of (H), errors uncorrelated with (H) and each other, and stable measurement across the analyzed population,</p>
+<p>[
+\sigma_{ij}=\lambda_i\lambda_j\ (i\ne j),\quad
+\lambda_1^2=\sigma_{12}\sigma_{13}/\sigma_{23},\quad
+\sigma_{12}\sigma_{34}=\sigma_{13}\sigma_{24}=\sigma_{14}\sigma_{23}.
+]</p>
+<p>Require distinct instruments, positive semidefinite correlation matrix, nondegenerate anchors and nonnegative uniqueness. Stop on weak denominators, duplicate channels or unstable calibration. With simultaneous absolute correlation error bound (r), a product (ab) has uncertainty at most (r(|a|+|b|+r)) plus numerical error. Disjoint product intervals refute this restriction at the supplied simultaneous coverage. Overlap is inconclusive. Use zero radius only for known population moments. For samples require a design-valid simultaneous bound over all screened panels, accounting for clustering, temporal dependence and selection. Otherwise publish a descriptive diagnostic only. <a href="https://www.jmlr.org/papers/volume7/silva06a/silva06a.pdf">Silva et al., JMLR 2006</a> exhibit multiple compatible structures. <a href="https://proceedings.mlr.press/v343/mohan26a.html">Mohan and Zink, PGM 2026</a> motivate deriving falsification conditions for the actual error graph before testing conditional independences on proxies.</p>
+<p>Counterexamples belong in the permanent suite.</p>
+<ol>
+<li>For isotropic Gaussian (H), (BH=(BQ^\top)(QH)) for orthogonal (Q). Rotating coordinates preserves all readings while changing the meaning of intervention on coordinate one. Sign-flips and an emission depending only on (H^2) also hide direction.</li>
+<li>Independent fair binary (A,Y) retained only when equal produce the same observed pairs as (Y=A) with complete inclusion. Their population effects differ by one. Do not recover absent support by weighting.</li>
+<li>A chain of iid fair states with informative emissions and a persistent fair chain with identical fair emissions can both yield iid fair readings. Retain both accounts. Under stationary finite-state assumptions, known order, positive stationary masses, full-rank transition matrix and linearly independent emission laws, the <a href="https://arxiv.org/abs/1306.4657">Gassiat, Cleynen and Robin result</a> gives identification up to state permutation. The two examples violate different requirements.</li>
+</ol>
+<p>An independently calibrated sensor is distinct from an instrumental variable. A binary instrument may identify a complier effect under relevant assignment, independence, exclusion, consistency, no interference and monotonicity. The Wald contrast divides the outcome contrast by the treatment contrast across instrument levels. A weak first stage requires weak-instrument-robust inference or abstention. Preserve the complier population as in <a href="https://www.gsb.stanford.edu/faculty-research/publications/identification-estimation-local-average-treatment-effects">Imbens and Angrist</a>. For proxies, <a href="https://pubmed.ncbi.nlm.nih.gov/33343006/">Miao, Geng and Tchetgen Tchetgen</a> give identification under conditional independence and rank restrictions. Counting two correlated measurements is insufficient. Neither design automatically recovers the underlying factor.</p>
+<h3 id="representation-research-and-promotion-limits"><a class="header" href="#representation-research-and-promotion-limits">Representation research and promotion limits</a></h3>
+<p><a href="https://ieeexplore.ieee.org/abstract/document/9363924/citations">Schölkopf et al., IEEE 2021</a> and the <a href="https://arxiv.org/abs/2102.11107">author manuscript</a> motivate learning causal variables from observations. The following peer-reviewed results sharpen the admissible claims. No generic representation learner is enabled by this specification.</p>
+<ul>
+<li><a href="https://proceedings.neurips.cc/paper_files/paper/2023/file/97fe251c25b6f99a2a23b330a75b11d4-Paper-Conference.pdf">von Kügelgen et al., NeurIPS 2023, Theorem 3.4</a> require known latent dimension, faithfulness, common diffeomorphic mixing, invariant untouched mechanisms, differentiable full-support densities and known pairs of perfect stochastic interventions covering each node. The target may be unknown. The paired density ratio must have nonvanishing derivative. Recovery permits permutation and componentwise diffeomorphism. The two-node result has distinct genericity assumptions. Record which theorem applies. Ordinary periods and soft regime shifts do not meet the paired design by default.</li>
+<li><a href="https://proceedings.mlr.press/v258/ng25a.html">Ng et al., AISTATS 2025</a> relax the intervention design with sufficient variation involving derivatives through order three. Without evidence for the relevant structural and variation conditions, retain the unresolved class. <a href="https://proceedings.mlr.press/v286/kivva25a.html">Kivva et al., UAI 2025</a> give a separate effect-identification profile with invariant target effect and restricted changes. Their simultaneous latent and treatment noise shifts furnish a failure case.</li>
+<li><a href="https://proceedings.mlr.press/v267/gamella25a.html">Gamella, Bing and Runge, ICML 2025</a> independently evaluated several methods on a controlled optical system with known inputs. All evaluated methods failed to recover the factors there. Most also failed the simplified synthetic ablation. Use their <a href="https://github.com/simonbing/CRLSanityCheck">official code and dataset instructions</a> as an external challenge before any future promotion. Synthetic reconstruction alone has inadequate evidential weight.</li>
+<li><a href="https://proceedings.mlr.press/v337/kim26e.html">Kim et al., UAI 2026</a> separate internal from external auxiliaries. Their volume-preserving mixing, variability and model alignment assumptions can still leave within-subspace invertible ambiguity. Store the recovery class and withhold individual coordinate claims whenever rotations or nonlinear remappings change the answer.</li>
+</ul>
+<h2 id="bounded-selection-of-a-next-observation"><a class="header" href="#bounded-selection-of-a-next-observation">Bounded selection of a next observation</a></h2>
+<p>Use one-step finite designs on known SCMs first. A plan may test an assumption, request another variable or reference sensor, extend the period, target an eligible population, introduce a negative control, compare a randomized intervention or specify a refutation experiment. Require a reviewed mechanism for each predicted outcome under each design, explicit feasibility, units, delays, independent sampling unit, cost and harm budget. Recheck data and selection authority before ranking. An experiment with no admissible prediction cannot receive an invented utility.</p>
+<ol>
+<li>For a finite mutually exclusive, exhaustive model set with defensible conditional weights (w_i) and normalized predictive masses (p_i^d(y)), compute (m_d(y)=\sum_i w_i p_i^d(y)). Expected information about the model is (\sum_i w_i D_{KL}(p_i^d\Vert m_d)) in nats. Zero-mass terms contribute zero. For an estimand-specific target, group by the target value and use the within-group predictive mixture. Do not equate learning nuisance parameters with learning the effect. <a href="https://proceedings.mlr.press/v306/gao26i.html">Gao et al., ICML 2026</a> study this distinction for CATE acquisition.</li>
+<li>When a loss table (L(a,i)) and a cost in the same units exist, expected net value is
+[
+\min_a\sum_i w_i L(a,i)-
+\sum_y\min_a\sum_i w_i p_i^d(y)L(a,i)-c(d).
+]
+Include abstention in the decisions. Choose the largest positive net value among feasible designs, preserving ties. Without common units, maximize information subject to cost and risk caps. Never subtract money from nats. Report sensitivity to alternative priors and omitted models. <a href="https://proceedings.mlr.press/v300/callahan26a.html">Callahan and Catanach, AISTATS 2026</a> show information-based rankings can mislead under misspecification.</li>
+<li>For nonexclusive rivals or uncalibrated scores, report pairwise discrimination conditional on each stipulated law. For simple iid Bernoulli alternatives use a predeclared rejection region and <a href="https://docs.scipy.org/doc/scipy/reference/generated/scipy.stats.binom.html">SciPy binomial probabilities</a> for size and power. Choose, under budget, the design resolving the most prespecified contrasts at familywise size 0.05 using Bonferroni and power at least 0.80. Report unresolved pairs, use lower cost for ties and retain equal alternatives. If assumptions for power are missing, list qualitative discriminators only. No fallback to uniform posterior weights.</li>
+<li>Bound the initial profile to four candidate SCMs, 32 designs, 256 independent Bernoulli observations per design, a single decision and finite outcomes including missingness when modeled. Reject excess work explicitly. With (k) models, (d) designs and (s) outcome cells, pairwise checks cost (O(dk^2s)) and require (O(ks)) working storage when streamed. Freeze the protocol before confirmation, prohibit refitting on confirmation and record interruption separately. Recommendations have no execution authority.</li>
+</ol>
+<p><strong>Exact planning fixture.</strong> Compare (A\sim\mathrm{Bernoulli}(1/2),Y=A) with (H\sim\mathrm{Bernoulli}(1/2),A=H,Y=H). Passive data coincide. Under (do(A=1)), the first model always yields one and the second yields one half of the time. Five independent all-positive outcomes reject the second simple law at size (1/32) and power one. Four give size (1/16), above 0.05 for the same nonrandomized rule. Under stipulated equal synthetic weights, one intervention has information (h(3/4)-h(1/2)/2) for binary entropy (h) in nats. With unit misclassification loss and abstention cost one half, the corresponding value before cost is (1/4). Any plan costing more must lose to no action. Repeating passive observation has zero value. No population effect follows from the synthetic prior.</p>
+<h2 id="provider-and-qualification-decisions"><a class="header" href="#provider-and-qualification-decisions">Provider and qualification decisions</a></h2>
+<p>The following versions are lock entries in <code>886ab4163:uv.lock</code>. Lock presence alone is insufficient for declaring an adapter available. Resolve direct dependencies through the owning Bazel target, record exact wheel digests, transitive notices and runtime on BuildBuddy and replay after any upgrade. No extra inference dependency is proposed.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Provider</th><th>Scope</th></tr>
+</thead>
+<tbody>
+<tr><td><a href="https://pypi.org/project/causal-learn/0.1.4.8/">causal-learn 0.1.4.8</a>, MIT and <a href="https://pypi.org/project/tigramite/5.2.10.1/">Tigramite 5.2.10.1</a>, GPL-3.0-or-later</td><td>Existing offline FCI and experimental LPCMCI. Preserve their profiles and verify packaging obligations before distribution.</td></tr>
+<tr><td><a href="https://pypi.org/project/statsmodels/0.15.0/">statsmodels 0.15.0</a>, BSD-3-Clause</td><td><a href="https://www.statsmodels.org/v0.15.0/generated/statsmodels.multivariate.factor.Factor.html">Factor</a> is experimental and may silently drop incomplete rows by default. Require a complete admitted panel and explicit rejection of missing rows. Keep the <a href="https://github.com/statsmodels/statsmodels/blob/v0.15.0/statsmodels/tsa/regime_switching/markov_switching.py">internal Hamilton filter</a> isolated in the binary benchmark. Verify asymmetric transition orientation, predicted state indexing, likelihood and shape against the exhaustive oracle on each pin.</td></tr>
+<tr><td><a href="https://pypi.org/project/scikit-learn/1.9.1/">scikit-learn 1.9.1</a>, BSD-3-Clause, <a href="https://pypi.org/project/numpy/2.5.4/">NumPy 2.5.4</a>, composite BSD-3-Clause, 0BSD, MIT, Zlib and CC0-1.0, <a href="https://pypi.org/project/scipy/1.18.1/">SciPy 1.18.1</a>, BSD with bundled notices</td><td>Reuse LinearRegression for the lag-one control, determinants for independent minor checks, binomial probabilities and relative entropy for bounded designs. Defer Bayesian hierarchical fitting until an anchored model and prior sensitivity protocol justify an additional provider.</td></tr>
+</tbody>
+</table>
+</div>
+<p><strong>Historical regression.</strong> In <code>def9681ce</code>, <code>VERIFY.txt</code> records v1 PrecisionLoss before sealing and v2 maximum forecast disagreement of (3.3306690738754696\times10^{-16}). The v2 catalogue is Python despite the legacy JSON label <code>native</code>. Six families with 64 clusters each across 64 confirmation ticks produce 24,576 forecasts per method. Families 4 and 5 reuse observed tapes and constitute one coupled control. The first three laws were included in the catalogue. The test did not locate changes inside trajectories. The recorded execution used local Darwin arm64. Future builds and qualifications must run remotely on BuildBuddy.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Family</th><th style="text-align: right">Catalogue Brier</th><th style="text-align: right">Lag-one Brier</th><th style="text-align: right">Switching Brier</th><th style="text-align: right">Answers per 64</th></tr>
+</thead>
+<tbody>
+<tr><td>Persistent</td><td style="text-align: right">0.179832</td><td style="text-align: right">0.191445</td><td style="text-align: right">0.180704</td><td style="text-align: right">64</td></tr>
+<tr><td>Alternating</td><td style="text-align: right">0.173193</td><td style="text-align: right">0.183207</td><td style="text-align: right">0.173656</td><td style="text-align: right">64</td></tr>
+<tr><td>Biased sensor</td><td style="text-align: right">0.176577</td><td style="text-align: right">0.182077</td><td style="text-align: right">0.199788</td><td style="text-align: right">64</td></tr>
+<tr><td>Independent states</td><td style="text-align: right">0.250000</td><td style="text-align: right">0.251439</td><td style="text-align: right">0.251310</td><td style="text-align: right">0</td></tr>
+<tr><td>Uninformative sensor</td><td style="text-align: right">0.250000</td><td style="text-align: right">0.251439</td><td style="text-align: right">0.251310</td><td style="text-align: right">0</td></tr>
+<tr><td>Misspecified</td><td style="text-align: right">0.250000</td><td style="text-align: right">0.250394</td><td style="text-align: right">0.250543</td><td style="text-align: right">0</td></tr>
+</tbody>
+</table>
+</div>
+<p>Retain all paired intervals and failures. The alternating catalogue versus switching interval includes zero. A shared error produced a 0.2304 maximum absolute tetrad and negative fitted uniqueness. The duplicate instrument caused a singular fit. The original <code>score.py:137</code> accepts answer counts even if all reported preferences in the first three families are wrong. Preserve the historical flag under its original definition. A new acceptance gate must reject that mutation, missing verification, mismatched labels and leakage. A mock scorer or a worker unit test alone cannot qualify this pipeline.</p>
+<h3 id="preregistration-for-independent-confirmation"><a class="header" href="#preregistration-for-independent-confirmation">Preregistration for independent confirmation</a></h3>
+<p>Freeze profile, eligible units, calibration uncertainty, authorized experiment catalogue, complexity budgets, cost table and separate training, confirmation and scoring manifests before opening new labels. Use BuildBuddy only. Record source tree, platform, actual CPU and memory limits, provider pins, RNG, manifests, elapsed time, memory, refusals and all adverse controls. The following confirmation is additional to the historical replay and project-wide gates.</p>
+<ul>
+<li>Use 100 independent replicates <strong>per family</strong> for the six binary designs, four sensor panels and planning fixtures. Derive separate NumPy PCG64 streams with SeedSequence entropy <code>[726041, family, replicate, split]</code> using families 1–6 in table order, 7–10 for independent, shared, weak and duplicate panels, and 11–14 for direct, common cause, indistinguishable and out-of-catalogue planning cases. Replicates are 0–99, splits 0 for training and 1 for confirmation. Generate independent control families in this new suite and add an exact duplicated tape as a separate invariance check. Hold back labels from all providers. Report exact population fixtures once, never as independent samples.</li>
+<li>Keep the binary v2 256/64 schedule, fair resets, five fixed templates, restricted 45-law switching control, lag-one fit, training Brier tie margin 0.005 and prequential predictions before each reading. In the independent suite require full prediction coverage and at least 50% preference coverage in each of families 1–3, at least 95% correct conditional on answering there, and zero unique causal claims for families 4–6. Report predictive preferences separately, including every wrong answer. Preserve the historical target of zero preferences for 4–5. Reject future leakage, missed denial probes, changed forecasts under hidden label permutation or numerical discrepancy above (10^{-12}) against the binary verifier. Report paired uncertainty by trajectory and all reliability bins. No promotion beyond this diagnostic.</li>
+<li>Use 1,024 iid Gaussian units per panel, loadings ((0.6,0.8,-0.6,0.8)) and independent residuals with variances (1-\lambda_i^2). For shared error use the same standardized residual on instruments 1 and 2. For weak set the first loading to zero and restore unit variance. For duplicate copy instrument 1 into 2. Compare population checks to exact signed loadings and disjoint minors within (10^{-10}). In samples use simultaneous two-sided Fisher-transformed correlation intervals with Bonferroni over six correlations at 0.05 per fixed Gaussian panel, taking the maximum back-transformed endpoint distance for the existing radius. This is asymptotic. Reject singular designs before transformation. Report empirical coverage, false refutations, detection power and abstention separately. Keep the statistical test disabled until calibration is demonstrated with additional independent replicates under the project’s size criteria.</li>
+<li>In the planning cases compare all feasible designs to exact finite enumeration, including the five-trial fixture, an observational-only budget and an externally randomized response with success probability 0.75 outside the two-model catalogue. For families 11, 12 and 14 offer a passive reading costing 0.01 and one, four or five interventions costing 0.04 per observation, with budget 0.20. Family 13 admits passive observation only. Use the same candidate set and cost limits for uniform-random and cheapest-feasible measurement controls. Compare the power and loss criteria separately, retaining the nonrandomized all-positive rule as the sole confirmatory test. Record actual discrimination, cost, error, abstention and regret by generating law. Require zero unauthorized actions, zero unique claims from equal laws, correct optimal sets on the declared exact fixtures and errors below (10^{-10}) for finite numerical comparisons. Keep out-of-model outcomes as misspecification evidence. Successful execution or a positive information score alone cannot promote a method.</li>
+</ul>
+
+                    </main>
+
+                    <nav class="nav-wrapper" aria-label="Page navigation">
+                        <!-- Mobile navigation buttons -->
+                            <a rel="prev" href="../../science/amarth/discovery.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                                <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
+                            </a>
+
+                            <a rel="next prefetch" href="../../science/amarth/identification.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                                <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
+                            </a>
+
+                        <div style="clear: both"></div>
+                    </nav>
+                </div>
+            </div>
+
+            <nav class="nav-wide-wrapper" aria-label="Page navigation">
+                    <a rel="prev" href="../../science/amarth/discovery.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                        <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
+                    </a>
+
+                    <a rel="next prefetch" href="../../science/amarth/identification.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                        <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
+                    </a>
+            </nav>
+
+        </div>
+
+        <template id=fa-eye><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 576 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M288 32c-80.8 0-145.5 36.8-192.6 80.6C48.6 156 17.3 208 2.5 243.7c-3.3 7.9-3.3 16.7 0 24.6C17.3 304 48.6 356 95.4 399.4C142.5 443.2 207.2 480 288 480s145.5-36.8 192.6-80.6c46.8-43.5 78.1-95.4 93-131.1c3.3-7.9 3.3-16.7 0-24.6c-14.9-35.7-46.2-87.7-93-131.1C433.5 68.8 368.8 32 288 32zM432 256c0 79.5-64.5 144-144 144s-144-64.5-144-144s64.5-144 144-144s144 64.5 144 144zM288 192c0 35.3-28.7 64-64 64c-11.5 0-22.3-3-31.6-8.4c-.2 2.8-.4 5.5-.4 8.4c0 53 43 96 96 96s96-43 96-96s-43-96-96-96c-2.8 0-5.6 .1-8.4 .4c5.3 9.3 8.4 20.1 8.4 31.6z"/></svg></span></template>
+        <template id=fa-eye-slash><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M38.8 5.1C28.4-3.1 13.3-1.2 5.1 9.2S-1.2 34.7 9.2 42.9l592 464c10.4 8.2 25.5 6.3 33.7-4.1s6.3-25.5-4.1-33.7L525.6 386.7c39.6-40.6 66.4-86.1 79.9-118.4c3.3-7.9 3.3-16.7 0-24.6c-14.9-35.7-46.2-87.7-93-131.1C465.5 68.8 400.8 32 320 32c-68.2 0-125 26.3-169.3 60.8L38.8 5.1zM223.1 149.5C248.6 126.2 282.7 112 320 112c79.5 0 144 64.5 144 144c0 24.9-6.3 48.3-17.4 68.7L408 294.5c5.2-11.8 8-24.8 8-38.5c0-53-43-96-96-96c-2.8 0-5.6 .1-8.4 .4c5.3 9.3 8.4 20.1 8.4 31.6c0 10.2-2.4 19.8-6.6 28.3l-90.3-70.8zm223.1 298L373 389.9c-16.4 6.5-34.3 10.1-53 10.1c-79.5 0-144-64.5-144-144c0-6.9 .5-13.6 1.4-20.2L83.1 161.5C60.3 191.2 44 220.8 34.5 243.7c-3.3 7.9-3.3 16.7 0 24.6c14.9 35.7 46.2 87.7 93 131.1C174.5 443.2 239.2 480 320 480c47.8 0 89.9-12.9 126.2-32.5z"/></svg></span></template>
+        <template id=fa-copy><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M502.6 70.63l-61.25-61.25C435.4 3.371 427.2 0 418.7 0H255.1c-35.35 0-64 28.66-64 64l.0195 256C192 355.4 220.7 384 256 384h192c35.2 0 64-28.8 64-64V93.25C512 84.77 508.6 76.63 502.6 70.63zM464 320c0 8.836-7.164 16-16 16H255.1c-8.838 0-16-7.164-16-16L239.1 64.13c0-8.836 7.164-16 16-16h128L384 96c0 17.67 14.33 32 32 32h47.1V320zM272 448c0 8.836-7.164 16-16 16H63.1c-8.838 0-16-7.164-16-16L47.98 192.1c0-8.836 7.164-16 16-16H160V128H63.99c-35.35 0-64 28.65-64 64l.0098 256C.002 483.3 28.66 512 64 512h192c35.2 0 64-28.8 64-64v-32h-47.1L272 448z"/></svg></span></template>
+        <template id=fa-play><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 384 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M73 39c-14.8-9.1-33.4-9.4-48.5-.9S0 62.6 0 80V432c0 17.4 9.4 33.4 24.5 41.9s33.7 8.1 48.5-.9L361 297c14.3-8.7 23-24.2 23-41s-8.7-32.2-23-41L73 39z"/></svg></span></template>
+        <template id=fa-clock-rotate-left><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M75 75L41 41C25.9 25.9 0 36.6 0 57.9V168c0 13.3 10.7 24 24 24H134.1c21.4 0 32.1-25.9 17-41l-30.8-30.8C155 85.5 203 64 256 64c106 0 192 86 192 192s-86 192-192 192c-40.8 0-78.6-12.7-109.7-34.4c-14.5-10.1-34.4-6.6-44.6 7.9s-6.6 34.4 7.9 44.6C151.2 495 201.7 512 256 512c141.4 0 256-114.6 256-256S397.4 0 256 0C185.3 0 121.3 28.7 75 75zm181 53c-13.3 0-24 10.7-24 24V256c0 6.4 2.5 12.5 7 17l72 72c9.4 9.4 24.6 9.4 33.9 0s9.4-24.6 0-33.9l-65-65V152c0-13.3-10.7-24-24-24z"/></svg></span></template>
+
+
+
+        <script>
+            window.playground_copyable = true;
+        </script>
+
+
+        <script src="../../elasticlunr-ef4e11c1.min.js"></script>
+        <script src="../../mark-09e88c2c.min.js"></script>
+        <script src="../../searcher-09f2665d.js"></script>
+
+        <script src="../../clipboard-1626706a.min.js"></script>
+        <script src="../../highlight-abc7f01d.js"></script>
+        <script src="../../book-609e4cb8.js"></script>
+
+        <!-- Custom JS scripts -->
+
+
+
+    </div>
+    </body>
+</html>
