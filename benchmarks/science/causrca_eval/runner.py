@@ -5,6 +5,7 @@ import json
 import subprocess
 import sys
 from collections.abc import Callable, Sequence
+from io import TextIOWrapper
 from math import isclose, isfinite
 from pathlib import Path
 from statistics import fmean
@@ -20,6 +21,7 @@ from science.causrca import (
 )
 from science.causrca.channels import CHANNELS
 from science.causrca_eval import expert_edges, score, truth
+from science.files import exclusive_writer, regular_reader
 
 _NAMES = {alias(node): node for node in CHANNELS}
 _WIRE = {name: "v" + name[1:].zfill(3) for name in _NAMES}
@@ -33,7 +35,10 @@ type _Graph = Callable[[list[list[int]], list[list[int]]], dict[str, float]]
 
 
 def _events(source: Path, case: Recording, path: Path) -> None:
-    with path.open("w", newline="", encoding="utf-8") as stream:
+    with (
+        exclusive_writer(path) as raw,
+        TextIOWrapper(raw, encoding="utf-8", newline="") as stream,
+    ):
         writer = csv.writer(stream)
         writer.writerow(("time_s", "node", "value", "type"))
         for row in diagnostic_observations(source, case.selection):
@@ -61,9 +66,10 @@ def _project(
     for i, case in enumerate(cases):
         _events(source, case, root / f"case{i:03}.csv")
     if expert:
-        with (root / "edges.csv").open(
-            "w", encoding="utf-8", newline=""
-        ) as stream:
+        with (
+            exclusive_writer(root / "edges.csv") as raw,
+            TextIOWrapper(raw, encoding="utf-8", newline="") as stream,
+        ):
             writer = csv.writer(stream)
             for edge in expert_edges(source, "full"):
                 writer.writerow(
@@ -243,7 +249,6 @@ def project_batches(source: Path, directory: Path) -> None:
                     if row.system == system and row.split == partition
                 ]
                 root = directory / str(batch)
-                root.mkdir(parents=True, exist_ok=True)
                 _project(source, cases, root, mode == "expert")
                 batch += 1
 
@@ -260,7 +265,7 @@ def grade_batches(
     def read_batch(
         batch: int, subset: list[Recording], _expert: bool
     ) -> list[tuple[str, ...]]:
-        with (directory / f"{batch}.out").open("rb") as stream:
+        with regular_reader(directory / f"{batch}.out") as stream:
             body = stream.read(1_048_577)
         if len(body) > 1_048_576:
             raise ValueError("Oversized reference output")
@@ -281,7 +286,10 @@ def _compare(
 ) -> None:
     batch = 0
     inventory = recordings(source)
-    with published.open(encoding="utf-8") as source_csv:
+    with (
+        regular_reader(published) as raw,
+        TextIOWrapper(raw, encoding="utf-8") as source_csv,
+    ):
         baseline = {row["model"]: row for row in csv.DictReader(source_csv)}
     for mode in _MODES:
         model = (
@@ -345,27 +353,30 @@ def grade_linux(counters: _Counters, mapk: _Map, graph: _Graph) -> None:
     """Compare independently projected rankings and lag-collapsed panels."""
     from contextlib import redirect_stdout
 
-    root = Path(sys.argv[1])
-    source = root / "machine.zip"
-    published = root / "upstream/published.csv"
-    with (root / "baseline.jsonl").open("x", encoding="utf-8") as output:
-        with redirect_stdout(output):
-            grade_batches(source, published, root / "batches", counters, mapk)
-    body = (root / "discovery.json").read_bytes()
+    source = Path("machine.zip")
+    published = Path("upstream/published.csv")
+    with (
+        exclusive_writer(Path("baseline.jsonl")) as raw,
+        TextIOWrapper(raw, encoding="utf-8") as output,
+        redirect_stdout(output),
+    ):
+        grade_batches(source, published, Path("batches"), counters, mapk)
+    with regular_reader(Path("discovery.json")) as stream:
+        body = stream.read()
     panels = TypeAdapter(tuple[_Panel, ...]).validate_json(body, strict=True)
     if tuple(panel.key for panel in panels) != _SYSTEMS:
         raise ValueError("Unexpected industrial discovery panels")
-    for panel in panels:
-        if panel.key == "hydraulics":
+    for system, panel in zip(_SYSTEMS, panels, strict=True):
+        if system == "hydraulics":
             # The frozen induced graph has no reference positives.
             continue
         result = _Prediction(
             channels=panel.channels,
             edges=tuple((edge.source, edge.target) for edge in panel.edges),
         )
-        path = root / f"gcastle-{panel.key}.json"
         with (
-            path.open("x", encoding="utf-8") as report,
+            exclusive_writer(Path(f"gcastle-{system}.json")) as raw,
+            TextIOWrapper(raw, encoding="utf-8") as report,
             redirect_stdout(report),
         ):
             _discovery(source, result, graph)

@@ -96,7 +96,11 @@ py_test(
 py_binary(
     name = "fetch_model",
     srcs = ["fetch_model.py"],
-    deps = ["//benchmarks/science:store", "//benchmarks/science/river_eval"],
+    deps = [
+        "//benchmarks/science:files",
+        "//benchmarks/science:store",
+        "//benchmarks/science/river_eval",
+    ],
 )
 
 frozen_pilot()
@@ -118,5 +122,9 @@ py_test(
     srcs = ["fetch_model.py", "fetch_model_test.py"],
     main = "fetch_model_test.py",
     imports = ["../.."],
-    deps = ["//benchmarks/science:store", "//benchmarks/science/river_eval"],
+    deps = [
+        "//benchmarks/science:files",
+        "//benchmarks/science:store",
+        "//benchmarks/science/river_eval",
+    ],
 )
