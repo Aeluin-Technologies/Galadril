@@ -47,3 +47,21 @@ A digest detects accidental substitutions only. The caller must enforce
 authorization over the entire projection and verify the external GOL receipt.
 A current read needs separate authorization. Distributed revocation and
 independent scientific replication require additional evidence.
+
+## Replaying a backdoor decision
+
+For the additive profile keep the sorted DoWhy adjustment. Conditional
+profile 6 records the joint conditioning set, including the modifier. The
+modifier must precede treatment and be a parent of the response. In both
+cases reject descendants of treatment, missing, repeated or unknown nodes,
+and require d-separation after cutting all outgoing treatment edges. Only
+private single-child exogenous noise can be dropped. A shared disturbance
+requires a different profile, as illustrated by the [finite intervention
+regressions](native/inference/EXTERNAL.md). The structural test cannot
+establish overlap, exchangeability or the accuracy of numerical estimates.
+
+Apply the same checks to input bytes before signing and when reopening
+the predecessor under the current authority. Earlier projections including
+conditional profile 5 remain historical records. They lack the required
+joint set and must be recomputed to start a new checked chain. Only study
+cache keys advance to generation 20.
