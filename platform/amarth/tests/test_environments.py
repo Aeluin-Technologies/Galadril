@@ -61,6 +61,24 @@ def _cohort(site: int, *, slope: float = 2.0, shift: float = 0.0) -> Cohort:
 
 
 class EnvironmentsTest(unittest.TestCase):
+    def test_measurements_must_survive_binary64_conversion(self) -> None:
+        """Adjacent integer measurements must not collide before commitment."""
+        for field in ("parent", "target"):
+            for value in (2**53 + 1, -(2**53 + 1)):
+                raw = _cohort(0).units[0].model_dump()
+                raw[field] = value
+                with self.subTest(field=field, value=value):
+                    with self.assertRaisesRegex(ValueError, "binary64"):
+                        Unit.model_validate(raw)
+                    with self.assertRaisesRegex(ValueError, "binary64"):
+                        Unit.model_validate_json(
+                            TypeAdapter(dict[str, object]).dump_json(raw)
+                        )
+
+        exact = Unit(key="unit", cluster="group", parent=2**53, target=-3)
+        self.assertEqual(exact.parent, 2**53)
+        self.assertEqual(exact.target, -3)
+
     def test_direct_kci(self) -> None:
         """Check each unrounded probability against a separately built input."""
         for right in (
