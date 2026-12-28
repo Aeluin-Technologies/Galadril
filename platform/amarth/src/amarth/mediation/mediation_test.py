@@ -7,9 +7,11 @@ from math import isclose
 
 import pandas as pd
 from amarth.experiment import Investigation, Record, Report, Scope
-from amarth.mediation.binary import BinaryMediation, decompose
+from amarth.mediation import binary
+from amarth.mediation.binary import decompose, estimate_frame, verify
 from amarth.observations import Observation, ObservationWindow
 from amarth.structural import AdditiveModel
+from amarth.study import investigate
 
 # Fixed sample frequencies in (X, M) order. With P(M=1|X) = 1/4 or
 # 3/4, both observed arm risks are 0.55. Reassigning treated units to
@@ -129,7 +131,6 @@ def _witness() -> None:
 
 def _check_refusals() -> None:
     scope = _study(1)
-    method = BinaryMediation()
     assert scope.graph is not None
     graph = scope.graph
     latent = graph.model_dump()
@@ -153,9 +154,7 @@ def _check_refusals() -> None:
                 "graphs": [{**graph.model_dump(), **change}],
             }
         )
-        (row,) = method.evaluate(
-            replace(scope, graph=plan.graphs[0], plan=plan)
-        )
+        (row,) = estimate_frame(replace(scope, graph=plan.graphs[0], plan=plan))
         assert row.status == "abstained" and row.value is None
 
     for frame in (
@@ -164,10 +163,12 @@ def _check_refusals() -> None:
         scope.frame.assign(m=0.5),
         scope.frame.assign(y=float("nan")),
     ):
-        (row,) = method.evaluate(replace(scope, frame=frame))
+        (row,) = estimate_frame(replace(scope, frame=frame))
         assert row.status == "abstained" and row.value is None
 
     window = _observations()
+    assert "BinaryMediation" not in vars(binary)
+    assert not hasattr(estimate_frame, "contract")
     for records in (
         window.observations[:-1],
         (*window.observations[:-1], window.observations[0]),
@@ -198,14 +199,13 @@ def _check_estimation() -> None:
     ):
         (old,) = [r.value for r in baseline if r.kind == kind]
         assert old is not None and isclose(old, expected, abs_tol=1e-10)
-    method = BinaryMediation()
-    records = method.evaluate(scope)
+    records = estimate_frame(scope)
     _check_effects(records)
     assert records[-1].detail == "opposing_interventional_contrasts"
     assert (
-        method.evaluate(replace(scope, frame=scope.frame.iloc[::-1])) == records
+        estimate_frame(replace(scope, frame=scope.frame.iloc[::-1])) == records
     )
-    inverted = method.evaluate(
+    inverted = estimate_frame(
         replace(
             scope,
             frame=scope.frame.assign(
@@ -221,7 +221,7 @@ def _check_estimation() -> None:
         scope.frame.assign(y=0),
         scope.frame.assign(y=scope.frame["x"]),
     ):
-        result = method.evaluate(replace(scope, frame=frame))
+        result = estimate_frame(replace(scope, frame=frame))
         assert result[-1].detail == "inconclusive_offset"
 
     small = _study(1)
@@ -231,7 +231,57 @@ def _check_estimation() -> None:
     assert report.records[-1].detail == "inconclusive_offset"
 
 
+def _check_replay() -> None:
+    scope = _study(1)
+    window = _observations()
+    report = decompose(scope.plan, window)
+    assert (
+        verify(scope.plan, window, report.model_dump_json().encode()) == report
+    )
+
+    class Substituted:
+        contract = report.methods[-1]
+
+        def evaluate(self, scope: Scope) -> tuple[Record, ...]:
+            return tuple(
+                r.model_copy(update={"value": 0.0}) if r.kind == "direct" else r
+                for r in estimate_frame(scope)
+            )
+
+    # A self-consistent extension report can still assert a forged direct
+    # effect or reuse an observation. Neither archive passes source replay.
+    for original in (
+        window,
+        window.model_copy(
+            update={
+                "observations": (
+                    *window.observations[:-1],
+                    window.observations[0],
+                )
+            }
+        ),
+    ):
+        substitute = investigate(scope.plan, original, methods=(Substituted(),))
+        assert any(
+            row.kind == "direct" and row.value == 0.0
+            for row in substitute.records
+        )
+        archive = substitute.model_dump_json().encode()
+        assert Report.model_validate_json(archive) == substitute
+        try:
+            verify(scope.plan, original, archive)
+        except ValueError as error:
+            assert str(error) == (
+                "Mediation replay mismatch"
+                if original is window
+                else "Missing or repeated sampling record"
+            )
+        else:
+            raise AssertionError("Trusted a self-consistent substitution")
+
+
 if __name__ == "__main__":
     _witness()
     _check_refusals()
     _check_estimation()
+    _check_replay()

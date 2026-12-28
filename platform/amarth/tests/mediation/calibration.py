@@ -11,7 +11,7 @@ from time import perf_counter_ns
 import numpy as np
 import pandas as pd
 from amarth.experiment import Investigation, Record, Scope
-from amarth.mediation.binary import BinaryMediation
+from amarth.mediation.binary import estimate_frame
 from eskg.capacity.resources import percentiles, sample
 from science.evidence import create, publish
 
@@ -122,7 +122,6 @@ def _family(family: int, law: _Law, plan: Investigation) -> dict[str, object]:
     errors, refusals, coverage, offsets = 0, 0, 0, 0
     elapsed: list[int] = []
     losses: list[list[float]] = []
-    method = BinaryMediation()
     digest = sha256()
     with create(f"family-{family}.jsonl") as stream:
         for index in range(law.repetitions):
@@ -130,7 +129,7 @@ def _family(family: int, law: _Law, plan: Investigation) -> dict[str, object]:
             row: dict[str, object] = {"repetition": index, "input": source}
             started = perf_counter_ns()
             try:
-                records = method.evaluate(Scope(plan, 1, frame, plan.graphs[0]))
+                records = estimate_frame(Scope(plan, 1, frame, plan.graphs[0]))
                 elapsed.append(perf_counter_ns() - started)
                 row["records"] = [r.model_dump() for r in records]
                 if len(records) == 1 and records[0].status == "abstained":
