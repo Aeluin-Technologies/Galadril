@@ -1,0 +1,25 @@
+{
+  "profile": "amarth.three-vertex.symbolic-replay.v1",
+  "target": "existence of a causal functional under the specified unrestricted static semi-Markovian model, complete positive observational law",
+  "input": "all 64 masks with directed AB AC BC, then bidirected AB AC BC, including isolated nodes and bows",
+  "queries": "six ordered action-outcome pairs per mask, ID followed by IDC given the remaining variable, action and evidence level 1 in the Rust verifier",
+  "native_sha256_six_passes": "c43bd0cf796eae49a5c06aeb78fe69d61ee36457a56e8414d6c486491a68c558",
+  "repetitions": 6,
+  "providers": {
+    "y0_official": "0.2.11 unmodified, 384 ID and 384 IDC per pass, every exception fails qualification",
+    "y0_vertices": "0.2.11 test-only source correction preserving all input nodes in remove_in_edges, same scope, separate executable environment",
+    "ananke": "ananke-causal 0.5.0 OneLineID, 384 marginal ID only, same vertices, directed and bidirected edges"
+  },
+  "historical_control": {
+    "y0_ordered_keyerrors_per_pass": 88,
+    "y0_failed_keys_sha256": "622c93f00a5d7ff3fe9859dce7571870b29458dbd026389757cdc47022b18a56",
+    "native_id_positive": 325,
+    "native_id_negative": 59,
+    "native_idc_positive": 292,
+    "native_idc_negative": 92
+  },
+  "acceptance": "100 percent agreement on the entire registered scope in every pass, zero missing vertices in the corrected projection, zero exceptions or substitutions. Never use native decisions to fill a reference failure",
+  "controls": "Check the empty graph, mask 9 bow and mask 13 conditional rescue. Compare the exact historical failure keys with lost vertices. Reject changes to an edge or a node in the lossless projection. Never count repeated passes as distinct queries.",
+  "resources": "x86_64 Linux, single-thread math, no GPU, offline test, 900 s timeout per target including staging",
+  "reporting": "per-pass counts, ordered keys, raw and verified decisions, timings, peak process RSS. Symbolic agreement is neither proof of formula equivalence nor evidence on the assumed graph."
+}
