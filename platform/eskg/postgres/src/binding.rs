@@ -283,7 +283,11 @@ impl Command {
 }
 
 impl Candidate {
-    pub(crate) fn validate(&self) -> Result<(), Refused> {
+    /// Validate the complete reverse index before recording a pending input.
+    ///
+    /// # Errors
+    /// Refuses a result whose postings cannot all be stored.
+    pub fn validate(&self) -> Result<(), Refused> {
         if self.postings.len() > MAX_POSTINGS {
             return Err(Refused);
         }
