@@ -67,7 +67,7 @@ rust_binary(
     )
     for name, extra_sources, tools in [
         ("protocol", [], []),
-        ("science", [], []),
+        ("science", [], ["//platform/amarth/tests:replay_trial"]),
         ("revocation", [], []),
         ("maintenance", [], []),
         ("workflows", [], []),
