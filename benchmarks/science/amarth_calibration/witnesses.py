@@ -108,6 +108,23 @@ def _freeze(rival: Rival) -> Separation | None:
         json.dumps({"key": key, "parent": parent, "child": raw}).encode(),
     )
     (probe,) = guide.probes
+    if guide.version != 2:
+        raise ValueError("Expected an unranked measurement plan")
+    if rival == "star":
+        # The registered experiment addresses the implication of the star.
+        # Its reciprocal belongs in the dossier, never in the rejection count.
+        registered = Separation(
+            variables=("m", "y"), given=("x",), implied_by="star"
+        )
+        reciprocal = Separation(
+            variables=("x", "y"), given=("m",), implied_by="chain"
+        )
+        if probe.witness is not None or set(probe.alternatives) != {
+            registered,
+            reciprocal,
+        }:
+            raise ValueError("Unexpected conditional measurement set")
+        return registered
     return probe.witness
 
 
