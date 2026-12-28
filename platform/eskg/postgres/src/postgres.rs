@@ -103,8 +103,18 @@ impl<G: Guard> Operation<'_, G> {
             {
                 return Err(Refused);
             }
-            if row.try_get::<bool, _>("pending")? {
-                if c.expected != head {
+            let pending = row.try_get::<bool, _>("pending")?;
+            if !crate::transition::eligible(
+                self.position,
+                head.position,
+                pending,
+                effect.is_some(),
+                matches!(self.admitted.action, Action::Activate(_)),
+            ) {
+                return Err(Refused);
+            }
+            if pending {
+                if c.expected.digest != head.digest {
                     return Err(Refused);
                 }
                 let pending = State::Recorded(at);
@@ -127,9 +137,6 @@ impl<G: Guard> Operation<'_, G> {
                         Ok(state)
                     },
                 };
-            }
-            if self.position > head.position {
-                return Err(Refused);
             }
             if let Some(participant) = effect {
                 let Action::ReadCurrent(pinned) = self.admitted.action else {
