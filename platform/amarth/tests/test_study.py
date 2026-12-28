@@ -794,6 +794,31 @@ def test_reassembly_rejects_a_foreign_total_before_recomputing_digest(
         )
 
 
+@pytest.mark.parametrize(
+    ("kind", "change"),
+    [
+        ("association", {"kind": "total", "status": "estimated"}),
+        ("association", {"status": "identified"}),
+        ("hypothesis", {"probability": 0.9}),
+        ("hypothesis", {"value": 2.0}),
+        ("mechanism", {"status": "identified"}),
+    ],
+)
+def test_search_cannot_grant_a_structural_conclusion(
+    kind: str, change: dict[str, object]
+) -> None:
+    report = investigate(_plan(), _window(64))
+    assert any(r.kind == kind for r in report.records)
+    with pytest.raises(ValueError):
+        _replay(
+            report,
+            tuple(
+                r.model_copy(update=change) if r.kind == kind else r
+                for r in report.records
+            ),
+        )
+
+
 def _replay(report: Report, rows: tuple[Record, ...]) -> None:
     """Rebuild the commitment, so a stale digest cannot mask a semantic error."""
     from amarth.dossier import assemble
