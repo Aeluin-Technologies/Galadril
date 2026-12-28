@@ -416,3 +416,132 @@ fn replacing_a_recursive_program_retires_the_complete_old_namespace()
     assert_ne!(rebound.next.certificate(), reference.certificate());
     Ok(())
 }
+
+fn with_rival(
+    p: &Program,
+    revision: u64,
+    depth: usize,
+    role: Role,
+) -> Result<Cut, Error> {
+    let mut cut = inputs(p, revision, &[("1", "A", "B")])?;
+    cut.proofs.pop().ok_or(Error::InvalidLineage)?;
+    let observed = item(Kind::Observation, "1")?;
+    let mut prior = item(Kind::Hypothesis, "rival")?;
+    cut.proofs.push(Justification::new(
+        item(Kind::Evidence, "proposal")?,
+        prior.clone(),
+        item(Kind::Activity, "propose")?,
+        vec![Dependency::new(Role::Observation, observed.clone())?],
+    )?);
+    for step in 0..depth {
+        let key = format!("step{step}");
+        let report = item(Kind::Assertion, &key)?;
+        cut.proofs.push(Justification::new(
+            item(Kind::Evidence, &key)?,
+            report.clone(),
+            item(Kind::Activity, &key)?,
+            vec![Dependency::new(Role::Premise, prior)?],
+        )?);
+        prior = report;
+    }
+    let mut dependencies = vec![Dependency::new(role, prior)?];
+    if role != Role::Premise {
+        dependencies.push(Dependency::new(Role::Observation, observed)?);
+    }
+    cut.proofs.push(Justification::new(
+        item(Kind::Evidence, "decision")?,
+        item(Kind::Assertion, "1")?,
+        item(Kind::Activity, "decide")?,
+        dependencies,
+    )?);
+    Ok(cut)
+}
+
+#[test]
+fn a_candidate_cannot_become_a_fact_through_intermediate_premises()
+-> Result<(), Error> {
+    let p = program()?;
+    let empty = State::rebuild(&p, inputs(&p, 1, &[])?)?;
+    for depth in [0, 1, 8, 64] {
+        let cut = with_rival(&p, 2, depth, Role::Premise)?;
+        for reverse in [false, true] {
+            let mut ordered = cut.clone();
+            if reverse {
+                ordered.proofs.reverse();
+            }
+            assert!(matches!(
+                State::rebuild(&p, ordered.clone()),
+                Err(Error::InvalidLineage)
+            ));
+            assert!(matches!(
+                empty.advance(&p, ordered),
+                Err(Error::InvalidLineage)
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn competing_candidates_stay_visible_for_explanation_and_invalidation()
+-> Result<(), Error> {
+    let p = program()?;
+    let goal = p
+        .atom("Reach", &["A", "B"], Polarity::Support)
+        .map_err(|_| Error::InvalidTuple)?;
+    let rival = item(Kind::Hypothesis, "rival")?;
+    for role in [Role::Competitor, Role::Contest, Role::Control] {
+        for depth in [0, 3] {
+            let cut = with_rival(&p, 1, depth, role)?;
+            let state = State::rebuild(&p, cut.clone())?;
+            let replay = State::recover(&p, cut, state.certificate())?;
+            let why = replay.explain(&state.commitment(), goal, 128)?;
+            assert!(why.evidence().references().contains(&rival));
+            assert!(replay.affected(&rival)?.contains(&goal));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_seeded_cycle_cannot_mask_an_alternative_candidate_proof()
+-> Result<(), Error> {
+    use galadril_ontology::certification;
+
+    use super::frame::Frame;
+
+    let p = program()?;
+    let mut cut = inputs(&p, 1, &[("1", "A", "B")])?;
+    let claim = item(Kind::Assertion, "1")?;
+    cut.proofs.push(Justification::new(
+        item(Kind::Evidence, "loop")?,
+        claim.clone(),
+        item(Kind::Activity, "step")?,
+        vec![Dependency::new(Role::Premise, claim)?],
+    )?);
+    let valid = State::rebuild(&p, cut.clone())?;
+    let alternative = with_rival(&p, 1, 3, Role::Premise)?;
+    cut.proofs.extend(
+        alternative
+            .proofs
+            .into_iter()
+            .filter(|proof| proof.output().kind() != Kind::Observation),
+    );
+    // Both cuts project the same fact. Reproduce the old certificate for
+    // this exact expanded lineage to isolate admission from byte mismatch.
+    cut.proofs.sort_unstable_by(|a, b| a.id().cmp(b.id()));
+    let frame = Frame::new(&cut, valid.model().scope())?;
+    let bytes = certification::encode(frame.pin, valid.model())
+        .map_err(|_| Error::InvalidLineage)?;
+    certification::verify(frame.pin, valid.model().snapshot(), &bytes)
+        .map_err(|_| Error::InvalidLineage)?;
+    assert!(matches!(
+        State::recover(&p, cut.clone(), &bytes),
+        Err(Error::InvalidLineage)
+    ));
+    assert!(matches!(
+        State::rebuild(&p, cut),
+        Err(Error::InvalidLineage)
+    ));
+    Ok(())
+}
