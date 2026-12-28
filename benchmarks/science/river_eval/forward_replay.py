@@ -43,12 +43,7 @@ def main() -> None:
     """Verify every reply before comparing predictive performance."""
     base = Path("benchmarks/science")
     package = base / "river_eval"
-    old, new = windows(
-        package / "smoke.sha256",
-        tuple(
-            base / "pilot/replay/frozen" / f"window-{i}.json" for i in (4, 3)
-        ),
-    )
+    old, new = windows()
     with (package / "forecasts.jsonl").open("rb") as stream:
         raw = stream.read(32 * 1024 * 1024 + 1)
     if len(raw) > 32 * 1024 * 1024 or len(raw.splitlines()) != 1440:
