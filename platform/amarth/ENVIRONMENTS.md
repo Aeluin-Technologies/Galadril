@@ -5,15 +5,41 @@ across two contexts E. No causal graph search, parent-set selection, ICP
 confidence set or full JCI model is provided. KCI comes directly from
 causal-learn 0.1.4.8. There is no Vision or ESKG path.
 
-Only use independent complete units sampled under a declared design.
+## Admission and replay
+
+Use two balanced cohorts of 64 to 128 complete independent units each.
 Require comparable measurements, common support, no outcome-based selection
-and no direct intervention on the target. Each balanced cohort contains
-64 to 128 units to bound the cost of dense kernel matrices. The numerical
-range screen can refute overlap but cannot establish it in sparse regions.
-All units need unique keys in one already authorized projection. Tenant and
-projection values belong to the host. Their equality check cannot authenticate
-them. No credentials or host identifiers go to the kernel test. Changes in
-time or source identifier alone are insufficient to establish a new context.
+and no direct intervention on the target. Each row has a stable record key
+and a host-resolved sampling cluster, both pseudonymous and unique across
+the projection. Treat a repeated subject or jointly sampled group as one
+cluster. This profile refuses multiple rows from the same cluster. It cannot
+discover undisclosed grouping or resolve aliases from the numerical values.
+
+Each context must carry an assignment record and an explicit exogeneity
+declaration. A new source or time window alone is insufficient. Refuse an
+unknown assignment, a regime inferred from these data or a policy responding
+to the outcome. KCI cannot establish exogeneity. Historical inputs without
+these declarations need the original sampling design before replay.
+
+The common parent range is the intersection of the observed X ranges.
+Record the number of rows in this closed range for each cohort. Refuse
+a nonpositive range width or a zero count, including a central sample
+inside a hole in the other sample. This bounded empirical check can miss
+other support gaps and cannot establish population overlap. Both full
+cohorts enter the test without trimming.
+
+Before comparison or replay the host must authorize the entire projection.
+The binding references its tenant and immutable selection. The private
+`causal-learn.0.1.4.8.kci.yex.v1` archive commits to the validated input in
+order, including the comparison design, binding, assignment, unit and
+cluster keys, and measurements. Only the numerical matrix goes to KCI.
+Keep the digest and diagnostics under the source access policy.
+`verify` recomputes the three tests from independently supplied inputs and
+requires byte equality with the archived result. Changing only a key still
+invalidates replay. Numerical drift requires investigation even if the
+decision is unchanged. The digest confers no authority or authenticity.
+
+## Statistical interpretation
 
 Fix the input order Y, E, X. Use approximate KCI with empirical width and
 no Gaussian process fit. Preserve three raw p-values. Reject individually at
@@ -21,7 +47,10 @@ no Gaussian process fit. Preserve three raw p-values. Reject individually at
 validity of the approximate p-values. Testing multiple proposed parents
 requires a new multiplicity plan. A rejection of Y independent of E given X
 challenges stability under these assumptions. It cannot name a hidden cause.
-Non-rejection cannot establish invariance or transportability.
+The conditional status is `challenged` on rejection and `indeterminate`
+otherwise. Non-rejection cannot establish invariance or transportability.
+The three-test family excludes repeated exploration across other cohorts,
+predictors or adaptively chosen regimes.
 
 ## Reproduction
 
