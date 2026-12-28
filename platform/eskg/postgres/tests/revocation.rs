@@ -1,5 +1,6 @@
 //! Withdraw rights after admission, while SQL mutations are still private.
 
+mod current;
 pub mod support;
 
 use std::cell::Cell;
@@ -14,7 +15,7 @@ use eskg_storage_fixture::{connect, start};
 use serde_json::json;
 use sqlx::{Connection, PgConnection};
 use support::{Host, command, proposal, submit};
-use tokio::time::{sleep, timeout};
+use tokio::time::timeout;
 
 struct Withdrawal {
     host: Host,
@@ -186,6 +187,24 @@ async fn ten_tenants_revoke_both_rights_at_every_checkpoint() -> Result<()> {
     Ok(())
 }
 
+async fn wait_for_blocker(
+    observer: &mut PgConnection,
+    owner: i32,
+    waiter: i32,
+) -> sqlx::Result<()> {
+    while !sqlx::query_scalar::<_, bool>(
+        "SELECT $1::int = ANY(pg_blocking_pids($2))",
+    )
+    .bind(owner)
+    .bind(waiter)
+    .fetch_one(&mut *observer)
+    .await?
+    {
+        tokio::task::yield_now().await;
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn rotation_wins_against_an_already_admitted_activation() -> Result<()> {
     let (_container, options) = start().await?;
@@ -213,19 +232,7 @@ async fn rotation_wins_against_an_already_admitted_activation() -> Result<()> {
             .bind(request.scope.tenant.as_str()).bind(request.scope.domain.as_str()).execute(&mut *tx).await?;
         ensure!(rotated.rows_affected() == 1);
         let release = async {
-            loop {
-                let waiting: bool = sqlx::query_scalar(
-                    "SELECT $1::int = ANY(pg_blocking_pids($2))",
-                )
-                .bind(owner)
-                .bind(writer)
-                .fetch_one(&mut observer)
-                .await?;
-                if waiting {
-                    break;
-                }
-                sleep(Duration::from_millis(5)).await;
-            }
+            wait_for_blocker(&mut observer, owner, writer).await?;
             tx.commit().await
         };
         let activate = Action::Activate(&candidate);
