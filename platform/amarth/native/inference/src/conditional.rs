@@ -1,4 +1,6 @@
 //! Conditional identification in the positive, static, single-law profile.
+mod projection;
+
 use amarth_graph::{CandidateGraph, GraphError};
 
 use super::*;
@@ -291,7 +293,7 @@ impl ConditionalFunctional<'_, '_> {
             .filter_map(|(i, p)| {
                 selectors
                     .iter()
-                    .all(|&(s, w, v)| (i / s) % w == v)
+                    .all(|&(s, w, v)| projection::selected(i, s, w, v))
                     .then_some(p)
             })
             .collect();
