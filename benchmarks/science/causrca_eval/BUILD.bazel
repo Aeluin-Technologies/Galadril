@@ -47,3 +47,10 @@ py_binary(
     visibility = ["//benchmarks/science/pilot:__pkg__"],
     deps = [":causrca_eval"],
 )
+
+py_test(
+    name = "investigation_test",
+    size = "small",
+    srcs = ["investigation_test.py"],
+    deps = [":causrca_eval"],
+)
