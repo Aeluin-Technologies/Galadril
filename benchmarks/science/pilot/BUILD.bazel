@@ -83,3 +83,10 @@ py_test(
         "//benchmarks/science/rivers",
     ],
 )
+
+py_test(
+    name = "ledger_test",
+    size = "small",
+    srcs = ["ledger_test.py"],
+    deps = [":design"],
+)
