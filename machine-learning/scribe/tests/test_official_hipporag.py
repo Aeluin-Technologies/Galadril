@@ -11,8 +11,10 @@ from galadril_scribe.official_hipporag import (
     EvidenceLink,
     OfficialHippoRAG,
     OfficialViewCache,
+    ViewScope,
 )
 from galadril_scribe.retrieval import Fact, Passage
+from galadril_scribe.retrieval_contracts import GraphLink, RankPassages
 from hipporag import HippoRAG
 from hipporag.utils.config_utils import BaseConfig
 from hipporag.utils.misc_utils import QuerySolution, extract_entity_nodes
@@ -156,17 +158,67 @@ def vectors(texts: tuple[str, ...]) -> dict[str, tuple[float, ...]]:
     }
 
 
+def test_missing_authority_never_reuses_a_previous_index() -> None:
+    """Unscoped callers cannot borrow a previous request's vectors."""
+    passages = corpus()
+    embeddings = vectors(OfficialHippoRAG.embedding_texts(passages))
+    cache = OfficialViewCache()
+    try:
+        for _ in range(2):
+            cache.rank(
+                passages,
+                embeddings,
+                profile="a" * 64,
+                links=(),
+                query="Alice",
+                query_vector=(1.0, 0.0, 0.0, 0.0),
+                recognized=(),
+            )
+        assert cache.builds == 2
+    finally:
+        cache.close()
+
+
+def test_changed_vectors_cannot_be_masked_by_a_warm_index() -> None:
+    """A missing vector must be rejected even when passage text is unchanged."""
+    passages = corpus()
+    embeddings = vectors(OfficialHippoRAG.embedding_texts(passages))
+    cache = OfficialViewCache()
+
+    def rank() -> None:
+        cache.rank(
+            passages,
+            embeddings,
+            scope=ViewScope("tenant", b"p" * 32, b"r" * 32),
+            profile="a" * 64,
+            links=(),
+            query="Alice",
+            query_vector=(1.0, 0.0, 0.0, 0.0),
+            recognized=(),
+        )
+
+    try:
+        rank()
+        del embeddings[passages[0].text]
+        with pytest.raises(ValueError, match="embeddings"):
+            rank()
+    finally:
+        cache.close()
+
+
 def test_warm_view_reuses_index_and_changed_authorized_scope_rebuilds_it() -> (
     None
 ):
     passages = corpus()
     embeddings = vectors(OfficialHippoRAG.embedding_texts(passages))
     cache = OfficialViewCache()
+    scope = ViewScope("tenant", b"p" * 32, b"r" * 32)
     try:
         for query in ("Alice", "Where does Alice work?"):
             cache.rank(
                 passages,
                 embeddings,
+                scope=scope,
                 profile="a" * 64,
                 links=(),
                 query=query,
@@ -177,6 +229,7 @@ def test_warm_view_reuses_index_and_changed_authorized_scope_rebuilds_it() -> (
         result = cache.rank(
             passages[:1],
             embeddings,
+            scope=scope,
             profile="a" * 64,
             links=(),
             query="Alice",
@@ -185,6 +238,42 @@ def test_warm_view_reuses_index_and_changed_authorized_scope_rebuilds_it() -> (
         )
         assert cache.builds == 2
         assert {identifier for identifier, _ in result} == {"alice"}
+    finally:
+        cache.close()
+
+
+def test_authority_revision_and_vector_changes_each_force_a_fresh_index() -> (
+    None
+):
+    """Keep content fixed while varying each independent input to reuse."""
+    cache = OfficialViewCache()
+    passages = corpus()
+    embeddings = vectors(OfficialHippoRAG.embedding_texts(passages))
+
+    def rank(scope: ViewScope, profile: str = "a" * 64) -> None:
+        cache.rank(
+            passages,
+            embeddings,
+            profile=profile,
+            scope=scope,
+            links=(),
+            query="Alice",
+            query_vector=(1.0, 0.0, 0.0, 0.0),
+            recognized=(),
+        )
+
+    try:
+        rank(ViewScope("tenant", b"p" * 32, b"r" * 32))
+        rank(ViewScope("other", b"p" * 32, b"r" * 32))
+        rank(ViewScope("other", b"s" * 32, b"r" * 32))
+        scope = ViewScope("other", b"s" * 32, b"t" * 32)
+        rank(scope)
+        rank(scope, "b" * 64)
+        embeddings[passages[0].text] = (1.0, 0.0, 0.0, 0.0)
+        rank(scope, "b" * 64)
+        assert cache.builds == 6
+        rank(scope, "b" * 64)
+        assert cache.builds == 6
     finally:
         cache.close()
 
@@ -261,6 +350,98 @@ def test_eskg_extension_preserves_authorized_explicit_links(
                 ),
             ),
         )
+
+
+@pytest.mark.parametrize("difference", ["facts", "event", "entity", "missing"])
+def test_ambiguous_occurrence_is_rejected_before_indexing(
+    tmp_path: Path, difference: str
+) -> None:
+    """Equal bytes cannot transfer a different occurrence's graph influence."""
+    first = corpus()[0]
+    revision = Passage(
+        id="private-revision",
+        text=first.text,
+        facts=() if difference == "facts" else first.facts,
+    )
+    links: tuple[EvidenceLink, ...] = (
+        EvidenceLink(first.id, "private-entity", "private-event"),
+    )
+    if difference != "missing":
+        links += (
+            EvidenceLink(
+                revision.id,
+                "other" if difference == "entity" else "private-entity",
+                "other" if difference == "event" else "private-event",
+            ),
+        )
+    request_links = tuple(
+        GraphLink(
+            passage_id=link.passage_id,
+            entity_id=link.entity_id,
+            event_id=link.event_id,
+        )
+        for link in links
+    )
+    for pair in ((first, revision), (revision, first)):
+        with pytest.raises(
+            ValueError, match="Ambiguous graph occurrence"
+        ) as rejected:
+            RankPassages(
+                query="Alice",
+                strategy="hipporag2",
+                passages=pair,
+                eskg_links=request_links,
+            )
+        assert "private" not in str(rejected.value)
+        assert "Alice" not in str(rejected.value)
+        with pytest.raises(ValueError, match="^Ambiguous graph occurrence$"):
+            OfficialHippoRAG(tmp_path, pair, {}, profile="a" * 64, links=links)
+        assert not list(tmp_path.iterdir())
+        assert (
+            RankPassages(
+                query="Alice", passages=pair, eskg_links=request_links
+            ).passages
+            == pair
+        )
+
+
+def test_equivalent_occurrences_keep_ids_and_scores_under_link_reordering(
+    tmp_path: Path,
+) -> None:
+    """A shared chunk may represent equivalent revisions with separate references."""
+    first = corpus()[0]
+    second = Passage(id="revision", text=first.text, facts=first.facts)
+    passages = (first, second, corpus()[1])
+    links = tuple(
+        EvidenceLink(identifier, "entity", event)
+        for identifier, events in (
+            (first.id, ("a", "b")),
+            (second.id, ("b", "a")),
+        )
+        for event in events
+    )
+    with OfficialHippoRAG(
+        tmp_path,
+        passages,
+        vectors(OfficialHippoRAG.embedding_texts(passages)),
+        profile="a" * 64,
+        links=links,
+    ) as engine:
+        result = engine.retrieve(
+            "Alice", (1.0, 0.0, 0.0, 0.0), recognized=first.facts
+        )
+        assert engine.used_graph
+        assert len(result) == len(passages)
+        scores = dict(result)
+        assert set(scores) == {item.id for item in passages}
+        assert scores[first.id] == scores[second.id]
+        assert engine.identity_link_count == 4
+        engine.delete((first.id,))
+        assert engine.identity_link_count == 2
+        remaining = engine.retrieve(
+            "Alice", (1.0, 0.0, 0.0, 0.0), recognized=first.facts
+        )
+        assert {key for key, _ in remaining} == {second.id, passages[2].id}
 
 
 def test_duplicate_text_retains_distinct_source_ids_and_empty_recognition_is_dense(
