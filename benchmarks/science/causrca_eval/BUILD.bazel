@@ -1,4 +1,5 @@
 load("@rules_python//python:defs.bzl", "py_binary", "py_library", "py_test")
+load("//benchmarks/eskg:worker.bzl", "LINUX_IMAGE")
 
 exports_files(["inference.sb", "official.sh", "worker.py", "baseline.jsonl"])
 
@@ -46,4 +47,68 @@ py_binary(
     srcs = ["project.py"],
     visibility = ["//benchmarks/science/pilot:__pkg__"],
     deps = [":causrca_eval"],
+)
+
+py_library(
+    name = "investigation",
+    testonly = True,
+    srcs = ["investigation.py"],
+    deps = [":causrca_eval", "//benchmarks/science/causrca", "@pip//pydantic"],
+)
+
+py_test(
+    name = "investigation_test",
+    size = "small",
+    srcs = ["investigation_test.py"],
+    deps = [":investigation"],
+)
+
+py_binary(
+    name = "blind",
+    testonly = True,
+    srcs = ["blind.py"],
+    deps = [":investigation", "//benchmarks/science:files"],
+)
+
+genrule(
+    name = "freeze_diagnoses",
+    testonly = True,
+    srcs = ["//benchmarks/science/pilot:diagnosis_rankings"],
+    outs = ["diagnoses.jsonl"],
+    cmd = """
+        set -eu
+        tool="$$PWD/$(location :blind)"
+        output="$$PWD/$@"
+        cd "$(BINDIR)/benchmarks/science/pilot/replay/batches"
+        "$$tool" > "$$output"
+    """,
+    exec_properties = {
+        "container-image": LINUX_IMAGE,
+        "network": "off",
+        "workload-isolation-type": "firecracker",
+    },
+    tags = ["manual", "benchmark"],
+    tools = [":blind"],
+)
+
+py_test(
+    name = "industry_replay",
+    size = "medium",
+    srcs = ["industry_replay.py"],
+    data = [
+        ":freeze_diagnoses",
+        "//benchmarks/science/pilot:diagnosis_archive",
+    ],
+    exec_properties = {
+        "test.container-image": LINUX_IMAGE,
+        "test.network": "off",
+        "test.workload-isolation-type": "firecracker",
+    },
+    tags = ["manual", "benchmark"],
+    deps = [
+        ":causrca_eval",
+        ":investigation",
+        "//benchmarks/science:evidence",
+        "//benchmarks/science/causrca",
+    ],
 )
