@@ -6,6 +6,22 @@ use serde_json::Value;
 use crate::application::ports::embedding_profiles::EmbeddingProfile;
 use crate::domain::profiled_embedding::ProfiledEmbedding;
 
+/// Maximum visible hits in an external request.
+pub(crate) const HARD_LIMIT: usize = 50;
+/// Shared per-request candidate budget across all sources.
+pub(crate) const SEARCH_SCAN_LIMIT: usize = 1024;
+
+/// Clamp direct reads and visible result pages independently of scan depth.
+pub(crate) fn clamp_limit(limit: usize) -> usize {
+    limit.clamp(1, HARD_LIMIT)
+}
+
+/// Internal pages must admit the overflow witness. Clamping to the public
+/// page size can falsely report exhaustion after a denied prefix.
+pub(crate) fn scan_limit(limit: usize) -> Result<i64> {
+    Ok(i64::try_from(limit.clamp(1, SEARCH_SCAN_LIMIT + 1))?)
+}
+
 /// Top-level worker fields excluded both from public text matching and
 /// from the generic graph and search projections. Receipt verification
 /// reads the original evidence through a separate authenticated path.

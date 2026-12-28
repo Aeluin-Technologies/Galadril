@@ -12,11 +12,9 @@ use crate::adapters::outbound::database::connection::Database;
 use crate::application::ports::embedding_profiles::EmbeddingProfile;
 use crate::application::ports::search_store::{
     EmbeddingRow, EventRow, ObservationKind, PRIVATE_WORKER_FIELDS,
-    SearchStore, StoredObservation,
+    SearchStore, StoredObservation, clamp_limit, scan_limit,
 };
 use crate::domain::profiled_embedding::ProfiledEmbedding;
-
-const HARD_LIMIT: i64 = 50;
 
 /// Pin the signed index role and its space as one JSONB predicate.
 fn index_identity(profile: &EmbeddingProfile) -> Value {
@@ -100,13 +98,6 @@ impl PgSearchStore {
     /// Creates the PostgreSQL cross-domain search adapter.
     pub fn new(database: Database) -> Self {
         Self { database }
-    }
-
-    /// Bounds SQL result counts to the public search contract.
-    fn clamp_limit(limit: usize) -> i64 {
-        i64::try_from(limit)
-            .unwrap_or(i64::MAX)
-            .clamp(1, HARD_LIMIT)
     }
 
     async fn fetch_evidence(
@@ -193,7 +184,7 @@ impl PgSearchStore {
                    CASE WHEN disclose THEN text ELSE '' END AS text,
                    CASE WHEN disclose THEN facts ELSE '[]'::jsonb END AS facts
             FROM projection ORDER BY event_time,event_id,unit_id,source_id
-        "#)).bind(tenant).bind(filter.from_ms).bind(filter.until_ms).bind(&filter.originator).bind(&filter.participant).bind(&filter.correlation_id).bind(&filter.document_id).bind(&filter.ontology_id).bind(query).bind(Self::clamp_limit(limit) + i64::from(anchor.is_some()))
+        "#)).bind(tenant).bind(filter.from_ms).bind(filter.until_ms).bind(&filter.originator).bind(&filter.participant).bind(&filter.correlation_id).bind(&filter.document_id).bind(&filter.ontology_id).bind(query).bind(i64::try_from(clamp_limit(limit))? + i64::from(anchor.is_some()))
             .bind(after.map(|p| p.event.as_str()))
             .bind(after.map(|p| p.unit.as_str()))
             .bind(resume_time)
@@ -433,6 +424,7 @@ impl SearchStore for PgSearchStore {
         text: Option<&str>,
         limit: usize,
     ) -> Result<Vec<EventRow>> {
+        let limit = clamp_limit(limit);
         self.search_events_page(tenant_id, event_type, text, limit, 0)
             .await
     }
@@ -445,7 +437,7 @@ impl SearchStore for PgSearchStore {
         limit: usize,
         offset: u32,
     ) -> Result<Vec<EventRow>> {
-        let lim = Self::clamp_limit(limit);
+        let lim = scan_limit(limit)?;
 
         if event_type.is_none() && text.is_none() {
             bail!("search_events requires event_type or text");
@@ -519,6 +511,7 @@ impl SearchStore for PgSearchStore {
         embedding: &ProfiledEmbedding,
         k: usize,
     ) -> Result<Vec<EmbeddingRow>> {
+        let k = clamp_limit(k);
         self.search_embeddings_page(tenant_id, modality, embedding, k, 0)
             .await
     }
@@ -531,7 +524,7 @@ impl SearchStore for PgSearchStore {
         k: usize,
         offset: u32,
     ) -> Result<Vec<EmbeddingRow>> {
-        let lim = Self::clamp_limit(k);
+        let lim = scan_limit(k)?;
         let mut tx = self.database.tenant(tenant_id).await?;
 
         // Materialize the compatible slice before distance evaluation.

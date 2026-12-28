@@ -12,15 +12,14 @@ use sha2::{Digest, Sha256};
 
 use crate::application::ports::embedding_profiles::EmbeddingProfiles;
 use crate::application::ports::entity_state_store::EntityStateStore;
-use crate::application::ports::search_store::{EventRow, SearchStore};
+pub(super) use crate::application::ports::search_store::HARD_LIMIT;
+use crate::application::ports::search_store::{
+    EventRow, SEARCH_SCAN_LIMIT, SearchStore, clamp_limit,
+};
 use crate::application::usecases::authorization::{
     Authorization, Permission, QueryContext,
 };
 use crate::application::usecases::gol::redact_worker_provenance;
-
-pub(super) const HARD_LIMIT: usize = 50;
-const SEARCH_BATCH: usize = 32;
-const SEARCH_SCAN_LIMIT: usize = 1024;
 
 /// Traversal order is encoded numerically in continuation tokens.
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -392,7 +391,7 @@ impl SearchService {
                 profile: None,
             }
         };
-        let limit = limit.clamp(1, HARD_LIMIT);
+        let limit = clamp_limit(limit);
         let mut items = Vec::with_capacity(limit);
         let mut scanned = 0;
         let mut embedding = None;
@@ -405,27 +404,20 @@ impl SearchService {
         if pending.is_some() {
             cursor.phase = SearchPhase::States;
         }
-        let mut source_offset = 0u32;
         let after = 'scan: loop {
+            // Read each source in one bounded statement before live checks.
+            // A second OFFSET read could repeat or skip an authorized hit
+            // after a concurrent insertion. The extra row detects overflow.
+            let remaining = SEARCH_SCAN_LIMIT + 1 - scanned;
             let rows: Vec<GlobalSearchHit> = match cursor.phase {
                 SearchPhase::States => {
                     let rows = if let Some(entity) = query.entity_id {
                         self.states
-                            .latest_states_page(
-                                tenant,
-                                entity,
-                                SEARCH_BATCH,
-                                source_offset,
-                            )
+                            .latest_states_page(tenant, entity, remaining, 0)
                             .await?
                     } else if let Some(text) = query.text {
                         self.states
-                            .search_by_name_page(
-                                tenant,
-                                text,
-                                SEARCH_BATCH,
-                                source_offset,
-                            )
+                            .search_by_name_page(tenant, text, remaining, 0)
                             .await?
                     } else {
                         Vec::new()
@@ -446,8 +438,8 @@ impl SearchService {
                             tenant,
                             query.event_type,
                             query.text,
-                            SEARCH_BATCH,
-                            source_offset,
+                            remaining,
+                            0,
                         )
                         .await?
                         .into_iter()
@@ -495,8 +487,8 @@ impl SearchService {
                             embedding
                                 .as_ref()
                                 .context("Missing search embedding")?,
-                            SEARCH_BATCH,
-                            source_offset,
+                            remaining,
+                            0,
                         )
                         .await?
                         .into_iter()
@@ -512,10 +504,6 @@ impl SearchService {
                 },
                 SearchPhase::Events | SearchPhase::Embeddings => Vec::new(),
             };
-            let exhausted = rows.len() < SEARCH_BATCH;
-            source_offset = source_offset
-                .checked_add(u32::try_from(rows.len())?)
-                .context("Search position overflow")?;
             for hit in rows {
                 // Incomplete scans must never create a sparse page or a
                 // continuation token that discloses an inaccessible row count.
@@ -550,20 +538,17 @@ impl SearchService {
                     break 'scan None;
                 }
             }
-            if exhausted {
-                anyhow::ensure!(
-                    pending.is_none() || cursor.phase != resume_phase,
-                    "Search results changed, restart search"
-                );
-                if matches!(window, SearchWindow::Events) {
-                    break None;
-                }
-                let Some(next) = cursor.phase.next() else {
-                    break None;
-                };
-                cursor.phase = next;
-                source_offset = 0;
+            anyhow::ensure!(
+                pending.is_none() || cursor.phase != resume_phase,
+                "Search results changed, restart search"
+            );
+            if matches!(window, SearchWindow::Events) {
+                break None;
             }
+            let Some(next) = cursor.phase.next() else {
+                break None;
+            };
+            cursor.phase = next;
         };
         if let Some(operand) = &embedding {
             self.approved(tenant, user, context, operand.contract())

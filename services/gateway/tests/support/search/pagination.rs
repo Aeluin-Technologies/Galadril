@@ -1,5 +1,8 @@
 use super::*;
 
+// Keep the former SQL batch boundary as a regression case.
+const SEARCH_BATCH: usize = 32;
+
 fn visible_events(hidden: usize) -> SearchService {
     SearchService::new(
         Arc::new(MemoryStates),
@@ -42,7 +45,13 @@ async fn hidden_batches_never_consume_visible_event_positions() -> Result<()> {
     ensure!(
         matches!(baseline.items.as_slice(), [GlobalSearchHit::Event { event_id, .. }] if event_id == "public-a")
     );
-    for hidden in [1, SEARCH_BATCH, SEARCH_BATCH + 1, 2 * SEARCH_BATCH] {
+    for hidden in [
+        1,
+        SEARCH_BATCH,
+        SEARCH_BATCH + 1,
+        2 * SEARCH_BATCH,
+        SEARCH_SCAN_LIMIT - 2,
+    ] {
         let search = visible_events(hidden);
         let page = search
             .structured_search_page(

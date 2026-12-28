@@ -30,3 +30,20 @@ previously returned prefix remains visible. A withdrawn state in that prefix
 invalidates the continuation. Correction APIs, USI adapters,
 production deployment, timing equivalence and arbitrary histories remain
 outside this test.
+
+## Search snapshot and limits
+
+Gateway reads each participating source once per request, in a single
+PostgreSQL statement. The transaction ends before live permission checks,
+which can need the same pool. A denied insertion during these checks cannot
+displace a row within that source. Only public source descriptors participate
+in event text matching and appear in the response.
+
+The external page remains capped at 50 hits. At most 1,024 candidates across
+all sources can be checked, including replay of the visible prefix. One extra
+row witnesses overflow. If the requested page or its permitted lookahead
+cannot be decided within that budget, Gateway rejects the request without
+returning partial results or a cursor. The cap bounds rows, not their byte
+size. Exhaustion of this budget can affect availability. Separate sources and
+requests do not share a snapshot. These checks do not serialize revocation
+with publication across services.
