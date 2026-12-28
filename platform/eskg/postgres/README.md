@@ -107,6 +107,31 @@ PostgreSQL limits lock waits to five seconds, statements to ten seconds
 and the transaction to twenty seconds on the supported image. The host
 must bound connection acquisition, network waits, callbacks and shutdown.
 
+## Current revision contract
+
+For the [scientific revision contract](../../../docs/src/science/amarth/README.md#semantics-storage-and-revisions),
+`ReadCurrent(h)` requires a head authenticated independently by the host.
+Within the admitted tenant, domain and epoch, let F be the locked frontier,
+R the receipt reconstructed by the ordinary historical read and J the
+journal. Return R privately only if all historical and current obligations
+hold through commit and all of the following hold together.
+
+- `h = F = R.head` including the activation digest.
+- `h.position = command.expected.position + 1 > 0`.
+- There is no pending obligation anywhere in this domain and no entry in
+  J above `h.position`, even if a pending row is missing.
+
+Require READ COMMITTED. Inspect successors in a separate statement after
+acquiring the frontier row lock, so a recorder that committed while the
+reader waited is visible even when the frontier itself did not advance.
+All writers and revokers must take that same lock. Refuse on uncertainty.
+Never retry as `Read`, which remains an explicit historical operation.
+
+This check covers the current domain publication at private commit only.
+The owner still resolves retirements, applies the valid-time interval to
+that revision alone and reauthorizes delivery. A failed interval check
+cannot revive an earlier revision. No cross-domain snapshot is implied.
+
 ## Installation and verification
 
 [The operator schema](schema.sql) is a one-time transaction for an empty
