@@ -16,6 +16,7 @@ pub use adapters::clock;
 pub use adapters::gateway::authorization as gateway;
 pub use adapters::kafka::{ingress as ingress_kafka, worker as kafka};
 use adapters::postgres::identity_ownership;
+pub use adapters::postgres::study::StudyExecution;
 pub use adapters::postgres::{
     ledger as ledger_postgres, ray_journal as runtime_journal,
 };
