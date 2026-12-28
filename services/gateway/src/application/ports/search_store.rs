@@ -6,6 +6,18 @@ use serde_json::Value;
 use crate::application::ports::embedding_profiles::EmbeddingProfile;
 use crate::domain::profiled_embedding::ProfiledEmbedding;
 
+/// Top-level worker fields excluded both from public text matching and
+/// from the generic graph and search projections. Receipt verification
+/// reads the original evidence through a separate authenticated path.
+pub(crate) const PRIVATE_WORKER_FIELDS: &[&str] = &[
+    "gol_receipt",
+    "gol_state_receipt",
+    "gol_instance_id",
+    "gol_state_id",
+    "gol_value",
+    "gol_state_value",
+];
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct EventRow {
     pub event_id: String,

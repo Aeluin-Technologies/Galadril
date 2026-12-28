@@ -11,7 +11,8 @@ use sqlx::Row;
 use crate::adapters::outbound::database::connection::Database;
 use crate::application::ports::embedding_profiles::EmbeddingProfile;
 use crate::application::ports::search_store::{
-    EmbeddingRow, EventRow, ObservationKind, SearchStore, StoredObservation,
+    EmbeddingRow, EventRow, ObservationKind, PRIVATE_WORKER_FIELDS,
+    SearchStore, StoredObservation,
 };
 use crate::domain::profiled_embedding::ProfiledEmbedding;
 
@@ -437,64 +438,51 @@ impl SearchStore for PgSearchStore {
         let lim = Self::clamp_limit(limit);
 
         let mut tx = self.database.tenant(tenant_id).await?;
-        let rows = if let Some(et) = event_type {
-            if let Some(t) = text {
-                sqlx::query(
-                    r#"
-                    SELECT event_id, event_type, event_time, properties
-                    FROM eskg_events
-                    WHERE tenant_id = $1
-                      AND event_type = $2
-                      AND search_text_matches(properties::text, $3)
-                    ORDER BY event_time DESC, event_id, event_type
-                    LIMIT $4 OFFSET $5
-                    "#,
-                )
-                .bind(tenant_id)
-                .bind(et)
-                .bind(t)
-                .bind(lim)
-                .bind(i64::from(offset))
-                .fetch_all(&mut *tx)
-                .await
-                .context("Failed to search eskg_events by type+text")?
-            } else {
-                sqlx::query(
-                    r#"
-                    SELECT event_id, event_type, event_time, properties
-                    FROM eskg_events
-                    WHERE tenant_id = $1
-                      AND event_type = $2
-                    ORDER BY event_time DESC, event_id, event_type
-                    LIMIT $3 OFFSET $4
-                    "#,
-                )
-                .bind(tenant_id)
-                .bind(et)
-                .bind(lim)
-                .bind(i64::from(offset))
-                .fetch_all(&mut *tx)
-                .await
-                .context("Failed to search eskg_events by type")?
-            }
-        } else if let Some(t) = text {
+        let rows = if let Some(t) = text {
+            // Filtering the returned payload alone would still let a proof
+            // match the query and displace public results before LIMIT.
             sqlx::query(
                 r#"
                 SELECT event_id, event_type, event_time, properties
                 FROM eskg_events
                 WHERE tenant_id = $1
-                  AND search_text_matches(properties::text, $2)
+                  AND ($2::text IS NULL OR event_type = $2)
+                  AND search_text_matches(
+                      CASE WHEN jsonb_typeof(properties) = 'object'
+                           THEN (properties - $3::text[])::text
+                           ELSE properties::text
+                      END, $4)
                 ORDER BY event_time DESC, event_id, event_type
-                LIMIT $3 OFFSET $4
+                LIMIT $5 OFFSET $6
                 "#,
             )
             .bind(tenant_id)
+            .bind(event_type)
+            .bind(PRIVATE_WORKER_FIELDS)
             .bind(t)
             .bind(lim)
             .bind(i64::from(offset))
             .fetch_all(&mut *tx)
             .await
-            .context("Failed to search eskg_events by text")?
+            .context("Failed to search public event text")?
+        } else if let Some(et) = event_type {
+            sqlx::query(
+                r#"
+                SELECT event_id, event_type, event_time, properties
+                FROM eskg_events
+                WHERE tenant_id = $1
+                  AND event_type = $2
+                ORDER BY event_time DESC, event_id, event_type
+                LIMIT $3 OFFSET $4
+                "#,
+            )
+            .bind(tenant_id)
+            .bind(et)
+            .bind(lim)
+            .bind(i64::from(offset))
+            .fetch_all(&mut *tx)
+            .await
+            .context("Failed to search eskg_events by type")?
         } else {
             bail!("search_events requires event_type or text");
         };
