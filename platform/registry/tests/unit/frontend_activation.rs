@@ -395,7 +395,10 @@ fn import_rules_pin_a_single_local_digest_field() -> Result<()> {
 fn model_questions_bind_one_reviewed_proposition_per_alias() -> Result<()> {
     let parse = |questions: serde_json::Value| {
         let mut context = business_context();
-        context["model_questions"] = questions;
+        context
+            .as_object_mut()
+            .context("Missing fixture")?
+            .insert("model_questions".into(), questions);
         crate::domain::frontend::FrontendDescriptor::parse(
             &with_context(&context).to_string(),
         )
@@ -413,7 +416,10 @@ fn model_questions_bind_one_reviewed_proposition_per_alias() -> Result<()> {
         ("proof", json!("opaque")),
     ] {
         let mut changed = question.clone();
-        changed[field] = invalid;
+        changed
+            .as_object_mut()
+            .context("Missing proposition")?
+            .insert(field.into(), invalid);
         assert!(parse(json!([changed])).is_err(), "{field}");
     }
     Ok(())
