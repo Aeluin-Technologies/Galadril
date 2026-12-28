@@ -30,7 +30,7 @@ py_library(
         "experiment.py",
         "providers.py",
     ],
-    data = ["protocol.json"],
+    data = ["intervals.json", "protocol.json"],
     imports = ["../.."],
     deps = [
         ":scoring",
@@ -52,41 +52,27 @@ _ENV = {
     "OPENBLAS_NUM_THREADS": "1",
 }
 
-py_test(
-    name = "replay",
-    size = "large",
-    srcs = ["run.py"],
-    args = ["replay"],
-    env = _ENV,
-    exec_properties = REFERENCE_WORKER,
-    main = "run.py",
-    tags = ["manual", "benchmark"],
-    deps = [
-        ":experiment",
-        ":scoring",
-        "//benchmarks/eskg/capacity:resources",
-        "//benchmarks/science:evidence",
-        "@pip//numpy",
-    ],
-)
-
-py_test(
-    name = "calibration",
-    size = "enormous",
-    srcs = ["run.py"],
-    args = ["calibration"],
-    env = _ENV,
-    exec_properties = REFERENCE_WORKER,
-    main = "run.py",
-    tags = ["manual", "benchmark"],
-    deps = [
-        ":experiment",
-        ":scoring",
-        "//benchmarks/eskg/capacity:resources",
-        "//benchmarks/science:evidence",
-        "@pip//numpy",
-    ],
-)
+[
+    py_test(
+        name = prefix + phase,
+        size = size,
+        srcs = ["run.py"],
+        args = [phase, profile],
+        env = _ENV,
+        exec_properties = REFERENCE_WORKER,
+        main = "run.py",
+        tags = ["manual", "benchmark"],
+        deps = [
+            ":experiment",
+            ":scoring",
+            "//benchmarks/eskg/capacity:resources",
+            "//benchmarks/science:evidence",
+            "@pip//numpy",
+        ],
+    )
+    for phase, size in [("replay", "large"), ("calibration", "enormous")]
+    for prefix, profile in [("", "v1"), ("interval_", "v2")]
+]
 
 py_test(
     name = "evidence_test",

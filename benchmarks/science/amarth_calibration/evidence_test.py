@@ -68,9 +68,12 @@ class EvidenceTest(unittest.TestCase):
             high=(1.3, 1.7),
         )
         self.assertEqual(interval_error(reference, reference), 0.0)
-        for field in ("interval", "low", "high"):
-            missing = replace(reference, **{field: None})
-            with self.subTest(field=field):
+        for missing in (
+            replace(reference, interval=None),
+            replace(reference, low=None),
+            replace(reference, high=None),
+        ):
+            with self.subTest(missing=missing):
                 self.assertIsNone(interval_error(reference, missing))
                 self.assertIsNone(interval_error(missing, reference))
                 self.assertIsNone(interval_error(missing, missing))

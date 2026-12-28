@@ -27,8 +27,11 @@ class Prediction:
     extraction_ns: int | None = None
 
 
-def adapter(frame: pd.DataFrame, x: list[float]) -> Prediction | None:
-    """Use only the public scalar result, including its optional p-value."""
+def adapter(
+    frame: pd.DataFrame, x: list[float], *, intervals: bool = False
+) -> Prediction | None:
+    """Keep the original point-only profile distinct from the interval study."""
+    points = (-0.5, 0.5) if intervals else ()
     dag: nx.DiGraph[Hashable] = nx.DiGraph([("T", "Y"), ("X", "Y"), ("W", "Y")])
     estimator = EmbeddingConfounderEstimator(
         discrete_treatment=True, refutation_simulations=0, n_jobs=1
@@ -41,6 +44,8 @@ def adapter(frame: pd.DataFrame, x: list[float]) -> Prediction | None:
         dag=dag,
         pre_treatment_modifier="X",
         contrast=(0.0, 1.0),
+        interval_design="randomized_binary" if intervals else None,
+        interval_modifiers=points,
     )
     returned = perf_counter_ns()
     if result is None:
@@ -51,8 +56,30 @@ def adapter(frame: pd.DataFrame, x: list[float]) -> Prediction | None:
         or result.modifier_slope is None
     ):
         raise ValueError("Missing or substituted scalar contrast")
+    errors: list[str] = []
+    mean_ci = low = high = None
+    if intervals:
+        mean_ci = result.observed_mean_ci95
+        if mean_ci is None:
+            errors.append("mean.unavailable")
+        # A None in the public response cannot distinguish insufficient
+        # support from a provider error. Never impute it from the other fit.
+        if tuple(xi for xi, _ in result.modifier_ci95) != points:
+            errors.append("points.substituted")
+        else:
+            low, high = (bounds for _, bounds in result.modifier_ci95)
+            if low is None:
+                errors.append("low.unavailable")
+            if high is None:
+                errors.append("high.unavailable")
     estimate = Estimate(
-        mean=result.ate, slope=result.modifier_slope, p=result.p_value
+        mean=result.ate,
+        slope=result.modifier_slope,
+        p=result.p_value,
+        interval=mean_ci,
+        low=low,
+        high=high,
+        inference_errors=tuple(errors),
     )
     center = float(frame["X"].mean())
     return Prediction(
