@@ -201,14 +201,15 @@ class KnowledgeTests(IsolatedAsyncioTestCase):
                 query=_QUERY,
             )
 
-        for change in (
+        changes: tuple[dict[str, object], ...] = (
             {"tenant_id": "other"},
             {"pipeline": "tenant/route/other"},
             {"status": "failed"},
             {"admission": "transient-authority"},
             {"output": {}},
             {"event_id": self.row.instance_id},
-        ):
+        )
+        for change in changes:
             current = StepResult.model_validate(
                 {**event.model_dump(), **change}
             )
@@ -416,7 +417,7 @@ class KnowledgeTests(IsolatedAsyncioTestCase):
                 KnowledgeQuery(
                     program="Paths", predicate="Reach", arguments=bad
                 )
-        for invalid in ("0", "01", "-1", str(2**64)):
+        for invalid in ("0", "01", "-1", "18446744073709551616"):
             with self.assertRaises(ValidationError):
                 KnowledgeResult.model_validate(_answer(invalid))
         for status in ("supported", "refuted", "conflicting", "unknown"):

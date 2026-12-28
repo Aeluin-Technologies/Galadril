@@ -12,10 +12,10 @@ from galadril_plugin_sdk.instances import InstanceCommit
 from galadril_plugin_sdk.knowledge import KnowledgeQuery, KnowledgeResult
 from pydantic import JsonValue
 
-from galadril_vision.knowledge.host import _review
+from galadril_vision.knowledge.host import review_proposal
 
 
-def _validated_inference(result: StepResult) -> StepResult:
+def validated_inference(result: StepResult) -> StepResult:
     """Require a released, completed inference without transient authority."""
     event = StepResult.model_validate(result.model_dump())
     route = event.pipeline.split("/")
@@ -63,7 +63,7 @@ class Capture:
     def review(cls, result: StepResult, approved: InstanceCommit) -> "Capture":
         """Pin the complete publication, source, model output and host command."""
         try:
-            event = _validated_inference(result)
+            event = validated_inference(result)
             command = InstanceCommit.model_validate(approved)
             if str(event.event_id) != command.request_id:
                 raise InstanceRejected()
@@ -107,7 +107,7 @@ async def certify_capture(
             committed observation remains subject to its own GOL policy.
             Reconcile using the original event ID and identical approval.
     """
-    command, question = _review(approved, query, previous_proof)
+    command, question = review_proposal(approved, query, previous_proof)
     client.require_tenant(capture.tenant)
 
     async def recheck() -> None:

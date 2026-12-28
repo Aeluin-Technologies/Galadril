@@ -9,7 +9,7 @@ from galadril_plugin_runtime.instances import InstanceRejected
 from psycopg import AsyncConnection, Error
 from psycopg.rows import class_row
 
-from galadril_vision.knowledge.capture import _validated_inference
+from galadril_vision.knowledge.capture import validated_inference
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -50,7 +50,7 @@ async def read_inference[Row](
         InstanceRejected: The event, decision or private ledger is unavailable.
     """
     try:
-        event = _validated_inference(notification)
+        event = validated_inference(notification)
         record = event.output.get("record")
         if (
             not all(

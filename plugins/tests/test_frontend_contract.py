@@ -1100,7 +1100,7 @@ def _business_context() -> dict[str, object]:
 
 
 def test_only_reviewed_deductions_can_be_selected() -> None:
-    question = {
+    question: dict[str, object] = {
         "root": "Asset",
         "name": "canReach",
         "program": "Paths",
@@ -1119,13 +1119,14 @@ def test_only_reviewed_deductions_can_be_selected() -> None:
     assert approved.business_context.model_questions[0].name == "canReach"
     with pytest.raises(ValidationError):
         parse(question, question)
-    for change in (
+    changes: tuple[dict[str, object], ...] = (
         {"root": "Assignment"},
         {"name": "category"},
         {"name": "token"},
         {"arguments": []},
         {"proof": "opaque"},
-    ):
+    )
+    for change in changes:
         with pytest.raises(ValidationError):
             parse({**question, **change})
 
