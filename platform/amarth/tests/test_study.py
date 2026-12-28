@@ -1111,6 +1111,116 @@ def test_review_panel_prices_conditioners_and_checks_schedules() -> None:
     assert result.quote is None and len(result.follow_up.requests) == 1
 
 
+def test_panel_power_bounds_joint_error_before_pricing_any_tie() -> None:
+    """Check all three registered probes with exact binomial tails."""
+    from math import comb
+
+    from amarth.planning import MarginalDesign, review_panel
+
+    docs = _transition(
+        _plan(
+            graphs=[
+                _graph("common", "zx zm zy"),
+                _graph("collider", "xz mz yz"),
+            ]
+        )
+    )
+    prices = (("x", 1), ("m", 1), ("y", 1), ("z", 1))
+    fixed = _panel_basis(docs, prices, 2)
+    design = MarginalDesign(
+        profile="paired_concordance_v1", minimum_tau_bps=5000, subjects=448
+    )
+    basis = fixed.model_copy(update={"marginal": design})
+    quote = review_panel(*docs, basis, basis.digest()).quote
+    assert quote is not None and quote.power is not None
+    assert (
+        quote.panels
+        == quote.power.family
+        == (("m", "x"), ("m", "y"), ("x", "y"))
+    )
+    assert quote.power.required == 448 and quote.power.missing_units == 0
+    assert quote.meets_design and quote.requires_review
+    assert quote.power.critical_imbalance == 56
+    pairs = quote.power.required // 2
+
+    # A null concordance probability of 1/2 and alternatives 1/4 or 3/4.
+    # Sign reversal interchanges the two alternatives. The rejection region
+    # at tau=1/2 is |2K - pairs| >= pairs/4 for K concordant pairs.
+    false_rejections = missed = 0
+    weight = 1
+    for k in range(pairs + 1):
+        ways = comb(pairs, k)
+        if 4 * abs(2 * k - pairs) >= pairs:
+            false_rejections += ways
+        else:
+            missed += ways * weight
+        weight *= 3
+    assert 20 * 3 * false_rejections <= 1 << pairs
+    assert 5 * 3 * missed <= 1 << (2 * pairs)
+
+    for funds, subjects in ((1, 448), (2, 447)):
+        change = design.model_copy(update={"subjects": subjects})
+        limited = basis.model_copy(
+            update={"available": funds, "marginal": change}
+        )
+        with pytest.raises(ValueError, match="Unbound"):
+            review_panel(*docs, limited, basis.digest())
+        short = review_panel(*docs, limited, limited.digest()).quote
+        assert short is not None and short.power is not None
+        assert short.panels == quote.panels and not short.meets_design
+        assert short.shortfall == 2 - funds
+        assert short.power.missing_units == 448 - subjects
+        assert short.power.critical_imbalance == (
+            56 if subjects == 448 else None
+        )
+    weak = design.model_copy(update={"minimum_tau_bps": 1000})
+    weak_basis = basis.model_copy(update={"marginal": weak})
+    small = review_panel(*docs, weak_basis, weak_basis.digest()).quote
+    assert (
+        small is not None and small.power is not None and not small.meets_design
+    )
+    assert (
+        small.power.required == 11_200
+        and small.power.critical_imbalance is None
+    )
+    for invalid in (0, True, 10001):
+        wrong = design.model_copy(update={"minimum_tau_bps": invalid})
+        with pytest.raises(ValidationError):
+            basis.model_copy(update={"marginal": wrong}).digest()
+
+
+def test_panel_power_never_extends_to_conditional_witnesses() -> None:
+    from amarth.planning import MarginalDesign, review_panel
+
+    prices = (("x", 1), ("m", 1), ("y", 1), ("z", 1))
+    design = MarginalDesign(
+        profile="paired_concordance_v1", minimum_tau_bps=5000, subjects=448
+    )
+    chain = _graph("chain", "xm my")
+    docs = _transition(_plan(graphs=[chain, _graph("star", "xm xy")]))
+    fixed = _panel_basis(docs, prices, 3)
+    plain = review_panel(*docs, fixed, fixed.digest()).quote
+    assert plain is not None and plain.power is None and not plain.meets_design
+    basis = fixed.model_copy(update={"marginal": design})
+    with pytest.raises(ValueError, match="conditional"):
+        review_panel(*docs, basis, basis.digest())
+
+    # One physical (x, y) test occurs in two pairs of rival hypotheses.
+    marginal = _transition(
+        _plan(
+            graphs=[chain, _graph("fork", "mx my"), _graph("collider", "xm ym")]
+        )
+    )
+    reviewed = _panel_basis(marginal, prices, 3).model_copy(
+        update={"marginal": design}
+    )
+    result = review_panel(*marginal, reviewed, reviewed.digest())
+    assert result.quote is not None and result.quote.power is not None
+    assert result.quote.power.family == (("x", "y"),)
+    assert result.quote.power.required == 384
+    assert len(result.follow_up.requests) == 1
+
+
 def test_renaming_does_not_choose_the_next_observation() -> None:
     """Keep the same three physical pairs under every relabeling of x, m and y."""
     from amarth.study import plan_revision

@@ -55,3 +55,41 @@ A cheaper conditional test could lie outside its first nonempty stratum.
 Before acquiring any data, independently review applicability and preregister
 the tests, power, multiplicity control and stopping rule. Do not reuse the
 randomized budget's alpha or count overlapping measurements as replication.
+
+## Optional simultaneous power bound
+
+Register `MarginalDesign(profile="paired_concordance_v1", minimum_tau_bps=5000, subjects=448)`
+inside `PanelBasis.marginal` only for a suitable marginal design. Include all
+distinct marginal witnesses from the replay in the multiplicity family,
+including tied possibilities. Only run tests whose two endpoints were
+collected. A repeated pair is a single test. Decline this power profile if
+any observational witness has a conditioner. With no design attached the
+price remains available and `meets_design` is false.
+
+Use fresh iid units from a fixed population. Pair consecutive units in an
+order fixed independently of their values. Discard a final unmatched unit.
+Use every resulting pair, with no early stopping, reassignment, missing data,
+prior data, shared units across pairs, selection or repeated looks. For each
+column pair let S be +1 for concordance, −1 for discordance and 0 for ties.
+Its population mean is [Kendall tau-a](https://itl.nist.gov/div898/software/dataplot/refman2/auxillar/kendell.htm).
+Independence gives zero mean. For a registered minimum absolute tau d in
+(0, 1], reject at absolute sum of S at least ceil(Nd/2), using N disjoint
+pairs. The quote computes the threshold without reading observations.
+
+With m distinct tests, [Hoeffding's inequality](https://doi.org/10.1080/01621459.1963.10500830)
+and the union bound give a probability at most 2m exp(−Nd²/8) that any
+sample mean misses its population mean by d/2 or more. Outside this event
+no true independence is rejected and all measured alternatives of magnitude
+at least d are detected. This requires no independence between tests.
+Use k = ceil(log₂(40m)) and require N ≥ ceil(8k/d²). As e > 2 this gives
+family error at most .05 and joint power at least .95 for those alternatives.
+The integer rule is conservative. It does not minimize sample size.
+A shortfall withholds the threshold. `meets_design` also requires the panel
+price to fit. Reprice the entire cohort when its size changes.
+
+Three possible probes require 448 subjects at d = .5 and 11,200 at d = .1.
+Even infinite data cannot guarantee detection outside the stipulated family.
+For continuous X symmetric about zero, Y = X² is determined by X. Reflecting
+both independent X draws leaves Y fixed and reverses the concordance sign,
+so tau is zero. With no ties the sign distribution matches the independent
+null exactly. No non-rejection establishes independence or equivalence.

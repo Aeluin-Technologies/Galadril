@@ -2,10 +2,17 @@
 
 from amarth.planning.panel import PanelReview, review_panel
 from amarth.planning.power import independent_groups
-from amarth.planning.proposal import Basis, PanelBasis, Review, propose_budget
+from amarth.planning.proposal import (
+    Basis,
+    MarginalDesign,
+    PanelBasis,
+    Review,
+    propose_budget,
+)
 
 __all__ = [
     "Basis",
+    "MarginalDesign",
     "PanelBasis",
     "PanelReview",
     "Review",

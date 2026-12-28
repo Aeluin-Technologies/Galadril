@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from hashlib import sha256
+from operator import not_
 from typing import Annotated, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -51,6 +52,18 @@ class Basis(_Registration):
     capacity: _Count
 
 
+class MarginalDesign(_Registration):
+    """Fixed fresh cohort and a material absolute Kendall tau-a.
+
+    One basis point is 1/10000. Subject order and pairing are fixed
+    independently of all outcomes in the registered collection protocol.
+    """
+
+    profile: Literal["paired_concordance_v1"]
+    minimum_tau_bps: int = Field(ge=1, le=10_000)
+    subjects: int = Field(ge=2, le=2**63 - 1)
+
+
 class PanelBasis(_Registration):
     """Quote each complete column once for a fixed independent cohort.
 
@@ -69,6 +82,7 @@ class PanelBasis(_Registration):
     ] = Field(min_length=2, max_length=12)
     accounting_unit: Name
     available: _Count
+    marginal: MarginalDesign | None = Field(default=None, exclude_if=not_)
 
 
 @dataclass(frozen=True, slots=True)

@@ -3,9 +3,23 @@
 from dataclasses import dataclass
 from typing import Literal
 
-from amarth.inquiry import RevisionPlan
-from amarth.planning.proposal import PanelBasis, bound_review
+from amarth.inquiry import Probe, RevisionPlan, Separation
+from amarth.planning.proposal import MarginalDesign, PanelBasis, bound_review
 from amarth.study import FollowUpReview
+
+
+@dataclass(frozen=True, slots=True)
+class MarginalPower:
+    """Conservative simultaneous design for measurable marginal probes.
+
+    The family contains every possible test before choosing among panels.
+    Only tests whose two endpoints are measured can actually be assessed.
+    """
+
+    family: tuple[tuple[str, str], ...]
+    required: int
+    missing_units: int
+    critical_imbalance: int | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -13,13 +27,23 @@ class PanelQuote:
     """Equally priced alternatives, each covering every witnessed rival pair.
 
     A positive shortfall precludes funding any complete panel. The quote
-    establishes neither power nor observational identifiability.
+    never establishes observational identifiability.
     """
 
     panels: tuple[tuple[str, ...], ...]
     cost: int
     shortfall: int
     requires_review: Literal[True] = True
+    power: MarginalPower | None = None
+
+    @property
+    def meets_design(self) -> bool:
+        """Both resource bounds hold under the stipulated marginal design."""
+        return (
+            self.power is not None
+            and not self.power.missing_units
+            and not self.shortfall
+        )
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -31,16 +55,45 @@ class PanelReview:
     quote: PanelQuote | None
 
 
+def _witnesses(probe: Probe) -> tuple[Separation, ...]:
+    return (probe.witness,) if probe.witness is not None else probe.alternatives
+
+
+def _ceil_ratio(numerator: int, denominator: int) -> int:
+    return (numerator + denominator - 1) // denominator
+
+
+def _marginal_power(
+    guide: RevisionPlan, design: MarginalDesign
+) -> MarginalPower:
+    """Bound joint errors for disjoint pairs, with no cross-test independence."""
+    family: set[tuple[str, str]] = set()
+    for probe in guide.probes:
+        for witness in _witnesses(probe):
+            if witness.given:
+                raise ValueError("Cannot power a conditional probe as marginal")
+            family.add(witness.variables)
+
+    # For N independent pairs, m tests and minimum tau d, Hoeffding bounds
+    # either family error by 2m exp(-N d²/8). Replace e by 2 conservatively
+    # and require N d²/8 >= ceil(log2(40m)), using only integer arithmetic.
+    exponent = (40 * len(family) - 1).bit_length()
+    delta = design.minimum_tau_bps
+    pairs = _ceil_ratio(8 * exponent * 10_000**2, delta**2)
+    required = 2 * pairs
+    missing = max(0, required - design.subjects)
+    # Reject at absolute concordant-minus-discordant count >= N d/2.
+    critical = (
+        None if missing else _ceil_ratio((design.subjects // 2) * delta, 20_000)
+    )
+    return MarginalPower(tuple(sorted(family)), required, missing, critical)
+
+
 def _coverage(guide: RevisionPlan, bits: dict[str, int]) -> list[int]:
     """Map each of at most 4096 panels to its covered rival pairs."""
     covered = [0] * (1 << len(bits))
     for index, probe in enumerate(guide.probes):
-        witnesses = (
-            (probe.witness,)
-            if probe.witness is not None
-            else probe.alternatives
-        )
-        for witness in witnesses:
+        for witness in _witnesses(probe):
             names = (*witness.variables, *witness.given)
             covered[sum(bits[name] for name in names)] |= 1 << index
 
@@ -70,7 +123,12 @@ def _quote(guide: RevisionPlan, basis: PanelBasis) -> PanelQuote | None:
     if cost > 2**63 - 1:
         raise ValueError("Cost exceeds accounting range")
     panels = tuple(sorted(p for p, amount in costs.items() if amount == cost))
-    return PanelQuote(panels, cost, max(0, cost - basis.available))
+    power = (
+        _marginal_power(guide, basis.marginal)
+        if basis.marginal is not None
+        else None
+    )
+    return PanelQuote(panels, cost, max(0, cost - basis.available), power=power)
 
 
 def review_panel(
