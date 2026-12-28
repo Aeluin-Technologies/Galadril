@@ -179,6 +179,40 @@ def test_missing_authority_never_reuses_a_previous_index() -> None:
         cache.close()
 
 
+def test_repeated_query_uses_the_current_vector_on_a_warm_view() -> None:
+    """A reusable passage index must not retain the last query's seeds."""
+    passages = corpus()
+    embeddings = vectors(OfficialHippoRAG.embedding_texts(passages))
+    scope = ViewScope("tenant", b"p" * 32, b"r" * 32)
+
+    def rank(
+        view: OfficialViewCache, vector: tuple[float, ...]
+    ) -> list[tuple[str, float]]:
+        return view.rank(
+            passages,
+            embeddings,
+            profile="a" * 64,
+            scope=scope,
+            links=(),
+            query="same question",
+            query_vector=vector,
+            recognized=(),
+        )
+
+    warm = OfficialViewCache()
+    fresh = OfficialViewCache()
+    try:
+        first = rank(warm, embeddings[passages[0].text])
+        changed = embeddings[passages[1].text]
+        expected = rank(fresh, changed)
+        assert first != expected
+        assert rank(warm, changed) == expected
+        assert warm.builds == 1
+    finally:
+        warm.close()
+        fresh.close()
+
+
 def test_changed_vectors_cannot_be_masked_by_a_warm_index() -> None:
     """A missing vector must be rejected even when passage text is unchanged."""
     passages = corpus()
