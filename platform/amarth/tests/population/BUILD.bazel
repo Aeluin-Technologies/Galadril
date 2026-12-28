@@ -30,7 +30,7 @@ genrule(
     },
     tags = ["manual", "requires-network"],
     tools = ["compile.sh"],
-    visibility = ["//benchmarks/science/registers:__pkg__"],
+    visibility = ["//benchmarks/science/cooperation:__pkg__", "//benchmarks/science/registers:__pkg__"],
 )
 
 sh_test(
