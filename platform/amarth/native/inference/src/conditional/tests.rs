@@ -429,3 +429,54 @@ fn exchange_keeps_nonexchangeable_evidence_in_the_normalizer() -> Check {
     assert_eq!(f.estimate_while(sample, || false), Err(Error::Interrupted));
     Ok(())
 }
+
+#[test]
+fn retained_events_preserve_both_outcome_axes_in_canonical_order() -> Check {
+    let [a, x, m] = study()?;
+    let y = VariableId::new(a.study(), 4)?;
+    let n = VariableId::new(a.study(), 5)?;
+    let pin = a.study().revision();
+    let graph = CandidateGraph::new(
+        a.study(),
+        Revision::new(a.study().scope(), 3, 1)?,
+        Family::Admg,
+        vec![
+            Variable::new(a, Domain::Binary, Role::Observed)?,
+            Variable::new(x, Domain::Binary, Role::Observed)?,
+            Variable::new(m, Domain::Finite(3), Role::Observed)?,
+            Variable::new(y, Domain::Binary, Role::Observed)?,
+            Variable::new(n, Domain::Binary, Role::Observed)?,
+        ],
+        vec![Edge::bidirected(x, m, pin)?, Edge::bidirected(y, n, pin)?],
+        Limits::default(),
+    )?
+    .validate()?;
+    let mut q = question(&graph)?;
+    q.target.outcomes = Set::from([x, y]);
+    // Cells in (X, M, Y, N) order carry distinct weights 1 through 24.
+    // Each row lists the four retained weights in (X, Y) order.
+    for (middle, last, expected) in [
+        (0, 0, [1, 3, 13, 15]),
+        (0, 1, [2, 4, 14, 16]),
+        (1, 0, [5, 7, 17, 19]),
+        (1, 1, [6, 8, 18, 20]),
+        (2, 0, [9, 11, 21, 23]),
+        (2, 1, [10, 12, 22, 24]),
+    ] {
+        q.observed = BTreeMap::from([(m, middle), (n, last)]);
+        let proof = identify_conditional(&q)?;
+        let ConditionalVerified::Functional(f) = verify_conditional(&q, &proof)?
+        else {
+            return Err("unavailable joint".into());
+        };
+        assert!(f.exchanges().is_empty());
+        let joint = (1..=24).map(|w| f64::from(w) / 300.0).collect();
+        let actual = f.normalize(joint)?;
+        let total = f64::from(expected.iter().sum::<i32>());
+        assert_eq!(actual.len(), expected.len());
+        for (probability, weight) in actual.into_iter().zip(expected) {
+            assert!((probability - f64::from(weight) / total).abs() < 1e-12);
+        }
+    }
+    Ok(())
+}

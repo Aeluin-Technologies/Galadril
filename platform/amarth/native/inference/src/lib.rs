@@ -9,6 +9,7 @@ mod estimate;
 mod identify;
 #[cfg(test)]
 mod interval_tests;
+mod orders;
 mod randomized;
 mod replay;
 #[cfg(test)]
@@ -29,6 +30,7 @@ pub use estimate::intervals::{
     standardize_while,
 };
 pub use identify::identify;
+pub use orders::{FixingOrder, import_orders};
 pub use randomized::{Assignment, Contrast, Stratum, randomized};
 pub use replay::{Obstruction, verify};
 
