@@ -8,8 +8,16 @@ sh_test(
     args = [
         "$(rootpath @amarth_population_li//file)",
         "$(rootpath @amarth_population_gol//file)",
+        "$(rootpath //platform/amarth/adapters/population:consumer)",
+        "$(rootpath review.rs)",
+        "$(rootpath provider.rs)",
+        "$(rootpath //platform/amarth/tests:population_effect)",
     ],
     data = [
+        "provider.rs",
+        "review.rs",
+        "//platform/amarth/adapters/population:consumer",
+        "//platform/amarth/tests:population_effect",
         "@amarth_population_li//file",
         "@amarth_population_gol//file",
     ],

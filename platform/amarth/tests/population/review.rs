@@ -180,6 +180,8 @@ fn condition_on_every_draw_without_feeding_effects_back() -> Test {
         |manifest, labels| provider.estimate(manifest, labels),
     )
     .map_err(|_| "study unavailable")?;
+    assert_eq!(result.selection().valid_at, 1);
+    assert_eq!(result.selection().known_at, approved.known_at);
     assert_eq!(result.source().proposal(), &owner.reviewed);
     assert_eq!(result.source().revision(), approved.expected_revision);
     assert_eq!(result.missing(), (0, 128));
