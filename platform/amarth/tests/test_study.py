@@ -280,6 +280,45 @@ def test_conditional_effect_checks_support_within_replicated_levels(
     )
 
 
+@pytest.mark.parametrize("continuous_modifier", [False, True])
+def test_conditional_effect_rejects_deterministic_joint_assignment(
+    continuous_modifier: bool,
+) -> None:
+    """Marginal balance and full linear rank can hide a deterministic XOR."""
+    window = _window(192)
+    samples: list[Observation] = []
+    for i, row in enumerate(window.observations):
+        z, m = float(i % 2), float((i // 2) % 2)
+        if continuous_modifier:
+            z = i / 192.0
+            m = float(i % 3 - 1)
+            x = m**2
+        else:
+            x = float(z != m)
+        y = (2 + 3 * z) * x + z + m + i / 1000.0
+        samples.append(
+            row.model_copy(
+                update={"scalar_values": {"z": z, "m": m, "x": x, "y": y}}
+            )
+        )
+    graph = _graph("adjusted", "zx zy mx my xy")
+    graph["assumptions"] = _DML_ASSUMPTIONS
+    plan = _plan(graphs=[graph], modifier="z", control=0.0, intervention=1.0)
+    report = investigate(
+        plan, window.model_copy(update={"observations": tuple(samples)})
+    )
+    (decision,) = [
+        row for row in report.records if row.kind == "identification"
+    ]
+    assert (decision.status, decision.detail) == (
+        "abstained",
+        "outside_adjustment_support",
+    )
+    assert not any(
+        row.kind in ("total", "heterogeneity") for row in report.records
+    )
+
+
 def test_cross_fit_rejects_replayed_observation_at_a_later_tick() -> None:
     """A later timestamp does not make an already admitted record independent."""
     plan = _plan(graphs=[_conditional_graph()], modifier="z")
