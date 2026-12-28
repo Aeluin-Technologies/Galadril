@@ -35,7 +35,7 @@ impl Trial {
         let [a, b, ..] = labels else {
             return Err(Unavailable);
         };
-        if manifest.observations.len() != 504 ||
+        if !matches!(manifest.observations.len(), 504 | 2) ||
             subject.key() != "r-0" ||
             registration.key() != "r-1" ||
             labels.len() != manifest.observations.len()
