@@ -234,7 +234,14 @@ stand in for their individual bytes.
 
 In the graded run, Probe changed from 4/32/5 to 6/38/3 true positives,
 false positives and misses. F1 rose from 0.178 to 0.226 while directed SHD
-increased from 36 to 40. Both timed localization modes returned no ranking
+increased from 36 to 40. The separate gCastle convention changed SHD from
+20 to 19. Its TPR and FPR both reached 1.2222 and cannot be interpreted as
+probabilities. The autonomous upstream aggregates in rows 0 and 2 returned
+to the published CSV values, including row 0 precision at one changing
+from 0.08 to 0.04 and row 2 MAP at three from 0.17954 to 0.18360. Both
+historical byte discrepancies remain recorded.
+
+Both timed localization modes returned no ranking
 in 14 attempts each. For the 20 comparable forecasts the largest absolute
 MAE difference was below 8e-14. Five incomplete-input records cover one
 three-station panel for two methods and four individual missing results.
