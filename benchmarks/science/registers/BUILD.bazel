@@ -178,6 +178,28 @@ py_library(
 )
 
 py_test(
+    name = "checks_study",
+    size = "enormous",
+    srcs = ["checks_study.py"],
+    data = [_READER],
+    env = _ENV,
+    exec_properties = _PRIVATE,
+    legacy_create_init = False,
+    tags = ["manual", "benchmark"],
+    deps = [
+        ":checks",
+        ":collection",
+        ":collective",
+        ":grading",
+        ":provider",
+        ":triads",
+        "//benchmarks/eskg/capacity:resources",
+        "//benchmarks/science:evidence",
+        "@pip//pydantic",
+    ],
+)
+
+py_test(
     name = "triad_study",
     size = "enormous",
     srcs = ["triad_study.py"],
