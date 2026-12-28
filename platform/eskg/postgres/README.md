@@ -113,6 +113,20 @@ PostgreSQL limits lock waits to five seconds, statements to ten seconds
 and the transaction to twenty seconds on the supported image. The host
 must bound connection acquisition, network waits, callbacks and shutdown.
 
+## Current write retries
+
+Use `PgCurrentWrite` for a fresh computation that can return a current
+answer. It accepts only `Record` and `Activate` under the same authorization
+contract. If the command is already active, its position must equal the
+locked frontier. Require a settled journal as for a current read before
+returning the exact result. The host still verifies the independently
+computed cut, certificate, postings and delivery intent. Never turn a
+digest obtained from a write retry into an independent read pin.
+
+`PgJournal` preserves historical retries for explicitly authorized internal
+use. Verify a pinned predecessor through historical access. Recover a
+current proof using the signed current checkpoint.
+
 ## Current revision contract
 
 For the [scientific revision contract](../../../docs/src/science/amarth/README.md#semantics-storage-and-revisions),

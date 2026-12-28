@@ -12,6 +12,16 @@ use crate::{
 /// This adapter never provisions storage or manages an external transaction.
 pub struct PgJournal<'a>(pub &'a mut PgConnection);
 
+/// Write a freshly verified cut. An exact write retry can only return
+/// the settled frontier. A historical read or an independently pinned
+/// current read must use [`PgJournal`] and its own explicit admission.
+pub struct PgCurrentWrite<'a>(pub &'a mut PgConnection);
+
+pub(crate) enum Replay {
+    Historical,
+    Current,
+}
+
 impl From<sqlx::Error> for Refused {
     fn from(_: sqlx::Error) -> Self {
         Self
@@ -38,6 +48,7 @@ impl<G: Guard> Operation<'_, G> {
         envelope: &[u8],
         effect: Option<&impl PgEffect>,
         additional: Option<&Admitted<'_, impl Guard>>,
+        replay: Replay,
     ) -> Result<State, Refused> {
         let (command, action) = self.admitted.operation();
         let head =
@@ -46,25 +57,44 @@ impl<G: Guard> Operation<'_, G> {
         if let Some(permit) = additional {
             permit.check(Stage::Locked, None)?;
         }
-        match action {
-            Action::ReadCurrent(pinned) => {
-                if pinned != head ||
-                    pinned.position != self.position ||
-                    pinned.position <= 0 ||
-                    pinned.digest == [0; 32]
-                {
-                    return Err(Refused);
-                }
-                self.require_tail(conn, Tail::Settled).await?;
-            },
-            Action::Record | Action::Activate(_)
-                if command.expected == head =>
-            {
-                self.require_tail(conn, Tail::Append).await?;
-            },
-            _ => {},
+        if let Some(tail) = self.tail(head, replay)? {
+            self.require_tail(conn, tail).await?;
         }
         self.lookup(conn, envelope, head, effect).await
+    }
+
+    fn tail(
+        &self,
+        head: Head,
+        replay: Replay,
+    ) -> Result<Option<Tail>, Refused> {
+        let (command, action) = self.admitted.operation();
+        match (action, replay) {
+            (Action::ReadCurrent(pin), _) if pin != head => {
+                return Err(Refused);
+            },
+            (Action::Record | Action::Activate(_), _)
+                if command.expected == head =>
+            {
+                return Ok(Some(Tail::Append));
+            },
+            (
+                Action::Read | Action::Record | Action::Activate(_),
+                Replay::Historical,
+            ) => {
+                return Ok(None);
+            },
+            (Action::Read, Replay::Current) => return Err(Refused),
+            (Action::ReadCurrent(_), _) |
+            (Action::Record | Action::Activate(_), Replay::Current) => {},
+        }
+        if head.position != self.position ||
+            head.position <= 0 ||
+            head.digest == [0; 32]
+        {
+            return Err(Refused);
+        }
+        Ok(Some(Tail::Settled))
     }
 
     pub(crate) fn check(
@@ -301,7 +331,31 @@ impl Publication for PgJournal<'_> {
         &mut self,
         admitted: Admitted<'_, impl Guard>,
     ) -> Result<State, Refused> {
-        commit(self.0, admitted, None::<&crate::effect::Standalone>).await
+        commit(
+            self.0,
+            admitted,
+            None::<&crate::effect::Standalone>,
+            Replay::Historical,
+        )
+        .await
+    }
+}
+
+impl Publication for PgCurrentWrite<'_> {
+    async fn commit(
+        &mut self,
+        admitted: Admitted<'_, impl Guard>,
+    ) -> Result<State, Refused> {
+        if !matches!(admitted.action, Action::Record | Action::Activate(_)) {
+            return Err(Refused);
+        }
+        commit(
+            self.0,
+            admitted,
+            None::<&crate::effect::Standalone>,
+            Replay::Current,
+        )
+        .await
     }
 }
 
@@ -309,6 +363,7 @@ pub(crate) async fn commit<G: Guard>(
     conn: &mut PgConnection,
     admitted: Admitted<'_, G>,
     effect: Option<&impl PgEffect>,
+    replay: Replay,
 ) -> Result<State, Refused> {
     let command = admitted.command;
     if conn.is_in_transaction() {
@@ -323,7 +378,13 @@ pub(crate) async fn commit<G: Guard>(
     let mut tx = conn.begin().await?;
     let decision = async {
         let state = operation
-            .resolve(&mut tx, &envelope, effect, None::<&Admitted<'_, G>>)
+            .resolve(
+                &mut tx,
+                &envelope,
+                effect,
+                None::<&Admitted<'_, G>>,
+                replay,
+            )
             .await?;
         operation.check(Stage::Commit, Some(&state))?;
         Ok::<_, Refused>(state)
@@ -416,7 +477,13 @@ impl<E: PgEffect> crate::PgCoupled<'_, E> {
         let mut tx = self.0.begin().await?;
         let decision = async {
             let state = op
-                .resolve(&mut tx, &envelope, Some(self.1), Some(&extra))
+                .resolve(
+                    &mut tx,
+                    &envelope,
+                    Some(self.1),
+                    Some(&extra),
+                    Replay::Current,
+                )
                 .await?;
             let State::Active(receipt) = &state else {
                 return Err(Refused);
