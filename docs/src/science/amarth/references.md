@@ -16,13 +16,14 @@ Only a recorded execution on the relevant revision counts as an Amarth result.
 | What latent object is recoverable? | [Schölkopf et al.](https://arxiv.org/abs/2102.11107) | Name the equivalence class and measurement assumptions before interpreting a factor or transporting it. |
 | Which outputs can the data grade? | [CausalRivers](https://arxiv.org/abs/2503.17452) and [repository](https://github.com/CausalRivers/causalrivers), [causRCA](https://zenodo.org/records/15876410), [ACIC 2016](https://github.com/vdorie/aciccomp) | Grade river connectivity separately from lags, real normal operation separately from simulated faults, and sample ATT separately from population ATE. |
 
-## External evaluations from 2025
+## External evaluations and benchmark designs from 2025 and 2026
 
 | Evidence | What it challenges | Reproducible control |
 | --- | --- | --- |
 | [Gamella, Bing and Runge, ICML](https://proceedings.mlr.press/v267/gamella25a.html) | The methods evaluated failed to recover known factors on a controlled optical experiment. Most also failed the simplified synthetic comparison. | Use the [authors' code and data instructions](https://github.com/simonbing/CRLSanityCheck). Compare against known inputs up to an agreed equivalence. Withhold semantic names if multiple transformations fit. |
 | [Herdeanu et al., NeurIPS](https://proceedings.neurips.cc/paper_files/paper/2025/hash/39a3f7dc00e4723a5ca7808b04fc4d4f-Abstract-Datasets_and_Benchmarks_Track.html) | CausalDynamics supplies reference graphs for dynamical systems. Sampling and nonlinear coupling can change what a lag screen recovers. | Freeze system, integration interval, observation cadence and noise. Evaluate lag and aggregate adjacency separately. Use these as additional synthetic controls alongside real river observations. |
 | [Stein et al., ICLR](https://proceedings.iclr.cc/paper_files/paper/2025/hash/a205fda871b0f6c1e18a7ad7325eb6cf-Abstract-Conference.html) | Natural networks and floods challenge stationarity. Nearby gauges can share a basin and a time history. | Keep development, regional evaluation and flood shift separate. Report station overlap. A shift in the observed distribution is insufficient evidence to replace a mechanism. |
+| [Stein et al., ICLR 2026](https://proceedings.iclr.cc/paper_files/paper/2026/hash/7d90f1e2591685c286d5d4b014b8c0f8-Abstract-Conference.html) | TCD-Arena evaluated temporal discovery under 33 types of assumption violation. The authors overlap with CausalRivers. Count it as a different synthetic design, not an independent replication of the river results. | Pin the [benchmark and its provider code](https://github.com/TCD-Arena/TCD-Arena). Start from the same graph and seeds, vary one violation at a time and retain all failures. Track orientation, self-history, false positives and abstention by severity before studying compound shifts. |
 
 ## Additional methods and falsification criteria
 
@@ -31,6 +32,7 @@ independent reproduction or activates a provider.
 
 | Publication | Assumption or object at risk | Admission decision or challenge |
 | --- | --- | --- |
+| [Z. Gao, AISTATS 2025](https://proceedings.mlr.press/v258/gao25d.html) | The individual counterfactual needed to score a conditional effect is missing. An estimated evaluation target introduces uncertainty of its own. | On synthetic data score both estimators against the known target. On observational data do not rank them by marginal intervals. Require a justified paired risk comparison with uncertainty. The current descriptive difference has no such interpretation. |
 | [Lanners et al., NeurIPS 2025](https://proceedings.nips.cc/paper_files/paper/2025/hash/dd4e79c2228c43954cc074abf2f85a07-Abstract-Conference.html) | Trial comparability and observational exchangeability can fail together. | Predeclare plausible violations for both. Report the region where a sign is defensible. Withhold a point estimate when only a bound survives. |
 | [Chen and Oberst, UAI 2025](https://proceedings.mlr.press/v286/chen25b.html) | An older randomized trial evaluated a particular decision aid. | After a method change, challenge whether the earlier trial supports the revised policy under the required response assumptions. Keep the prior result tied to its original method. |
 | [Balsells-Rodas et al., ICML 2025](https://proceedings.mlr.press/v267/balsells-rodas25a.html) | A changing latent state can explain apparent nonstationarity. | Preserve this rival alongside a mechanism change. Seek separately measured regime indicators and repeated transitions. |
