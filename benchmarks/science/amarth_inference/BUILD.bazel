@@ -64,3 +64,29 @@ py_test(
     main = "audit/panel_test.py",
     deps = [":panel"],
 )
+
+py_library(
+    name = "finite",
+    testonly = True,
+    srcs = ["finite.py"],
+    imports = ["../.."],
+)
+
+rust_binary(
+    name = "finite_replay",
+    testonly = True,
+    srcs = ["finite_replay.rs"],
+    edition = "2024",
+    deps = [
+        "//platform/amarth/native/graph:graph",
+        "//platform/amarth/native/inference:inference",
+    ],
+)
+
+py_test(
+    name = "finite_test",
+    size = "medium",
+    srcs = ["finite_test.py"],
+    data = [":finite_replay"],
+    deps = [":finite"],
+)
