@@ -102,3 +102,10 @@ py_binary(
 frozen_pilot()
 
 upstream_controls()
+
+py_test(
+    name = "diagnostics_test",
+    size = "small",
+    srcs = ["diagnostics_test.py"],
+    deps = [":design"],
+)
