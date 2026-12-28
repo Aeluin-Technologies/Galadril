@@ -1,0 +1,41 @@
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
+load("//benchmarks/science:worker.bzl", "REFERENCE_WORKER")
+
+_ENV = {
+    "MKL_NUM_THREADS": "1",
+    "OMP_NUM_THREADS": "1",
+    "OPENBLAS_NUM_THREADS": "1",
+}
+
+py_library(
+    name = "revision",
+    testonly = True,
+    srcs = ["revision.py"],
+    imports = ["../.."],
+    deps = ["//platform/amarth/src/amarth"],
+)
+
+py_test(
+    name = "contract_test",
+    size = "medium",
+    srcs = ["contract_test.py"],
+    env = _ENV,
+    legacy_create_init = False,
+    deps = [":revision", "//platform/amarth/src/amarth"],
+)
+
+py_test(
+    name = "profile",
+    size = "enormous",
+    srcs = ["measure.py"],
+    env = _ENV,
+    exec_properties = REFERENCE_WORKER,
+    legacy_create_init = False,
+    main = "measure.py",
+    tags = ["manual", "benchmark"],
+    deps = [
+        ":revision",
+        "//benchmarks/eskg/capacity:resources",
+        "//benchmarks/science:evidence",
+    ],
+)
