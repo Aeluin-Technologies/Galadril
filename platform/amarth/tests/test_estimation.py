@@ -17,6 +17,7 @@ from amarth.estimation.dowhy import DowhyEstimator, RefutationEvidence
 from amarth.estimation.heterogeneous import (
     EmbeddingConfounderEstimator,
     HeterogeneousEstimateResult,
+    UnsupportedTreatmentContrast,
 )
 from amarth.experiment import Investigation, Scope
 from amarth.structural import ConditionalEffect
@@ -863,7 +864,7 @@ def test_heterogeneous_estimator_handles_unidentifiable_and_missing_p_value(
     ):
         result = _fit_scalar(
             EmbeddingConfounderEstimator(discrete_treatment=True),
-            embedding_frame,
+            embedding_frame.assign(treatment=[0.0, 1.0, 0.0]),
         )
     assert result is not None
     assert result.p_value is None
@@ -931,6 +932,30 @@ def _fit_for_contract(
 
 
 @pytest.mark.parametrize(
+    "doses",
+    [(0.0, 0.0, 0.0), (0.0, 2.0, 0.0), (0.0, 1.0, 2.0)],
+)
+def test_binary_adapter_requires_both_declared_arms_before_fit(
+    embedding_frame: pd.DataFrame, doses: tuple[float, float, float]
+) -> None:
+    """A missing or extra arm cannot become a 0-to-1 unit coefficient."""
+    fit = Mock()
+    model = _causal_model(None)
+    model.estimate_effect = fit
+    with (
+        patch(
+            "amarth.estimation.heterogeneous.CausalModel", return_value=model
+        ),
+        pytest.raises(UnsupportedTreatmentContrast),
+    ):
+        _fit_scalar(
+            EmbeddingConfounderEstimator(discrete_treatment=True),
+            embedding_frame.assign(treatment=list(doses)),
+        )
+    fit.assert_not_called()
+
+
+@pytest.mark.parametrize(
     ("samples", "depth", "estimators", "folds", "min_child"),
     [
         (100, 2, 24, 2, 20),
@@ -948,7 +973,11 @@ def test_nuisance_models_scale_with_sample_count(
 ) -> None:
     """Constrains LightGBM complexity across supported dataset sizes."""
     frame = pd.DataFrame(
-        {"prior": np.arange(samples), "treatment": 0.0, "outcome": 1.0}
+        {
+            "prior": np.arange(samples) // 2,
+            "treatment": np.arange(samples) % 2,
+            "outcome": 1.0,
+        }
     )
     _, _, options = _fit_for_contract(
         EmbeddingConfounderEstimator(
