@@ -10,6 +10,7 @@ rust_library(
     visibility = [
         "//platform/amarth/tests:__pkg__",
         "//platform/eskg/postgres:__pkg__",
+        "//platform/vision/science:__pkg__",
     ],
     deps = [
         "//platform/eskg/postgres",

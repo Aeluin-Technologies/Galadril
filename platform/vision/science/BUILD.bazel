@@ -1,0 +1,55 @@
+load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
+load("//benchmarks/eskg:worker.bzl", "LINUX_IMAGE")
+load("//build:testing.bzl", "DOCKER_TEST_EXEC_PROPERTIES")
+load("//build/quality:rust.bzl", "engineering_rust_docs")
+
+rust_library(
+    name = "science",
+    srcs = ["src/lib.rs"],
+    crate_name = "vision_science",
+    crate_root = "src/lib.rs",
+    edition = "2024",
+    deps = [
+        "//platform/eskg/core",
+        "//platform/eskg/postgres",
+        "//platform/eskg/science",
+        "//platform/vision/rust:vision",
+        "@crates//:sqlx",
+    ],
+)
+
+rust_test(
+    name = "atomic_test",
+    size = "enormous",
+    srcs = ["tests/atomic.rs"],
+    compile_data = [
+        "binding.sql",
+        "//platform/eskg/postgres:schema.sql",
+    ],
+    crate_root = "tests/atomic.rs",
+    data = ["//benchmarks/eskg/storage:provision"],
+    edition = "2024",
+    exec_properties = DOCKER_TEST_EXEC_PROPERTIES | {"test.container-image": LINUX_IMAGE},
+    tags = [
+        "integration",
+        "no-cache",
+        "no-sandbox",
+        "requires-docker",
+    ],
+    deps = [
+        ":science",
+        "//benchmarks/eskg/storage:fixture",
+        "//platform/amarth/tests:paired_fixture",
+        "//platform/eskg/core",
+        "//platform/eskg/postgres",
+        "//platform/eskg/science",
+        "//platform/vision/rust:vision",
+        "@crates//:anyhow",
+        "@crates//:serde_json",
+        "@crates//:sqlx",
+        "@crates//:tokio",
+        "@crates//:uuid",
+    ],
+)
+
+engineering_rust_docs(["science"])
