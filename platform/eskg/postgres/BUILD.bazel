@@ -12,6 +12,7 @@ rust_library(
     crate_name = "eskg_postgres",
     crate_root = "src/lib.rs",
     edition = "2024",
+    rustc_flags = ["--check-cfg=cfg(verus_keep_ghost)", "--check-cfg=cfg(test)"],
     visibility = [
         "//platform/eskg:__subpackages__",
         "//platform/vision/science:__pkg__",
@@ -23,6 +24,12 @@ rust_library(
         "@crates//:sha2",
         "@crates//:sqlx",
     ],
+)
+
+rust_test(
+    name = "transition_test",
+    crate = ":postgres",
+    rustc_flags = ["--check-cfg=cfg(verus_keep_ghost)", "--check-cfg=cfg(test)"],
 )
 
 _TEST_DEPS = [
