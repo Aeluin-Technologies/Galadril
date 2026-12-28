@@ -22,7 +22,7 @@ fn key(value: &str) -> Result<Key, Refused> {
 }
 
 fn command(input: &Projection<'_>) -> Result<Command> {
-    let state = input.state;
+    let state = &input.state;
     let scope = input.scope;
     ensure!(
         scope.tenant_id == state.tenant() &&
@@ -132,75 +132,107 @@ impl Guard for &Permit<'_> {
     }
 }
 
-// Erase the concrete GAT permit inside its lifetime. Only this bounded
-// transaction future crosses the async InstanceStore boundary.
-fn admitted<'a>(
-    store: &'a mut PgJournal<'a>,
-    authority: &'a Maintenance<'a, Permit<'a>>,
-    command: &'a Command,
-    action: Action<'a>,
-) -> std::pin::Pin<Box<dyn Future<Output = Result<State, Refused>> + Send + 'a>>
-{
-    Box::pin(transact(store, authority, command, action))
-}
-
-struct Write<'a> {
-    projection: Projection<'a>,
-    access: &'a dyn CommitGuard,
+/// Keep the verified cut alive for every journal checkpoint. The journal
+/// future owns no borrowed access to the caller's GOL authority or SQL lock.
+struct Publication {
     command: Command,
     intent: Canonical,
+    state: std::sync::Arc<eskg_gol::maintenance::State>,
+    expected: Option<[u8; 32]>,
+    candidate: Option<Candidate>,
+    start: Instant,
 }
 
-impl Write<'_> {
-    async fn apply(
-        &self,
-        conn: &mut PgConnection,
-        action: Action<'_>,
-    ) -> Result<State> {
-        self.access.recheck(Some(self.projection.current)).await?;
-        let permit = Permit {
+impl Publication {
+    fn permit(&self) -> Permit<'_> {
+        let action = match &self.candidate {
+            Some(value) => Action::Activate(value),
+            None if self.expected.is_some() => Action::Read,
+            None => Action::Record,
+        };
+        Permit {
             command: &self.command,
             action,
-            expected: self.projection.recover,
-            start: Instant::now(),
-        };
-        let authority =
-            Maintenance::new(&permit, self.projection.state, &self.intent);
+            expected: self.expected,
+            start: self.start,
+        }
+    }
+
+    async fn apply(
+        &mut self,
+        conn: &mut PgConnection,
+        access: &dyn CommitGuard,
+        current: &galadril_ontology::instance::Instance,
+    ) -> Result<State> {
+        access.recheck(Some(current)).await?;
+        self.start = Instant::now();
+        let action = self.permit().action;
         Ok(
-            admitted(&mut PgJournal(conn), &authority, &self.command, action)
+            transact(&mut PgJournal(conn), self, &self.command, action)
                 .await?,
         )
     }
 
-    async fn confirm(&self, conn: &mut PgConnection) -> Result<[u8; 32]> {
-        let action = if self.projection.recover.is_some() {
-            Action::Read
-        } else {
-            Action::Record
-        };
-        let active = match self.apply(conn, action).await? {
-            State::Active(receipt) => receipt,
+    async fn confirm(
+        &mut self,
+        conn: &mut PgConnection,
+        access: &dyn CommitGuard,
+        current: &galadril_ontology::instance::Instance,
+    ) -> Result<[u8; 32]> {
+        match self.apply(conn, access, current).await? {
+            State::Active(receipt) => return Ok(receipt.head.digest),
             State::Recorded(_) => {
-                let produced = sqlx::query_scalar(
-                    "SELECT (EXTRACT(EPOCH FROM clock_timestamp())*1000000)::bigint",
-                )
-                .fetch_one(&mut *conn)
-                .await?;
-                let candidate = Candidate::from_maintenance(
-                    &self.command,
-                    self.projection.state,
-                    produced,
-                    self.intent.clone(),
-                )?;
-                let State::Active(receipt) =
-                    self.apply(conn, Action::Activate(&candidate)).await?
-                else {
-                    anyhow::bail!("Incomplete publication")
-                };
-                receipt
+                ensure!(self.expected.is_none(), "Unpublished history")
             },
+        }
+        let produced = sqlx::query_scalar(
+            "SELECT (EXTRACT(EPOCH FROM clock_timestamp())*1000000)::bigint",
+        )
+        .fetch_one(&mut *conn)
+        .await?;
+        self.candidate = Some(Candidate::from_maintenance(
+            &self.command,
+            &self.state,
+            produced,
+            self.intent.clone(),
+        )?);
+        let State::Active(receipt) = self.apply(conn, access, current).await?
+        else {
+            anyhow::bail!("Incomplete publication")
         };
-        Ok(active.head.digest)
+        Ok(receipt.head.digest)
+    }
+}
+
+impl Authority for Publication {
+    type Permit<'a> = &'a Self;
+
+    fn admit(
+        &self,
+        command: &Command,
+        action: Action<'_>,
+    ) -> Result<&Self, Refused> {
+        let permit = self.permit();
+        let authority = Maintenance::new(&permit, &self.state, &self.intent);
+        authority.admit(command, action)?;
+        Ok(self)
+    }
+}
+
+impl Guard for &Publication {
+    fn check(
+        &self,
+        rights: Rights,
+        stage: Stage,
+        command: &Command,
+        action: Action<'_>,
+        observed: Option<&State>,
+    ) -> bool {
+        let permit = self.permit();
+        let authority = Maintenance::new(&permit, &self.state, &self.intent);
+        authority.admit(command, action).is_ok_and(|guard| {
+            guard.check(rights, stage, command, action, observed)
+        })
     }
 }
 
@@ -224,14 +256,16 @@ pub(super) async fn publish(
          WHERE instance_id=$1 AND h.active FOR SHARE OF h"
     ).bind(&projection.current.instance_id).fetch_one(&mut *lock).await?;
     ensure!(&head == projection.current, "Stale knowledge head");
-    let write = Write {
-        projection,
-        access,
+    let mut write = Publication {
         command,
         intent,
+        state: projection.state,
+        expected: projection.recover,
+        candidate: None,
+        start: Instant::now(),
     };
     let mut conn = database.journal_session().await?;
-    let anchor = write.confirm(&mut conn).await?;
+    let anchor = write.confirm(&mut conn, access, projection.current).await?;
     lock.commit().await?;
     Ok(anchor)
 }

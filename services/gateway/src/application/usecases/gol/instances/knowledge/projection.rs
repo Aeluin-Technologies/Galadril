@@ -2,6 +2,7 @@
 //! component. A fresh calculation starts its own chain, even at a later
 //! instance revision.
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use anyhow::{Context, Result, ensure};
 use base64::Engine as _;
@@ -119,12 +120,12 @@ impl Session<'_> {
 
     async fn commit(
         &self,
-        state: &State,
+        state: &Arc<State>,
         predecessor: Digest,
         recover: Option<Digest>,
     ) -> Result<Digest> {
         let projection = Projection {
-            state,
+            state: Arc::clone(state),
             predecessor,
             recover,
             authority: self.authority,
@@ -141,13 +142,13 @@ impl Session<'_> {
         row: &Instance,
         position: u64,
         seal: &Checkpoint,
-    ) -> Result<State> {
+    ) -> Result<Arc<State>> {
         let cut = self.cut(row, position).await?;
-        let state = checked(State::recover(
+        let state = Arc::new(checked(State::recover(
             &self.input.program,
             cut,
             &URL_SAFE_NO_PAD.decode(&seal.certificate)?,
-        ))?;
+        ))?);
         let actual = self
             .commit(&state, seal.predecessor, Some(seal.anchor))
             .await?;
@@ -224,6 +225,7 @@ pub(super) async fn publish(
             [0; 32],
         )
     };
+    let state = Arc::new(state);
     session.verify(&state, receipt)?;
     let anchor = session.commit(&state, predecessor, None).await?;
     receipt.checkpoint = Some(Checkpoint {

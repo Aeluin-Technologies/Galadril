@@ -81,7 +81,7 @@ pub struct Projection<'a> {
     pub authority: [u8; 32],
     pub predecessor: [u8; 32],
     pub recover: Option<[u8; 32]>,
-    pub state: &'a eskg_gol::maintenance::State,
+    pub state: std::sync::Arc<eskg_gol::maintenance::State>,
 }
 
 /// Authenticated attribution kept in the ledger, outside the mutable body.
