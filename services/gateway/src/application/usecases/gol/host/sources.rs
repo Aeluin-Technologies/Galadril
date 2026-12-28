@@ -824,7 +824,7 @@ impl GolService {
 
 #[cfg(test)]
 mod tests {
-    use anyhow::Result;
+    use anyhow::{Context, Result};
     use serde_json::json;
 
     use super::{
@@ -878,7 +878,9 @@ mod tests {
                 signer.verify(&token, "tenant_a", &instance, &value)?;
             assert!(receipt.dependencies == lineage);
             let mut changed = value.clone();
-            changed["investigation"] = json!("replacement");
+            *changed
+                .get_mut("investigation")
+                .context("Missing document")? = json!("replacement");
             assert!(
                 signer
                     .verify(&token, "tenant_a", &instance, &changed)
@@ -930,7 +932,7 @@ mod tests {
         let key = "a".repeat(64);
         let mut input = json!({
             "operation":"read", "destination":"causal_state", "purpose":"causal_analysis",
-            "target":"sample::CausalRun", "instanceId":"run", "receipt":"signed",
+            "target":"sample::CausalRun", "instanceId":"run", "receipt":"signed", "readFields":null,
             "proposal":{"cache_key":key,"target":"entity:e","status":"success","investigation":"private"}
         });
         let pinned = |data: &serde_json::Value| {
@@ -941,14 +943,18 @@ mod tests {
         assert_eq!(parent.target, "stored:study_input");
         assert_eq!(parent.instance_id, "e");
         assert!(parent.revision.starts_with(&format!("{key}:")));
-        input["operation"] = json!("write");
+        *input.get_mut("operation").context("Missing operation")? =
+            json!("write");
         assert!(pinned(&input)?.is_none());
-        input["operation"] = json!("read");
-        input["readFields"] = json!(["status", "target", "cache_key"]);
+        *input.get_mut("operation").context("Missing operation")? =
+            json!("read");
+        *input.get_mut("readFields").context("Missing fields")? =
+            json!(["status", "target", "cache_key"]);
         assert!(pinned(&input)?.is_none());
-        input["readFields"] = json!(["investigation"]);
+        *input.get_mut("readFields").context("Missing fields")? =
+            json!(["investigation"]);
         assert!(pinned(&input).is_err());
-        input["readFields"] =
+        *input.get_mut("readFields").context("Missing fields")? =
             json!(["status", "investigation", "cache_key", "target"]);
         assert!(pinned(&input)?.is_some_and(|pin| pin == parent));
         for (field, invalid) in [
@@ -959,10 +965,13 @@ mod tests {
             ("investigation", ""),
         ] {
             let mut changed = input.clone();
-            changed["proposal"][field] = json!(invalid);
+            *changed
+                .pointer_mut(&format!("/proposal/{field}"))
+                .context("Missing field")? = json!(invalid);
             assert!(pinned(&changed).is_err());
         }
-        input["receipt"] = serde_json::Value::Null;
+        *input.get_mut("receipt").context("Missing receipt")? =
+            serde_json::Value::Null;
         assert!(pinned(&input).is_err());
         Ok(())
     }
