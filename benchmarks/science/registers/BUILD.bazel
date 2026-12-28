@@ -128,6 +128,19 @@ py_library(
     deps = [":collective", ":estimation", ":grading", ":provider", ":triads"],
 )
 
+py_library(
+    name = "checks",
+    testonly = True,
+    srcs = ["checks.py", "cover.py"],
+    imports = ["../.."],
+    deps = [
+        ":decisions",
+        ":provider",
+        "@pip//pydantic",
+        "@pip//scipy",  # keep: official MILP through a narrow protocol
+    ],
+)
+
 py_test(
     name = "checks_test",
     size = "medium",
@@ -135,7 +148,7 @@ py_test(
     env = _ENV,
     exec_properties = _PRIVATE,
     legacy_create_init = False,
-    deps = [":decisions", ":provider"],
+    deps = [":checks"],
 )
 
 py_test(
