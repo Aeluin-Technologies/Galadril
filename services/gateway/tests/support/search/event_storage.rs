@@ -42,6 +42,28 @@ async fn evidence_filters_use_canonical_events_and_keep_tenants_separate()
     .execute(&mut *tx)
     .await?;
     sqlx::query("UPDATE eskg_events SET properties=jsonb_set(properties,'{source_metadata,gol_value}',to_jsonb('custodyneedle'::text)) WHERE event_id='event-2'").execute(&mut *tx).await?;
+    // Both events are readable. Only the older one contains a public match.
+    sqlx::query(
+        "UPDATE eskg_events SET properties=properties || $1
+         WHERE tenant_id='tenant_a' AND event_id='event-2'",
+    )
+    .bind(serde_json::json!({
+        "gol_receipt": "z9qr",
+        "gol_state_receipt": "z9qr",
+        "gol_instance_id": "z9qr",
+        "gol_state_id": "z9qr",
+        "gol_value": {"value": "z9qr"},
+        "gol_state_value": {"value": "z9qr"}
+    }))
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "UPDATE eskg_events SET properties=properties || $1
+         WHERE tenant_id='tenant_a' AND event_id='event-1'",
+    )
+    .bind(serde_json::json!({"description": "z9qr"}))
+    .execute(&mut *tx)
+    .await?;
     // A reprocessed passage retains its facts but clears obsolete vectors.
     let updated = sqlx::query(
         "UPDATE pipeline_evidence SET profile_id=NULL, embedding=NULL WHERE tenant_id='tenant_a' AND unit_id=$1",
@@ -52,6 +74,22 @@ async fn evidence_filters_use_canonical_events_and_keep_tenants_separate()
     anyhow::ensure!(updated.rows_affected() == 1);
     tx.commit().await?;
     let store = PgSearchStore::new(database.clone());
+
+    for kind in [None, Some("mail")] {
+        let hits = store
+            .search_events("tenant_a", kind, Some("z9qr"), 1)
+            .await?;
+        assert!(
+            matches!(hits.as_slice(), [event] if event.event_id == "event-1")
+        );
+        let tail = store
+            .search_events_page("tenant_a", kind, Some("z9qr"), 1, 1)
+            .await?;
+        anyhow::ensure!(
+            tail.is_empty(),
+            "Private evidence changed pagination"
+        );
+    }
 
     for (event_type, text) in [
         (Some("mail"), Some("Examens")),
