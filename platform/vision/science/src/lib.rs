@@ -18,6 +18,9 @@ use galadril_vision::StudyExecution;
 use galadril_vision::ledger::{ExecutionCommand, ExecutionLease};
 use sqlx::PgConnection;
 
+mod worker;
+pub use worker::{RecoveryAuthority, RecoveryStep, RecoveryWorker};
+
 /// Derive the stable request the owner must authenticate in the complete
 /// journal envelope. A digest alone confers no authority.
 ///
@@ -34,6 +37,7 @@ pub fn activation_request(
 
 /// One exact study and sink binding. All material remains private.
 pub struct Study<'a, A> {
+    host: &'a A,
     owner: Verified<'a, A>,
     command: &'a Command,
     execution: StudyExecution<'a>,
@@ -59,6 +63,7 @@ impl<'a, A: Authority> Study<'a, A> {
             return Err(Refused);
         }
         Ok(Self {
+            host,
             owner: Verified::new(host, dossier),
             command,
             execution: StudyExecution::new(execution, cache)

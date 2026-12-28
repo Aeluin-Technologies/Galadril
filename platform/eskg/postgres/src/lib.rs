@@ -18,4 +18,4 @@ pub use application::*;
 pub use binding::*;
 pub use effect::{PgCoupled, PgEffect};
 pub use maintenance::{Maintenance, MaintenancePermit};
-pub use postgres::PgJournal;
+pub use postgres::{Current, PgJournal, admit_current};

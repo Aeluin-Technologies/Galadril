@@ -6,7 +6,7 @@ load("//build/quality:rust.bzl", "engineering_rust_docs")
 
 rust_library(
     name = "science",
-    srcs = ["src/lib.rs"],
+    srcs = glob(["src/**/*.rs"]),
     crate_name = "vision_science",
     crate_root = "src/lib.rs",
     edition = "2024",
@@ -14,15 +14,18 @@ rust_library(
         "//platform/eskg/core",
         "//platform/eskg/postgres",
         "//platform/eskg/science",
+        "//platform/vision/orchestration",
         "//platform/vision/rust:vision",
+        "@crates//:serde_json",
         "@crates//:sqlx",
+        "@crates//:tokio",
     ],
 )
 
 rust_test(
     name = "atomic_test",
     size = "enormous",
-    srcs = ["tests/atomic.rs"],
+    srcs = glob(["tests/**/*.rs"]),
     compile_data = [
         "binding.sql",
         "//platform/eskg/postgres:schema.sql",
@@ -47,8 +50,10 @@ rust_test(
         "//platform/eskg/core",
         "//platform/eskg/postgres",
         "//platform/eskg/science",
+        "//platform/vision/orchestration",
         "//platform/vision/rust:vision",
         "@crates//:anyhow",
+        "@crates//:serde",
         "@crates//:serde_json",
         "@crates//:sqlx",
         "@crates//:tokio",

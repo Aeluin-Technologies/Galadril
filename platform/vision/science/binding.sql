@@ -9,8 +9,22 @@ ALTER TABLE public.pipeline_executions
         (study_domain IS NULL AND study_anchor IS NULL) OR (
             study_domain IS NOT NULL AND octet_length(study_domain) BETWEEN 1 AND 256
             AND study_anchor IS NOT NULL
-            AND status = 'running' AND NOT retry_pending
-            AND result IS NULL AND prepared_result_wire IS NULL
+            AND NOT retry_pending AND error IS NULL AND lease_token IS NOT NULL
+            AND prepared_native_input_sha256 IS NULL
+            AND prepared_native_authorization IS NULL
+            AND (
+                (status = 'running' AND result IS NULL
+                    AND result_wire IS NULL AND result_checkpoint IS NULL
+                    AND (prepared_result_wire IS NULL OR (
+                        prepared_admission_sha256 = sink_admission_sha256
+                        AND (prepared_result_wire::jsonb #> '{output,data}')
+                            IS NOT DISTINCT FROM effect_result
+                    )))
+                OR (status = 'completed' AND result IS NOT NULL
+                    AND result_wire IS NOT NULL AND result_checkpoint IS NOT NULL
+                    AND prepared_result_wire IS NULL
+                    AND (result #> '{output,data}') IS NOT DISTINCT FROM effect_result)
+            )
             AND octet_length(study_anchor) = 32
             AND sink_effect_committed
             AND effect_marker_xid IS NOT NULL
@@ -40,6 +54,41 @@ SECURITY INVOKER
 SET search_path = pg_catalog, pg_temp
 AS $preserve$
 BEGIN
+    -- This trigger enforces monotonicity even if a future adapter writes
+    -- more columns. The owner still verifies the lease token, live domain
+    -- and action permit under both locks. No SQL flag grants authority.
+    IF TG_OP = 'UPDATE' AND OLD.status = 'running' THEN
+        IF NEW.lease_expires_at > clock_timestamp()
+            AND ((OLD.lease_expires_at <= clock_timestamp()
+                    AND NEW.lease_token <> OLD.lease_token)
+                OR (OLD.lease_expires_at > clock_timestamp()
+                    AND NEW.lease_token = OLD.lease_token
+                    AND NEW.lease_expires_at >= OLD.lease_expires_at))
+            AND to_jsonb(OLD) - ARRAY['lease_token','lease_expires_at','updated_at']
+                = to_jsonb(NEW) - ARRAY['lease_token','lease_expires_at','updated_at']
+        THEN
+            RETURN NEW;
+        END IF;
+        IF OLD.lease_expires_at > clock_timestamp()
+            AND NEW.prepared_result_wire IS NOT NULL
+            AND (OLD.prepared_result_wire IS NULL
+                OR OLD.prepared_result_wire = NEW.prepared_result_wire)
+            AND to_jsonb(OLD) - ARRAY['prepared_result_wire','prepared_admission_sha256']
+                = to_jsonb(NEW) - ARRAY['prepared_result_wire','prepared_admission_sha256']
+        THEN
+            RETURN NEW;
+        END IF;
+        IF OLD.lease_expires_at > clock_timestamp()
+            AND NEW.status = 'completed' AND OLD.prepared_result_wire IS NOT NULL
+            AND NEW.result_wire = OLD.prepared_result_wire
+            AND to_jsonb(OLD) - ARRAY['status','result','result_wire','updated_at',
+                'prepared_result_wire','prepared_admission_sha256','result_checkpoint']
+                = to_jsonb(NEW) - ARRAY['status','result','result_wire','updated_at',
+                    'prepared_result_wire','prepared_admission_sha256','result_checkpoint']
+        THEN
+            RETURN NEW;
+        END IF;
+    END IF;
     RAISE EXCEPTION 'immutable study execution' USING ERRCODE = '23514';
 END
 $preserve$;
