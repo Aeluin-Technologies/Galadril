@@ -120,7 +120,7 @@ def propose(
 ) -> RevisionPlan:
     """Compare declared structures without inspecting any new observations."""
     previous = {g.name: g for g in parent.plan.graphs}
-    old = {
+    old: dict[tuple[str, int], tuple[int, FollowUp]] = {
         (p.graph, p.scale): (i, p.next_step)
         for i, p in enumerate(parent.dossier.proposals)
     }
