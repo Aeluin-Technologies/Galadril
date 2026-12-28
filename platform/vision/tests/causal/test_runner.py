@@ -444,13 +444,20 @@ async def test_simulation_is_preserved_without_certifying_counterfactuals() -> (
             (start + timedelta(seconds=i), "State", values, "one", str(i))
         )
     window = (("one",), tuple(row[4] for row in rows), tuple(rows), (), (), ())
-    with patch.object(runner, "_graph_window", return_value=window):
+    with (
+        patch.object(runner, "_graph_window", return_value=window),
+        patch(
+            "galadril_vision.causal.runner._make_cache_key",
+            new=_cache_revision,
+        ),
+    ):
         result = await runner.run(
             spec=spec,
             at=start + timedelta(minutes=30),
             target_outcome="State.y",
         )
     assert result["status"] == "success"
+    assert result["cache_key"] == "revision-16"
     (stored,) = (
         args[-1]
         for query, args in client.connection.calls
@@ -1244,25 +1251,27 @@ async def test_temporal_abstention_does_not_cache_a_negative_result() -> None:
     ] == ["skipped"]
 
 
+def _cache_revision(payload: dict[str, object]) -> str:
+    """Expose the evidence generation used for the real cache lookup."""
+    return f"revision-{payload['v']}"
+
+
 @pytest.mark.anyio
 @pytest.mark.usefixtures("admitted_sql_transport")
 async def test_legacy_router_uses_distinct_cache_revision() -> None:
-    """A successful run with interpolated evidence must not bypass discovery."""
+    """A legacy summary without a joint lag witness cannot bypass discovery."""
     client = _Client()
-
-    def versioned_key(payload: dict[str, object]) -> str:
-        return f"revision-{payload['v']}"
 
     async def prior_success(
         _pg: PostgresClient, _tenant: str, key: str, _target: str
     ) -> GolEffect | None:
-        if key in {"revision-9", "revision-10", "revision-11"}:
+        if key in {f"revision-{version}" for version in range(9, 15)}:
             return Mock(spec=GolEffect)
         return None
 
     with (
         patch(
-            "galadril_vision.causal.runner._make_cache_key", new=versioned_key
+            "galadril_vision.causal.runner._make_cache_key", new=_cache_revision
         ),
         patch(
             "galadril_vision.causal.runner._successful_run", new=prior_success
@@ -1270,7 +1279,7 @@ async def test_legacy_router_uses_distinct_cache_revision() -> None:
     ):
         result = await _causal_runner(client).run()
     assert result["reason"] == "empty_slice"
-    assert result["cache_key"] == "revision-13"
+    assert result["cache_key"] == "revision-15"
 
 
 @pytest.mark.anyio
