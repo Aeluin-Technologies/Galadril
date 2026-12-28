@@ -58,12 +58,15 @@ def _plan() -> dict[str, object]:
                 "assumptions": [
                     "linear_additive",
                     "independent_errors",
-                    *([] if latent else ["causal_sufficiency"]),
+                    *([] if label == "hidden" else ["causal_sufficiency"]),
                 ],
             }
             for label, common, latent in (
                 ("adjusted", "z", ()),
                 ("hidden", "u", ("u",)),
+                # The declared sufficiency assumption cannot override a
+                # shared unobserved parent in the actual graph.
+                ("shared", "u", ("u",)),
             )
         ],
         "control": 0,
