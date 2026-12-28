@@ -51,3 +51,10 @@ py_binary(
 )
 
 exports_files(["smoke.sha256"])
+
+py_test(
+    name = "test_forward",
+    size = "small",
+    srcs = ["test_forward.py"],
+    deps = [":river_eval"],
+)
