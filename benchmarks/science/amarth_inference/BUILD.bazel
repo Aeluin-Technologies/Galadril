@@ -106,5 +106,9 @@ py_test(
         "//platform/amarth/tests:review_finite",
     ],
     imports = ["../.."],
-    deps = [":finite"],
+    deps = [
+        ":finite",
+        "//benchmarks/science:evidence",
+        "//benchmarks/science:files",
+    ],
 )
