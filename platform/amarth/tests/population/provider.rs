@@ -58,10 +58,12 @@ impl Trial {
 }
 
 fn invoke(assignment: &str) -> Result<f64, Box<dyn std::error::Error>> {
-    let binary = std::env::var_os("AMARTH_TEST_PROVIDER").ok_or("provider")?;
+    // The test starts in the Bazel runfiles root. A slash in this literal
+    // keeps the supervised worker independent of PATH and host overrides.
     let mut child = Command::new("/usr/bin/timeout")
         .args(["--kill-after=5", "60"])
-        .arg(binary)
+        .arg("./platform/amarth/tests/population_effect")
+        .env_remove("AMARTH_TEST_PROVIDER")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()?;
