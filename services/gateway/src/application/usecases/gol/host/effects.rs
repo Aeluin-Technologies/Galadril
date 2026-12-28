@@ -449,7 +449,7 @@ impl<'a> Authority<'a> {
             (None, _)
                 if operation == Operation::Write ||
                     (source_transfer &&
-                        effect.destination != "causal_state") =>
+                        operation == Operation::Transfer) =>
             {
                 None
             },
