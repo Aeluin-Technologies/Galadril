@@ -29,6 +29,17 @@ fn plan(owner: &PopulationOwner) -> Test<String> {
 }
 
 fn cut(owner: &PopulationOwner) -> Test<Cut<'_>> {
+    // Frozen after the first networkless replays. A change to any solve
+    // input, transitive dependency or individual draw requires review.
+    let expected = match owner.reviewed.manifest.operation.key() {
+        "run" => {
+            "af89fe11157dee3516df17b944710351c77a615360d11a5f151b14b2707db20f"
+        },
+        "pair-run" => {
+            "81c8471616c97300b36e17d64865ff546de684c2ea3116c082f7edda5d1e238d"
+        },
+        _ => return Err("unreviewed operation".into()),
+    };
     Ok(Cut {
         // Decode the SHA-256 pin verified by the test launcher as 32 bytes.
         protocol: *blake3::Hash::from_hex(plan(owner)?)?.as_bytes(),
@@ -36,7 +47,7 @@ fn cut(owner: &PopulationOwner) -> Test<Cut<'_>> {
         valid_at: 1,
         known_at: CommitVersion::new(1),
         expected_revision: CommitVersion::new(1),
-        expected_digest: owner.reviewed.digest()?,
+        expected_digest: *blake3::Hash::from_hex(expected)?.as_bytes(),
     })
 }
 
@@ -53,10 +64,14 @@ fn journal(
 
 fn receive(
     owner: &PopulationOwner,
+    selection: Cut<'_>,
     view: Exchange<'_>,
     denied: Option<Stage>,
     corrupt: bool,
 ) -> Result<Hypotheses, Unavailable> {
+    if selection != cut(owner).map_err(|_| Unavailable)? {
+        return Err(Unavailable);
+    }
     let sealed = Archive::seal(view).map_err(|_| Unavailable)?;
     let mut bytes = serialize(&view).map_err(|_| Unavailable)?;
     assert_eq!(
@@ -80,7 +95,7 @@ fn no_scientific_work_before_complete_authorized_transfer() -> Test {
         condition(
             &store,
             at,
-            |view| receive(&owner, view, denied, corrupt),
+            |request, view| receive(&owner, request, view, denied, corrupt),
             |_, _| {
                 calls.set(calls.get() + 1);
                 Ok(Outcome::Estimate(0.0))
@@ -93,6 +108,8 @@ fn no_scientific_work_before_complete_authorized_transfer() -> Test {
     assert!(probe(approved, None, true).is_err());
     let mut wrong = approved;
     wrong.protocol = [0; 32];
+    assert!(probe(wrong, None, false).is_err());
+    wrong.protocol = [1; 32];
     assert!(probe(wrong, None, false).is_err());
     wrong = approved;
     wrong.expected_digest = [0; 32];
@@ -131,12 +148,46 @@ fn no_scientific_work_before_complete_authorized_transfer() -> Test {
 }
 
 #[test]
+fn another_approved_result_at_the_same_transaction_cannot_replace_the_cut()
+-> Test {
+    let owner = PopulationOwner::independent()?;
+    let store = journal(&owner)?;
+    let other = crate::support::pair::independent()?;
+    let approved = cut(&other)?;
+    let unrelated = journal(&other)?
+        .export(
+            approved.question,
+            approved.valid_at,
+            approved.known_at,
+            |view| receive(&other, approved, view, None, false),
+        )?
+        .ok_or("missing transfer")?
+        .map_err(|_| "second control must be approved")?;
+    assert_eq!(unrelated.revision(), cut(&owner)?.expected_revision);
+    let called = Cell::new(false);
+    let result = condition(
+        &store,
+        cut(&owner)?,
+        |_, _| Ok(unrelated),
+        |_, _| {
+            called.set(true);
+            Ok(Outcome::Estimate(0.0))
+        },
+    );
+    assert!(result.is_err());
+    assert!(!called.get());
+    Ok(())
+}
+
+#[test]
 fn scientific_refusals_keep_mass_but_an_interruption_withholds_everything()
 -> Test {
     let owner = PopulationOwner::independent()?;
     let store = journal(&owner)?;
     let mut visits = 0;
-    let read = |view: Exchange<'_>| receive(&owner, view, None, false);
+    let read = |request: Cut<'_>, view: Exchange<'_>| {
+        receive(&owner, request, view, None, false)
+    };
     let review = condition(&store, cut(&owner)?, read, |_, _| {
         visits += 1;
         // The fixture uses an exclusive transfer guard held through the last
@@ -198,6 +249,7 @@ fn both_assignments_are_observed_in_the_independent_pair_control() -> Test {
         (1..128).contains(&linked),
         "two-branch sensitivity unobserved"
     );
+    assert_eq!(linked, 67, "change to the independent pair regression");
     Ok(())
 }
 
@@ -208,7 +260,7 @@ fn exercise(owner: PopulationOwner) -> Test<usize> {
     let result = condition(
         &store,
         approved,
-        |view| receive(&owner, view, None, false),
+        |request, view| receive(&owner, request, view, None, false),
         |manifest, labels| provider.estimate(manifest, labels),
     )
     .map_err(|_| "study unavailable")?;

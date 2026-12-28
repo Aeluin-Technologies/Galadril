@@ -14,7 +14,7 @@ use li_storage::ledger::population::{
 
 /// Owner-supplied bitemporal selection and independently reviewed pins.
 /// A frontier may select an older transaction for this particular event.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Cut<'a> {
     /// Independent commitment to the downstream question and register.
     pub protocol: [u8; 32],
@@ -81,7 +81,8 @@ impl Sensitivity<'_> {
 
 /// Evaluate each joint draw, in order, within the journal transfer grant.
 ///
-/// The trusted reader must independently authenticate the descriptor,
+/// The trusted reader must independently authenticate the selection,
+/// downstream protocol, descriptor,
 /// contract, roots and restricted GOL Read and Release before returning the
 /// complete LI object. The owner pins the conditional protocol and its
 /// inputs separately. The in-process evaluator may send only the authorized
@@ -94,7 +95,7 @@ impl Sensitivity<'_> {
 pub fn condition<'a, B: KvBackend, A: Authority>(
     journal: &Journal<B, A>,
     selection: Cut<'a>,
-    read: impl FnOnce(Exchange<'_>) -> Result<Hypotheses, Unavailable>,
+    read: impl FnOnce(Cut<'_>, Exchange<'_>) -> Result<Hypotheses, Unavailable>,
     mut evaluate: impl FnMut(&Manifest, &[usize]) -> Result<Outcome, Unavailable>,
 ) -> Result<Sensitivity<'a>, Unavailable> {
     let transfer = |view: Exchange<'_>| {
@@ -105,7 +106,7 @@ pub fn condition<'a, B: KvBackend, A: Authority>(
         {
             return Err(Unavailable);
         }
-        let source = read(view)?;
+        let source = read(selection, view)?;
         let proposal = source.proposal();
         if source.revision() != view.revision ||
             proposal.digest().map_err(|_| Unavailable)? != view.digest
