@@ -39,6 +39,7 @@ const checkConclusion = async (page: Page, previous?: string) => {
   expect(variables.workspaceId).toBe(stringField(fixture.workspace));
   const select = record(JSON.parse(stringField(variables.request)));
   expect(select.instance_id).toBe(stringField(fixture.instance));
+  expect(select.expected_revision).toBe(stringField(fixture.revision));
   expect(select.program).toBe("Paths");
   expect(select.predicate).toBe("Reach");
   expect(stringList(select.arguments)).toEqual(["A", "C"]);

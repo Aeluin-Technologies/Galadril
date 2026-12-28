@@ -392,6 +392,34 @@ fn import_rules_pin_a_single_local_digest_field() -> Result<()> {
 }
 
 #[test]
+fn model_questions_bind_one_reviewed_proposition_per_alias() -> Result<()> {
+    let parse = |questions: serde_json::Value| {
+        let mut context = business_context();
+        context["model_questions"] = questions;
+        crate::domain::frontend::FrontendDescriptor::parse(
+            &with_context(&context).to_string(),
+        )
+    };
+    let question = json!({"root":"Asset","name":"canReach","program":"Paths",
+        "predicate":"Reach","arguments":["A","C"]});
+    parse(json!([question]))?;
+    assert!(parse(json!([question, question])).is_err());
+    for (field, invalid) in [
+        ("root", json!("Assignment")),
+        ("name", json!("token")),
+        ("name", json!("category")),
+        ("arguments", json!([])),
+        ("arguments", json!(["A.B"])),
+        ("proof", json!("opaque")),
+    ] {
+        let mut changed = question.clone();
+        changed[field] = invalid;
+        assert!(parse(json!([changed])).is_err(), "{field}");
+    }
+    Ok(())
+}
+
+#[test]
 fn business_context_rejects_unscoped_or_ambiguous_declarations() -> Result<()>
 {
     for (path, invalid) in [

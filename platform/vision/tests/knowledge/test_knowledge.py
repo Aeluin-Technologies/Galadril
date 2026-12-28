@@ -168,6 +168,7 @@ class KnowledgeTests(IsolatedAsyncioTestCase):
         )
         expected = {
             "operation": "knowledge",
+            "expected_revision": str(self.row.revision),
             "instance_id": self.row.instance_id,
             "program": "Paths",
             "predicate": "Reach",

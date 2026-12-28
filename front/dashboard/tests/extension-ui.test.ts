@@ -694,6 +694,26 @@ test("only bounded, inert and unambiguous business contexts become Studio inputs
       .businessContext?.modelFields,
     { Station: ["serial"] },
   );
+  const query = {
+    root: "Station",
+    name: "canReach",
+    program: "Paths",
+    predicate: "Reach",
+    arguments: ["A", "C"],
+  };
+  assert.deepEqual(
+    catalog({ model_questions: [query] })[0]?.frontend.businessContext
+      ?.modelQuestions,
+    [query],
+  );
+  for (const model_questions of [
+    [query, query],
+    [{ ...query, name: "token" }],
+    [{ ...query, root: "Elsewhere" }],
+    [{ ...query, arguments: [] }],
+    [{ ...query, proof: "bad" }],
+  ])
+    assert.deepEqual(catalog({ model_questions }), []);
   for (const model_fields of [
     { Unlisted: ["title"] },
     { Station: [] },
@@ -896,6 +916,26 @@ test("linked document labels come from a fresh bounded context containing the ex
   const first = linked[0];
   assert.ok(first);
   const scopeFields = { ...approved, modelFields: { Station: ["serial"] } };
+  const reviewed = {
+    ...scopeFields,
+    modelQuestions: [
+      {
+        root: "Station",
+        name: "canReach",
+        program: "Paths",
+        predicate: "Reach",
+        arguments: ["A", "C"],
+      },
+    ],
+  };
+  assert.equal(
+    fieldConsent(first, reviewed, ["canReach"], true)?.deduction,
+    true,
+  );
+  assert.throws(() =>
+    fieldConsent(first, reviewed, ["canReach", "serial"], true),
+  );
+  assert.throws(() => fieldConsent(first, reviewed, ["canReach"], false));
   const consent = fieldConsent(first, scopeFields, ["serial"], true);
   assert.deepEqual(consent, {
     consent: true,
