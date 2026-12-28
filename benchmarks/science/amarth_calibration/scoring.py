@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from importlib import import_module
 from math import isfinite
 from statistics import fmean, stdev
-from typing import Protocol, runtime_checkable
+from typing import Literal, Protocol, runtime_checkable
 
 from science.metrics import forecast
 
@@ -165,18 +165,23 @@ def _rate(values: Sequence[bool | None]) -> Rate:
     if not n:
         return Rate(0, 0, None, None)
     events = sum(available)
+    return Rate(n, events, events / n, binomial_interval(events, n, "wilson"))
+
+
+def binomial_interval(
+    events: int, n: int, method: Literal["exact", "wilson"]
+) -> Bounds:
+    """Return a two-sided 95% SciPy interval for independent repetitions."""
     stats = import_module("scipy.stats")
     if not isinstance(stats, _Stats):
         raise TypeError("Unavailable binomial test")
     test = stats.binomtest(events, n)
     if not isinstance(test, _Binomial):
         raise TypeError("Unavailable proportion inference")
-    interval = test.proportion_ci(method="wilson", confidence_level=0.95)
+    interval = test.proportion_ci(method=method, confidence_level=0.95)
     if not isinstance(interval, _Interval):
-        raise TypeError("Unavailable Wilson interval")
-    return Rate(
-        n, events, events / n, (float(interval.low), float(interval.high))
-    )
+        raise TypeError("Unavailable binomial interval")
+    return float(interval.low), float(interval.high)
 
 
 @dataclass(frozen=True, kw_only=True)

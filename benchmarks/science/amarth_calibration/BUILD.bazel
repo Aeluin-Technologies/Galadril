@@ -82,10 +82,12 @@ py_test(
     exec_properties = REFERENCE_WORKER,
     tags = ["manual", "benchmark"],
     deps = [
+        ":scoring",
         "//benchmarks/eskg/capacity:resources",
         "//benchmarks/science:evidence",
         "//platform/amarth/src/amarth",
         "@pip//numpy",
+        "@pip//pydantic",
         "@pip//scipy",  # keep: marginal test loaded via its public protocol
         "@pip//statsmodels",  # keep: conditional test loaded via its public protocol
     ],
