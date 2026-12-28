@@ -778,6 +778,100 @@ def test_revision_plans_only_observable_discriminators(
     assert plan_revision(reversed_plan, 1.0, parent).probes == review.probes
 
 
+def _transition(plan: Investigation) -> tuple[str, str, str]:
+    from amarth.study import plan_revision
+
+    parent = investigate(plan, _window(64)).model_dump_json()
+    key = "a" * 64
+    design = plan.model_copy(update={"previous_run": key})
+    guide = plan_revision(design, 1.0, parent)
+    child = investigate(
+        design,
+        _window(64, seed=35),
+        predecessor=guide.predecessor,
+        revision_plan=guide,
+    )
+    return key, parent, child.model_dump_json()
+
+
+def test_review_requests_a_contrast_without_choosing_a_graph() -> None:
+    from amarth.study import review_follow_up
+
+    graphs = [
+        _graph("chain", "xm my"),
+        _graph("fork", "mx my"),
+        _graph("reverse", "ym mx"),
+        {**_graph("retired", "mx my"), "status": "invalidated"},
+    ]
+    key, parent, child = _transition(_plan(graphs=graphs))
+    review = review_follow_up(key, parent, child)
+    assert review.report.model_dump_json() == child
+    assert len(review.report.dossier.proposals) == 4
+    assert any(r.status == "abstained" for r in review.report.records)
+    assert len(review.requests) == 2
+    assert {(r.no_path, r.path_possible) for r in review.requests} == {
+        ("fork", "chain"),
+        ("reverse", "chain"),
+    }
+    for request in review.requests:
+        assert request.design == "independent_randomized_mean_contrast"
+        assert (request.treatment, request.outcome) == ("x", "y")
+        assert (request.control, request.intervention) == (-0.5, 0.5)
+        assert request.requires_review
+    reverse = review_follow_up(*_transition(_plan(graphs=graphs[::-1])))
+    assert reverse.requests == review.requests
+    with pytest.raises(ValueError):
+        review_follow_up("b" * 64, parent, child)
+    with pytest.raises(ValueError):
+        review_follow_up(key, parent + " ", child)
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        _graph("star", "xm xy"),
+        _graph("collider", "xm ym"),
+        _graph("same_path", "xm my"),
+        _graph("missing_response", "mx mz"),
+        _graph("disjoint", "zy"),
+    ],
+)
+def test_review_respects_existing_probes_and_missing_nodes(
+    other: dict[str, object],
+) -> None:
+    from amarth.study import review_follow_up
+
+    plan = _plan(graphs=[_graph("chain", "xm my"), other])
+    assert not review_follow_up(*_transition(plan)).requests
+
+
+def test_review_respects_hidden_routes_and_the_scalar_profile() -> None:
+    from amarth.study import review_follow_up
+
+    graphs = [
+        {**_graph("mediated", "xu uy"), "latent": ["u"]},
+        {**_graph("confounded", "ux uy"), "latent": ["u"]},
+    ]
+    plan = _plan(graphs=graphs)
+    (request,) = review_follow_up(*_transition(plan)).requests
+    assert request.path_possible == "mediated"
+    assert request.no_path == "confounded"
+    assert "u" not in (request.treatment, request.outcome)
+    variants = [
+        _plan(graphs=graphs, modifier="z"),
+        _plan(graphs=graphs, scales=[1, 2]),
+        _plan(
+            graphs=graphs,
+            variables=[
+                {"name": n, "feature": f"sensor.{n}", "lag": int(n == "x")}
+                for n in "xy"
+            ],
+        ),
+    ]
+    for variant in variants:
+        assert not review_follow_up(*_transition(variant)).requests
+
+
 def test_renaming_does_not_choose_the_next_observation() -> None:
     """Keep the same three physical pairs under every relabeling of x, m and y."""
     from amarth.study import plan_revision
