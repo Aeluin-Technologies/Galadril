@@ -19,6 +19,8 @@ class DiagnosisTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             diagnose(_PREFIX.replace(b"type", b"type,cause"), b'["v000"]')
         with self.assertRaises(ValueError):
+            diagnose(_PREFIX.replace(b"v000", b"CBC_Closed"), b'["v000"]')
+        with self.assertRaises(ValueError):
             diagnose(_PREFIX.replace(b"Binary", b"Alarm"), b'["v000"]')
         with self.assertRaises(ValueError):
             diagnose(_PREFIX + b"0,v000,True,Binary\n", b'["v000"]')

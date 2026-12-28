@@ -1,17 +1,14 @@
 """Blinded diagnostic leads from existing rankings, never effect estimates."""
 
-import csv
 from dataclasses import dataclass
 from decimal import Decimal
 from hashlib import sha256
-from io import StringIO
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
 
-from science.causrca.reader import _event, seconds
 from science.causrca_eval.ranking import score
-from science.causrca_eval.runner import _CHANNEL, _NAMES, _decode
+from science.causrca_eval.runner import decode_ranking, projected_changes
 
 # Published test partitions in the frozen coordinator, before any labels.
 BATCHES = ((2, 6), (5, 3), (8, 5))
@@ -59,20 +56,9 @@ class Pair(_Frozen):
 
 
 def _transitions(prefix: bytes) -> dict[str, Decimal | None]:
-    rows = csv.reader(StringIO(prefix.decode("utf-8")), strict=True)
-    if next(rows, None) != ["time_s", "node", "value", "type"]:
-        raise ValueError("unexpected projection schema")
-    previous = Decimal(0)
     initial: dict[str, str | Decimal] = {}
     changed: dict[str, Decimal | None] = {}
-    for stamp, wire, value, kind in rows:
-        at = seconds(stamp)
-        if at < previous or wire not in _CHANNEL or not value:
-            raise ValueError("invalid anonymous event")
-        previous = at
-        key = _CHANNEL[wire]
-        _event(_NAMES[key], value, kind)
-        cell = Decimal(value) if kind in {"Continuous", "Counter"} else value
+    for at, key, cell in projected_changes(prefix):
         initial.setdefault(key, cell)
         changed.setdefault(key, None)
         if changed[key] is None and cell != initial[key]:
@@ -115,7 +101,7 @@ def _contrast(leads: tuple[Lead, ...]) -> tuple[str, str]:
 
 def diagnose(prefix: bytes, response: bytes) -> Diagnosis:
     """Contrast the leading initiating-channel hypotheses without reranking."""
-    ranking = _decode(response)
+    ranking = decode_ranking(response)
     changes = _transitions(prefix)
     leads = tuple(
         Lead(
