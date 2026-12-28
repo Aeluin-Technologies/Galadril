@@ -1,5 +1,7 @@
 """Apply the official and Amarth routes to the same frozen assignment."""
 
+from __future__ import annotations
+
 from collections.abc import Hashable
 from dataclasses import dataclass
 from importlib.metadata import version
