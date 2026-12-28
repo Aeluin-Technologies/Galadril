@@ -1,0 +1,132 @@
+"""Run each frozen method on only its own declared inputs in a networkless VM."""
+
+load("@rules_python//python:defs.bzl", "py_test")
+load("//benchmarks/eskg:worker.bzl", "LINUX_IMAGE")
+
+_ROLES = ["discovery", "expert", "autonomous", "river", "forecast"]
+_RIVER = "//benchmarks/science/river_eval:"
+_SCORER = "replay/model/tools/scoring_tools.py"
+_METHOD = [
+    "replay/model/tools/baseline_methods.py",
+    "replay/model/tools/tools.py",
+    "replay/model/config/benchmark.yaml",
+    "replay/model/config/method/var.yaml",
+    "replay/model/config/data_preprocess/default_preprocessing.yaml",
+]
+_ROOT = "$(RULEDIR)/replay"
+
+def _stage(name, srcs, outs, tool, command, public = False):
+    native.genrule(
+        name = name,
+        srcs = srcs,
+        outs = outs,
+        tools = [tool],
+        cmd = "set -eu; export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1; " + command.replace("@tool", "$(location %s)" % tool).replace("@root", _ROOT),
+        exec_properties = {
+            "container-image": LINUX_IMAGE,
+            "network": "external" if public else "off",
+            "workload-isolation-type": "firecracker",
+        },
+        tags = ["manual", "benchmark"] + (["requires-network"] if public else []),
+        testonly = True,
+    )
+
+def _release(dataset, archive):
+    _stage(
+        "fetch_" + dataset,
+        [],
+        [archive],
+        ":project",
+        """cache=$$(mktemp -d)
+        trap 'rm -rf "$$cache"' EXIT
+        digest=$$(@tool fetch %s "$$cache")
+        cp "$$cache/$$digest" "$@"
+        """ % dataset,
+        public = True,
+    )
+
+def _river_windows():
+    _stage("river_sources", [], _METHOD + [_SCORER], ":fetch_model", "@tool @root/model", public = True)
+    windows = []
+    summaries = []
+    for i in range(5):
+        path = "replay/frozen/window-%s.json" % i
+        windows.append(path)
+        _stage("window_%s" % i, ["replay/product.zip"], [path], _RIVER + "cohort", "@tool project @root %s > $@" % i)
+        if i:
+            for operation in ["preprocess", "var"]:
+                result = "replay/frozen/%s-%s.json" % (operation, i)
+                summaries.append(result)
+                _stage(
+                    "%s_%s" % (operation, i),
+                    [path] + _METHOD,
+                    [result],
+                    _RIVER + "cli",
+                    "@tool %s @root/model < $(location %s) > $@" % (operation, path),
+                )
+    return windows + summaries
+
+def _coordinate(role, action, inputs, output):
+    river = role in ("river", "forecast")
+    archive = "replay/product.zip" if river else "replay/machine.zip"
+    grade = action == "grade"
+    extra = inputs if river else []
+    if river and grade:
+        extra = extra + [_SCORER]
+    if grade:
+        extra = extra + ["replay/" + role + ".out"]
+    _stage(
+        action + "_" + role,
+        [archive] + extra,
+        [output],
+        ":coordinator",
+        """cache=$$(mktemp -d)
+        trap 'rm -rf "$$cache"' EXIT
+        digest=$$(sha256sum $(location %s) | cut -d' ' -f1)
+        cp $(location %s) "$$cache/$$digest"
+        @tool %s %s "$$cache" @root %s > $@
+        """ % (archive, archive, action, role, "< @root/%s.out" % role if grade else ""),
+    )
+
+def frozen_pilot():
+    """Seal projections before inference and keep all grading outside the model."""
+    _release("rivers", "replay/product.zip")
+    _release("causrca", "replay/machine.zip")
+    smoke = _river_windows()
+    reports = []
+    for role in _ROLES:
+        request = "replay/" + role + ".in"
+        reply = "replay/" + role + ".out"
+        result = "replay/" + role + ".json"
+        inputs = [p for p in smoke if "/var-" not in p] + _METHOD
+        _coordinate(role, "prepare", inputs, request)
+        _stage(
+            "predict_" + role,
+            [request],
+            [reply],
+            ":worker",
+            """test ! -e @root/product.zip && test ! -e @root/machine.zip || exit 1
+            test ! -e @root/model/tools/scoring_tools.py
+            test ! -e benchmarks/science/pilot/results/SHA256SUMS
+            @tool < $< > $@
+            """,
+        )
+        _coordinate(role, "grade", inputs, result)
+        reports.extend([request, reply, result])
+
+    py_test(
+        name = "linux_replay",
+        size = "large",
+        srcs = ["ledger.py", "linux_replay.py"],
+        imports = ["../.."],
+        data = reports + smoke + [
+            _RIVER + "smoke.sha256",
+            "results/SHA256SUMS",
+        ] + ["results/" + role + ".json" for role in _ROLES],
+        exec_properties = {
+            "test.container-image": LINUX_IMAGE,
+            "test.network": "off",
+            "test.workload-isolation-type": "firecracker",
+        },
+        tags = ["manual", "benchmark"],
+    )
