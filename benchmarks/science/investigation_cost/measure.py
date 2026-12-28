@@ -3,10 +3,11 @@
 import json
 import resource
 import sys
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Executor, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from hashlib import sha256
 from importlib.metadata import version
+from multiprocessing import current_process
 from time import perf_counter_ns, process_time_ns
 
 from eskg.capacity.resources import percentiles, sample
@@ -24,12 +25,16 @@ from science.investigation_cost.revision import (
 class _Request:
     chain: Chain
     queue_ns: int
+    worker: str
+    worker_peak_kib: int
     wall_ns: int
 
     def evidence(self, seed: int) -> dict[str, object]:
         documents = [document.encode() for document in self.chain.documents]
         return {
             "seed": seed,
+            "worker": self.worker,
+            "worker_peak_kib": self.worker_peak_kib,
             "wall_ns": self.wall_ns,
             "queue_ns": self.queue_ns,
             "elapsed_ns": self.chain.elapsed_ns,
@@ -43,20 +48,32 @@ class _Request:
 def _measure(windows: History, retain: bool, submitted: int) -> _Request:
     started = perf_counter_ns()
     chain = run(windows, retain=retain)
-    return _Request(chain, started - submitted, perf_counter_ns() - submitted)
+    return _Request(
+        chain,
+        started - submitted,
+        current_process().name,
+        resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
+        perf_counter_ns() - submitted,
+    )
 
 
 @dataclass(frozen=True, slots=True)
-class _Batch:
+class Batch:
+    """At most four completed requests and client process counters."""
+
     requests: tuple[_Request, ...]
     wall_ns: int
     cpu_ns: int
     peak_rss_kib: int
 
 
-def _batch(
-    pool: ThreadPoolExecutor, inputs: tuple[History, ...], retain: bool
-) -> _Batch:
+def measure_batch(
+    pool: Executor, inputs: tuple[History, ...], retain: bool
+) -> Batch:
+    """Measure until all results have returned and bound queue admission."""
+    if not 1 <= len(inputs) <= 4:
+        raise ValueError("Expected one to four chains")
+
     started = perf_counter_ns()
     cpu = process_time_ns()
     futures = [
@@ -64,7 +81,7 @@ def _batch(
         for windows in inputs
     ]
     completed = tuple(task.result() for task in futures)
-    return _Batch(
+    return Batch(
         completed,
         perf_counter_ns() - started,
         process_time_ns() - cpu,
@@ -88,7 +105,7 @@ class _Series:
     elapsed: list[tuple[int, ...]] = field(default_factory=list)
     replay: list[tuple[int, ...]] = field(default_factory=list)
 
-    def add(self, batch: _Batch) -> None:
+    def add(self, batch: Batch) -> None:
         self.duration_ns += batch.wall_ns
         self.cpu_ns += batch.cpu_ns
         for request in batch.requests:
@@ -129,10 +146,10 @@ def _profile(workers: int) -> dict[str, object]:
         for index in range(25):
             seeds = range(4 * index, 4 * (index + 1))
             inputs = tuple(history(seed) for seed in seeds)
-            pair: dict[str, _Batch] = {}
+            pair: dict[str, Batch] = {}
             for mode in modes if index % 2 == 0 else modes[::-1]:
                 try:
-                    batch = _batch(pool, inputs, mode == "retain")
+                    batch = measure_batch(pool, inputs, mode == "retain")
                 except Exception as error:
                     stream.write(
                         _json(
