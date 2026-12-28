@@ -3,11 +3,13 @@ load("//benchmarks/science:worker.bzl", "REFERENCE_WORKER")
 
 _READER = "//platform/amarth/tests/population:compile_reader"
 
-_PRIVATE = dict(REFERENCE_WORKER, **{
+_PRIVATE = {
+    "test.EstimatedCPU": REFERENCE_WORKER["test.EstimatedCPU"],
+    "test.EstimatedMemory": REFERENCE_WORKER["test.EstimatedMemory"],
     "test.container-image": "docker://docker.io/library/rust@sha256:c49256cbe5ea0188bc658a689500d70c41eb51f009a7a7be209caf60a944f3ec",
     "test.network": "off",
     "test.workload-isolation-type": "firecracker",
-})
+}
 
 _ENV = {
     "MKL_NUM_THREADS": "1",
