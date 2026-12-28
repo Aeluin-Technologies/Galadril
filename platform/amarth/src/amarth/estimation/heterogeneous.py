@@ -558,10 +558,22 @@ def _inference_p_value(
         )
         if not isinstance(inference, _ReportsPValue):
             raise TypeError("EconML did not expose a p-value")
-        raw_p = _numerical_result(inference.pvalue())
-        first = next(raw_p.flat, None)
-        if first is not None and isfinite(first):
-            return min(1.0, max(0.0, float(first)))
+        # A scalar contrast cannot select one outcome from a vector. Check
+        # the source type before coercion, which turns a boolean into 0 or 1.
+        raw = inference.pvalue()
+        if isinstance(raw, bool) or np.ma.isMaskedArray(raw):
+            return None
+        if isinstance(raw, Buffer) and memoryview(raw).format not in (
+            "d",
+            "f",
+            "e",
+        ):
+            return None
+        values = _numerical_result(raw)
+        if values.size == 1:
+            probability = float(values.item())
+            if isfinite(probability) and 0.0 <= probability <= 1.0:
+                return probability
     except Exception as error:
         logger.warning(
             "failed_to_extract_p_value", error_type=type(error).__name__
