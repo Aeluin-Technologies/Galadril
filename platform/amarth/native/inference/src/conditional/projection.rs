@@ -4,18 +4,14 @@
 use vstd::prelude::*;
 
 /// Keep exactly the rows matching this event. Domain validation establishes
-/// positive widths and the checked product of trailing widths gives the stride.
+/// positive widths and the checked product of trailing widths gives the
+/// stride.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(result =>
     requires stride > 0, width > 0,
     ensures result == event(i as int, stride as int, width as int, value as int),
 ))]
-pub fn selected(
-    i: usize,
-    stride: usize,
-    width: usize,
-    value: usize,
-) -> bool {
+pub fn selected(i: usize, stride: usize, width: usize, value: usize) -> bool {
     (i / stride) % width == value
 }
 
