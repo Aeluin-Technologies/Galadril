@@ -1,9 +1,8 @@
 """Freeze paired explanations in a networkless action without the archive."""
 
-from hashlib import sha256
 from pathlib import Path
 
-from science.causrca_eval.investigation import BATCHES, Pair, diagnose
+from science.causrca_eval.investigation import BATCHES, freeze_pair
 from science.files import regular_reader
 
 
@@ -26,13 +25,7 @@ def main() -> None:
             range(count), baseline, expert, strict=True
         ):
             prefix = _read(Path(str(batch)) / f"case{ordinal:03}.csv")
-            pair = Pair(
-                batch=batch,
-                ordinal=ordinal,
-                prefix_sha256=sha256(prefix).hexdigest(),
-                autonomous=diagnose(prefix, left),
-                expert=diagnose(prefix, right),
-            )
+            pair = freeze_pair(batch, ordinal, prefix, left, right)
             print(pair.model_dump_json())
 
 

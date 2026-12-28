@@ -6,6 +6,7 @@ import subprocess
 import sys
 from collections.abc import Callable, Iterator, Sequence
 from decimal import Decimal
+from hashlib import sha256
 from io import BytesIO, TextIOWrapper
 from math import isclose, isfinite
 from pathlib import Path
@@ -66,6 +67,31 @@ def projected_changes(
         kind = CHANNELS[_NAMES[key]]
         value = Decimal(cell) if kind in {"Continuous", "Counter"} else cell
         yield Decimal(row.timestamp), key, value
+
+
+class _BoundRanking(BaseModel):
+    model_config = ConfigDict(
+        strict=True, extra="forbid", hide_input_in_errors=True
+    )
+    case: str
+    expert: bool
+    prefix_sha256: str
+    binding_sha256: str
+    response: str
+
+
+def bound_response(line: bytes, index: int, expert: bool, digest: str) -> bytes:
+    """Verify the worker's own mode, case name and input before decoding."""
+    reply = _BoundRanking.model_validate_json(line)
+    if (
+        reply.case != f"case{index:03}.csv"
+        or reply.expert != expert
+        or reply.prefix_sha256 != digest
+        or reply.binding_sha256
+        != sha256(bytes.fromhex(digest) + reply.response.encode()).hexdigest()
+    ):
+        raise ValueError("worker response substitution")
+    return reply.response.encode("utf-8")
 
 
 def decode_ranking(line: bytes) -> tuple[str, ...]:
@@ -275,11 +301,13 @@ def grade_batches(
     directory: Path,
     counters: _Counters,
     mapk: _Map,
+    *,
+    bound: bool = False,
 ) -> None:
-    """Read each model action's output in the frozen source order."""
+    """Read legacy rankings or require worker bindings for every Linux run."""
 
     def read_batch(
-        batch: int, subset: list[Recording], _expert: bool
+        batch: int, subset: list[Recording], expert: bool
     ) -> list[tuple[str, ...]]:
         with regular_reader(directory / f"{batch}.out") as stream:
             body = stream.read(1_048_577)
@@ -288,7 +316,19 @@ def grade_batches(
         lines = body.splitlines()
         if len(lines) != len(subset):
             raise ValueError("Invalid reference output")
-        return [decode_ranking(line) for line in lines]
+        if not bound:
+            return [decode_ranking(line) for line in lines]
+        replies: list[tuple[str, ...]] = []
+        with TemporaryDirectory() as work:
+            for index, (case, line) in enumerate(
+                zip(subset, lines, strict=True)
+            ):
+                path = Path(work) / f"case{index:03}.csv"
+                project_prefix(source, case, path)
+                digest = sha256(path.read_bytes()).hexdigest()
+                raw = bound_response(line, index, expert, digest)
+                replies.append(decode_ranking(raw))
+        return replies
 
     _compare(source, published, counters, mapk, read_batch)
 
@@ -376,7 +416,9 @@ def grade_linux(counters: _Counters, mapk: _Map, graph: _Graph) -> None:
         TextIOWrapper(raw, encoding="utf-8") as output,
         redirect_stdout(output),
     ):
-        grade_batches(source, published, Path("batches"), counters, mapk)
+        grade_batches(
+            source, published, Path("batches"), counters, mapk, bound=True
+        )
     with regular_reader(Path("discovery.json")) as stream:
         body = stream.read()
     panels = TypeAdapter(tuple[_Panel, ...]).validate_json(body, strict=True)
