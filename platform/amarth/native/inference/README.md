@@ -176,3 +176,19 @@ tables with counts from zero through three.
 No selected populations, cross-world mediation, dynamic
 policy learning, active experiment execution or external estimator adapter
 is admitted. No benchmark or production qualification follows from these tests.
+
+## Conditional event projection
+
+Run Verus on the remote Linux runner with the pinned GOL toolchain using
+`verus --crate-type=lib platform/amarth/native/inference/src/conditional/projection.rs`
+from the repository root. The Rust normalizer calls the same predicate.
+For a joint of shape (k, w, s) and level v, the proof obligations cover
+exact selection of k·s rows, without duplicates and in canonical order.
+Only the proof uses the inverse map. The executable predicate uses division
+and remainder by positive integers, with no index multiplication.
+
+The caller supplies the positive stride and width, valid level, checked
+shape and canonical ordering. Iteration, simultaneous filtering on multiple
+axes, floating-point normalization, identification and the GOL receipt remain
+outside the proof. The mixed-axis regression in `//platform/amarth/native/inference:inference_test`
+checks all six events in a 2×3×2×2 joint after conditional replay.
