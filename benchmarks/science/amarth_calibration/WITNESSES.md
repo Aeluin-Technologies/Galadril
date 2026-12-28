@@ -10,7 +10,12 @@ The common candidate is X → M → Y. Each pair gets two Gaussian study windows
 of 64 rows from streams 1 and 2. First plan the revision, then observe the
 second window and replay that transition. The two windows do not contribute
 to the subsequent tests. Freeze all three plans before the evaluation.
-Refuse a missing or unexpected witness.
+Refuse a missing or unexpected witness. Revision planning v2 preserves
+both single-conditioner implications in the common-parent comparison.
+The chain predicts independence of X and Y given M. The registered
+experiment tests only the rival's implication M independent of Y given X.
+The planner does not choose between these two tests. The other implication
+has no p-value in this protocol and cannot increase the number of rejections.
 
 | Rival | Implication tested | Test |
 |---|---|---|
