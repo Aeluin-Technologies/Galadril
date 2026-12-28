@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 from collections.abc import Hashable, Mapping
+from importlib import import_module
 from pathlib import Path
 from types import SimpleNamespace
-from typing import TypedDict
+from typing import Protocol, TypedDict, runtime_checkable
 from unittest.mock import Mock, patch
 
 import lightgbm as lgb
@@ -1100,6 +1101,184 @@ def test_effect_output_requires_one_finite_scalar_per_observation(
             EmbeddingConfounderEstimator(refutation_simulations=0),
             embedding_frame,
         )
+
+
+@runtime_checkable
+class _EconML(Protocol):
+    def LinearDML(self, **options: object) -> object: ...
+
+
+@runtime_checkable
+class _DirectDML(Protocol):
+    def fit(
+        self, *, Y: object, T: object, X: object, W: None, inference: str
+    ) -> object: ...
+
+    def ate_interval(
+        self, X: object, *, T0: int, T1: int, alpha: float
+    ) -> object: ...
+
+
+def test_observed_mean_interval_matches_independent_econml_fit() -> None:
+    """Compare the same fixed-X mean, including its nonzero modifier shift."""
+    rng = np.random.default_rng(349)
+    x = rng.uniform(0.5, 2.5, 1024)
+    t = rng.binomial(1, 0.5, 1024)
+    y = x + (1 + x) * t + rng.normal(size=1024)
+    frame = pd.DataFrame({"X": x, "T": t, "Y": y})
+    dag: nx.DiGraph[Hashable] = nx.DiGraph([("T", "Y"), ("X", "Y")])
+    result = EmbeddingConfounderEstimator(
+        discrete_treatment=True, refutation_simulations=0, n_jobs=1
+    ).estimate_effect(
+        frame.copy(), "T", "Y", dag=dag, pre_treatment_modifier="X"
+    )
+    assert result is not None
+    assert result.observed_mean_ci95 is not None
+
+    package = import_module("econml.dml")
+    assert isinstance(package, _EconML)
+    model = package.LinearDML(
+        model_y=lgb.LGBMRegressor(
+            n_estimators=32,
+            max_depth=3,
+            num_leaves=7,
+            min_child_samples=20,
+            learning_rate=0.05,
+            n_jobs=1,
+            verbose=-1,
+        ),
+        model_t=lgb.LGBMClassifier(
+            n_estimators=32,
+            max_depth=3,
+            num_leaves=7,
+            min_child_samples=20,
+            learning_rate=0.05,
+            n_jobs=1,
+            verbose=-1,
+        ),
+        discrete_treatment=True,
+        linear_first_stages=False,
+        cv=2,
+        random_state=0,
+        use_ray=False,
+    )
+    assert isinstance(model, _DirectDML)
+    model.fit(
+        Y=frame["Y"], T=frame[["T"]], X=frame[["X"]], W=None, inference="auto"
+    )
+    interval = model.ate_interval(
+        frame[["X"]].to_numpy(dtype=np.float64), T0=0, T1=1, alpha=0.05
+    )
+    assert isinstance(interval, tuple) and len(interval) == 2
+    np.testing.assert_allclose(
+        result.observed_mean_ci95,
+        np.asarray(interval, dtype=np.float64).reshape(-1),
+        rtol=0,
+        atol=1e-10,
+    )
+
+
+@pytest.mark.parametrize(
+    ("bounds", "mean", "predictions", "p", "expected"),
+    [
+        ((1.0, 3.0), 2.0, [1, 2, 3], 0.03, (1.0, 3.0)),
+        (
+            (np.array([1.0]), np.array([3.0])),
+            np.array([2.0]),
+            [[1], [2], [3]],
+            RuntimeError(),
+            (1.0, 3.0),
+        ),
+        (RuntimeError(), 2.0, [1, 2, 3], 0.03, None),
+        ((1.0, 3.0), 2.0, [3, 2, 1], 0.03, None),
+        ((1.0, 3.0), 2.0, [[1, 2, 3]], 0.03, None),
+        ((1.0, 3.0), 2.0, [1, np.nan, 3], 0.03, None),
+        ((1.0, 3.0), 2.1, [1, 2, 3], 0.03, None),
+        ((1.0, 3.0), np.array([2.0, 2.0]), [1, 2, 3], 0.03, None),
+        ((1.0, 3.0), np.nan, [1, 2, 3], 0.03, None),
+    ],
+)
+def test_independent_observed_mean_evidence(
+    embedding_frame: pd.DataFrame,
+    bounds: object,
+    mean: object,
+    predictions: object,
+    p: float | RuntimeError,
+    expected: tuple[float, float] | None,
+) -> None:
+    """An unavailable statistic cannot erase another or change the estimate."""
+    interval = Mock(return_value=bounds)
+    if isinstance(bounds, RuntimeError):
+        interval.side_effect = bounds
+    probability = Mock(return_value=p)
+    if isinstance(p, RuntimeError):
+        probability.side_effect = p
+    inference = SimpleNamespace(
+        pred=np.asarray(predictions, dtype=np.float64),
+        mean_point=mean,
+        conf_int_mean=interval,
+        pvalue=probability,
+    )
+    result = _estimate_with_inference(embedding_frame, inference)
+    assert result.observed_mean_ci95 == expected
+    assert result.p_value == (p if isinstance(p, float) else None)
+    if expected is not None:
+        interval.assert_called_once_with(alpha=0.05)
+
+
+def _estimate_with_inference(
+    frame: pd.DataFrame, inference: object
+) -> HeterogeneousEstimateResult:
+    infer = Mock(return_value=inference)
+    wrapper = SimpleNamespace(
+        effect=Mock(return_value=np.array([1.0, 2.0, 3.0])),
+        estimator=SimpleNamespace(ate_inference=infer),
+    )
+    with patch(
+        "amarth.estimation.heterogeneous.CausalModel",
+        return_value=_causal_model(SimpleNamespace(estimator=wrapper)),
+    ):
+        result = _fit_scalar(
+            EmbeddingConfounderEstimator(refutation_simulations=0),
+            frame,
+            contrast=(2.0, 0.0),
+        )
+    infer.assert_called_once()
+    assert result is not None
+    assert result.ate == 2.0
+    return result
+
+
+@pytest.mark.parametrize(
+    "bounds",
+    [
+        None,
+        (1.0,),
+        (1.0, 3.0, 4.0),
+        (np.nan, 3.0),
+        (1.0, np.inf),
+        (3.0, 1.0),
+        (3.0, 4.0),
+        (True, 3.0),
+        ("1", 3.0),
+        (np.ma.array([1.0], mask=True), 3.0),
+        (np.array([1.0, 1.0]), 3.0),
+        (np.array([[1.0]]), 3.0),
+    ],
+)
+def test_invalid_observed_mean_interval_keeps_p_value(
+    embedding_frame: pd.DataFrame, bounds: object
+) -> None:
+    """Reject malformed bounds without substituting a pointwise interval."""
+    inference = SimpleNamespace(
+        pred=np.array([1.0, 2.0, 3.0]),
+        mean_point=2.0,
+        conf_int_mean=Mock(return_value=bounds),
+        pvalue=Mock(return_value=0.03),
+    )
+    result = _estimate_with_inference(embedding_frame, inference)
+    assert result.observed_mean_ci95 is None
+    assert result.p_value == 0.03
 
 
 def test_binary_dml_distinguishes_supported_and_missing_arms() -> None:
