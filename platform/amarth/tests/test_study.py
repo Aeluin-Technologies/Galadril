@@ -1,6 +1,7 @@
 """Recover known structural contrasts with the production scientific engines."""
 
 from datetime import UTC, datetime, timedelta
+from itertools import combinations, permutations
 from pathlib import Path
 from random import Random
 from statistics import mean, median
@@ -761,12 +762,68 @@ def test_revision_plans_only_observable_discriminators(
         assert (
             probe.witness is None and probe.reason == "bounded_search_exhausted"
         )
+    elif given:
+        assert probe.witness is None and probe.reason == "unranked_alternatives"
+        assert {
+            (p.variables, p.given, p.implied_by) for p in probe.alternatives
+        } == {
+            (("m", "y"), given, "b"),
+            (("x", "y"), ("m",), "a"),
+        }
     else:
         assert probe.witness is not None
         assert probe.witness.given == given
         assert probe.witness.implied_by == "b"
     reversed_plan = _plan(graphs=graphs[::-1], previous_run="1" * 64)
     assert plan_revision(reversed_plan, 1.0, parent).probes == review.probes
+
+
+def test_renaming_does_not_choose_the_next_observation() -> None:
+    """Keep the same three physical pairs under every relabeling of x, m and y."""
+    from amarth.study import plan_revision
+
+    for names in permutations("xmy"):
+        aliases = dict(zip("xmy", names, strict=True))
+        order = "".join(names)
+        graphs = [
+            _graph("common", " ".join("z" + v for v in order)),
+            _graph("collider", " ".join(v + "z" for v in order)),
+        ]
+        design = _plan(
+            graphs=graphs,
+            variables=[
+                {"name": aliases.get(v, v), "feature": f"sensor.{v}"}
+                for v in "zxmy"
+            ],
+            treatment=aliases["x"],
+            outcome=aliases["y"],
+        )
+        raw = investigate(design, _window(64)).model_dump_json()
+        child = design.model_copy(update={"previous_run": "a" * 64})
+        guide = plan_revision(child, 1.0, raw)
+        with pytest.raises(ValueError, match="Historical revision plan"):
+            investigate(
+                child,
+                _window(64),
+                predecessor=guide.predecessor,
+                revision_plan=guide.model_copy(update={"version": 1}),
+            )
+        (probe,) = guide.probes
+        assert guide.version == 2 and probe.witness is None
+        assert probe.reason == "unranked_alternatives"
+        features = {v.name: v.feature for v in design.variables}
+        assert len(probe.alternatives) == 3
+        assert all(
+            w.implied_by == "collider" and not w.given
+            for w in probe.alternatives
+        )
+        assert {
+            frozenset(features[n] for n in w.variables)
+            for w in probe.alternatives
+        } == {
+            frozenset(pair)
+            for pair in combinations(("sensor.x", "sensor.m", "sensor.y"), 2)
+        }
 
 
 def test_revision_never_inherits_a_changed_design_or_an_invisible_node() -> (
