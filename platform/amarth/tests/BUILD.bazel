@@ -35,7 +35,7 @@ py_binary(
         "//platform/amarth:PAIRED_TRIAL.md",
     ],
     legacy_create_init = False,
-    visibility = ["//platform/eskg/postgres:__pkg__"],
+    visibility = ["//platform/eskg/postgres:__pkg__", "//platform/vision/science:__pkg__"],
     deps = [
         "//benchmarks/eskg/capacity:resources",
         "//platform/amarth/src/amarth/trials",
