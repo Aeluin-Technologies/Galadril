@@ -1,8 +1,9 @@
 """Apply the pinned public adapter and direct provider to separate inputs."""
 
-from collections.abc import Buffer, Hashable
+from collections.abc import Buffer, Callable, Hashable
 from dataclasses import dataclass
 from importlib import import_module
+from time import perf_counter_ns
 from typing import Protocol, runtime_checkable
 
 import lightgbm as lgb
@@ -22,6 +23,8 @@ class Prediction:
 
     estimate: Estimate
     effects: list[float]
+    call_ns: int | None = None
+    extraction_ns: int | None = None
 
 
 def adapter(frame: pd.DataFrame, x: list[float]) -> Prediction | None:
@@ -32,9 +35,16 @@ def adapter(frame: pd.DataFrame, x: list[float]) -> Prediction | None:
     estimator = EmbeddingConfounderEstimator(
         discrete_treatment=True, refutation_simulations=0, n_jobs=1
     )
+    start = perf_counter_ns()
     result = estimator.estimate_effect(
-        frame, "T", "Y", dag=dag, pre_treatment_modifier="X", contrast=(0.0, 1.0)
+        frame,
+        "T",
+        "Y",
+        dag=dag,
+        pre_treatment_modifier="X",
+        contrast=(0.0, 1.0),
     )
+    returned = perf_counter_ns()
     if result is None:
         return None
     if (
@@ -47,7 +57,12 @@ def adapter(frame: pd.DataFrame, x: list[float]) -> Prediction | None:
         mean=result.ate, slope=result.modifier_slope, p=result.p_value
     )
     center = float(frame["X"].mean())
-    return Prediction(estimate=estimate, effects=estimate.predict(x, center=center))
+    return Prediction(
+        estimate=estimate,
+        effects=estimate.predict(x, center=center),
+        call_ns=returned - start,
+        extraction_ns=perf_counter_ns() - returned,
+    )
 
 
 @runtime_checkable
@@ -56,9 +71,17 @@ class _LinearDML(Protocol):
         self, *, Y: object, T: object, X: object, W: None, inference: str
     ) -> object: ...
     def effect(self, X: Matrix, *, T0: int, T1: int) -> object: ...
+
+
+@runtime_checkable
+class _Pointwise(Protocol):
     def effect_interval(
         self, X: Matrix, *, T0: int, T1: int, alpha: float
     ) -> object: ...
+
+
+@runtime_checkable
+class _Population(Protocol):
     def ate_inference(self, X: Matrix, *, T0: int, T1: int) -> object: ...
 
 
@@ -78,12 +101,18 @@ class _Factory(Protocol):
 
 
 @runtime_checkable
-class _Inference(Protocol):
+class _Test(Protocol):
     def pvalue(self) -> object: ...
+
+
+@runtime_checkable
+class _MeanInterval(Protocol):
     def conf_int_mean(self, *, alpha: float) -> object: ...
 
 
 def _vector(raw: object, size: int) -> Matrix:
+    if np.ma.isMaskedArray(raw):
+        raise ValueError("Masked provider result")
     if isinstance(raw, Buffer) and memoryview(raw).format == "d":
         values = np.asarray(memoryview(raw), dtype=np.float64)
     elif type(raw) is float:
@@ -101,12 +130,53 @@ def _vector(raw: object, size: int) -> Matrix:
 def _interval(raw: object) -> Bounds:
     match raw:
         case (lower, upper):
-            return float(_vector(lower, 1).item()), float(_vector(upper, 1).item())
+            lo = float(_vector(lower, 1).item())
+            hi = float(_vector(upper, 1).item())
+            if lo > hi:
+                raise ValueError("Reversed confidence interval")
+            return lo, hi
         case _:
             raise ValueError("Expected two interval bounds")
 
 
+def _optional[T](
+    errors: list[str], field: str, extract: Callable[[], T]
+) -> T | None:
+    """Retain valid sibling fields on a provider failure or malformed axis."""
+    try:
+        return extract()
+    except Exception as exc:
+        errors.append(f"{field}.{type(exc).__name__}")
+        return None
+
+
+def _population(model: _LinearDML, train: Matrix) -> object:
+    if not isinstance(model, _Population):
+        raise TypeError("Unavailable population inference")
+    inference = model.ate_inference(train, T0=0, T1=1)
+    if inference is None:
+        raise ValueError("Absent population inference")
+    return inference
+
+
+def _p_value(inference: object) -> float:
+    if not isinstance(inference, _Test):
+        raise TypeError("Unavailable probability")
+    probability = float(_vector(inference.pvalue(), 1).item())
+    if not 0 <= probability <= 1:
+        raise ValueError("Invalid probability")
+    return probability
+
+
+def _mean_interval(inference: object) -> Bounds:
+    if not isinstance(inference, _MeanInterval):
+        raise TypeError("Unavailable mean interval")
+    return _interval(inference.conf_int_mean(alpha=0.05))
+
+
 def _point_interval(model: _LinearDML, x: float) -> Bounds:
+    if not isinstance(model, _Pointwise):
+        raise TypeError("Unavailable pointwise inference")
     point = np.array([[x]], dtype=np.float64)
     return _interval(model.effect_interval(point, T0=0, T1=1, alpha=0.05))
 
@@ -136,24 +206,35 @@ def direct(frame: pd.DataFrame, x: list[float]) -> Prediction:
     if not isinstance(model, _LinearDML):
         raise TypeError("Unsupported LinearDML contract")
     modifiers = frame[["X"]]
+    start = perf_counter_ns()
     model.fit(
         Y=frame["Y"], T=frame[["T"]], X=modifiers, W=None, inference="auto"
     )
+    fitted = perf_counter_ns()
     train = modifiers.to_numpy(dtype=np.float64)
     test = np.asarray(x, dtype=np.float64).reshape(-1, 1)
     observed = _vector(model.effect(train, T0=0, T1=1), len(frame))
     held_out = _vector(model.effect(test, T0=0, T1=1), len(x))
     points = np.array([[-0.5], [0.5]], dtype=np.float64)
     low, high = _vector(model.effect(points, T0=0, T1=1), 2)
-    inference = model.ate_inference(train, T0=0, T1=1)
-    if not isinstance(inference, _Inference):
-        raise TypeError("Unsupported population inference")
+    errors: list[str] = []
+    inference = _optional(errors, "population", lambda: _population(model, train))
+    p = interval = None
+    if inference is not None:
+        p = _optional(errors, "p", lambda: _p_value(inference))
+        interval = _optional(errors, "mean", lambda: _mean_interval(inference))
     estimate = Estimate(
         mean=float(observed.mean()),
         slope=float(high - low),
-        p=float(_vector(inference.pvalue(), 1).item()),
-        interval=_interval(inference.conf_int_mean(alpha=0.05)),
-        low=_point_interval(model, -0.5),
-        high=_point_interval(model, 0.5),
+        p=p,
+        interval=interval,
+        low=_optional(errors, "low", lambda: _point_interval(model, -0.5)),
+        high=_optional(errors, "high", lambda: _point_interval(model, 0.5)),
+        inference_errors=tuple(errors),
     )
-    return Prediction(estimate=estimate, effects=[float(v) for v in held_out])
+    return Prediction(
+        estimate=estimate,
+        effects=[float(v) for v in held_out],
+        call_ns=fitted - start,
+        extraction_ns=perf_counter_ns() - fitted,
+    )
