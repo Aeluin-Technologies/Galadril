@@ -678,6 +678,10 @@ def test_external_totals_cannot_replace_native_totals() -> None:
         {"target": "m"},
         {"lag": 1},
         {"samples": True},
+        {"samples": 0},
+        {"samples": 31},
+        {"status": "contradicted"},
+        {"status": "identified"},
         {"value": None},
         {"value": float("inf")},
         {"value": "3"},
@@ -697,6 +701,131 @@ def test_invalid_total_is_rejected_before_comparison(
 
     with pytest.raises(ValueError):
         investigate(_plan(), _window(32), methods=(Substitution(),))
+
+
+@pytest.mark.parametrize(
+    "order",
+    [
+        ("total",),
+        ("total", "identified"),
+        ("refused", "total"),
+        ("identified", "refused", "total"),
+        ("identified", "identified", "total"),
+        ("identified", "total", "total"),
+        ("identified", "total", "refused"),
+    ],
+)
+def test_estimation_requires_one_prior_identification_in_its_own_batch(
+    order: tuple[str, ...],
+) -> None:
+    """A preceding graph or another provider cannot authorize the total."""
+    from amarth.structural import AdditiveModel
+
+    class BrokenBatch(_ExternalTotal):
+        def evaluate(self, scope: Scope) -> tuple[Record, ...]:
+            identified, total = super().evaluate(scope)
+            assert scope.graph is not None
+            if scope.graph.name == "a":
+                return identified, total
+            records = {
+                "identified": identified,
+                "refused": scope.record(
+                    self.contract, "identification", "abstained", "unknown"
+                ),
+                "total": total,
+            }
+            return tuple(records[key] for key in order)
+
+    plan = _plan(graphs=[_graph("a", "xy"), _graph("b", "xy")])
+    with pytest.raises(ValueError):
+        investigate(plan, _window(64), methods=(AdditiveModel(), BrokenBatch()))
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"status": "estimated"},
+        {"status": "evaluated"},
+        {"value": 0.0},
+        {"lower": 0.0, "upper": 1.0},
+        {"probability": 0.2},
+        {"samples": 0},
+        {"samples": 31},
+    ],
+)
+def test_identification_is_a_symbolic_decision_for_the_admitted_cohort(
+    change: dict[str, object],
+) -> None:
+    class BrokenIdentification(_ExternalTotal):
+        def evaluate(self, scope: Scope) -> tuple[Record, ...]:
+            identified, total = super().evaluate(scope)
+            return identified.model_copy(update=change), total
+
+    with pytest.raises(ValueError):
+        investigate(_plan(), _window(32), methods=(BrokenIdentification(),))
+
+
+def test_estimation_may_abstain_after_successful_identification() -> None:
+    class UnstableFit(_ExternalTotal):
+        def evaluate(self, scope: Scope) -> tuple[Record, ...]:
+            identified, _ = super().evaluate(scope)
+            refused = scope.record(
+                self.contract, "total", "abstained", "unstable_refits"
+            )
+            return identified, refused
+
+    report = investigate(_plan(), _window(32), methods=(UnstableFit(),))
+    assert [r.status for r in report.records if r.method == "external"] == [
+        "identified",
+        "abstained",
+    ]
+
+
+@pytest.mark.parametrize("endpoint", ["source", "target"])
+def test_extension_cannot_claim_variables_outside_its_projection(
+    endpoint: str,
+) -> None:
+    class ForeignVariable(_ExternalTotal):
+        contract = _ExternalTotal.contract.model_copy(
+            update={"capabilities": ("diagnostic",)}
+        )
+
+        def evaluate(self, scope: Scope) -> tuple[Record, ...]:
+            scope.frame["z"] = 0.0
+            row = scope.record(self.contract, "diagnostic", "evaluated", "test")
+            return (row.model_copy(update={endpoint: "z"}),)
+
+    plan = _plan(graphs=[_graph("a", "xy")])
+    with pytest.raises(ValueError):
+        investigate(plan, _window(32), methods=(ForeignVariable(),))
+
+
+def test_in_place_preprocessing_cannot_change_a_sibling_estimate() -> None:
+    """A provider rewriting one outcome must leave its sibling's inputs intact."""
+    from amarth.structural import AdditiveModel
+
+    class Preprocessor(_ExternalTotal):
+        contract = _ExternalTotal.contract.model_copy(
+            update={"capabilities": ("diagnostic",)}
+        )
+
+        def evaluate(self, scope: Scope) -> tuple[Record, ...]:
+            assert scope.graph is not None
+            if scope.graph.name == "b":
+                scope.frame["y"] = -scope.frame["y"]
+            return (
+                scope.record(self.contract, "diagnostic", "evaluated", "ok"),
+            )
+
+    plan = _plan(graphs=[_graph("a", "xy"), _graph("b", "xy")])
+    report = investigate(
+        plan, _window(64), methods=(Preprocessor(), AdditiveModel())
+    )
+    left, right = (r for r in report.records if r.kind == "total")
+    assert left.value is not None and left.value > 0
+    assert left.value == right.value
+    (comparison,) = (r for r in report.records if r.kind == "comparison")
+    assert comparison.value == 0
 
 
 def test_provider_cannot_issue_its_own_study_comparison() -> None:
