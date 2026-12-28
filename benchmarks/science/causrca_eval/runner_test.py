@@ -152,6 +152,41 @@ class RunnerTest(unittest.TestCase):
             _ROW.validate_json(line) for line in output.getvalue().splitlines()
         ]
 
+    def test_isolated_batches_match_host_scoring(self) -> None:
+        """All splits travel separately with no truth or peer inputs."""
+        root = self.directory / "batches"
+        runner.project_batches(_ARCHIVE, root)
+        self.assertEqual(len(list(root.iterdir())), 18)
+        for i in range(18):
+            files = {path.name for path in (root / str(i)).iterdir()}
+            expected = {"case000.csv"}
+            if i >= 9:
+                expected.add("edges.csv")
+            self.assertEqual(files, expected)
+            self.assertNotIn("3,", (root / str(i) / "case000.csv").read_text())
+            (root / f"{i}.out").write_bytes(b'["v000","v001"]\n')
+        with redirect_stdout(StringIO()) as output:
+            runner.grade_batches(
+                _ARCHIVE,
+                self.directory / "published.csv",
+                root,
+                lambda a, p: {f"in_{k}": 1 for k in (1, 3, 5)},
+                lambda a, p, k: 1.0,
+            )
+        rows = [
+            _ROW.validate_json(line) for line in output.getvalue().splitlines()
+        ]
+        self.assertEqual(rows, self._ranking())
+        (root / "0.out").write_bytes(b'["v000"]\n["v000"]\n')
+        with self.assertRaises(ValueError):
+            runner.grade_batches(
+                _ARCHIVE,
+                self.directory / "published.csv",
+                root,
+                lambda a, p: {},
+                lambda a, p, k: 1.0,
+            )
+
     def test_scoped_projection(self) -> None:
         """Check model isolation, inclusive cutoff, score and denominator."""
         rows = self._ranking()
