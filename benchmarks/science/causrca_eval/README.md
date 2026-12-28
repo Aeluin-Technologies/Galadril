@@ -169,3 +169,67 @@ One scenario per subsystem cannot separate subsystem, noise and scenario
 effects. The diagnosis horizon is supplied, so detection latency and false
 alarms per hour remain unmeasured. No ESKG persistence, intervention,
 production authorization or Vision integration is exercised.
+
+## Which single channel should an independent inspector check?
+
+The offline `industry_replay` also evaluates a conditional diagnostic question
+on the same 14 exposed prefixes. Each active alarm supplies the set of its
+direct non-alarm predecessors in the full expert graph. Include predecessors
+without a current reading. Retain every inclusion-minimal set of up to three
+channels that intersects every such set. The bound fixes the hypothesis
+class before grading. A shared parent can explain two alarms alone while a
+pair of other parents remains a distinct rival. Larger redundant supersets
+do not qualify. This applies the hitting-set construction from
+[Reiter (1987)](https://doi.org/10.1016/0004-3702(87)90062-2) under an
+explicit assumption that each active alarm has a manipulated direct parent.
+The graph alone cannot establish that assumption. Common upstream commands,
+telemetry errors, omitted edges and nonminimal faults may violate it.
+
+For each candidate inspection, split the rivals according to whether the
+channel belongs to the fault set. Choose a channel minimizing the larger
+branch, as in [generalized binary search](https://arxiv.org/abs/0910.4397).
+This optimizes one equal-cost, error-free binary inspection. Keep every tie
+and use the first lexicographic alias for deterministic evaluation. Conflicting
+final alarm states at a tied publication time, no active alarm, an uncovered
+alarm, a cover beyond budget and a unique cover all withhold a check. A unique
+cover still depends on the assumptions. No timing comparison, probability,
+repair decision or intervention follows.
+
+The networkless `freeze_checks` action receives only anonymous expert test
+prefixes and edges. It writes `checks.jsonl` with prefix and canonical graph
+digests, status, rivals and tied inspections. The grader independently
+regenerates all inputs from the pinned release and requires exact plan replay
+before opening the manipulated sets. The same planner runs on both sides.
+This detects substitutions under trusted execution. The independent small
+graph oracle in `investigation_test` enumerates Cartesian choices instead
+of replaying the planner.
+
+Compare no inspection, inspecting the first official expert lead and the
+minimax policy. Use the same family of rivals in all three. The private
+grader simulates a perfect answer from the manipulated set. No actual
+instrument was queried. Keep `check_grades.jsonl` and `check_summary.json`
+private alongside the previous artifacts. Count exact fault sets retained,
+mean per-run fraction of manipulated channels represented, false rivals
+remaining, empty families, inspections and the sum of worst branch sizes.
+Empty families contribute zero recall and zero exact hits. A reduction in
+false rivals can therefore accompany total loss of support. Evaluate these
+figures together and keep the original ranking metrics separate.
+
+The exact-set measure is model coverage. A truthful answer can never remove
+the true set when it was initially represented. For that reason a secondary
+review requested two more outcomes, a surviving singleton equal to truth
+and a surviving singleton different from truth. Both use all 14 cases as
+their denominator. A correct singleton can predate an inspection. Compare
+against the no-inspection arm to determine what changed. A policy may
+abstain and leave its one-inspection allowance unused.
+
+### Input compatibility and model limits
+
+The [initial replay](https://app.buildbuddy.io/invocation/bda39fb5-a6fd-4d36-8389-b1c3d24fe955)
+refused the expert graph before grading. The first adapter had imposed a
+simple-graph requirement on the published edge rows. The revised adapter
+validates every endpoint and commits to the complete sorted multiset.
+It reports repeated rows and self-loops in each plan. Each alarm's set of
+direct non-alarm parents counts a repeated predecessor once. A self-loop
+cannot connect a non-alarm parent to an alarm. The official graph input,
+rankings and grading conventions are unchanged.

@@ -52,22 +52,29 @@ py_binary(
 py_library(
     name = "investigation",
     testonly = True,
-    srcs = ["investigation.py"],
-    deps = [":causrca_eval", "@pip//pydantic"],
+    srcs = ["checks.py", "investigation.py"],
+    deps = [":causrca_eval", "//benchmarks/science/causrca", "@pip//pydantic"],
+)
+
+py_library(
+    name = "check_grades",
+    testonly = True,
+    srcs = ["check_grades.py"],
+    deps = [":investigation"],
 )
 
 py_test(
     name = "investigation_test",
     size = "small",
     srcs = ["investigation_test.py"],
-    deps = [":investigation"],
+    deps = [":causrca_eval", ":check_grades", ":investigation"],
 )
 
 py_binary(
     name = "blind",
     testonly = True,
     srcs = ["blind.py"],
-    deps = [":investigation", "//benchmarks/science:files"],
+    deps = [":causrca_eval", ":investigation"],
 )
 
 genrule(
@@ -91,11 +98,40 @@ genrule(
     tools = [":blind"],
 )
 
+py_binary(
+    name = "blind_checks",
+    testonly = True,
+    srcs = ["blind_checks.py"],
+    deps = [":causrca_eval", ":investigation"],
+)
+
+genrule(
+    name = "freeze_checks",
+    testonly = True,
+    srcs = ["//benchmarks/science/pilot:diagnosis_panels"],
+    outs = ["checks.jsonl"],
+    cmd = """
+        set -eu
+        tool="$$PWD/$(location :blind_checks)"
+        output="$$PWD/$@"
+        cd "$(BINDIR)/benchmarks/science/pilot/replay/batches"
+        "$$tool" > "$$output"
+    """,
+    exec_properties = {
+        "container-image": LINUX_IMAGE,
+        "network": "off",
+        "workload-isolation-type": "firecracker",
+    },
+    tags = ["manual", "benchmark"],
+    tools = [":blind_checks"],
+)
+
 py_test(
     name = "industry_replay",
     size = "medium",
     srcs = ["industry_replay.py"],
     data = [
+        ":freeze_checks",
         ":freeze_diagnoses",
         "//benchmarks/science/pilot:diagnosis_archive",
         "//benchmarks/science/pilot:diagnosis_rankings",
@@ -108,6 +144,7 @@ py_test(
     tags = ["manual", "benchmark"],
     deps = [
         ":causrca_eval",
+        ":check_grades",
         ":investigation",
         "//benchmarks/science:evidence",
         "//benchmarks/science/causrca",

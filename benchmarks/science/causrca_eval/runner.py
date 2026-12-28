@@ -102,6 +102,30 @@ def decode_ranking(line: bytes) -> tuple[str, ...]:
     return tuple(_CHANNEL[wire] for wire in ranking)
 
 
+def read_projection(path: Path) -> bytes:
+    """Bound each anonymous input before CSV or JSON decoding."""
+    with regular_reader(path) as stream:
+        body = stream.read(1_048_577)
+    if len(body) > 1_048_576:
+        raise ValueError("oversized projected input")
+    return body
+
+
+def decode_graph(body: bytes) -> tuple[tuple[str, str], ...]:
+    """Decode anonymous directed edges with the same vocabulary as rankings."""
+    with TextIOWrapper(BytesIO(body), encoding="utf-8", newline="") as stream:
+        try:
+            edges = tuple(
+                (_CHANNEL[a], _CHANNEL[b])
+                for a, b in csv.reader(stream, strict=True)
+            )
+        except (KeyError, csv.Error) as error:
+            raise ValueError("invalid anonymous graph") from error
+    if not edges:
+        raise ValueError("empty anonymous graph")
+    return edges
+
+
 def _project(
     source: Path, cases: list[Recording], root: Path, expert: bool
 ) -> None:
