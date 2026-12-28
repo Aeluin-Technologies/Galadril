@@ -36,10 +36,10 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "light";
-            window.path_to_searchindex_js = "searchindex-ecf7902e.js";
+            window.path_to_searchindex_js = "searchindex-93c73c60.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="toc-422c4bce.js"></script>
+        <script src="toc-254b0cb0.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -9156,6 +9156,7 @@ evidence and ingested objects cannot be repaired by a blind delete.</li>
 of atomicity or implementations of a general distributed transaction manager.</p>
 <div style="break-before: page; page-break-before: always;"></div>
 <h1 id="eskg-graph-contract-v1"><a class="header" href="#eskg-graph-contract-v1">ESKG graph contract (v1)</a></h1>
+<p>For certified plugin observations, see the <a href="#eskg-v2-in-the-plugin-instance-lifecycle">ESKG v2 integration</a>.</p>
 <p>The instance graph records evidence, identities, and temporal structure.
 Registry owns ontology definitions and their immutable revisions. An ontology
 resource is never an instance-graph vertex label or an authorization namespace.</p>
@@ -9295,6 +9296,184 @@ check every destination against the final joined flow, and sign only after
 the entire set succeeds. One permit would cover the database commit, with
 uncertain completion invalidating the calculation. The current effect API
 does not provide this contract.</p>
+<div style="break-before: page; page-break-before: always;"></div>
+<h1 id="eskg-v2-in-the-plugin-instance-lifecycle"><a class="header" href="#eskg-v2-in-the-plugin-instance-lifecycle">ESKG v2 in the plugin instance lifecycle</a></h1>
+<p>The first consumer is a complete, single-entity GOL observation partition.
+Install the <a href="../../database/README.html">database migration</a> before enabling
+knowledge queries. Keep the existing immutable GOL ledger, signed evidence
+pages and source publication history. The <a href="#eskg-graph-contract-v1">v1 graph</a> still owns
+search, traversal and existing analytical projections. Installation creates
+no deductions from those tables and does not migrate historical assertions.</p>
+<h2 id="from-an-observation-to-a-conclusion"><a class="header" href="#from-an-observation-to-a-conclusion">From an observation to a conclusion</a></h2>
+<ol>
+<li>Registry approves a plugin release and its business context. The installation
+must have an active GOL source generation. Approval alone grants no read,
+transfer or write access.</li>
+<li>The producer submits a complete, explicitly reviewed replacement using
+the existing instance command. On a lost acknowledgement reuse the same
+request ID and identical input. Vision hosts can correlate a durable
+inference to its reviewed command with <a href="../../platform/vision/README.html#approved-observations-and-certified-knowledge">Capture</a>.
+A producer must independently retain the source, publication, model,
+clock and uncertainty evidence under the source policy.</li>
+<li>Studio and the SDK send the expected revision as a decimal string with
+the existing knowledge selector. An older client can still select the
+current head by omitting the pin. A supplied pin must match exactly.
+Gateway reads committed observations and the named rules from the
+authorized source. It rejects linked records, roles, attachments and
+external assertions for this profile.</li>
+<li>Gateway checks GOL’s independent certificate against the ESKG model and
+its supports. Private evidence binds the revision, writer, original
+command, occurrence order and polarity. Gateway records the input,
+publishes the checked result and reverse dependencies, and rechecks the
+head and current authority before disclosing it. The database role
+cannot advance the authority epoch. A pending record needs an identical
+retry under fresh authority. The outbox records intent only.</li>
+<li>The existing browser response contains a status, revision, GOL certificate
+and opaque locator. Recovery checks both private custody and the journal.
+A correction using the predecessor locator advances exactly one revision.
+A fresh evaluation starts a separate component at the selected head.
+It cannot repair a missing predecessor. Pre-v2 locators lack a checkpoint.
+Request a fresh evaluation explicitly after upgrade. Keep old evidence for
+audit and never reinterpret a failed replay as an empty result.</li>
+</ol>
+<p>A domain binds the installation, workspace, user, definition, query, authority,
+audience and first revision. Browser and model reads have separate chains.
+The observation profile accepts at most 64 KiB of input and 4,096 tuples.
+The shorter limits of the proof store, maintenance manifest, reverse postings
+and 16-revision custody interval also apply. Capacity errors withhold the
+answer. A fresh query can establish a new baseline without relabeling old
+positions.</p>
+<h2 id="controlled-model-transfer"><a class="header" href="#controlled-model-transfer">Controlled model transfer</a></h2>
+<p>An approved root can declare up to 16 ground propositions in
+<code>business_context.model_questions</code>. Each declaration contains <code>root</code>, <code>name</code>,
+<code>program</code>, <code>predicate</code> and ordered <code>arguments</code>. The name cannot collide with
+a selectable scalar on the same root. The <a href="../../tests/e2e/fixtures/paths/galadril_plugins/paths/plugin.json">Paths example</a>
+illustrates this declaration.</p>
+<p>Studio displays the exact proposition. The user chooses one name, a model
+and a question. Any change resets consent. The temporary Pengolo generation
+pins the selected name, root revision, definition digest and resulting status.
+Gateway requires transfer permission to the external model for the entire
+input and checks the named program’s flow. Scribe receives the answer
+through a generation-bound host operation. The provider projection contains
+only the revision and the selected name with its four-valued status.
+The host supplies no ranker, raw observations or proof in this mode.
+Re-reading a generation reauthorizes the answer. Revocation cannot retract
+bytes already received by an external provider.</p>
+<h2 id="release-boundaries"><a class="header" href="#release-boundaries">Release boundaries</a></h2>
+<p>The shared database head lock and journal fence protect the private write.
+SpiceDB, Registry activation and external delivery still use fresh point
+decisions. They do not participate in one distributed commit. Fencing a
+domain stops its replay. Reconciliation after rotation requires the owner.
+Keep deployments requiring serialized external release disabled. Retain
+the private ledger during rollback. Stop new publication and drain readers
+before switching back to a compatible service revision.</p>
+<p>This profile does not implement arbitrary historical queries, automatic
+identity changes, causal identification or cross-package evidence sharing.
+The <a href="#consumer-contracts-for-eskg">consumer contracts</a> describe their additional
+requirements. The <a href="../../tests/e2e/fixtures/paths/README.html">qualification scenarios</a>
+separate the browser and model lifecycle from native pipeline execution.</p>
+<h2 id="integration-evidence"><a class="header" href="#integration-evidence">Integration evidence</a></h2>
+<p>The base was Galadril <code>1049d1d36</code> on main. The last application change
+was <code>a5ca1fa94</code>. Commit <code>f58556bcc</code> only changed Registry test setup.
+All Bazel build and test actions below used BuildBuddy Linux execution with
+local fallback disabled. The two end-to-end tests ran against disposable
+services with their own databases. The targeted invocations disabled reuse
+of test results.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Check</th><th>Observation</th></tr>
+</thead>
+<tbody>
+<tr><td><a href="https://app.buildbuddy.io/invocation/019db618-e93c-463a-9d5c-38695aaa9c3d">Final consumer replay</a></td><td>Five targets passed on the application diff. The lifecycle took 632.0 s and the pipeline took 379.2 s, including provisioning.</td></tr>
+<tr><td><a href="https://app.buildbuddy.io/invocation/e00aa33d-8cc4-4a42-9256-48ced79912f7">Compatibility with existing consumers</a></td><td>All three tests passed on <code>f58556bcc</code>, covering the official application lifecycle, generic plugin instances and Pengolo checkpoints.</td></tr>
+<tr><td><a href="https://app.buildbuddy.io/invocation/3b887a84-3caa-4efc-93b6-4ba6f1581162">Gateway, journal and browser checks</a></td><td>Eight targets passed including private maintenance and revocation. Gateway reported 841 passes, one ignored test and no failures.</td></tr>
+<tr><td><a href="https://app.buildbuddy.io/invocation/67009763-49cb-4165-9c94-09c893a2a23c">Migration and service contracts</a></td><td>Eight targets passed including byte comparison of the packaged migration, Scribe, Registry, Vision, Studio and SDK contracts.</td></tr>
+<tr><td><a href="https://app.buildbuddy.io/invocation/52b539ee-b796-4893-afec-eac562e1280e">Chromium extension scenario</a></td><td>The extension browser spec passed. The lifecycle separately exercised the actual Gateway in Chromium.</td></tr>
+<tr><td><a href="https://app.buildbuddy.io/invocation/e27bddea-af66-4a14-b576-0bf1b2ef8fda">Rust documentation and scoped coverage</a></td><td>Both documentation targets and eight instrumented tests passed. The repository captured their LCOV with source identity verification. No workspace-wide percentage is inferred.</td></tr>
+<tr><td><a href="https://app.buildbuddy.io/invocation/b1115483-7243-494c-9635-b9bebf733baf">Registry validation</a> and <a href="https://app.buildbuddy.io/invocation/bc3f16bd-1c62-4d1a-9f40-44f20aef0c3e">Rust checks</a></td><td>Registry tests passed again after replacing two unchecked JSON writes in their setup. Rustfmt and Clippy passed for Gateway and Registry, including both test targets.</td></tr>
+</tbody>
+</table>
+</div>
+<p>The lifecycle compares maintained and freshly computed proofs through five
+revisions, a Gateway restart, a browser replay and a tenant boundary. It
+compares the fixture provider’s receipt to the exact authorized conclusion
+and revision, then withdraws the reader grant and rejects further reads.
+The pipeline compares a broker notification to the native tenant ledger,
+requires live raw and pipeline grants and checks one revision and activation
+after two identical requests. The two scenarios use different databases.
+The tests establish neither production model quality nor a single atomic
+transaction from Kafka to the model provider.</p>
+<p>To reproduce, use the repository’s authenticated BuildBuddy configuration.
+Run the following on a Linux BuildBuddy runner with the matching checkout.</p>
+<pre><code class="language-sh">bazel test --config=ci --config=release --config=ci-test \
+  --spawn_strategy=remote --strategy=TestRunner=remote \
+  --noremote_local_fallback --nocache_test_results --keep_going \
+  //tests/e2e:knowledge_lifecycle_test //tests/e2e:knowledge_pipeline_test \
+  //platform/vision/tests/knowledge:test_knowledge \
+  //plugins/tests:frontend_contract_test //plugins/tests:instance_sdk_test
+</code></pre>
+<h3 id="failed-checks-and-remaining-limits"><a class="header" href="#failed-checks-and-remaining-limits">Failed checks and remaining limits</a></h3>
+<ul>
+<li>Early builds stopped on dependency lock drift and an asynchronous Rust
+lifetime error in the journal guard. The lock now reflects the Gateway
+dependencies. The owned publication retains the checked state across
+every transaction stage. Resolving Intake on a macOS client also selected
+different native dependencies. The Linux runner used the approved pins.</li>
+<li>The <a href="https://app.buildbuddy.io/invocation/4019f425-987d-49d0-a37c-640730a9fdf7">independent verifier</a>
+rejected a changed browser scope even though the first service lifecycle
+passed. The fix restored the published scope and separated the model
+domain. The independent verifier was left intact.</li>
+<li>The <a href="https://app.buildbuddy.io/invocation/414e01f4-96a6-4b30-9db8-afd592f025b1">first pipeline run</a>
+denied the uploader because the probe encoded the raw resource twice.
+Passing the original key to the existing SpiceDB client fixed the probe.
+Both positive and negative checks then passed under the application role.</li>
+<li>The <a href="https://app.buildbuddy.io/invocation/68f589eb-027c-4ceb-b904-d9097aaad6b6">first Rust checks</a>
+failed on two potentially panicking test accesses. Both now check the
+JSON object before insertion.</li>
+<li>The default remote runner exhausted its disk while resolving the global
+and Python dependency sets. The next runners requested 64 GB. Strict
+BasedPyright initially reported <a href="https://app.buildbuddy.io/invocation/cd60e2e1-325e-496c-b64b-1b3838f2084e">135 errors</a>.
+Comparing <a href="https://app.buildbuddy.io/invocation/00d6324d-c10d-448a-bdb1-6c0e8ce149ac">main</a>
+and the <a href="https://app.buildbuddy.io/invocation/11cab1f8-b7d5-404f-bb90-5c2e72410d50">application diff</a>
+after fixes showed 128 and 127 errors respectively. Every remaining
+diagnostic already occurred on main. None occurred in changed files.
+Architecture and Ruff passed. The repository-wide strict type check
+still fails.</li>
+<li>The <a href="https://app.buildbuddy.io/invocation/6c8d1c19-5bfa-47c5-bbd3-422bd8391cb2">presubmit invocation</a>
+on <code>41096044a</code> reached the <a href="https://app.buildbuddy.io/invocation/f11ee5c3-6e02-4372-a8e5-de7fcecad726">runner’s one-hour limit</a>.
+It reported 607 passing targets, including 424 cached results, and
+skipped 30 of the 637 selected by <code>bazel test //... --config=ci-presubmit</code>
+with the CI release settings. That invocation remains unsuccessful.</li>
+</ul>
+<h3 id="presubmit-reconciliation"><a class="header" href="#presubmit-reconciliation">Presubmit reconciliation</a></h3>
+<p>The exact set of 30 skipped labels was compared with successful target
+results from the invocations above and below. The final consumer replay on
+<code>a5ca1fa94</code> covered the two knowledge scenarios. The compatibility run on
+<code>f58556bcc</code> covered three more. The remaining 25 passed in these seven
+BuildBuddy runs on <code>f58556bcc</code> with the same presubmit filters.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Group</th><th style="text-align: right">Passing targets</th></tr>
+</thead>
+<tbody>
+<tr><td><a href="https://app.buildbuddy.io/invocation/301f73dd-f78c-4f43-a64d-7d02d8da43f6">Authentication, Studio and proxy</a></td><td style="text-align: right">4</td></tr>
+<tr><td><a href="https://app.buildbuddy.io/invocation/a67b4be0-fbdb-44eb-bedd-9dcb45942e42">GOL, uploads, publication and notifications</a></td><td style="text-align: right">4</td></tr>
+<tr><td><a href="https://app.buildbuddy.io/invocation/2e98e131-f219-467f-b965-f060b641a880">JVM Intake, Vision and Bronze</a></td><td style="text-align: right">4</td></tr>
+<tr><td><a href="https://app.buildbuddy.io/invocation/c60573d1-0d1a-4f07-ba85-7724bdfc5be3">Native Intake and Vision</a></td><td style="text-align: right">3</td></tr>
+<tr><td><a href="https://app.buildbuddy.io/invocation/84884f20-704c-4169-9c77-2b364c653f81">Causal studies and partition inference</a></td><td style="text-align: right">3</td></tr>
+<tr><td><a href="https://app.buildbuddy.io/invocation/0a44f9a2-d384-47ac-87e8-a85e95805ae8">Scenarios and decision discovery</a></td><td style="text-align: right">3</td></tr>
+<tr><td><a href="https://app.buildbuddy.io/invocation/f1667af9-3bf6-471c-a15b-12946139a1ca">Models, discovery and the Vision coverage gate</a></td><td style="text-align: right">4</td></tr>
+</tbody>
+</table>
+</div>
+<p>All 637 distinct presubmit labels have a passing observation across these
+revisions. The changes after the interrupted run were the shared Vision
+validator names, Python typing and test fixtures. Recheck the exact merge
+revision in CI. The presubmit selection excludes periodic, benchmark and
+image-layout tags. These results do not authorize deployment or migration
+of a live database.</p>
 <div style="break-before: page; page-break-before: always;"></div>
 <h1 id="eskg-architecture-decisions-and-acceptance-plan"><a class="header" href="#eskg-architecture-decisions-and-acceptance-plan">ESKG architecture decisions and acceptance plan</a></h1>
 <p><strong>Scope.</strong> Extend the existing Galadril kernel. Leave GOL, LI-ESKG and Amarth unchanged. No operational migration, release, approval of new authority or deployment is included. This record specifies the target. Evidence is listed separately for each phase.</p>
@@ -10019,6 +10198,8 @@ Use <strong>GOL-defined occurrences with named roles, separate statements and in
 <p>The implementation reviews must repeat these checks on concrete code, tests and failure traces. Any divergence, omitted permission dependency or unverified handoff blocks release.</p>
 <div style="break-before: page; page-break-before: always;"></div>
 <h1 id="consumer-contracts-for-eskg"><a class="header" href="#consumer-contracts-for-eskg">Consumer contracts for ESKG</a></h1>
+<p>The <a href="#eskg-v2-in-the-plugin-instance-lifecycle">v2 integration</a> describes the implemented observation
+profile and the limits of its authority and recovery guarantees.</p>
 <p>This document defines candidate handoffs for review after qualification.
 It establishes no network endpoint, deployed ontology, claim of calibration
 or right to install or publish. Consumers remain independent owners of
