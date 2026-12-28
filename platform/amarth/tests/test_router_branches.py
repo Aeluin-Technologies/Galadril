@@ -910,15 +910,14 @@ def test_investigation_rejects_unsupported_effective_designs() -> None:
     """Validate measurements and the actual MCI history after 2*tau_max."""
     rng = np.random.default_rng(832)
     index = pd.date_range("2026-01-01", periods=80, freq="s", tz="UTC")
-    frame = pd.DataFrame(
-        rng.normal(size=(80, 2)), columns=["x", "y"], index=index
-    )
+    sample = rng.normal(size=(80, 2))
+    frame = pd.DataFrame(sample, columns=["x", "y"], index=index)
     impulse = np.zeros(80)
     impulse[0] = 1.0
     invalid = (
         frame.assign(y=impulse),
-        frame.assign(y=frame["x"] * 2.0),
-        frame.assign(y=np.roll(frame["x"], 1)),
+        frame.assign(y=sample[:, 0] * 2.0),
+        frame.assign(y=np.roll(sample[:, 0], 1)),
         frame.assign(y=np.arange(80, dtype=np.int64) + 2**53),
     )
     with patch.object(PCMCI, "run_pcmci") as fit:
@@ -944,11 +943,12 @@ def test_investigation_checks_the_whole_panel_before_fitting() -> None:
             (right, left),
             (left, right, right),
             (left, right.iloc[:12]),
-            (left, right.drop(index=right.index[12])),
+            (left, right.drop(index=index[52])),
             (left, right[["y", "x"]]),
             (left, right.assign(y=np.nan)),
             (left, right.assign(y=1.0)),
             (left, right.assign(y="1.0")),
+            (left, right.assign(y=pd.to_timedelta(np.arange(40), unit="s"))),
             (left, right.rename(columns={"y": "x"})),
             (left.assign(z=0.0),),
             (left.tz_localize(None),),

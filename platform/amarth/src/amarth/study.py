@@ -190,7 +190,9 @@ def _provider_records(
             if record.status == "estimated" and (
                 decision is None or decision.status != "identified"
             ):
-                raise ValueError("Estimated total requires prior identification")
+                raise ValueError(
+                    "Estimated total requires prior identification"
+                )
     return records
 
 
