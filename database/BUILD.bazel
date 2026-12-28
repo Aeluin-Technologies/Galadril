@@ -37,6 +37,7 @@ copy_to_directory(
     ],
     root_paths = ["database", "platform/eskg/postgres"],
     replace_prefixes = {"schema.sql": "docker-entrypoint-initdb.d/005-eskg-v2.sql"},
+    visibility = ["//database/tests:__pkg__"],
 )
 
 bool_flag(
@@ -142,5 +143,5 @@ filegroup(
         "docker-entrypoint-initdb.d/003-install-extensions.sh",
         "docker-entrypoint-initdb.d/004-create-galadril-app.sh",
     ],
-    visibility = ["//tests/e2e:__pkg__"],
+    visibility = ["//database/tests:__pkg__", "//tests/e2e:__pkg__"],
 )

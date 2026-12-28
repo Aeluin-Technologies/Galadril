@@ -53,7 +53,9 @@ py_test(
     data = [
         "//database:Dockerfile",
         "//database:ldconfig-retry.sh",
+        "//database:build_context",
         "//database:database_initialization",
+        "//database:pipeline_e2e_initialization",
         "//database:role_initialization",
         "//database:tags",
     ],
