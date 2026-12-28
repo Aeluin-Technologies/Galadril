@@ -1,5 +1,6 @@
 """Paired static discovery evaluation."""
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from importlib import import_module
 from itertools import combinations
@@ -229,6 +230,8 @@ class Trial:
     method: Method
     units: int
     status: str
+    adapter_status: str
+    reference_status: str
     actual: Matrix | None
     reference: Matrix | None
     score: Score | None
@@ -237,10 +240,60 @@ class Trial:
     warnings: tuple[str, ...]
 
 
+def eligible(case: int, method: Method) -> bool:
+    """Derive the scoring domain from the frozen design, never from outputs."""
+    if case not in range(1, 7) or method not in METHODS:
+        raise ValueError("Unknown panel profile")
+    return case < 4 or (case == 4 and method == "fci")
+
+
+@dataclass(frozen=True)
+class _Call:
+    status: str = "skipped"
+    matrix: Matrix | None = None
+
+
+def _attempt(search: Callable[[], Matrix], *, adapter: bool) -> _Call:
+    try:
+        return _Call("ok", search())
+    except Exception as error:
+        # Keep each outcome even when the companion provider fails. Only
+        # input covariance checks constitute a scientific data refusal.
+        if (
+            adapter
+            and type(error) is ValueError
+            and error.args
+            in (
+                ("Singular covariance",),
+                ("Unstable covariance",),
+                ("Nonfinite covariance",),
+            )
+        ):
+            return _Call(f"abstained: {error}")
+        return _Call(f"failed: {error!r}")
+
+
+def _expected_refusal(case: int, error: ValidationError) -> bool:
+    reason = (
+        "PC and GES require causal sufficiency"
+        if case == 4
+        else "Unsupported static design"
+    )
+    issues = error.errors(
+        include_input=False, include_context=False, include_url=False
+    )
+    return (
+        len(issues) == 1
+        and issues[0]["loc"] == ()
+        and issues[0]["type"] == "value_error"
+        and issues[0]["msg"] == f"Value error, {reason}"
+    )
+
+
 def _replay(
     case: int, method: Method, data: Data, rows: Rows
-) -> tuple[str, Matrix | None, Matrix | None]:
-    excluded = case > 4 or (case == 4 and method != "fci")
+) -> tuple[str, _Call, _Call]:
+    excluded = not eligible(case, method)
     try:
         design = StaticDesign(
             method=method,
@@ -253,18 +306,23 @@ def _replay(
             causal_sufficiency=case != 4,
         )
     except ValidationError as error:
-        reason = "sufficiency" if case == 4 else "Unsupported static design"
-        if excluded and reason in str(error):
-            return "refused", None, None
-        return "unexpected_refusal", None, None
+        status = (
+            "refused"
+            if excluded and _expected_refusal(case, error)
+            else "unexpected_refusal"
+        )
+        return status, _Call(), _Call()
     if excluded:
-        return "admitted", None, None
-    raw = _official(method, data.copy())
-    try:
-        actual = fit_static(rows, design).matrix
-    except ValueError as error:
-        return f"abstained: {error}", None, raw
-    return "matched" if raw == actual else "mismatch", actual, raw
+        return "admitted", _Call(), _Call()
+    reference = _attempt(lambda: _official(method, data.copy()), adapter=False)
+    adapter = _attempt(lambda: fit_static(rows, design).matrix, adapter=True)
+    if reference.matrix is None or adapter.status.startswith("failed:"):
+        status = "failed"
+    elif adapter.matrix is None:
+        status = "abstained"
+    else:
+        status = "matched" if reference.matrix == adapter.matrix else "mismatch"
+    return status, adapter, reference
 
 
 def evaluate(case: int, split: int, repetition: int) -> tuple[Trial, ...]:
@@ -279,16 +337,20 @@ def evaluate(case: int, split: int, repetition: int) -> tuple[Trial, ...]:
         with catch_warnings(record=True) as events:
             simplefilter("always")
             try:
-                status, actual, reference = _replay(case, method, data, rows)
+                status, adapter, reference = _replay(case, method, data, rows)
             except Exception as error:
                 # One failed search must not erase the other paired outcomes.
-                status, actual, reference = f"failed: {error!r}", None, None
+                status, adapter, reference = (
+                    f"failed: {error!r}",
+                    _Call(),
+                    _Call(),
+                )
         elapsed = perf_counter_ns() - start
         score = None
         control = None
-        if case < 4 or (case == 4 and method == "fci"):
+        if eligible(case, method):
             expected = truth(case, method)
-            score = measure(method, expected, actual)
+            score = measure(method, expected, adapter.matrix)
             size = score.skeleton.tp + score.skeleton.fp
             control = _counts(
                 _adjacent(expected), {PAIRS[int(k)] for k in order[:size]}
@@ -301,8 +363,10 @@ def evaluate(case: int, split: int, repetition: int) -> tuple[Trial, ...]:
                 method,
                 len(rows),
                 status,
-                actual,
-                reference,
+                adapter.status,
+                reference.status,
+                adapter.matrix,
+                reference.matrix,
                 score,
                 control,
                 elapsed,
