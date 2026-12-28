@@ -4,6 +4,18 @@ load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
 # gazelle:resolve py amarth.estimation.dowhy //platform/amarth/src/amarth
 # gazelle:resolve py amarth.estimation.heterogeneous //platform/amarth/src/amarth
 
+py_test(
+    name = "test_population_effect",
+    srcs = ["test_population_effect.py"],
+    data = [":population_effect"],
+    legacy_create_init = False,
+    deps = [
+        "//platform/amarth/src/amarth/trials:population_effect",
+        "@pip//networkx",
+        "@pip//pandas",
+    ],
+)
+
 py_binary(
     name = "replay_trial",
     testonly = True,
