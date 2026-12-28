@@ -6,7 +6,7 @@ from collections.abc import Hashable, Mapping
 from importlib import import_module
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Literal, Protocol, TypedDict, runtime_checkable
+from typing import Literal, Protocol, TypedDict, TypeIs, runtime_checkable
 from unittest.mock import Mock, patch
 
 import lightgbm as lgb
@@ -1089,7 +1089,9 @@ def test_effect_output_requires_one_finite_scalar_per_observation(
     embedding_frame: pd.DataFrame, effects: object
 ) -> None:
     estimate = SimpleNamespace(
-        estimator=SimpleNamespace(effect=Mock(return_value=np.asanyarray(effects)))
+        estimator=SimpleNamespace(
+            effect=Mock(return_value=np.asanyarray(effects))
+        )
     )
     with (
         patch(
@@ -1122,6 +1124,10 @@ class _DirectDML(Protocol):
     def effect_interval(
         self, X: object, *, T0: int, T1: int, alpha: float
     ) -> object: ...
+
+
+def _provider_pair(value: object) -> TypeIs[tuple[object, ...]]:
+    return isinstance(value, tuple)
 
 
 def test_observed_mean_interval_matches_independent_econml_fit() -> None:
@@ -1180,7 +1186,7 @@ def test_observed_mean_interval_matches_independent_econml_fit() -> None:
     interval = model.ate_interval(
         frame[["X"]].to_numpy(dtype=np.float64), T0=0, T1=1, alpha=0.05
     )
-    assert isinstance(interval, tuple) and len(interval) == 2
+    assert _provider_pair(interval) and len(interval) == 2
     np.testing.assert_allclose(
         result.observed_mean_ci95,
         np.asarray(interval, dtype=np.float64).reshape(-1),
@@ -1193,6 +1199,7 @@ def test_observed_mean_interval_matches_independent_econml_fit() -> None:
         expected = model.effect_interval(
             np.array([[point]]), T0=0, T1=1, alpha=0.05
         )
+        assert _provider_pair(expected) and len(expected) == 2
         assert observed is not None
         np.testing.assert_allclose(
             observed,
@@ -1286,9 +1293,24 @@ def test_invalid_point_requests_fail_before_fit(
 )
 def test_point_refusals_are_local_and_preserve_order(failure: object) -> None:
     """Only supported points reach EconML, each with its own unit contrast."""
-    interval = Mock(
-        side_effect=[failure, (np.array([0.0]), np.array([1.0]))]
-    )
+    requests: list[tuple[float, int, int, float]] = []
+
+    def interval(
+        values: np.ndarray[tuple[int, ...], np.dtype[np.float64]],
+        *,
+        T0: int,
+        T1: int,
+        alpha: float,
+    ) -> object:
+        if values.shape != (1, 1):
+            raise ValueError("Unexpected point axes")
+        requests.append((float(values.item()), T0, T1, alpha))
+        if len(requests) == 1:
+            if isinstance(failure, Exception):
+                raise failure
+            return failure
+        return np.array([0.0]), np.array([1.0])
+
     fitted = SimpleNamespace(
         effect=Mock(side_effect=[np.array([1.5]), np.array([0.5])]),
         effect_interval=interval,
@@ -1300,10 +1322,7 @@ def test_point_refusals_are_local_and_preserve_order(failure: object) -> None:
         (-0.5, (0.0, 1.0)),
         (1.75, None),
     )
-    assert interval.call_count == 2
-    for call, point in zip(interval.call_args_list, (0.5, -0.5), strict=True):
-        np.testing.assert_array_equal(call.args[0], [[point]])
-        assert call.kwargs == {"T0": 0, "T1": 1, "alpha": 0.05}
+    assert requests == [(0.5, 0, 1, 0.05), (-0.5, 0, 1, 0.05)]
 
 
 def test_point_prediction_must_match_the_fitted_effect_surface() -> None:

@@ -381,7 +381,9 @@ class EmbeddingConfounderEstimator:
                     estimator.estimator,
                     interval_modifiers,
                     modifier=modifier,
-                    treatment=df[treatment].to_numpy(dtype=np.float64),
+                    treatment=df.loc[:, [treatment]]
+                    .to_numpy(dtype=np.float64)
+                    .ravel(),
                     ate=float(ate),
                     slope=modifier_slope,
                     repeated=not df[modifier_name].is_unique,
