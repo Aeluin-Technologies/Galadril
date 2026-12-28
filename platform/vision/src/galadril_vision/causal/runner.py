@@ -8,6 +8,7 @@ from collections.abc import AsyncGenerator, Iterable, Mapping, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from math import isfinite
 from typing import (
     TYPE_CHECKING,
     Literal,
@@ -171,6 +172,24 @@ def _make_cache_key(payload: Mapping[str, object]) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
+def _relationship_digest(edge: GraphRelationshipObservation) -> bytes:
+    """Commit to one admitted occurrence, including its evidence revision."""
+    try:
+        encoded = orjson.dumps(
+            (
+                edge.source_node_id,
+                edge.target_node_id,
+                edge.relationship_type,
+                edge.observed_at,
+                edge.properties,
+            ),
+            option=orjson.OPT_SORT_KEYS,
+        )
+    except orjson.JSONEncodeError:
+        raise GolDenied("Causal relationship unavailable") from None
+    return hashlib.sha256(encoded).digest()
+
+
 def _discovery_identity(window: ObservationWindow) -> str:
     """Bind the scalar study projection and discovery-only graph inputs.
 
@@ -185,19 +204,11 @@ def _discovery_identity(window: ObservationWindow) -> str:
                     (position, row.embeddings), option=orjson.OPT_SORT_KEYS
                 )
             )
-    for edge in window.relationships:
-        digest.update(
-            orjson.dumps(
-                (
-                    edge.source_node_id,
-                    edge.target_node_id,
-                    edge.relationship_type,
-                    edge.observed_at,
-                    edge.properties,
-                ),
-                option=orjson.OPT_SORT_KEYS,
-            )
-        )
+    # AGE may return an arbitrary permutation. Discovery counts occurrences,
+    # so retain duplicates while sorting only fixed-width commitments.
+    digest.update(b"\x00relationships/v1\x00")
+    for occurrence in sorted(map(_relationship_digest, window.relationships)):
+        digest.update(occurrence)
     return digest.hexdigest()
 
 
@@ -610,7 +621,7 @@ async def _load_embedding_rows(
                 + """
                   AND created_at >= %s AND created_at <= %s
                   AND entity_id = ANY(%s::text[])
-                ORDER BY created_at ASC
+                ORDER BY created_at ASC, id ASC
                 LIMIT %s
                 """,
                 (
@@ -649,7 +660,7 @@ async def _load_event_rows(
                 FROM eskg_events
                 WHERE event_time >= %s AND event_time <= %s
                   AND event_id = ANY(%s::text[])
-                ORDER BY event_time ASC
+                ORDER BY event_time ASC, event_id ASC
                 LIMIT %s
                 """,
                 (window_start, window_end, list(event_ids), max_rows),
@@ -700,6 +711,10 @@ def _numeric_properties(values: Mapping[str, object]) -> dict[str, float]:
 def _relationship_properties(
     values: Mapping[str, object],
 ) -> dict[str, str | float | int | bool | None]:
+    # orjson encodes nonfinite floats as null. Reject before computing an
+    # identity so a malformed property cannot replay a valid null value.
+    if any(isinstance(v, float) and not isfinite(v) for v in values.values()):
+        raise GolDenied("Causal relationship unavailable")
     return {
         key: value
         for key, value in values.items()
