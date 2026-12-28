@@ -4,6 +4,7 @@
 pub mod support;
 
 use std::cell::Cell;
+use std::time::Instant;
 
 use anyhow::{Result, ensure};
 use eskg_core::Key;
@@ -61,7 +62,22 @@ fn command(study: &Dossier, head: Head) -> Result<Command> {
 
 #[tokio::test]
 async fn publication_survives_retry_and_preserves_history() -> Result<()> {
-    let (old, new) = paired_fixture::revisions().map_err(|_| Refused)?;
+    let start_provider = Instant::now();
+    let replay =
+        tokio::process::Command::new("platform/amarth/tests/replay_trial")
+            .kill_on_drop(true)
+            .output()
+            .await?;
+    let provider = start_provider.elapsed();
+    ensure!(replay.status.success() && replay.stdout.len() <= 32768);
+    let review = Instant::now();
+    let (old, new) = paired_fixture::verified_replays(&replay.stdout)
+        .map_err(|_| Refused)?;
+    let approval = review.elapsed();
+    let changed = replay.stdout.strip_suffix(b"\n").ok_or(Refused)?;
+    let mut invalid = changed.to_vec();
+    invalid.extend_from_slice(b" \n");
+    ensure!(paired_fixture::verified_replays(&invalid).is_err());
     let first = command(&old, Head::GENESIS)?;
     let host = Host {
         deny: Cell::new(None),
@@ -71,8 +87,10 @@ async fn publication_survives_retry_and_preserves_history() -> Result<()> {
     let mut conn = connect(&options).await?;
     support::install(&mut conn).await?;
     let mut journal = PgJournal(&mut conn);
+    let record = Instant::now();
     let pending =
         transact(&mut journal, &approved, &first, Action::Record).await?;
+    let recorded = record.elapsed();
     let result = old.candidate(pending.recorded_at());
     ensure!(result.postings.len() >= 72);
     let mut incomplete = result.clone();
@@ -106,11 +124,13 @@ async fn publication_survives_retry_and_preserves_history() -> Result<()> {
         transact(&mut journal, &approved, &first, Action::Record).await? ==
             pending
     );
+    let activate = Instant::now();
     let State::Active(original) =
         transact(&mut journal, &approved, &first, publish).await?
     else {
         anyhow::bail!("missing original")
     };
+    let activated = activate.elapsed();
     let second = command(&new, original.head)?;
     let next = Verified::new(&host, &new);
     ensure!(
@@ -140,6 +160,7 @@ async fn publication_survives_retry_and_preserves_history() -> Result<()> {
     drop(conn);
     let mut reopened = connect(&options).await?;
     let mut journal = PgJournal(&mut reopened);
+    let read = Instant::now();
     ensure!(
         transact(&mut journal, &next, &second, Action::Read).await? ==
             State::Active(current)
@@ -147,6 +168,14 @@ async fn publication_survives_retry_and_preserves_history() -> Result<()> {
     ensure!(
         transact(&mut journal, &approved, &first, publish).await? ==
             State::Active(original)
+    );
+    println!(
+        "TRIAL_NS provider_pair_with_startup={} gol_pair_with_layout={} first_record={} first_activation={} current_and_historical_read={}",
+        provider.as_nanos(),
+        approval.as_nanos(),
+        recorded.as_nanos(),
+        activated.as_nanos(),
+        read.elapsed().as_nanos()
     );
     for denied in [Rights::Historical, Rights::Current] {
         host.deny.set(Some(denied));
