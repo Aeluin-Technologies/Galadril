@@ -90,3 +90,26 @@ absolute standardized bias across the two cells ≤0.10 per target, null
 rejection Wilson interval within [0.03,0.07], coverage Wilson intervals within
 [0.90,0.98] and paired upper bounds ≤0. Incomplete inference cannot pass its
 gate. This experiment supplies no selection among different reference methods.
+
+## Reading the evidence
+
+Read `agreement` and `calibration.verdict` independently in `summary.json`.
+The former requires complete numerical pairs and matching p-value availability.
+A provider error, including a failed inference extraction, fails execution
+after archival. Separate `inference_errors` fields preserve failed operations
+and exception types alongside all remaining valid outputs. An absent Amarth
+point has ambiguous cause and counts as a missing estimate. Only a documented
+support refusal enters the refusal count.
+
+Each entry in `calibration.criteria` applies the rules above. Replay results
+are descriptive. For calibration, an in-band rate with a Wilson interval
+extending outside the band is inconclusive. An out-of-band rate fails.
+A missing interval series is unavailable and a partial panel is incomplete.
+Only a complete passing set can yield a positive verdict. The current Amarth
+adapter lacks interval outputs, so full calibration cannot pass. A green
+Bazel result alone establishes no scientific approval.
+
+Timing records separate input copy, public provider call, subsequent extraction
+and total duration. The Amarth public call includes internal identification,
+fit and its own extraction. Direct EconML exposes fit separately. Call and
+extraction subtotals cover completed predictions only, with their own count.
