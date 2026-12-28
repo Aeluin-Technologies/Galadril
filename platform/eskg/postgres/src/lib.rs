@@ -12,6 +12,7 @@ mod effect;
 mod maintenance;
 mod postgres;
 mod receipt;
+mod transition;
 
 pub use application::*;
 pub use binding::*;
