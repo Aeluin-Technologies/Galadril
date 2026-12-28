@@ -76,7 +76,13 @@ capacity and retry budgets per authorized domain.
    domain lock, rechecks its envelope, indexed identity and business keys,
    clocks, proof, output, contiguous postings and outbox, then compares
    the complete receipt with the independently admitted predecessor digest.
-   Only one batch can be pending per domain. An exact retry
+   Only one batch can be pending per domain. Before recording, retrying
+   a pending input or activating it, require READ COMMITTED and inspect
+   the journal after locking the frontier. The sole allowed obligation
+   is the one at the requested next position. A later journal entry
+   blocks the append even if its pending marker is absent. This prevents
+   publishing into a gap after incomplete restoration. Reconciliation
+   remains an operator decision. An exact retry
    can recover pending state or an already published result. The host
    must retain the original command for retry.
 2. `Activate` requires the exact recorded envelope, live epoch, position

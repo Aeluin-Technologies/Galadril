@@ -18,6 +18,13 @@ impl From<sqlx::Error> for Refused {
     }
 }
 
+/// A settled read cannot coexist with an obligation. An append may
+/// recover the exact obligation for the next position.
+enum Tail {
+    Settled,
+    Append,
+}
+
 pub(crate) struct Operation<'a, G> {
     pub(crate) admitted: Admitted<'a, G>,
     pub(crate) position: i64,
@@ -39,8 +46,23 @@ impl<G: Guard> Operation<'_, G> {
         if let Some(permit) = additional {
             permit.check(Stage::Locked, None)?;
         }
-        if let Action::ReadCurrent(pinned) = action {
-            self.require_current(conn, head, pinned).await?;
+        match action {
+            Action::ReadCurrent(pinned) => {
+                if pinned != head ||
+                    pinned.position != self.position ||
+                    pinned.position <= 0 ||
+                    pinned.digest == [0; 32]
+                {
+                    return Err(Refused);
+                }
+                self.require_tail(conn, Tail::Settled).await?;
+            },
+            Action::Record | Action::Activate(_)
+                if command.expected == head =>
+            {
+                self.require_tail(conn, Tail::Append).await?;
+            },
+            _ => {},
         }
         self.lookup(conn, envelope, head, effect).await
     }
@@ -56,25 +78,18 @@ impl<G: Guard> Operation<'_, G> {
     /// The frontier lock serializes writers, but recording an input does
     /// not advance the frontier. A lock waiter needs a fresh statement
     /// snapshot to see any successor committed while it waited.
-    async fn require_current(
+    async fn require_tail(
         &self,
         conn: &mut PgConnection,
-        locked: Head,
-        pinned: Head,
+        tail: Tail,
     ) -> Result<(), Refused> {
-        if pinned != locked ||
-            pinned.position != self.position ||
-            pinned.position <= 0 ||
-            pinned.digest == [0; 32]
-        {
-            return Err(Refused);
-        }
         let scope = &self.admitted.command.scope;
-        let settled: bool = sqlx::query_scalar(
+        let consistent: bool = sqlx::query_scalar(
             "SELECT current_setting('transaction_isolation') = 'read committed'
                 AND NOT EXISTS (
                     SELECT 1 FROM eskg.pending
                     WHERE tenant=$1 AND domain_key=$2
+                      AND NOT ($4 AND position=$3)
                 )
                 AND NOT EXISTS (
                     SELECT 1 FROM eskg.journal
@@ -83,10 +98,11 @@ impl<G: Guard> Operation<'_, G> {
         )
         .bind(scope.tenant.as_str())
         .bind(scope.domain.as_str())
-        .bind(pinned.position)
+        .bind(self.position)
+        .bind(matches!(tail, Tail::Append))
         .fetch_one(conn)
         .await?;
-        if !settled {
+        if !consistent {
             return Err(Refused);
         }
         Ok(())
