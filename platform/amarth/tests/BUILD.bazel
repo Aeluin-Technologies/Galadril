@@ -303,3 +303,13 @@ py_test(
         "@pip//tigramite",
     ],
 )
+
+rust_binary(
+    name = "review_finite",
+    testonly = True,
+    srcs = ["receipts/main.rs"],
+    crate_root = "receipts/main.rs",
+    edition = "2024",
+    visibility = ["//benchmarks/science/amarth_inference:__pkg__"],
+    deps = [":paired_fixture"],
+)

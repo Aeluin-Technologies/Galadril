@@ -93,3 +93,18 @@ py_test(
         "//benchmarks/science:evidence",
     ],
 )
+
+py_test(
+    name = "finite_gol_test",
+    size = "medium",
+    srcs = [
+        "finite_gol_test.py",
+        "finite_test.py",
+    ],
+    data = [
+        ":finite_replay",
+        "//platform/amarth/tests:review_finite",
+    ],
+    imports = ["../.."],
+    deps = [":finite"],
+)
