@@ -28,6 +28,7 @@
   - [Qualification](science/amarth/qualification.md)
   - [Cooperation between scientific engines](science/amarth/cooperation.md)
   - [Paired evaluation of cooperation](science/amarth/cooperation-protocol.md)
+  - [Allocation in split registers](science/amarth/split-allocation.md)
   - [Historical evidence](science/amarth/ledger/README.md)
 
 - [Operations](operations/telemetry.md)
