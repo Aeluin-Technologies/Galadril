@@ -26,6 +26,7 @@ pub struct Slot {
     pub(crate) receipt: Vec<u8>,
     pub(crate) obligations: BTreeSet<Commitment>,
     pub(crate) record: Vec<u8>,
+    pub(crate) seal: Commitment,
     provenance: Commitment,
     flow: Flow,
 }
@@ -104,6 +105,7 @@ impl Slot {
             receipt: receipt.to_vec(),
             obligations: checked.obligations().clone(),
             record,
+            seal: seal.audit().0,
             provenance: eskg_postgres::Canonical::digest(&lineage),
             flow: checked.label().clone(),
         })

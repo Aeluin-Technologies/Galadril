@@ -52,6 +52,9 @@ impl Dossier {
         if model.kind != ResultKind::Mechanism ||
             identification.kind != ResultKind::Identification ||
             estimate.kind != ResultKind::Estimate ||
+            model.seal == identification.seal ||
+            model.seal == estimate.seal ||
+            identification.seal == estimate.seal ||
             !model.same_study(&identification) ||
             !model.same_study(&estimate) ||
             model.receipt != evidence.canonical().map_err(|_| Refused)?

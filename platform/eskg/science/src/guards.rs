@@ -70,10 +70,12 @@ impl Guards<'_> {
         input: &ScientificInput<'_>,
         seal: &Obligation,
     ) -> bool {
-        std::ptr::eq(seal.handle(), input.seal) &&
+        seal.pin != self.control.pin &&
+            std::ptr::eq(seal.handle(), input.seal) &&
             self.roots.len() == input.roots.len() &&
             self.roots.iter().zip(input.roots).all(|(guard, root)| {
-                std::ptr::eq(guard.handle(), root.dependency)
+                guard.pin != seal.pin &&
+                    std::ptr::eq(guard.handle(), root.dependency)
             })
     }
 }
