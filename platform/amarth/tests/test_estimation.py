@@ -1082,13 +1082,14 @@ def test_heterogeneous_estimator_rejects_invalid_effect_results(
         [1.0, float("nan"), 2.0],
         [1.0, 2.0, float("inf")],
         [[1.0, 2.0, 3.0]],
+        np.ma.array([1.0, 2.0, 3.0], mask=[False, True, False]),
     ],
 )
 def test_effect_output_requires_one_finite_scalar_per_observation(
     embedding_frame: pd.DataFrame, effects: object
 ) -> None:
     estimate = SimpleNamespace(
-        estimator=SimpleNamespace(effect=Mock(return_value=np.asarray(effects)))
+        estimator=SimpleNamespace(effect=Mock(return_value=np.asanyarray(effects)))
     )
     with (
         patch(
@@ -1190,12 +1191,6 @@ def test_observed_mean_interval_matches_independent_econml_fit() -> None:
             (1.0, 3.0),
         ),
         (RuntimeError(), 2.0, [1, 2, 3], 0.03, None),
-        ((1.0, 3.0), 2.0, [3, 2, 1], 0.03, None),
-        ((1.0, 3.0), 2.0, [[1, 2, 3]], 0.03, None),
-        ((1.0, 3.0), 2.0, [1, np.nan, 3], 0.03, None),
-        ((1.0, 3.0), 2.1, [1, 2, 3], 0.03, None),
-        ((1.0, 3.0), np.array([2.0, 2.0]), [1, 2, 3], 0.03, None),
-        ((1.0, 3.0), np.nan, [1, 2, 3], 0.03, None),
     ],
 )
 def test_independent_observed_mean_evidence(
@@ -1224,6 +1219,36 @@ def test_independent_observed_mean_evidence(
     assert result.p_value == (p if isinstance(p, float) else None)
     if expected is not None:
         interval.assert_called_once_with(alpha=0.05)
+
+
+@pytest.mark.parametrize(
+    ("mean", "predictions"),
+    [
+        (2.0, np.array([3.0, 2.0, 1.0])),
+        (2.0, np.array([[1.0, 2.0, 3.0]])),
+        (2.0, np.array([1.0, np.nan, 3.0])),
+        (2.0, np.ma.array([1.0, 2.0, 3.0], mask=True)),
+        (2.1, np.array([1.0, 2.0, 3.0])),
+        (np.array([2.0, 2.0]), np.array([1.0, 2.0, 3.0])),
+        (np.nan, np.array([1.0, 2.0, 3.0])),
+    ],
+)
+@pytest.mark.parametrize("with_interval", [False, True])
+def test_substituted_mean_invalidates_both_statistics(
+    embedding_frame: pd.DataFrame,
+    mean: object,
+    predictions: object,
+    with_interval: bool,
+) -> None:
+    """A shared target mismatch disqualifies even a p-only report."""
+    inference = SimpleNamespace(
+        pred=predictions, mean_point=mean, pvalue=Mock(return_value=0.03)
+    )
+    if with_interval:
+        inference.conf_int_mean = Mock(return_value=(1.0, 3.0))
+    result = _estimate_with_inference(embedding_frame, inference)
+    assert result.p_value is None
+    assert result.observed_mean_ci95 is None
 
 
 def _estimate_with_inference(
