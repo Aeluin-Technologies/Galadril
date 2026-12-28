@@ -1,4 +1,5 @@
 load("@rules_python//python:defs.bzl", "py_library", "py_test")
+load("//benchmarks/science:worker.bzl", "REFERENCE_WORKER")
 
 py_library(
     name = "factorial",
@@ -14,4 +15,74 @@ py_test(
     srcs = ["factorial_test.py"],
     legacy_create_init = False,
     deps = [":factorial"],
+)
+
+py_library(
+    name = "projection",
+    testonly = True,
+    srcs = ["projection.py"],
+    imports = ["../.."],
+    deps = [
+        "//benchmarks/science/allocation:panel",
+        "//benchmarks/science/registers:provider",
+        "//benchmarks/science/registers:triads",
+    ],
+)
+
+py_test(
+    name = "projection_test",
+    size = "small",
+    srcs = ["projection_test.py"],
+    legacy_create_init = False,
+    deps = [":projection", "//benchmarks/science/allocation:generator"],
+)
+
+_PRIVATE = {
+    "test.EstimatedCPU": REFERENCE_WORKER["test.EstimatedCPU"],
+    "test.EstimatedMemory": REFERENCE_WORKER["test.EstimatedMemory"],
+    "test.container-image": "docker://docker.io/library/rust@sha256:c49256cbe5ea0188bc658a689500d70c41eb51f009a7a7be209caf60a944f3ec",
+    "test.network": "off",
+    "test.workload-isolation-type": "firecracker",
+}
+
+_ENV = {
+    "MKL_NUM_THREADS": "1",
+    "OMP_NUM_THREADS": "1",
+    "OPENBLAS_NUM_THREADS": "1",
+}
+
+py_library(
+    name = "linker",
+    testonly = True,
+    srcs = ["linker.py"],
+    data = [
+        "//benchmarks/science/cooperation/history:audit",
+        "//platform/amarth/tests/population:compile_reader",
+        "//platform/eskg/gol:register_profile",
+    ],
+    imports = ["../.."],
+    deps = [
+        ":projection",
+        "//benchmarks/science/registers:collective",
+        "//benchmarks/science/registers:provider",
+        "//benchmarks/science/registers:triads",
+    ],
+)
+
+py_test(
+    name = "cooperation_test",
+    size = "medium",
+    srcs = ["cooperation_test.py"],
+    env = _ENV,
+    exec_properties = _PRIVATE,
+    legacy_create_init = False,
+    tags = ["manual", "integration"],
+    deps = [
+        ":factorial",
+        ":linker",
+        ":projection",
+        "//benchmarks/science/allocation:generator",
+        "//benchmarks/science/registers:provider",
+        "//benchmarks/science/registers:triads",
+    ],
 )
