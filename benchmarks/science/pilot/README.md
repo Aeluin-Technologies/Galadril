@@ -177,9 +177,13 @@ receives the prior graph. The grader alone combines rankings, private
 truth and published metrics. Exact reproduction includes the historical
 published mismatches. It cannot resolve their cause.
 
-On divergence, test logs show only allowlisted panel names, counts,
-F1, directed SHD and maximum absolute changes in forecast MAE and RMSE
-across identically bound requests. The two observed digest manifests
+On divergence, the comparison reports panel names, counts, F1, directed
+SHD, VAR AUROC, reference metric changes and maximum absolute changes in
+forecast MAE and RMSE across identically bound requests. These comparisons
+do not sanitize third-party logs or exception text. Use only the pinned
+public inputs and reviewed workers here. A worker can read the entire
+stream for its role, including longer prefixes. The requested network and
+VM properties alone cannot attest isolation. The two observed digest manifests
 and all graded reports remain in the private test output directory.
 Retain these artifacts under their original access policy. A small
 metric difference never changes the verdict on byte equality.
@@ -232,7 +236,9 @@ In the graded run, Probe changed from 4/32/5 to 6/38/3 true positives,
 false positives and misses. F1 rose from 0.178 to 0.226 while directed SHD
 increased from 36 to 40. Both timed localization modes returned no ranking
 in 14 attempts each. For the 20 comparable forecasts the largest absolute
-MAE difference was below 8e-14 and five forecasts were unavailable.
+MAE difference was below 8e-14. Five incomplete-input records cover one
+three-station panel for two methods and four individual missing results.
+Both methods were measurable on 10 of 15 station windows.
 The four VAR AUROCs were unchanged. Hardware, numerical libraries and
 ordering remain potential explanations. Two executions sharing a platform
 cannot isolate them. The 11 CPUs reported by the controllers also preclude
