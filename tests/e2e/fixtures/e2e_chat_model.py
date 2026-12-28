@@ -115,7 +115,10 @@ async def complete(request: CompletionRequest) -> StreamingResponse:
                     request.messages[last_user].get("content")
                 )
                 if part.startswith(
-                    "Current GOL facts, authorized for this turn only."
+                    (
+                        "Current GOL facts, authorized for this turn only.",
+                        "Report only this authorized conclusion and its revision.",
+                    )
                 )
             ]
             results.clear()

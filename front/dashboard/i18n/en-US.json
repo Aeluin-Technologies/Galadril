@@ -916,6 +916,8 @@
     "project": "Project workspace",
     "personal": "Default personal workspace",
     "fields": "Optionally share values from this record. Leave confidential information unchecked.",
+    "conclusionChoice": "Conclusion only · {name} · {program} / {predicate}({args})",
+    "conclusionConsent": "I agree to share only the status of this conclusion from revision {revision} with {model} for this question. Observations and proofs stay private.",
     "consent": "I agree to share the selected values from revision {revision} with {model} for this question only.",
     "library": "Choose from Library",
     "upload": "Upload to Library",

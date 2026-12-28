@@ -113,6 +113,13 @@ export interface BusinessContext {
   maxNodes: number;
   vault: VaultSlot[];
   modelFields?: Record<string, string[]>;
+  modelQuestions?: {
+    root: string;
+    name: string;
+    program: string;
+    predicate: string;
+    arguments: string[];
+  }[];
   documentImports?: {
     capabilityId: string;
     version: string;
@@ -781,6 +788,7 @@ const parseBusinessContext = (raw: unknown): BusinessContext | undefined => {
     "vault",
     "document_imports",
     "model_fields",
+    "model_questions",
   ]);
   if (!context || context.version !== 1) return;
   const { ontology_id: ontologyId, documents, max_nodes: maxNodes } = context;
@@ -855,6 +863,42 @@ const parseBusinessContext = (raw: unknown): BusinessContext | undefined => {
       return;
     approved.push([name, labels]);
   }
+  const identifier = (value: unknown): value is string =>
+    matches(value, 64, /^[A-Za-z_][A-Za-z0-9_]*$/);
+  const questions = optionalList(
+    context.model_questions,
+    16,
+    (raw) => {
+      const item = closed(raw, [
+        "root",
+        "name",
+        "program",
+        "predicate",
+        "arguments",
+      ]);
+      if (!item) return;
+      const { root, name, program, predicate, arguments: args } = item;
+      if (
+        typeof root !== "string" ||
+        !roots.includes(root) ||
+        !identifier(name) ||
+        !isPublicField(name, vault) ||
+        approved.some(
+          ([symbol, names]) => symbol === root && names.includes(name),
+        ) ||
+        !identifier(program) ||
+        !identifier(predicate) ||
+        !isList(args) ||
+        args.length < 1 ||
+        args.length > 8 ||
+        !args.every(identifier)
+      )
+        return;
+      return { root, name, program, predicate, arguments: args };
+    },
+    ({ root, name }) => JSON.stringify([root, name]),
+  );
+  if (!questions) return;
   return {
     ontologyId,
     roots,
@@ -862,6 +906,7 @@ const parseBusinessContext = (raw: unknown): BusinessContext | undefined => {
     documents,
     maxNodes,
     vault,
+    ...(questions.length ? { modelQuestions: questions } : {}),
     ...(approved.length ? { modelFields: Object.fromEntries(approved) } : {}),
     ...(imports.length ? { documentImports: imports } : {}),
   };

@@ -88,6 +88,7 @@ const evaluate = async (mode: "fresh" | "recheck" | "revise") => {
     const raw = await exchange(props.release, props, current.signal, {
       operation: "knowledge",
       instance_id: root.id,
+      expected_revision: String(root.revision),
       ...selected,
       ...(replay ? { proof: replay.proof } : {}),
       ...(previous ? { previous_proof: previous.proof } : {}),

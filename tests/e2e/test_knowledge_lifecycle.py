@@ -10,9 +10,10 @@ from uuid import uuid4
 import httpx
 import psycopg
 import pytest
-from assertions import eventually
+from assertions import eventually, require_json_object, require_mapping
 from authentication import browser_cookie_snapshot
 from browser import run_browser_suite
+from business_library import require_rejection
 from clients import (
     POSTGRES_DSN,
     TENANT_ID,
@@ -46,6 +47,12 @@ from paths.paths_host import (
     ontology_source,
     propose,
 )
+from pengolo import (
+    GenerationFailure,
+    completed_pengolo_generation,
+    read_pengolo_events,
+)
+from pengolo_library import execute_pengolo_object_mutation
 from plugin_application import (
     PluginApplication,
     grant_project,
@@ -155,6 +162,7 @@ class _Graph:
         token: str | None = None,
         workspace: str | None = None,
         target: str = "C",
+        expected_revision: str | None = None,
     ) -> None:
         """Distinguish field denial from a network failure or unknown conclusion."""
         request = {
@@ -164,6 +172,8 @@ class _Graph:
             "predicate": "Reach",
             "arguments": ["A", target],
         }
+        if expected_revision is not None:
+            request["expected_revision"] = expected_revision
         if proof is not None:
             request["proof"] = proof
         with pytest.raises(GraphQLOperationError) as rejected:
@@ -236,6 +246,93 @@ async def _install(
     )
 
 
+async def _transfer(graph: _Graph, row: Instance) -> None:
+    """Compare the exact provider payload and revoke access to the completed turn."""
+    session = graph.scenario
+    resource = resource_id(
+        graph.installation, graph.workspace, graph.instance, graph.definition
+    )
+    reader = RelationshipSpec(
+        "gol_resource", resource, "readers", "user", UPLOADER_ID
+    )
+
+    async def send(alias: str = "canReach") -> dict[str, object]:
+        return await execute_pengolo_object_mutation(
+            session.gateway,
+            "sendPengolo",
+            {
+                "idempotencyKey": str(uuid4()),
+                "modelAlias": "fixture",
+                "temporary": True,
+                "prompt": json.dumps(
+                    {
+                        "entity_id": "unused",
+                        "causal_entity_id": "unused",
+                        "question": "Check the conclusion",
+                        "fact_receipt": True,
+                    }
+                ),
+                "pluginContext": {
+                    "capabilityId": CAPABILITY,
+                    "version": VERSION,
+                    "revision": graph.installation,
+                    "workspaceId": graph.workspace,
+                    "instanceId": row.instance_id,
+                    "facts": {
+                        "selectedFields": [alias],
+                        "deduction": True,
+                        "consent": True,
+                        "expectedRevision": row.revision,
+                        "expectedDigest": row.definition.sha256,
+                    },
+                },
+            },
+        )
+
+    with pytest.raises(GraphQLOperationError) as denied:
+        await send()
+    require_rejection(denied.value, "sendPengolo")
+    await session.spicedb.touch(reader)
+    try:
+        with pytest.raises(GraphQLOperationError) as forged:
+            await send("observations")
+        require_rejection(forged.value, "sendPengolo")
+        sent = await send()
+        identifier = require_mapping(sent.get("generation"), "generation").get(
+            "id"
+        )
+        assert isinstance(identifier, str)
+
+        async def response() -> dict[str, object]:
+            await asyncio.sleep(3)
+            return await completed_pengolo_generation(
+                session.gateway, identifier, temporary=True
+            )
+
+        page = await eventually(
+            response,
+            timeout_seconds=210,
+            description="Consent for a single ESKG status",
+            abort_on=(GenerationFailure, GraphQLOperationError),
+        )
+        text = require_mapping(page.get("message"), "message").get("text")
+        assert isinstance(text, str)
+        expected = json.dumps(
+            {
+                "revision": row.revision,
+                "conclusion": {"canReach": "conflicting"},
+            }
+        )
+        assert require_json_object(text, "conclusion receipt") == {
+            "facts": hashlib.sha256(expected.encode()).hexdigest()
+        }
+    finally:
+        await session.spicedb.delete(reader)
+    with pytest.raises(GraphQLOperationError) as revoked:
+        await read_pengolo_events(session.gateway, identifier, temporary=True)
+    require_rejection(revoked.value, "pengoloEvents")
+
+
 async def _corrections(graph: _Graph) -> None:
     """Compare every maintained closure with a fresh proof and reject stale locators."""
     cycle = (_edge("A", "B"), _edge("B", "A"))
@@ -244,6 +341,7 @@ async def _corrections(graph: _Graph) -> None:
     negative = _edge("A", "C", refuted=True)
     _, initial = await graph.replace((*primary, *alternate))
     assert initial.status == "supported"
+    await graph.denied(None, expected_revision="2")
     await _check_journal()
     _, retained = await graph.replace(primary, initial)
     assert retained.status == "supported"
@@ -276,6 +374,7 @@ async def _corrections(graph: _Graph) -> None:
             ).hexdigest(),
         },
     )
+    await _transfer(graph, row)
     await graph.require_revocation(row, both)
 
     # The remaining A-B cycle cannot support either conclusion about C.
@@ -301,7 +400,9 @@ async def test_native_knowledge_lifecycle() -> None:
     """Exercise Registry, Gateway, approval, durable history and live authority."""
     async with (
         gateway_scenario(
-            approved_catalog=approved_catalog(), tenant_aliases=(_OTHER,)
+            models=True,
+            approved_catalog=approved_catalog(),
+            tenant_aliases=(_OTHER,),
         ) as scenario,
         httpx.AsyncClient(
             verify=gateway_tls_context(), timeout=60, trust_env=False

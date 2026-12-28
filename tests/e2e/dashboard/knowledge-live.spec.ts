@@ -105,4 +105,22 @@ test("Studio reads the contradictory graph after restart and recovers its own pr
       { exact: true },
     ),
   ).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 820 });
+  await button(page, "Ask Pengolo").click();
+  const choice = page.getByRole("checkbox", {
+    name: /Conclusion only.*canReach.*Reach/,
+  });
+  await expect(choice).not.toBeChecked();
+  await choice.check();
+  const send = button(page, "Send question");
+  await expect(send).toBeDisabled();
+  const approve = page.getByRole("checkbox", {
+    name: /I agree to share only the status/,
+  });
+  await approve.check();
+  await page
+    .getByRole("textbox", { name: "Question for Pengolo" })
+    .fill("Check this conclusion");
+  await expect(approve).not.toBeChecked();
+  await expect(send).toBeDisabled();
 });
