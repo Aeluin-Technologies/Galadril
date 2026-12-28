@@ -108,3 +108,21 @@ refusal rules and worker properties are shared across point comparisons.
 The extra conditional fits are sensitivity diagnostics outside the primary
 cost contrast. This shared process cannot establish equal runtime or
 production performance. No calibration, external validation or deployment.
+
+## Trust boundary clarified after implementation review
+
+The trusted parent binds the ordered input fields, aliases and scores. Before
+IPC it checks the frozen scikit-learn artifact and all score bits against the
+eight predictions observed in the earlier two-record regression at ee1c6c89.
+These checks can reject the run, never change a prediction. A platform with
+different floating point results requires separate qualification. The Rust
+reader checks the LI/GOL handoff. Python checks the echoed inputs, exact law
+and framing and keeps a digest of the bytes. It does not authenticate a
+hostile subprocess or independently validate a GOL proof.
+
+The three observations, three comparisons, model and prior correspond to
+eight ordered references. The fixture authorizes the entire synthetic view
+with a common dependency. It does not test independent source revocation,
+distributed commits or a live authority. Sign sensitivity counts environments
+where different retained partitions give both signs for the same observations.
+It neither measures temporal transitions nor estimates a causal probability.

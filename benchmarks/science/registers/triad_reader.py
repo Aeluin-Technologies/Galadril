@@ -17,6 +17,20 @@ from science.registers.triads import Booking
 
 type Triple = tuple[float, float, float]
 
+# Reference outputs of the two-record regression at ee1c6c89, in binary
+# order 000..111. This is a rejection control, never a scoring provider.
+_MODEL = "1eb4ad3d76d6dd0cb293e5d40f35cde919681a9ba2ea4207497a3fa521460956"
+_REFERENCE = (
+    0.010357048545708876,
+    0.47049336148085696,
+    0.36076410635958883,
+    0.9795570783601855,
+    0.21040614931686416,
+    0.9576710894033148,
+    0.9349385547911037,
+    0.9991810446801976,
+)
+
 
 @dataclass(frozen=True, slots=True)
 class Request:
@@ -175,9 +189,22 @@ def decode(items: tuple[Request, ...], wire: bytes) -> tuple[Evidence, ...]:
     return results
 
 
-def link(items: tuple[Request, ...]) -> Batch:
-    """Never re-use a partial transfer or a directory from a previous batch."""
+def link(items: tuple[Request, ...], rows: tuple[Booking, ...]) -> Batch:
+    """Reject substitutions against the frozen roster before any IPC."""
     _validate(items)
+    for item, row in zip(items, rows, strict=True):
+        seed = int.from_bytes(tape("triad-v1", "sampler", row.pin())[:8], "big")
+        if (
+            item.anchor.model != _MODEL
+            or item.anchor.seed != seed
+            or item.roots != tuple(pair.pin() for pair in row.pairs())
+        ):
+            raise ValueError("Unexpected booking, model or sampler tape")
+        scores = (item.anchor.probability, item.second, item.third)
+        for pair, score in zip(row.pairs(), scores, strict=True):
+            high, middle, low = pair.fields()
+            if score != _REFERENCE[4 * high + 2 * middle + low]:
+                raise ValueError("Prediction differs from the frozen provider")
     data = b"".join(item.prefix() + b"\n" for item in items)
     started = perf_counter_ns()
     wire = invoke(data, len(items))

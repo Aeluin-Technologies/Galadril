@@ -35,8 +35,13 @@ class Receipt:
 
 
 def _collect(
-    profile: str, items: tuple[Request, ...], costs: dict[str, object]
+    profile: str,
+    items: tuple[Request, ...],
+    roster: tuple[Booking, ...],
+    costs: dict[str, object],
 ) -> list[Evidence]:
+    if len(items) != len(roster) or len(items) != ENVIRONMENTS * SUBJECTS:
+        raise ValueError("Incomplete input roster")
     received: list[Evidence] = []
     times: list[int] = []
     size = 0
@@ -45,7 +50,11 @@ def _collect(
         create(profile + ".bin") as archive,
         ThreadPoolExecutor(max_workers=4) as pool,
     ):
-        for batch in pool.map(link, batched(items, _BATCH, strict=True)):
+        for batch in pool.map(
+            link,
+            batched(items, _BATCH, strict=True),
+            batched(roster, _BATCH, strict=True),
+        ):
             size += archive.write(batch.wire)
             times.append(batch.elapsed_ns)
             received.extend(batch.evidence)
@@ -114,7 +123,7 @@ def _profile(profile: str, provider: Provider, flat: Flat) -> dict[str, object]:
         "logistic_ns": scored - scoring,
         "flat_ns": perf_counter_ns() - scored,
     }
-    evidence = _collect(profile, items, costs)
+    evidence = _collect(profile, items, roster, costs)
     serializer = TypeAdapter(Receipt)
     rows: list[Receipt] = []
     with create(profile + "_inputs.jsonl") as stream:

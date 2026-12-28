@@ -14,6 +14,29 @@ from science.registers.triads import booking_panel, identity
 
 
 class TriadTest(unittest.TestCase):
+    def test_self_consistent_substitutions_must_fail_before_transfer(
+        self,
+    ) -> None:
+        rows = booking_panel("stable", 7).rows
+        items = requests(rows, train())
+        foreign = tuple(
+            replace(r, anchor=replace(r.anchor, model="a" * 64)) for r in items
+        )
+        for invalid in (
+            foreign,
+            (replace(items[0], second=0.25), *items[1:]),
+            (replace(items[0], third=0.75), *items[1:]),
+            (
+                replace(
+                    items[0], anchor=replace(items[0].anchor, probability=0.25)
+                ),
+                *items[1:],
+            ),
+            items[::-1],
+        ):
+            with self.assertRaises(ValueError):
+                link(invalid, rows)
+
     def test_exact_marginals_cannot_establish_joint_fidelity(self) -> None:
         # Half all-together, half all-apart has different joint support
         # from a uniform law on 000, 001, 010 and 011.
@@ -66,8 +89,8 @@ class TriadTest(unittest.TestCase):
         first = requests(panel.rows, model)
         second = requests(changed.rows, model)
         self.assertEqual(first, second)
-        batch = link(first)
-        self.assertEqual(batch.wire, link(second).wire)
+        batch = link(first, panel.rows)
+        self.assertEqual(batch.wire, link(second, changed.rows).wire)
         for record in batch.evidence:
             self.assertEqual(len(record.draws), 128)
             self.assertTrue(isclose(sum(record.exact), 1.0, abs_tol=1e-10))
