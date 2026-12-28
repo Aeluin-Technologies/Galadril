@@ -8,6 +8,7 @@ from time import perf_counter
 from unittest.mock import patch
 
 import pytest
+from amarth.experiment import Method, Record, Scope
 from amarth.observations import Observation, ObservationWindow
 from amarth.study import Investigation, Report, investigate
 from pydantic import ValidationError
@@ -162,10 +163,19 @@ def test_competing_structures_and_unidentifiable_effect() -> None:
         ]
     )
     report = investigate(plan, _window(800))
-    assert any(
-        r.kind == "comparison" and r.status == "contradicted"
-        for r in report.records
-    )
+    (comparison,) = (r for r in report.records if r.kind == "comparison")
+    assert (comparison.source, comparison.target) == ("adjusted", "omitted")
+    assert comparison.status == "evaluated"
+    assert comparison.detail == "descriptive_difference_disjoint_intervals"
+    assert comparison.samples == 800
+    assert comparison.lower is comparison.upper is None
+    assert comparison.probability is None
+    left, right = (r for r in report.records if r.kind == "total")
+    assert left.upper is not None and right.lower is not None
+    assert left.upper < right.lower
+    assert left.value is not None and right.value is not None
+    assert comparison.value == left.value - right.value
+    assert not any(r.status == "contradicted" for r in report.records)
     assert any(
         r.graph == "hidden" and r.status == "abstained" for r in report.records
     )
@@ -586,6 +596,253 @@ def test_comparison_requires_identical_cohorts() -> None:
     assert not any(r.status == "contradicted" for r in report.records)
 
 
+def test_matching_totals_retain_descriptive_direction_and_version() -> None:
+    """Neither coincident intervals nor a zero difference prove equivalence."""
+    from amarth.study import method_identity
+
+    plan = _plan(graphs=[_graph("a", "xy"), _graph("b", "xy")])
+    report = investigate(plan, _window(160))
+    (comparison,) = (r for r in report.records if r.kind == "comparison")
+    assert comparison.status == "evaluated"
+    assert comparison.detail == "descriptive_difference"
+    assert comparison.value == 0
+    assert comparison.probability is None
+    assert report.methods == method_identity(plan)
+    (owner,) = (m for m in report.methods if m.name == comparison.method)
+    assert owner.version == "2"
+    assert "comparison" in owner.capabilities
+
+
+class _ExternalTotal:
+    """An extension can report results without supplying a typed estimand."""
+
+    contract = Method(
+        name="external",
+        version="1",
+        capabilities=("total",),
+        assumptions=(),
+        requirements=(),
+        identification="declared",
+        estimation="external",
+        evaluation=(),
+        minimum_samples=16,
+    )
+
+    def evaluate(self, scope: Scope) -> tuple[Record, ...]:
+        assert scope.graph is not None
+        first = scope.graph.name == "a"
+        return (
+            scope.record(self.contract, "identification", "identified", "ok"),
+            scope.record(
+                self.contract,
+                "total",
+                "estimated",
+                "ate" if first else "att",
+                value=2.0 if first else 1.0,
+            ),
+        )
+
+
+def test_different_estimands_are_retained_without_a_numeric_contrast() -> None:
+    plan = _plan(graphs=[_graph("a", "xy"), _graph("b", "xy")])
+    report = investigate(plan, _window(32), methods=(_ExternalTotal(),))
+    assert [r.detail for r in report.records if r.kind == "total"] == [
+        "ate",
+        "att",
+    ]
+    (comparison,) = (r for r in report.records if r.kind == "comparison")
+    assert comparison.status == "abstained"
+    assert comparison.value is None
+
+
+def test_external_totals_cannot_replace_native_totals() -> None:
+    """Unbound estimands cannot enter a native comparison on identical rows."""
+    from amarth.structural import AdditiveModel
+
+    plan = _plan(graphs=[_graph("a", "xy"), _graph("b", "xy")])
+    report = investigate(
+        plan, _window(160), methods=(AdditiveModel(), _ExternalTotal())
+    )
+    totals = [r for r in report.records if r.kind == "total"]
+    assert len(totals) == 4
+    (comparison,) = (r for r in report.records if r.kind == "comparison")
+    assert (comparison.source, comparison.target) == ("a", "b")
+    assert comparison.status == "abstained"
+    assert comparison.value is None
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"source": "z"},
+        {"target": "m"},
+        {"lag": 1},
+        {"samples": True},
+        {"samples": 0},
+        {"samples": 31},
+        {"status": "contradicted"},
+        {"status": "identified"},
+        {"value": None},
+        {"value": float("inf")},
+        {"value": "3"},
+        {"scale": True},
+        {"lower": 0.1},
+    ],
+)
+def test_invalid_total_is_rejected_before_comparison(
+    change: dict[str, object],
+) -> None:
+    """Frozen Pydantic instances can carry unvalidated replacement fields."""
+
+    class Substitution(_ExternalTotal):
+        def evaluate(self, scope: Scope) -> tuple[Record, ...]:
+            identified, total = super().evaluate(scope)
+            return identified, total.model_copy(update=change)
+
+    with pytest.raises(ValueError):
+        investigate(_plan(), _window(32), methods=(Substitution(),))
+
+
+@pytest.mark.parametrize(
+    "order",
+    [
+        ("total",),
+        ("total", "identified"),
+        ("refused", "total"),
+        ("identified", "refused", "total"),
+        ("identified", "identified", "total"),
+        ("identified", "total", "total"),
+        ("identified", "total", "refused"),
+    ],
+)
+def test_estimation_requires_one_prior_identification_in_its_own_batch(
+    order: tuple[str, ...],
+) -> None:
+    """A preceding graph or another provider cannot authorize the total."""
+    from amarth.structural import AdditiveModel
+
+    class BrokenBatch(_ExternalTotal):
+        def evaluate(self, scope: Scope) -> tuple[Record, ...]:
+            identified, total = super().evaluate(scope)
+            assert scope.graph is not None
+            if scope.graph.name == "a":
+                return identified, total
+            records = {
+                "identified": identified,
+                "refused": scope.record(
+                    self.contract, "identification", "abstained", "unknown"
+                ),
+                "total": total,
+            }
+            return tuple(records[key] for key in order)
+
+    plan = _plan(graphs=[_graph("a", "xy"), _graph("b", "xy")])
+    with pytest.raises(ValueError):
+        investigate(plan, _window(64), methods=(AdditiveModel(), BrokenBatch()))
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"status": "estimated"},
+        {"status": "evaluated"},
+        {"value": 0.0},
+        {"lower": 0.0, "upper": 1.0},
+        {"probability": 0.2},
+        {"samples": 0},
+        {"samples": 31},
+    ],
+)
+def test_identification_is_a_symbolic_decision_for_the_admitted_cohort(
+    change: dict[str, object],
+) -> None:
+    class BrokenIdentification(_ExternalTotal):
+        def evaluate(self, scope: Scope) -> tuple[Record, ...]:
+            identified, total = super().evaluate(scope)
+            return identified.model_copy(update=change), total
+
+    with pytest.raises(ValueError):
+        investigate(_plan(), _window(32), methods=(BrokenIdentification(),))
+
+
+def test_estimation_may_abstain_after_successful_identification() -> None:
+    class UnstableFit(_ExternalTotal):
+        def evaluate(self, scope: Scope) -> tuple[Record, ...]:
+            identified, _ = super().evaluate(scope)
+            refused = scope.record(
+                self.contract, "total", "abstained", "unstable_refits"
+            )
+            return identified, refused
+
+    report = investigate(_plan(), _window(32), methods=(UnstableFit(),))
+    assert [r.status for r in report.records if r.method == "external"] == [
+        "identified",
+        "abstained",
+    ]
+
+
+@pytest.mark.parametrize("endpoint", ["source", "target"])
+def test_extension_cannot_claim_variables_outside_its_projection(
+    endpoint: str,
+) -> None:
+    class ForeignVariable(_ExternalTotal):
+        contract = _ExternalTotal.contract.model_copy(
+            update={"capabilities": ("diagnostic",)}
+        )
+
+        def evaluate(self, scope: Scope) -> tuple[Record, ...]:
+            scope.frame["z"] = 0.0
+            row = scope.record(self.contract, "diagnostic", "evaluated", "test")
+            return (row.model_copy(update={endpoint: "z"}),)
+
+    plan = _plan(graphs=[_graph("a", "xy")])
+    with pytest.raises(ValueError):
+        investigate(plan, _window(32), methods=(ForeignVariable(),))
+
+
+def test_in_place_preprocessing_cannot_change_a_sibling_estimate() -> None:
+    """A provider rewriting one outcome must leave its sibling's inputs intact."""
+    from amarth.structural import AdditiveModel
+
+    class Preprocessor(_ExternalTotal):
+        contract = _ExternalTotal.contract.model_copy(
+            update={"capabilities": ("diagnostic",)}
+        )
+
+        def evaluate(self, scope: Scope) -> tuple[Record, ...]:
+            assert scope.graph is not None
+            if scope.graph.name == "b":
+                scope.frame["y"] = -scope.frame["y"]
+            return (
+                scope.record(self.contract, "diagnostic", "evaluated", "ok"),
+            )
+
+    plan = _plan(graphs=[_graph("a", "xy"), _graph("b", "xy")])
+    report = investigate(
+        plan, _window(64), methods=(Preprocessor(), AdditiveModel())
+    )
+    left, right = (r for r in report.records if r.kind == "total")
+    assert left.value is not None and left.value > 0
+    assert left.value == right.value
+    (comparison,) = (r for r in report.records if r.kind == "comparison")
+    assert comparison.value == 0
+
+
+def test_provider_cannot_issue_its_own_study_comparison() -> None:
+    class ForgedComparison(_ExternalTotal):
+        contract = _ExternalTotal.contract.model_copy(
+            update={"capabilities": ("comparison",)}
+        )
+
+        def evaluate(self, scope: Scope) -> tuple[Record, ...]:
+            return (
+                scope.record(self.contract, "comparison", "contradicted", "x"),
+            )
+
+    with pytest.raises(ValueError):
+        investigate(_plan(), _window(32), methods=(ForgedComparison(),))
+
+
 def test_lag_is_the_elapsed_time_along_the_edge() -> None:
     plan = _plan(
         graphs=[_graph("adjusted", "xm my")],
@@ -614,8 +871,6 @@ def test_lag_is_the_elapsed_time_along_the_edge() -> None:
 def test_scientific_extension_uses_only_declared_variables_and_assumptions() -> (
     None
 ):
-    from amarth.experiment import Method, Record, Scope
-
     class IndependentMethod:
         contract = Method(
             name="independent",
@@ -781,8 +1036,6 @@ def test_compound_budgets_are_enforced_before_scientific_work() -> None:
 
 
 def test_reject_inconsistent_persisted_evidence() -> None:
-    from amarth.experiment import Record
-
     original = investigate(_plan(graphs=[]), _window(24))
     (refusal,) = (r for r in original.records if r.status == "abstained")
     invalid = refusal.model_dump()

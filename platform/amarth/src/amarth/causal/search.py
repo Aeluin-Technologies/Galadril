@@ -12,8 +12,8 @@ from amarth.observations import ObservationWindow
 
 SEARCH = Method(
     name="amarth.search",
-    version="1",
-    capabilities=("association", "discovery", "scope"),
+    version="2",
+    capabilities=("association", "discovery", "scope", "comparison"),
     assumptions=(
         "stationarity",
         "faithfulness",
@@ -24,7 +24,7 @@ SEARCH = Method(
     requirements=("contiguous_buckets_for_pcmci",),
     identification="none",
     estimation="pearson_and_tigramite_pcmci",
-    evaluation=("benjamini_hochberg",),
+    evaluation=("benjamini_hochberg", "descriptive_difference"),
     minimum_samples=16,
 )
 
