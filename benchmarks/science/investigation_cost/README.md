@@ -71,3 +71,35 @@ local fixture keys. They supply no authority. The harness must never
 be used to serve cached results. Any disagreement or unfinished run
 invalidates a saving claim. Investigate latency regressions above 10%
 before recommending a change.
+
+## Follow-up to the thread regression
+
+The [initial measurements](RESULTS.md) found lower throughput with
+four Python threads. Freeze an exploratory comparison of one thread
+and four spawned worker processes in the separate manual target
+`//benchmarks/science/investigation_cost:parallel_profile`. Use the
+same BuildBuddy flags, retained history, math thread limits and fixed
+Python hash seed zero. A batch contains four complete chains. Compare
+every returned document. This tests local scheduling of synthetic
+data inside a trusted test process. No external serialized tasks or
+process pools enter the application.
+
+Start with seeds 200 through 203 for the first batch and 204 through
+303 for 25 more paired batches. Alternate the leading schedule by
+batch. Record the first batch separately and include it, pool setup
+and shutdown in the primary throughput comparison. Include input and
+output transfer in batch wall times. Per-request worker timestamps
+stop before return transfer. Input generation, archival and cross-arm
+comparison occur outside both clocks. Report warm throughput and
+the distribution of batch durations separately. A p99 over 25 batches
+is the observed maximum. Use the paired resampling procedure in the
+initial results with initial state 420005 for warm throughput ratios.
+
+Measure process CPU on submission and return, add CPU of joined
+children upon shutdown and keep both components. Child totals may
+include idle pool work. Report the client high-water mark and each
+worker's sampled peak. Their sum can double-count pages and omit
+unobserved peaks or helpers. Do not equate this with simultaneous RSS.
+Withhold a recommendation if setup cancels a warm advantage, resource
+consumption is disproportionate, or any result differs. A different
+pool strategy cannot supply authorization or stronger isolation.

@@ -1,13 +1,28 @@
 """Reject any change to scientific evidence when retaining predecessor bytes."""
 
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
 from amarth.study import Report, investigate, replay_revision
+from science.investigation_cost.measure import measure_batch
 from science.investigation_cost.revision import compare, history, run
 
 
 class RevisionTest(unittest.TestCase):
+    def test_batch_cap_precedes_any_dispatch(self) -> None:
+        with (
+            ThreadPoolExecutor(max_workers=1) as pool,
+            patch.object(
+                pool,
+                "submit",
+                side_effect=AssertionError("unexpected dispatch"),
+            ),
+        ):
+            for count in (0, 5):
+                with self.assertRaises(ValueError):
+                    measure_batch(pool, (history(61),) * count, True)
+
     def test_retention_replays_each_link_and_refits_each_new_window(
         self,
     ) -> None:

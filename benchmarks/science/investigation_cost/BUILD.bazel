@@ -21,7 +21,7 @@ py_test(
     srcs = ["contract_test.py"],
     env = _ENV,
     legacy_create_init = False,
-    deps = [":revision", "//platform/amarth/src/amarth"],
+    deps = [":measurement", ":revision", "//platform/amarth/src/amarth"],
 )
 
 py_test(
@@ -34,6 +34,34 @@ py_test(
     main = "measure.py",
     tags = ["manual", "benchmark"],
     deps = [
+        ":revision",
+        "//benchmarks/eskg/capacity:resources",
+        "//benchmarks/science:evidence",
+    ],
+)
+
+py_library(
+    name = "measurement",
+    testonly = True,
+    srcs = ["measure.py"],
+    imports = ["../.."],
+    deps = [
+        ":revision",
+        "//benchmarks/eskg/capacity:resources",
+        "//benchmarks/science:evidence",
+    ],
+)
+
+py_test(
+    name = "parallel_profile",
+    size = "large",
+    srcs = ["parallel_profile.py"],
+    env = dict(_ENV, PYTHONHASHSEED = "0"),
+    exec_properties = REFERENCE_WORKER,
+    legacy_create_init = False,
+    tags = ["manual", "benchmark"],
+    deps = [
+        ":measurement",
         ":revision",
         "//benchmarks/eskg/capacity:resources",
         "//benchmarks/science:evidence",
