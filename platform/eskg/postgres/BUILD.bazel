@@ -71,7 +71,7 @@ rust_binary(
     for name, extra_sources, tools in [
         ("protocol", [], []),
         ("science", [], ["//platform/amarth/tests:replay_trial"]),
-        ("revocation", [], []),
+        ("revocation", ["tests/current.rs"], []),
         ("maintenance", [], []),
         ("workflows", [], []),
         ("deaths", ["tests/interrupt.rs"], [":writer"]),

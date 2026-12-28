@@ -33,6 +33,45 @@ impl<G: Guard> Operation<'_, G> {
         self.admitted.check(stage, state)
     }
 
+    /// The frontier lock serializes writers, but recording an input does
+    /// not advance the frontier. A lock waiter needs a fresh statement
+    /// snapshot to see any successor committed while it waited.
+    async fn require_current(
+        &self,
+        conn: &mut PgConnection,
+        locked: Head,
+        pinned: Head,
+    ) -> Result<(), Refused> {
+        if pinned != locked ||
+            pinned.position != self.position ||
+            pinned.position <= 0 ||
+            pinned.digest == [0; 32]
+        {
+            return Err(Refused);
+        }
+        let scope = &self.admitted.command.scope;
+        let settled: bool = sqlx::query_scalar(
+            "SELECT current_setting('transaction_isolation') = 'read committed'
+                AND NOT EXISTS (
+                    SELECT 1 FROM eskg.pending
+                    WHERE tenant=$1 AND domain_key=$2
+                )
+                AND NOT EXISTS (
+                    SELECT 1 FROM eskg.journal
+                    WHERE tenant=$1 AND domain_key=$2 AND position>$3
+                )",
+        )
+        .bind(scope.tenant.as_str())
+        .bind(scope.domain.as_str())
+        .bind(pinned.position)
+        .fetch_one(conn)
+        .await?;
+        if !settled {
+            return Err(Refused);
+        }
+        Ok(())
+    }
+
     async fn lookup(
         &self,
         conn: &mut PgConnection,
@@ -70,7 +109,7 @@ impl<G: Guard> Operation<'_, G> {
                 let pending = State::Recorded(at);
                 self.check(Stage::Scheduled, Some(&pending))?;
                 return match self.admitted.action {
-                    Action::Read => Err(Refused),
+                    Action::Read | Action::ReadCurrent(_) => Err(Refused),
                     Action::Record => Ok(pending),
                     Action::Activate(result) => {
                         receipt::publish(conn, self, at, result).await
@@ -215,12 +254,30 @@ impl Publication for PgJournal<'_> {
             digest: Canonical::digest(&envelope),
         };
         let mut tx = self.0.begin().await?;
-        let head =
-            lock(&mut tx, command, matches!(action, Action::Record)).await?;
-        operation.check(Stage::Locked, None)?;
-        let state = operation.lookup(&mut tx, &envelope, head).await?;
-        operation.check(Stage::Commit, Some(&state))?;
-        tx.commit().await?;
-        Ok(state)
+        let decision = async {
+            let head =
+                lock(&mut tx, command, matches!(action, Action::Record))
+                    .await?;
+            operation.check(Stage::Locked, None)?;
+            if let Action::ReadCurrent(pinned) = action {
+                operation.require_current(&mut tx, head, pinned).await?;
+            }
+            let state = operation.lookup(&mut tx, &envelope, head).await?;
+            operation.check(Stage::Commit, Some(&state))?;
+            Ok::<_, Refused>(state)
+        }
+        .await;
+        // SQLx queues rollback on drop. A rejected operation on an idle
+        // session would otherwise keep the domain locked for other readers.
+        match decision {
+            Ok(state) => {
+                tx.commit().await?;
+                Ok(state)
+            },
+            Err(reason) => {
+                tx.rollback().await?;
+                Err(reason)
+            },
+        }
     }
 }
