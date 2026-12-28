@@ -74,6 +74,7 @@ async fn current_reads_serialize_with_unpublished_corrections() -> Result<()> {
     )
     .await?;
     install(&mut operator).await?;
+    let writing = pid(&mut writer).await?;
     let host = Host::open();
     for seed in 0..100 {
         let first = command(seed)?;
@@ -122,6 +123,17 @@ async fn current_reads_serialize_with_unpublished_corrections() -> Result<()> {
         let latest = Action::ReadCurrent(head(&revised)?);
         ensure!(submit(&mut writer, &host, &next, latest).await? == revised);
         ensure!(submit(&mut writer, &host, &first, latest).await.is_err());
+        // A refused lookup must not leave the session holding the frontier
+        // until its next use. Observe from a different connection so a
+        // driver flush cannot accidentally release the lock for this test.
+        let held: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM pg_locks WHERE pid=$1
+                AND relation='eskg.frontier'::regclass AND granted)",
+        )
+        .bind(writing)
+        .fetch_one(&mut operator)
+        .await?;
+        ensure!(!held, "refused writer still holds the frontier");
         withdraw(
             &mut reader,
             &next,
