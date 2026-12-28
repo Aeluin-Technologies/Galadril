@@ -119,12 +119,21 @@ def _freeze(rival: Rival) -> Separation | None:
         reciprocal = Separation(
             variables=("x", "y"), given=("m",), implied_by="chain"
         )
-        if probe.witness is not None or set(probe.alternatives) != {
-            registered,
-            reciprocal,
-        }:
+        if (
+            probe.reason != "unranked_alternatives"
+            or probe.witness is not None
+            or len(probe.alternatives) != 2
+            or registered not in probe.alternatives
+            or reciprocal not in probe.alternatives
+        ):
             raise ValueError("Unexpected conditional measurement set")
         return registered
+    if rival == "fork" and (
+        probe.reason != "bounded_search_exhausted"
+        or probe.witness is not None
+        or probe.alternatives
+    ):
+        raise ValueError("Expected abstention for equivalent structures")
     return probe.witness
 
 
