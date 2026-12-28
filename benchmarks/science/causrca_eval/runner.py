@@ -4,7 +4,10 @@ import csv
 import json
 import subprocess
 import sys
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from decimal import Decimal
+from hashlib import sha256
+from io import BytesIO, TextIOWrapper
 from math import isclose, isfinite
 from pathlib import Path
 from statistics import fmean
@@ -19,7 +22,9 @@ from science.causrca import (
     recordings,
 )
 from science.causrca.channels import CHANNELS
+from science.causrca.reader import changes
 from science.causrca_eval import expert_edges, score, truth
+from science.files import exclusive_writer, regular_reader
 
 _NAMES = {alias(node): node for node in CHANNELS}
 _WIRE = {name: "v" + name[1:].zfill(3) for name in _NAMES}
@@ -32,8 +37,12 @@ type _Map = Callable[[list[list[str]], list[list[str]], int], float]
 type _Graph = Callable[[list[list[int]], list[list[int]]], dict[str, float]]
 
 
-def _events(source: Path, case: Recording, path: Path) -> None:
-    with path.open("w", newline="", encoding="utf-8") as stream:
+def project_prefix(source: Path, case: Recording, path: Path) -> None:
+    """Write the anonymous inclusive prefix in the official worker format."""
+    with (
+        exclusive_writer(path) as raw,
+        TextIOWrapper(raw, encoding="utf-8", newline="") as stream,
+    ):
         writer = csv.writer(stream)
         writer.writerow(("time_s", "node", "value", "type"))
         for row in diagnostic_observations(source, case.selection):
@@ -48,11 +57,69 @@ def _events(source: Path, case: Recording, path: Path) -> None:
             )
 
 
-def _decode(line: bytes) -> tuple[str, ...]:
+def projected_changes(
+    prefix: bytes,
+) -> Iterator[tuple[Decimal, str, str | Decimal]]:
+    """Read typed updates from a worker prefix through the source validator."""
+    names = {wire: _NAMES[key] for wire, key in _CHANNEL.items()}
+    for row in changes(BytesIO(prefix), wire_names=names):
+        ((key, cell),) = ((k, v) for k, v in row.values if v)
+        kind = CHANNELS[_NAMES[key]]
+        value = Decimal(cell) if kind in {"Continuous", "Counter"} else cell
+        yield Decimal(row.timestamp), key, value
+
+
+class _BoundRanking(BaseModel):
+    model_config = ConfigDict(
+        strict=True, extra="forbid", hide_input_in_errors=True
+    )
+    case: str
+    expert: bool
+    prefix_sha256: str
+    binding_sha256: str
+    response: str
+
+
+def bound_response(line: bytes, index: int, expert: bool, digest: str) -> bytes:
+    """Verify the worker's own mode, case name and input before decoding."""
+    reply = _BoundRanking.model_validate_json(line)
+    if (
+        reply.case != f"case{index:03}.csv"
+        or reply.expert != expert
+        or reply.prefix_sha256 != digest
+        or reply.binding_sha256
+        != sha256(bytes.fromhex(digest) + reply.response.encode()).hexdigest()
+    ):
+        raise ValueError("worker response substitution")
+    return reply.response.encode("utf-8")
+
+
+def decode_ranking(line: bytes) -> tuple[str, ...]:
+    """Translate a full worker ranking, rejecting duplicates and unknowns."""
     ranking = _RANK.validate_json(line)
     if len(set(ranking)) != len(ranking) or not _CHANNEL.keys() >= set(ranking):
         raise ValueError("Invalid reference ranking")
     return tuple(_CHANNEL[wire] for wire in ranking)
+
+
+def _project(
+    source: Path, cases: list[Recording], root: Path, expert: bool
+) -> None:
+    for i, case in enumerate(cases):
+        project_prefix(source, case, root / f"case{i:03}.csv")
+    if expert:
+        with (
+            exclusive_writer(root / "edges.csv") as raw,
+            TextIOWrapper(raw, encoding="utf-8", newline="") as stream,
+        ):
+            writer = csv.writer(stream)
+            for edge in expert_edges(source, "full"):
+                writer.writerow(
+                    (
+                        _WIRE[edge.source],
+                        _WIRE[edge.target],
+                    )
+                )
 
 
 def _predict(
@@ -61,20 +128,7 @@ def _predict(
     with TemporaryDirectory() as work:
         root = Path(work).resolve()
         (root / "worker.py").write_bytes(worker.read_bytes())
-        for i, case in enumerate(cases):
-            _events(source, case, root / f"case{i:03}.csv")
-        if expert:
-            with (root / "edges.csv").open(
-                "w", encoding="utf-8", newline=""
-            ) as stream:
-                writer = csv.writer(stream)
-                for edge in expert_edges(source, "full"):
-                    writer.writerow(
-                        (
-                            _WIRE[edge.source],
-                            _WIRE[edge.target],
-                        )
-                    )
+        _project(source, cases, root, expert)
         prefix = [
             "/usr/bin/sandbox-exec",
             "-D",
@@ -109,7 +163,7 @@ def _predict(
             check=True,
             timeout=60,
         )
-        rankings = [_decode(line) for line in result.stdout.splitlines()]
+        rankings = [decode_ranking(line) for line in result.stdout.splitlines()]
         if len(rankings) != len(cases):
             raise ValueError("Invalid reference output")
         return rankings
@@ -210,24 +264,102 @@ def run(
             raise ValueError("Graph exceeds size limit")
         _discovery(source, _Prediction.model_validate_json(body), graph)
         return
-    published = directory / "published.csv"
+
+    def predict(
+        _batch: int, subset: list[Recording], expert: bool
+    ) -> list[tuple[str, ...]]:
+        return _predict(source, subset, directory / "worker.py", expert)
+
+    _compare(source, directory / "published.csv", counters, mapk, predict)
+
+
+SYSTEMS = ("coolant", "hydraulics", "probe")
+_PARTITIONS = ("train", "validation", "test")
+_MODES = ("autonomous", "expert")
+
+
+def project_batches(source: Path, directory: Path) -> None:
+    """Stage only anonymous incident prefixes and each permitted prior."""
     inventory = recordings(source)
-    with published.open(encoding="utf-8") as source_csv:
+    batch = 0
+    for mode in _MODES:
+        for system in SYSTEMS:
+            for partition in _PARTITIONS:
+                cases = [
+                    row
+                    for row in inventory
+                    if row.system == system and row.split == partition
+                ]
+                root = directory / str(batch)
+                _project(source, cases, root, mode == "expert")
+                batch += 1
+
+
+def grade_batches(
+    source: Path,
+    published: Path,
+    directory: Path,
+    counters: _Counters,
+    mapk: _Map,
+    *,
+    bound: bool = False,
+) -> None:
+    """Read legacy rankings or require worker bindings for every Linux run."""
+
+    def read_batch(
+        batch: int, subset: list[Recording], expert: bool
+    ) -> list[tuple[str, ...]]:
+        with regular_reader(directory / f"{batch}.out") as stream:
+            body = stream.read(1_048_577)
+        if len(body) > 1_048_576:
+            raise ValueError("Oversized reference output")
+        lines = body.splitlines()
+        if len(lines) != len(subset):
+            raise ValueError("Invalid reference output")
+        if not bound:
+            return [decode_ranking(line) for line in lines]
+        replies: list[tuple[str, ...]] = []
+        with TemporaryDirectory() as work:
+            for index, (case, line) in enumerate(
+                zip(subset, lines, strict=True)
+            ):
+                path = Path(work) / f"case{index:03}.csv"
+                project_prefix(source, case, path)
+                digest = sha256(path.read_bytes()).hexdigest()
+                raw = bound_response(line, index, expert, digest)
+                replies.append(decode_ranking(raw))
+        return replies
+
+    _compare(source, published, counters, mapk, read_batch)
+
+
+def _compare(
+    source: Path,
+    published: Path,
+    counters: _Counters,
+    mapk: _Map,
+    predict: Callable[[int, list[Recording], bool], list[tuple[str, ...]]],
+) -> None:
+    batch = 0
+    inventory = recordings(source)
+    with (
+        regular_reader(published) as raw,
+        TextIOWrapper(raw, encoding="utf-8") as source_csv,
+    ):
         baseline = {row["model"]: row for row in csv.DictReader(source_csv)}
-    for mode in ("autonomous", "expert"):
+    for mode in _MODES:
         model = (
             "TimeRecency_BaselineUnsupervisedRCA"
             if mode == "autonomous"
             else "CausalPrioTimeRecencyRCA"
         )
-        for system in ("coolant", "hydraulics", "probe"):
+        for system in SYSTEMS:
             cases = [item for item in inventory if item.system == system]
             frozen: dict[Recording, tuple[str, ...]] = {}
-            for partition in ("train", "validation", "test"):
+            for partition in _PARTITIONS:
                 subset = [case for case in cases if case.split == partition]
-                ranked = _predict(
-                    source, subset, directory / "worker.py", mode == "expert"
-                )
+                ranked = predict(batch, subset, mode == "expert")
+                batch += 1
                 frozen.update(zip(subset, ranked, strict=True))
             for split in ("all", "test"):
                 records = [
@@ -259,3 +391,50 @@ def run(
                         allow_nan=False,
                     )
                 )
+
+
+class _LaggedEdge(BaseModel):
+    source: str
+    target: str
+    lag: int
+
+
+class _Panel(BaseModel):
+    key: str
+    channels: tuple[str, ...]
+    edges: tuple[_LaggedEdge, ...]
+
+
+def grade_linux(counters: _Counters, mapk: _Map, graph: _Graph) -> None:
+    """Compare independently projected rankings and lag-collapsed panels."""
+    from contextlib import redirect_stdout
+
+    source = Path("machine.zip")
+    published = Path("upstream/published.csv")
+    with (
+        exclusive_writer(Path("baseline.jsonl")) as raw,
+        TextIOWrapper(raw, encoding="utf-8") as output,
+        redirect_stdout(output),
+    ):
+        grade_batches(
+            source, published, Path("batches"), counters, mapk, bound=True
+        )
+    with regular_reader(Path("discovery.json")) as stream:
+        body = stream.read()
+    panels = TypeAdapter(tuple[_Panel, ...]).validate_json(body, strict=True)
+    if tuple(panel.key for panel in panels) != SYSTEMS:
+        raise ValueError("Unexpected industrial discovery panels")
+    for system, panel in zip(SYSTEMS, panels, strict=True):
+        if system == "hydraulics":
+            # The frozen induced graph has no reference positives.
+            continue
+        result = _Prediction(
+            channels=panel.channels,
+            edges=tuple((edge.source, edge.target) for edge in panel.edges),
+        )
+        with (
+            exclusive_writer(Path(f"gcastle-{system}.json")) as raw,
+            TextIOWrapper(raw, encoding="utf-8") as report,
+            redirect_stdout(report),
+        ):
+            _discovery(source, result, graph)

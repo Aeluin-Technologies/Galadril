@@ -1,6 +1,6 @@
 //! Trusted host and persistence boundaries. No storage dependency.
 
-use crate::{Candidate, Command, State};
+use crate::{Candidate, Command, Head, State};
 
 /// Opaque refusal. Reconcile under fresh admission after any failed attempt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,6 +23,9 @@ pub enum Action<'a> {
     Activate(&'a Candidate),
     /// Look up the exact activated operation, including historical versions.
     Read,
+    /// Recover only the independently pinned activation at a settled frontier.
+    /// The caller must authenticate this head in addition to the predecessor.
+    ReadCurrent(Head),
 }
 
 /// Fenced checkpoints for cancellation and revalidation.

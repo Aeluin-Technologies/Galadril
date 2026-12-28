@@ -1,9 +1,10 @@
 load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
 load("//benchmarks/eskg:worker.bzl", "LINUX_IMAGE")
+load("//benchmarks/science:worker.bzl", "REFERENCE_WORKER")
 load("//build:testing.bzl", "DOCKER_TEST_EXEC_PROPERTIES")
 load("//build/quality:rust.bzl", "engineering_rust_docs")
 
-exports_files(["schema.sql"], visibility = ["//database:__pkg__"])
+exports_files(["schema.sql"], visibility = ["//database:__pkg__", "//platform/vision/science:__pkg__"])
 
 rust_library(
     name = "postgres",
@@ -11,13 +12,24 @@ rust_library(
     crate_name = "eskg_postgres",
     crate_root = "src/lib.rs",
     edition = "2024",
-    visibility = ["//platform/eskg:__subpackages__", "//services/gateway:__pkg__"],
+    rustc_flags = ["--check-cfg=cfg(verus_keep_ghost)", "--check-cfg=cfg(test)"],
+    visibility = [
+        "//platform/eskg:__subpackages__",
+        "//platform/vision/science:__pkg__",
+        "//services/gateway:__pkg__",
+    ],
     deps = [
         "//platform/eskg/core",
         "//platform/eskg/gol",
         "@crates//:sha2",
         "@crates//:sqlx",
     ],
+)
+
+rust_test(
+    name = "transition_test",
+    crate = ":postgres",
+    rustc_flags = ["--check-cfg=cfg(verus_keep_ghost)", "--check-cfg=cfg(test)"],
 )
 
 _TEST_DEPS = [
@@ -52,7 +64,9 @@ rust_binary(
         crate_root = "tests/" + name + ".rs",
         data = ["//benchmarks/eskg/storage:provision"] + tools,
         edition = "2024",
-        exec_properties = DOCKER_TEST_EXEC_PROPERTIES | {"test.container-image": LINUX_IMAGE},
+        exec_properties = DOCKER_TEST_EXEC_PROPERTIES | {"test.container-image": LINUX_IMAGE} | (
+            REFERENCE_WORKER if name == "science" else {}
+        ),
         tags = [
             "integration",
             "no-cache",
@@ -60,13 +74,15 @@ rust_binary(
             "requires-docker",
         ],
         deps = _TEST_DEPS + {
+            "science": ["//platform/amarth/tests:paired_fixture", "//platform/eskg/science"],
             "maintenance": ["//platform/eskg/gol", "@crates//:galadril-ontology"],
             "workflows": ["//platform/eskg/gol", "//platform/eskg/scenarios:producer_histories", "@crates//:galadril-ontology"],
         }.get(name, []),
     )
     for name, extra_sources, tools in [
         ("protocol", [], []),
-        ("revocation", [], []),
+        ("science", [], ["//platform/amarth/tests:replay_trial"]),
+        ("revocation", ["tests/current.rs"], []),
         ("maintenance", [], []),
         ("workflows", [], []),
         ("deaths", ["tests/interrupt.rs"], [":writer"]),

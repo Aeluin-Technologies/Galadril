@@ -4,6 +4,8 @@ This is a design and acceptance record. No release, automatic action or general 
 
 The [research register](references.md) connects published results to the assumptions Amarth must check, independent challenges and replay evidence. It distinguishes a proposed use from a measured capability.
 
+The [cooperation design](cooperation.md) defines cross-engine obligations and the [paired protocol](cooperation-protocol.md) specifies how to measure their contribution.
+
 ## Scientific object
 
 Let a case be the immutable ordered family of revisions of a question. A revision carries an ordered collection of proposals
@@ -62,6 +64,11 @@ Define the visible cut by event time t, transaction frontier k, current audience
 | Method, version or parameters | Every dependent computation and compatibility receipt |
 
 ### One-way identity handoff
+
+The [private population regression](../../../../platform/amarth/tests/population/README.md)
+exercises the official reader, both GOL stages and conditional estimation.
+Its synthetic grants, one-sided 504-record result and separate pair
+control do not qualify a service deployment or a calibrated identity law.
 
 The LI source is `9be667c1c9b7663b34c7314ae267b2d8c70d5bf2`, including #77–79. Use [the population reader](https://github.com/Aeluin-Technologies/LI-ESKG/blob/9be667c1c9b7663b34c7314ae267b2d8c70d5bf2/crates/li-storage/src/ledger/population/handoff.rs) under an owner-held fence. Require li/population/v1 under the pinned postcard codec, li/population-blocks/v1, restricted IdentityHypothesis and li.read. Reject legacy li/identity-blocks/v1 even when structurally compatible. Enforce the LI event limit of 32 MiB plus bounded framing, 64 KiB data blocks and at most 513 ordered digests separately from the 64 KiB GOL manifest limit. Independently provision the reviewed descriptor, revision, digest and ordered blocks. Verify both GOL read and release. Check every roster member and transitive dependency before computing. No causal result or derivative may enter LI extraction, calibration, scoring, training or review as independent evidence. The consumer has no identity writer.
 

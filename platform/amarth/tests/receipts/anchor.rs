@@ -108,6 +108,8 @@ pub(super) fn inspect_cut(
             digest.into(),
         )?,
         kinds: &["IdentityHypothesis"],
+        classification: galadril_ontology::Classification::Restricted,
+        seal_override: None,
     };
     inspect(
         &study,

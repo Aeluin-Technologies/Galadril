@@ -11,6 +11,7 @@ py_binary(
     visibility = [
         "//benchmarks/eskg:__subpackages__",
         "//platform/eskg/postgres:__pkg__",
+        "//platform/vision/science:__pkg__",
     ],
     deps = [
         "//platform/vision/src/galadril_vision/common",
@@ -28,6 +29,7 @@ rust_library(
     visibility = [
         "//benchmarks/eskg:__subpackages__",
         "//platform/eskg/postgres:__pkg__",
+        "//platform/vision/science:__pkg__",
     ],
     deps = [
         "@crates//:anyhow",

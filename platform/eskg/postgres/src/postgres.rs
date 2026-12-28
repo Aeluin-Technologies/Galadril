@@ -4,7 +4,7 @@ use sqlx::{Connection, PgConnection, Row};
 
 use crate::binding::recording;
 use crate::{
-    Action, Admitted, Canonical, Command, Commitment, Guard, Head,
+    Action, Admitted, Canonical, Command, Commitment, Guard, Head, PgEffect,
     Publication, Refused, Stage, State, receipt,
 };
 
@@ -33,11 +33,51 @@ impl<G: Guard> Operation<'_, G> {
         self.admitted.check(stage, state)
     }
 
+    /// The frontier lock serializes writers, but recording an input does
+    /// not advance the frontier. A lock waiter needs a fresh statement
+    /// snapshot to see any successor committed while it waited.
+    async fn require_current(
+        &self,
+        conn: &mut PgConnection,
+        locked: Head,
+        pinned: Head,
+    ) -> Result<(), Refused> {
+        if pinned != locked ||
+            pinned.position != self.position ||
+            pinned.position <= 0 ||
+            pinned.digest == [0; 32]
+        {
+            return Err(Refused);
+        }
+        let scope = &self.admitted.command.scope;
+        let settled: bool = sqlx::query_scalar(
+            "SELECT current_setting('transaction_isolation') = 'read committed'
+                AND NOT EXISTS (
+                    SELECT 1 FROM eskg.pending
+                    WHERE tenant=$1 AND domain_key=$2
+                )
+                AND NOT EXISTS (
+                    SELECT 1 FROM eskg.journal
+                    WHERE tenant=$1 AND domain_key=$2 AND position>$3
+                )",
+        )
+        .bind(scope.tenant.as_str())
+        .bind(scope.domain.as_str())
+        .bind(pinned.position)
+        .fetch_one(conn)
+        .await?;
+        if !settled {
+            return Err(Refused);
+        }
+        Ok(())
+    }
+
     async fn lookup(
         &self,
         conn: &mut PgConnection,
         envelope: &[u8],
         head: Head,
+        effect: Option<&impl PgEffect>,
     ) -> Result<State, Refused> {
         let c = self.admitted.command;
         let tenant = c.scope.tenant.as_str();
@@ -63,22 +103,48 @@ impl<G: Guard> Operation<'_, G> {
             {
                 return Err(Refused);
             }
-            if row.try_get::<bool, _>("pending")? {
-                if c.expected != head {
+            let pending = row.try_get::<bool, _>("pending")?;
+            if !crate::transition::eligible(
+                self.position,
+                head.position,
+                pending,
+                effect.is_some(),
+                matches!(self.admitted.action, Action::Activate(_)),
+            ) {
+                return Err(Refused);
+            }
+            if pending {
+                if c.expected.digest != head.digest {
                     return Err(Refused);
                 }
                 let pending = State::Recorded(at);
                 self.check(Stage::Scheduled, Some(&pending))?;
                 return match self.admitted.action {
-                    Action::Read => Err(Refused),
+                    Action::Read | Action::ReadCurrent(_) => Err(Refused),
                     Action::Record => Ok(pending),
                     Action::Activate(result) => {
-                        receipt::publish(conn, self, at, result).await
+                        if let Some(participant) = effect {
+                            participant.stage(conn).await?;
+                        }
+                        let state =
+                            receipt::publish(conn, self, at, result).await?;
+                        if let Some(participant) = effect {
+                            let State::Active(receipt) = &state else {
+                                return Err(Refused);
+                            };
+                            participant.seal(conn, receipt.head).await?;
+                        }
+                        Ok(state)
                     },
                 };
             }
-            if self.position > head.position {
-                return Err(Refused);
+            if let Some(participant) = effect {
+                let Action::ReadCurrent(pinned) = self.admitted.action else {
+                    return Err(Refused);
+                };
+                let state = receipt::recover(conn, self, at).await?;
+                participant.verify(conn, pinned).await?;
+                return Ok(state);
             }
             return receipt::recover(conn, self, at).await;
         }
@@ -199,28 +265,49 @@ impl Publication for PgJournal<'_> {
         &mut self,
         admitted: Admitted<'_, impl Guard>,
     ) -> Result<State, Refused> {
-        let command = admitted.command;
-        let action = admitted.action;
-        if self.0.is_in_transaction() {
-            return Err(Refused);
-        }
-        let envelope = command.envelope()?;
-        let operation = Operation {
-            admitted,
-            position: command
-                .expected
-                .position
-                .checked_add(1)
-                .ok_or(Refused)?,
-            digest: Canonical::digest(&envelope),
-        };
-        let mut tx = self.0.begin().await?;
+        commit(self.0, admitted, None::<&crate::effect::Standalone>).await
+    }
+}
+
+pub(crate) async fn commit(
+    conn: &mut PgConnection,
+    admitted: Admitted<'_, impl Guard>,
+    effect: Option<&impl PgEffect>,
+) -> Result<State, Refused> {
+    let command = admitted.command;
+    let action = admitted.action;
+    if conn.is_in_transaction() {
+        return Err(Refused);
+    }
+    let envelope = command.envelope()?;
+    let operation = Operation {
+        admitted,
+        position: command.expected.position.checked_add(1).ok_or(Refused)?,
+        digest: Canonical::digest(&envelope),
+    };
+    let mut tx = conn.begin().await?;
+    let decision = async {
         let head =
             lock(&mut tx, command, matches!(action, Action::Record)).await?;
         operation.check(Stage::Locked, None)?;
-        let state = operation.lookup(&mut tx, &envelope, head).await?;
+        if let Action::ReadCurrent(pinned) = action {
+            operation.require_current(&mut tx, head, pinned).await?;
+        }
+        let state = operation.lookup(&mut tx, &envelope, head, effect).await?;
         operation.check(Stage::Commit, Some(&state))?;
-        tx.commit().await?;
-        Ok(state)
+        Ok::<_, Refused>(state)
+    }
+    .await;
+    // SQLx queues rollback on drop. A rejected operation on an idle
+    // session would otherwise keep the domain locked for other readers.
+    match decision {
+        Ok(state) => {
+            tx.commit().await?;
+            Ok(state)
+        },
+        Err(reason) => {
+            tx.rollback().await?;
+            Err(reason)
+        },
     }
 }

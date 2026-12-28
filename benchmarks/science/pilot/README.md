@@ -136,3 +136,117 @@ with 0.606 for persistence and 0.712 for AR(3). See the ledger for per-channel
 RMSE and absolute errors. Do not pool incompatible units. No probabilistic
 forecast was produced, so calibration is unavailable. These short overlapping
 windows cannot establish generalization or a ranking across basins.
+
+## Linux replay of the five frozen pilot roles
+
+From a BuildBuddy Linux runner on the historical source tree use
+
+```sh
+bazel test --config=ci --config=ci-test --nocache_test_results \
+  --spawn_strategy=remote --strategy=Genrule=remote --strategy=TestRunner=remote \
+  --noremote_local_fallback --keep_going \
+  //benchmarks/science/pilot:ledger_test //benchmarks/science/pilot:linux_replay
+```
+
+The two locked public archives and six pinned CausalRivers method and
+scorer files require HTTPS in three dedicated fetch actions. All other
+stages request network-disabled Firecracker workers. Each predictor's only
+data input is one prepared stream. Raw archives, the grader, other methods'
+streams and historical outputs stay outside its action. This isolation
+depends on separate remote execution roots. Do not execute locally.
+Each grade recomputes its trial inputs, verifies the complete prediction
+stream and retains missing inputs and refused fits.
+
+The final test checks all 13 river projection, preprocessing and VAR hashes,
+ten request and response stream hashes and all five graded JSON archives
+byte-for-byte. The graded reports remain in the test outputs on mismatch.
+An earlier failed integrity check can withhold the downstream reports.
+A difference in BLAS output still fails exact reproduction. No adjustment
+of the stored reference is allowed. Use a fresh action cache namespace or
+disable remote cache reads for an independent cold rerun. The upstream
+causRCA reference controls are a separate comparison.
+
+Add `//benchmarks/science/pilot:upstream_replay` for both gCastle reports
+and the 12 aggregate ranking records over all cases and test subsets.
+The same reviewed source slices as `causrca_eval/official.sh` run with
+the locked repository Python dependencies. One more public network action
+downloads the pinned definitions from GitHub and gCastle 1.0.4 from PyPI.
+Private projection writes anonymous prefix CSVs for 18 separate model
+actions (two modes, three systems, three splits). Only the expert mode
+receives the prior graph. The grader alone combines rankings, private
+truth and published metrics. Exact reproduction includes the historical
+published mismatches. It cannot resolve their cause.
+
+On divergence, the comparison reports panel names, counts, F1, directed
+SHD, VAR AUROC, reference metric changes and maximum absolute changes in
+forecast MAE and RMSE across identically bound requests. These comparisons
+do not sanitize third-party logs or exception text. Use only the pinned
+public inputs and reviewed workers here. A worker can read the entire
+stream for its role, including longer prefixes. The requested network and
+VM properties alone cannot attest isolation. The two observed digest manifests
+and all graded reports remain in the private test output directory.
+Retain these artifacts under their original access policy. A small
+metric difference never changes the verdict on byte equality.
+
+Each frozen VAR matrix is also graded with the historical upstream scorer
+in a separate private action. Match its response digest to the actual matrix
+and compare AUROC to the four published pilot values in window order.
+Identical ranks may coexist with changed coefficient bytes. Neither check
+substitutes for the other.
+
+## Replication record on the historical pilot branch
+
+The [graded replay](https://app.buildbuddy.io/invocation/4314c41c-4047-4c7e-ac4f-a016646c09f7)
+on `7904f9301a47ebc110694d57f3c6b9c5dd62758d` passed nine targets and
+failed `linux_replay` and `upstream_replay`. The two Linux runs below test
+repeatability of selected predictions on the same source. They cannot
+override the failed comparisons or qualify a later investigation engine.
+
+* [First run](https://app.buildbuddy.io/invocation/9f032816-02d1-442d-a695-500c3b014597)
+  and [Bazel build](https://app.buildbuddy.io/invocation/a909ce5b-9661-4efd-98c0-2f0d62390102).
+* [Second run](https://app.buildbuddy.io/invocation/79a7197a-37d1-4387-aec4-ce5a7971db62)
+  and [Bazel build](https://app.buildbuddy.io/invocation/a9904009-8984-497b-9e70-c4e7c93a7fae).
+
+Both runners checked tree `b2105dd9c67fdab6bf87469276a9b1c5f1168dc3`.
+Each used a fresh Bazel output base and the following command on BuildBuddy
+Linux only. Record the signed commit and tree as build metadata. Use a
+private path for the execution log. Retain only the action label, executor,
+cache status, duration and output digest for this comparison.
+
+```bash
+bazel --output_base="$private_dir/base" build --config=ci --config=ci-test \
+  --noannounce_rc --compilation_mode=fastbuild --nostamp \
+  --noremote_local_fallback --spawn_strategy=remote --strategy=Genrule=remote \
+  --modify_execution_info='^Genrule$=+no-cache' --remote_download_toplevel \
+  --execution_log_json_file="$private_dir/log.json" \
+  --build_metadata=COMMIT_SHA=7904f9301a47ebc110694d57f3c6b9c5dd62758d \
+  --build_metadata=SOURCE_TREE=b2105dd9c67fdab6bf87469276a9b1c5f1168dc3 \
+  //benchmarks/science/pilot:{predict_discovery,predict_forecast,predict_river,var_1,var_2,var_3,var_4,official_prediction_0,official_prediction_1,official_prediction_2,official_prediction_3,official_prediction_4,official_prediction_5}
+```
+
+The [paired digests](replay-7904f9301.tsv) cover exactly 13 distinct
+successful remote Genrule executions per build. Every selected spawn had a
+cache miss. All 13 matched across runs. Only seven have comparable historic
+stream digests. The river stream matched, while the industrial discovery
+stream, forecast stream and four VAR matrices differed. Six individual
+upstream batches lack historical digests. The published aggregates cannot
+stand in for their individual bytes.
+
+In the graded run, Probe changed from 4/32/5 to 6/38/3 true positives,
+false positives and misses. F1 rose from 0.178 to 0.226 while directed SHD
+increased from 36 to 40. The separate gCastle convention changed SHD from
+20 to 19. Its TPR and FPR both reached 1.2222 and cannot be interpreted as
+probabilities. The autonomous upstream aggregates in rows 0 and 2 returned
+to the published CSV values, including row 0 precision at one changing
+from 0.08 to 0.04 and row 2 MAP at three from 0.17954 to 0.18360. Both
+historical byte discrepancies remain recorded.
+
+Both timed localization modes returned no ranking
+in 14 attempts each. For the 20 comparable forecasts the largest absolute
+MAE difference was below 8e-14. Five incomplete-input records cover one
+three-station panel for two methods and four individual missing results.
+Both methods were measurable on 10 of 15 station windows.
+The four VAR AUROCs were unchanged. Hardware, numerical libraries and
+ordering remain potential explanations. Two executions sharing a platform
+cannot isolate them. The 11 CPUs reported by the controllers also preclude
+a claim against the eight-vCPU performance profile.

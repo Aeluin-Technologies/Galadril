@@ -1,0 +1,23 @@
+load("@rules_rust//rust:defs.bzl", "rust_library")
+load("//build/quality:rust.bzl", "engineering_rust_docs")
+
+rust_library(
+    name = "science",
+    srcs = glob(["src/**/*.rs"]),
+    crate_name = "eskg_science",
+    crate_root = "src/lib.rs",
+    edition = "2024",
+    visibility = [
+        "//platform/amarth/tests:__pkg__",
+        "//platform/eskg/postgres:__pkg__",
+        "//platform/vision/science:__pkg__",
+    ],
+    deps = [
+        "//platform/eskg/postgres",
+        "//platform/knowledge/receipts:study_receipts",
+        "@crates//:galadril-ontology",
+        "@crates//:serde_json",
+    ],
+)
+
+engineering_rust_docs(["science"])

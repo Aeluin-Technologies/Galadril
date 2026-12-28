@@ -23,6 +23,14 @@ http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "ht
 
 http_file = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_file")
 
+# Same Linux uv executable as the project lock, for isolated, wheel-only
+# comparison environments that are incompatible with the estimator stack.
+http_file(
+    name = "amarth_reference_uv",
+    sha256 = "22759b8895e1103578de6fb4cd27e94b4399d021023378d29f01333717751fba",
+    urls = ["https://files.pythonhosted.org/packages/5c/43/0688ff5142934238f2812e348f4a24e09b57d48bfb38dd8f850325a0d9de/uv-0.13.6-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl"],
+)
+
 # Manual Vision functional fixture. All three profiles load this exact SigLIP2 export.
 _SIGLIP2 = "https://huggingface.co/onnx-community/siglip2-base-patch16-384-ONNX/resolve/99f5d40afb5331b81eecee4bb02c360fbb9cdf8a/"
 
@@ -156,6 +164,20 @@ register_toolchains(
 _GOL_REV = "e27d955f0ba812b97ff6047ca79a2f8abc5fe3ac"
 _GOL_SHA256 = "f732c8d535a31626f98a668647dcf669414010d397569af9c5dafcd588fbc6fb"
 _GOL_URL = "https://codeload.github.com/Aeluin-Technologies/GOL/tar.gz/" + _GOL_REV
+
+# Test inputs for the producer's locked population reader. Keep the same
+# ontology revision as the host and never add LI to a production image.
+http_file(
+    name = "amarth_population_gol",
+    sha256 = _GOL_SHA256,
+    urls = [_GOL_URL],
+)
+
+http_file(
+    name = "amarth_population_li",
+    sha256 = "dfb066b0664e77d04afb176d6f9b6e82f6845aab50dd2d5ab0e2e17bf4a6d0ef",
+    urls = ["https://codeload.github.com/Aeluin-Technologies/LI-ESKG/tar.gz/9be667c1c9b7663b34c7314ae267b2d8c70d5bf2"],
+)
 
 http_archive(
     name = "gol_probe_src",

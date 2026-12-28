@@ -5,6 +5,7 @@ import subprocess
 import sys
 import unittest
 from contextlib import chdir, redirect_stdout
+from hashlib import sha256
 from io import BytesIO, StringIO, TextIOWrapper
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -151,6 +152,91 @@ class RunnerTest(unittest.TestCase):
         return [
             _ROW.validate_json(line) for line in output.getvalue().splitlines()
         ]
+
+    def test_worker_binding_preserves_the_original_ranking_bytes(self) -> None:
+        root = self.directory / "batches"
+        runner.project_batches(_ARCHIVE, root)
+        for batch, informed in ((0, False), (9, True)):
+            with (
+                chdir(root / str(batch)),
+                redirect_stdout(StringIO()) as output,
+            ):
+                worker.predict_cases(_Model, lambda edges: _Model(), bind=True)
+                digest = sha256(Path("case000.csv").read_bytes()).hexdigest()
+            line = output.getvalue().encode()
+            self.assertEqual(
+                runner.bound_response(line, 0, informed, digest),
+                b'["v000", "v001"]',
+            )
+            with self.assertRaises(ValueError):
+                runner.bound_response(line, 0, not informed, digest)
+
+    def test_isolated_batches_match_host_scoring(self) -> None:
+        """All splits travel separately with no truth or peer inputs."""
+        root = self.directory / "batches"
+        runner.project_batches(_ARCHIVE, root)
+        self.assertEqual(len(list(root.iterdir())), 18)
+        for i in range(18):
+            files = {path.name for path in (root / str(i)).iterdir()}
+            expected = {"case000.csv"}
+            if i >= 9:
+                expected.add("edges.csv")
+            self.assertEqual(files, expected)
+            self.assertNotIn("3,", (root / str(i) / "case000.csv").read_text())
+            (root / f"{i}.out").write_bytes(b'["v000","v001"]\n')
+        with redirect_stdout(StringIO()) as output:
+            runner.grade_batches(
+                _ARCHIVE,
+                self.directory / "published.csv",
+                root,
+                lambda a, p: {f"in_{k}": 1 for k in (1, 3, 5)},
+                lambda a, p, k: 1.0,
+            )
+        rows = [
+            _ROW.validate_json(line) for line in output.getvalue().splitlines()
+        ]
+        self.assertEqual(rows, self._ranking())
+        (root / "0.out").write_bytes(b'["v000"]\n["v000"]\n')
+        with self.assertRaises(ValueError):
+            runner.grade_batches(
+                _ARCHIVE,
+                self.directory / "published.csv",
+                root,
+                lambda a, p: {},
+                lambda a, p, k: 1.0,
+            )
+
+    def test_projection_refuses_linked_partition_and_existing_output(
+        self,
+    ) -> None:
+        root = self.directory / "batches"
+        root.mkdir()
+        partition = root / "0"
+        partition.symlink_to(self.directory, target_is_directory=True)
+        with self.assertRaises(ValueError):
+            runner.project_batches(_ARCHIVE, root)
+        self.assertFalse((self.directory / "case000.csv").exists())
+
+        partition.unlink()
+        partition.mkdir()
+        case = partition / "case000.csv"
+        case.write_bytes(b"reserved")
+        with self.assertRaises(FileExistsError):
+            runner.project_batches(_ARCHIVE, root)
+        self.assertEqual(case.read_bytes(), b"reserved")
+
+    def test_grading_refuses_linked_predictions(self) -> None:
+        answer = self.directory / "answer"
+        answer.write_bytes(b'["v000"]\n')
+        (self.directory / "0.out").symlink_to(answer)
+        with self.assertRaises(ValueError):
+            runner.grade_batches(
+                _ARCHIVE,
+                self.directory / "published.csv",
+                self.directory,
+                lambda a, p: {},
+                lambda a, p, k: 1.0,
+            )
 
     def test_scoped_projection(self) -> None:
         """Check model isolation, inclusive cutoff, score and denominator."""

@@ -1,0 +1,27 @@
+{
+  "profile": "amarth.population.sensitivity.v1",
+  "qualification": "synthetic regression, no activation",
+  "li_revision": "9be667c1c9b7663b34c7314ae267b2d8c70d5bf2",
+  "gol_revision": "e27d955f0ba812b97ff6047ca79a2f8abc5fe3ac",
+  "fixture": "qualification/gol/tests/support/population.rs::PopulationOwner::independent",
+  "cut": {"valid_at": 1, "known_at": 1, "tenant": "tenantA", "operation": "run"},
+  "roster": {"records": 504, "deferred_noise": [503], "anchor": "r-0", "registration": "r-1"},
+  "sampler": {"chains": 2, "burn": 4, "draws_per_chain": 64, "seed": 857},
+  "weights": "1/128 each in original order including every repeat, no calibration",
+  "target": "one minus zero average response contrast conditional on assignment under exposure -> response",
+  "assumptions": [
+    "independent randomized units, consistency, no interference and both arms observed",
+    "external panel of 16 distinct known units disjoint from the linkage frame",
+    "one additional unit r-0, only possible positive registration r-1, complete register",
+    "other occurrences provide linkage context only, no outcomes enter LI"
+  ],
+  "design": "four copies of each binary exposure and response cell, plus r-0 with response 1",
+  "provider": "DoWhy 0.14 backdoor.linear_regression, empty adjustment, no refutation simulations",
+  "linked": "1/18",
+  "separate": "-1/18",
+  "absolute_tolerance": 1e-10,
+  "budgets": {"provider_calls_at_most": 2, "target_timeout_seconds": 900},
+  "decision": "evaluate only represented assignments, preserve unresolved cases, no pooled effect, significance or generalization",
+  "falsification": "a missing exposure entry invalidates the register premise; verify registration independently",
+  "controls": ["read deny", "release deny", "owner revocation", "archive substitution", "event-time exclusion", "changed digest", "lost scientific coverage", "cancellation", "replay"]
+}

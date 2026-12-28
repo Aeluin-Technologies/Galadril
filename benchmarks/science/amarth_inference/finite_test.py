@@ -5,14 +5,13 @@ import subprocess
 import unittest
 from fractions import Fraction
 from hashlib import sha256
-from math import isfinite
 from pathlib import Path
 from resource import RUSAGE_CHILDREN, getrusage
 from tempfile import TemporaryDirectory
 from time import perf_counter_ns
 from unittest.mock import patch
 
-from science.amarth_inference.finite import Expected, panel
+from science.amarth_inference.finite import Expected, compare, panel
 from science.evidence import publish
 
 
@@ -23,30 +22,6 @@ def _archive(tables: bytes, observed: bytes, expected: list[Expected]) -> None:
         "finite-exact.tsv",
         "".join(entry.record() for entry in expected).encode("ascii"),
     )
-
-
-def compare(expected: Expected, row: str) -> float:
-    """Require the exact question, verifier status and both outcome levels."""
-    key, *out = row.split()
-    if key != expected.key:
-        raise ValueError(f"{expected.key} received {key}")
-    if expected.values is None:
-        if out != ["obstruction"]:
-            raise ValueError(f"{key} lacks a verified obstruction")
-        return 0.0
-    if len(out) != 3:
-        raise ValueError(f"{key} lacks a complete verified distribution")
-    p0, p1, mass = map(float, out)
-    if not all(isfinite(p) and 0 <= p <= 1 for p in (p0, p1, mass)) or not mass:
-        raise ValueError(f"{key} invalid probability")
-    errors = [
-        abs(Fraction(p) - truth)
-        for p, truth in zip((p0, p1, mass), expected.values, strict=True)
-    ]
-    error = max(*errors, abs(Fraction(p0) + Fraction(p1) - 1))
-    if error >= Fraction(1, 10**10):
-        raise ValueError(f"{key} error {error}")
-    return float(error)
 
 
 class FiniteTest(unittest.TestCase):

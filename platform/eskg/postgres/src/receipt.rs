@@ -116,6 +116,11 @@ pub(crate) async fn recover(
     {
         return Err(Refused);
     }
+    if let Action::ReadCurrent(pinned) = op.admitted.action &&
+        receipt.head != pinned
+    {
+        return Err(Refused);
+    }
     Ok(State::Active(receipt))
 }
 

@@ -1,5 +1,79 @@
 load("@rules_python//python:defs.bzl", "py_library", "py_test")
 load("@rules_rust//rust:defs.bzl", "rust_binary")
+load(":audit/references.bzl", "PY311", "PY313", "environment", "reference_test")
+
+environment("y0", PY313)
+
+environment("ananke", PY311)
+
+_DIFFERENTIAL = [
+    "audit/ananke_reference.py",
+    "audit/differential.py",
+    "//benchmarks/science:evidence",
+    "//benchmarks/science:files",
+]
+
+reference_test("y0_official", "y0", PY313, _DIFFERENTIAL)
+
+reference_test("y0_loss", "y0", PY313, _DIFFERENTIAL)
+
+reference_test("y0_vertices", "y0", PY313, _DIFFERENTIAL)
+
+reference_test("ananke", "ananke", PY311, _DIFFERENTIAL)
+
+_ORDERS = _DIFFERENTIAL + [
+    "audit/orders.py",
+    "finite.py",
+]
+
+reference_test("y0_orders", "y0", PY313, _ORDERS, driver = ":finite_replay")
+
+reference_test("ananke_orders", "ananke", PY311, _ORDERS, driver = ":finite_replay")
+
+py_test(
+    name = "orders_test",
+    size = "medium",
+    srcs = [
+        "audit/ananke_reference.py",
+        "audit/differential.py",
+        "audit/orders.py",
+        "audit/orders_test.py",
+    ],
+    imports = ["../.."],
+    main = "audit/orders_test.py",
+    deps = [
+        ":finite",
+        ":panel",
+        "//benchmarks/science:evidence",
+    ],
+)
+
+py_test(
+    name = "differential_test",
+    size = "small",
+    srcs = [
+        "audit/ananke_reference.py",
+        "audit/differential.py",
+        "audit/differential_test.py",
+    ],
+    imports = ["../.."],
+    main = "audit/differential_test.py",
+    deps = [
+        ":panel",
+        "//benchmarks/science:evidence",
+    ],
+)
+
+py_test(
+    name = "ananke_reference_test",
+    size = "small",
+    srcs = [
+        "audit/ananke_reference.py",
+        "audit/ananke_reference_test.py",
+    ],
+    imports = ["../.."],
+    main = "audit/ananke_reference_test.py",
+)
 
 genrule(
     name = "native_reports",
@@ -75,7 +149,11 @@ py_library(
 rust_binary(
     name = "finite_replay",
     testonly = True,
-    srcs = ["finite_replay.rs"],
+    srcs = [
+        "finite_replay.rs",
+        "orders.rs",
+    ],
+    crate_root = "finite_replay.rs",
     edition = "2024",
     deps = [
         "//platform/amarth/native/graph:graph",
@@ -91,5 +169,24 @@ py_test(
     deps = [
         ":finite",
         "//benchmarks/science:evidence",
+    ],
+)
+
+py_test(
+    name = "finite_gol_test",
+    size = "medium",
+    srcs = [
+        "finite_gol_test.py",
+        "finite_test.py",
+    ],
+    data = [
+        ":finite_replay",
+        "//platform/amarth/tests:review_finite",
+    ],
+    imports = ["../.."],
+    deps = [
+        ":finite",
+        "//benchmarks/science:evidence",
+        "//benchmarks/science:files",
     ],
 )

@@ -1,3 +1,4 @@
+load("//benchmarks/eskg:worker.bzl", "LINUX_IMAGE")
 load("@rules_python//python:defs.bzl", "py_binary", "py_library", "py_test")
 
 # gazelle:ignore
@@ -33,12 +34,14 @@ py_test(
 
 py_binary(
     name = "cli",
+    visibility = ["//benchmarks/science/pilot:__pkg__"],
     srcs = ["cli.py"],
     deps = [":river_eval"],
 )
 
 py_binary(
     name = "cohort",
+    visibility = ["//benchmarks/science/pilot:__pkg__"],
     srcs = ["cohort.py"],
     deps = [
         ":river_eval",
@@ -49,3 +52,120 @@ py_binary(
 )
 
 exports_files(["smoke.sha256"])
+
+py_library(
+    name = "forward",
+    testonly = True,
+    srcs = ["forward.py"],
+    imports = ["../.."],
+    deps = [
+        ":river_eval",
+        "//benchmarks/science:contracts",
+        "//benchmarks/science/engine",
+        "@pip//numpy",
+        "@pip//pydantic",
+        "@pip//statsmodels",
+    ],
+)
+
+py_library(
+    name = "grading",
+    testonly = True,
+    srcs = ["grading.py"],
+    deps = [
+        ":forward",
+        ":river_eval",
+        "//benchmarks/science/metrics",
+    ],
+)
+
+py_test(
+    name = "test_forward",
+    size = "small",
+    srcs = ["test_forward.py"],
+    deps = [":forward", ":grading", ":river_eval"],
+)
+
+py_binary(
+    name = "project_histories",
+    testonly = True,
+    srcs = ["projection.py"],
+    data = [
+        "smoke.sha256",
+        "//benchmarks/science/pilot:river_pair",
+    ],
+    main = "projection.py",
+    deps = [
+        ":forward",
+        ":river_eval",
+        "@rules_python//python/runfiles",
+    ],
+)
+
+py_binary(
+    name = "forward_worker",
+    testonly = True,
+    srcs = ["forward_worker.py"],
+    deps = [":forward"],
+)
+
+genrule(
+    name = "prepare_forward",
+    testonly = True,
+    outs = ["histories.jsonl"],
+    cmd = "$(location :project_histories) > $@",
+    exec_properties = {
+        "container-image": LINUX_IMAGE,
+        "network": "off",
+        "workload-isolation-type": "firecracker",
+    },
+    tags = ["manual", "benchmark"],
+    tools = [":project_histories"],
+)
+
+genrule(
+    name = "predict_forward",
+    testonly = True,
+    srcs = ["histories.jsonl"],
+    outs = ["forecasts.jsonl"],
+    cmd = """
+        set -eu
+        test ! -e benchmarks/science/pilot/replay/product.zip
+        test ! -e benchmarks/science/pilot/replay/frozen/window-3.json
+        test ! -e benchmarks/science/pilot/replay/frozen/window-4.json
+        test ! -e benchmarks/science/river_eval/grading.py
+        export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
+        $(location :forward_worker) < $< > $@
+    """,
+    exec_properties = {
+        "container-image": LINUX_IMAGE,
+        "network": "off",
+        "workload-isolation-type": "firecracker",
+    },
+    tags = ["manual", "benchmark"],
+    tools = [":forward_worker"],
+)
+
+py_test(
+    name = "forward_replay",
+    size = "large",
+    srcs = ["forward_replay.py", "projection.py"],
+    data = [
+        "forecasts.jsonl",
+        "smoke.sha256",
+        "//benchmarks/science/pilot:river_pair",
+    ],
+    exec_properties = {
+        "test.container-image": LINUX_IMAGE,
+        "test.network": "off",
+        "test.workload-isolation-type": "firecracker",
+    },
+    tags = ["manual", "benchmark"],
+    deps = [
+        ":forward",
+        ":grading",
+        ":river_eval",
+        "//benchmarks/science:evidence",
+        "@rules_python//python/runfiles",
+    ],
+)

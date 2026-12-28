@@ -54,6 +54,10 @@ The guard in `services/gateway/src/adapters/outbound/database/gol_instances/know
 
 ## Execution evidence
 
+The [paired evaluations](evidence/README.md) distinguish tests of scientific
+providers from the private GOL and ESKG study. Each measured revision has
+its own recorded scope. A rerun of an existing split is a regression check.
+
 Verify Linux BuildBuddy runner **and execution worker** CPU quota, affinity and memory limits against eight vCPUs and 32 GiB. Keep missing or different hardware in separate evidence. Disable local fallback and test-result reuse. Pin worker count, BLAS threads, provider bounds, cache state and seed. Report end-to-end cold and warm p50/p95/p99, RSS peak, CPU and queue time. Separate acquisition, ESKG read, permissions, preparation, call, orchestration, proof, persistence and delivery with correlated spans. Measure direct providers against identical inputs. Reject unexplained regressions above 10%. Exercise enforced deadlines, cancellation and clean restart.
 
 | Workload | Target |

@@ -446,7 +446,11 @@ impl<'a> Authority<'a> {
                         budget,
                     )?,
             ),
-            (None, _) if operation == Operation::Write || source_transfer => {
+            (None, _)
+                if operation == Operation::Write ||
+                    (source_transfer &&
+                        operation == Operation::Transfer) =>
+            {
                 None
             },
             _ => anyhow::bail!("GOL value provenance required"),
@@ -459,7 +463,7 @@ impl<'a> Authority<'a> {
         &self,
         effect: &RequestedEffect,
         target: &Reference,
-        receipt: LabelReceipt,
+        mut receipt: LabelReceipt,
         review: &mut Review<'_>,
     ) -> Result<Flow> {
         let worker = self.worker;
@@ -495,6 +499,7 @@ impl<'a> Authority<'a> {
             );
         }
 
+        self.service.include_study_input(effect, &mut receipt)?;
         let mut prerequisites = self
             .receipt_dependencies(&receipt.dependencies, review)
             .await?;

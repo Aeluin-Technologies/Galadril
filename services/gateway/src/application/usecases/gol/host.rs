@@ -1883,6 +1883,37 @@ impl GolService {
         .map(drop)
     }
 
+    /// Check only a previously pinned value for a dependency recheck.
+    /// All its read obligations must already be in the consumer's receipt.
+    pub(in crate::application::usecases) fn verify_record_input(
+        &self,
+        tenant: &str,
+        record: (&str, &str, &str),
+        value: &serde_json::Value,
+    ) -> Result<()> {
+        self.authenticate_record(tenant, record, value).map(drop)
+    }
+
+    fn authenticate_record(
+        &self,
+        tenant: &str,
+        (instance, key, encoded): (&str, &str, &str),
+        value: &serde_json::Value,
+    ) -> Result<LabelReceipt> {
+        let receipt = self
+            .backend()?
+            .signer
+            .as_ref()
+            .context("GOL provenance unavailable")?
+            .verify(encoded, tenant, instance, value)?;
+        ensure!(
+            matches!(receipt.target, Reference::Symbol(_)) &&
+                reference_key(&receipt.target) == key,
+            "GOL release target mismatch"
+        );
+        Ok(receipt)
+    }
+
     async fn release_record(
         &self,
         (tenant, user): (&str, &str),
@@ -1892,18 +1923,11 @@ impl GolService {
         fields: &[&str],
     ) -> Result<Option<LineageOrigin>> {
         let backend = self.backend()?;
-        let receipt = backend
-            .signer
-            .as_ref()
-            .context("GOL provenance unavailable")?
-            .verify(encoded, tenant, instance, value)?;
+        let receipt =
+            self.authenticate_record(tenant, (instance, key, encoded), value)?;
         let Reference::Symbol(symbol) = &receipt.target else {
             anyhow::bail!("GOL release requires a record");
         };
-        ensure!(
-            reference_key(&receipt.target) == key,
-            "GOL release target mismatch"
-        );
         let (module, _) = key
             .split_once("::")
             .context("GOL release target unavailable")?;
