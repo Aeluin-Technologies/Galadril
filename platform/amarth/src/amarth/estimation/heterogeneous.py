@@ -18,6 +18,7 @@ import networkx as nx
 import numpy as np
 import pandas as pd
 from amarth.estimation import dml_intervals
+from amarth.estimation.adjustment import verified_adjustment
 from amarth.estimation.dowhy import RefutationEvidence, refutation_options
 from dowhy import CausalModel
 from sklearn.decomposition import PCA
@@ -145,6 +146,7 @@ class HeterogeneousEstimateResult:
     refutation_passed: bool
     summary: str
     p_value: float | None
+    conditioning: tuple[str, ...]
     modifier_slope: float | None = None
     refutation: RefutationEvidence | None = None
     observed_mean_ci95: tuple[float, float] | None = None
@@ -427,6 +429,7 @@ class EmbeddingConfounderEstimator:
             refutation=refutation,
             summary=str(estimate),
             p_value=p_value,
+            conditioning=conditioning,
             observed_mean_ci95=observed_mean_ci95,
             modifier_ci95=pointwise,
         )
@@ -611,21 +614,14 @@ def _conditioning_set(
     adjustment = estimand.get_backdoor_variables()
     if not _is_adjustment(adjustment):
         return None
-    conditioned = {modifier}
+    conditioned: set[str] = set()
     for node in adjustment:
-        if (
-            not isinstance(node, str)
-            or node not in dag
-            or nx.has_path(dag, treatment, node)
-        ):
+        if not isinstance(node, str) or node in conditioned:
             return None
         conditioned.add(node)
-    backdoor = dag.copy()
-    backdoor.remove_edges_from(list(backdoor.out_edges(treatment)))
-    separators: set[Hashable] = set(conditioned)
-    if not nx.is_d_separator(backdoor, {treatment}, {outcome}, separators):
-        return None
-    return tuple(sorted(conditioned))
+    # A modifier may already be part of DoWhy's selected adjustment.
+    conditioned.add(modifier)
+    return verified_adjustment(dag, treatment, outcome, tuple(conditioned))
 
 
 def _require_support(

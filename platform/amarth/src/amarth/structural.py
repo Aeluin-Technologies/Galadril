@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-from collections.abc import Hashable
 from dataclasses import dataclass
 from math import isfinite
 
 import networkx as nx
 import numpy as np
 
+from amarth.estimation.adjustment import Dag as _Dag
+from amarth.estimation.adjustment import adjustment_detail, verified_adjustment
 from amarth.estimation.dowhy import DowhyEstimator
 from amarth.estimation.heterogeneous import (
     EmbeddingConfounderEstimator,
@@ -18,7 +19,6 @@ from amarth.experiment import Method, Record, Scope
 from amarth.simulation import WhatIfSimulator
 
 type _Matrix = np.ndarray[tuple[int, ...], np.dtype[np.float64]]
-type _Dag = nx.DiGraph[Hashable]
 
 
 def _graph(scope: Scope) -> _Dag | str:
@@ -27,17 +27,10 @@ def _graph(scope: Scope) -> _Dag | str:
     graph = scope.graph
     if graph is None:
         return "no_graph"
-    dag: _Dag = nx.DiGraph()
-    dag.add_edges_from((edge.source, edge.target) for edge in graph.edges)
-    for hidden in graph.latent:
-        # A private exogenous disturbance can be absorbed into the noise of
-        # its sole observed child. A shared disturbance cannot.
-        if dag.in_degree(hidden) or dag.out_degree(hidden) != 1:
-            return "latent_backdoor_not_excluded"
-    dag.remove_nodes_from(graph.latent)
-    x, y = plan.treatment, plan.outcome
-    if x not in dag or y not in dag or not nx.has_path(dag, x, y):
-        return "no_directed_path"
+    x = plan.treatment
+    dag = graph.adjustment_graph(x, plan.outcome)
+    if isinstance(dag, str):
+        return dag
     series = scope.frame[x]
     if (
         min(plan.control, plan.intervention) < series.min()
@@ -185,29 +178,6 @@ def _placebo(
     )
 
 
-def _verified_adjustment(
-    dag: _Dag, treatment: str, outcome: str, selected: tuple[str, ...] | None
-) -> tuple[str, ...] | None:
-    """Check DoWhy's selected set against the assumed observed DAG.
-
-    An explicit empty set can close every backdoor path. Missing evidence
-    cannot. Descendants must be checked before cutting the causal paths.
-    """
-    if selected is None or len(set(selected)) != len(selected):
-        return None
-    for node in selected:
-        if node not in dag or node in (treatment, outcome):
-            return None
-        if nx.has_path(dag, treatment, node):
-            return None
-
-    backdoor = dag.copy()
-    backdoor.remove_edges_from(dag.out_edges(treatment))
-    if not nx.is_d_separator(backdoor, {treatment}, {outcome}, set(selected)):
-        return None
-    return tuple(sorted(selected))
-
-
 class AdditiveModel:
     """Estimate linear structural effects with joint uncertainty and replay factual noise."""
 
@@ -281,7 +251,7 @@ class AdditiveModel:
                     "no_adjustment",
                 ),
             )
-        adjustment = _verified_adjustment(dag, x, y, estimate.adjustment)
+        adjustment = verified_adjustment(dag, x, y, estimate.adjustment)
         if adjustment is None:
             return (
                 scope.record(
@@ -296,7 +266,7 @@ class AdditiveModel:
                 self.contract,
                 "identification",
                 "identified",
-                f"dowhy_backdoor:[{','.join(adjustment)}]",
+                adjustment_detail(adjustment),
             )
         ]
         bounds = _resample(scope, names, dag, data)
@@ -398,7 +368,7 @@ class ConditionalEffect:
 
     contract = Method(
         name="amarth.conditional",
-        version="5",
+        version="6",
         capabilities=("total", "heterogeneity", "robustness"),
         assumptions=(
             "causal_sufficiency",
@@ -490,7 +460,7 @@ class ConditionalEffect:
                 self.contract,
                 "identification",
                 "identified",
-                "conditional_backdoor",
+                adjustment_detail(result.conditioning),
             ),
             scope.record(
                 self.contract,

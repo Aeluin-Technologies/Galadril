@@ -8,8 +8,16 @@ from typing import TYPE_CHECKING, Annotated, Literal
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
+from amarth.estimation.adjustment import replay_adjustment
+
 if TYPE_CHECKING:
-    from amarth.experiment import Hypothesis, Investigation, Projection, Record
+    from amarth.experiment import (
+        Hypothesis,
+        Investigation,
+        Method,
+        Projection,
+        Record,
+    )
     from amarth.observations import ObservationWindow
 
 type Digest = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
@@ -149,10 +157,36 @@ def _check_contrast(plan: Investigation, samples: int, record: Record) -> None:
         raise ValueError("Expected a numerical total estimate")
 
 
+def _check_identification(
+    plan: Investigation, graph: Hypothesis, method: Method, record: Record
+) -> None:
+    """Recheck the declared profile without inferring support from a digest."""
+    if record.samples < method.minimum_samples or not set(
+        method.assumptions
+    ).issubset(graph.assumptions):
+        raise ValueError("Missing method prerequisites")
+    if method.identification != "dowhy.backdoor":
+        return
+    dag = graph.adjustment_graph(plan.treatment, plan.outcome)
+    if isinstance(dag, str):
+        raise ValueError("Outside the observed backdoor profile")
+    conditional = method.estimation == "econml.LinearDML"
+    if conditional and (plan.modifier is None or plan.block_size != 1):
+        raise ValueError("Missing independent cross-fit design")
+    replay_adjustment(
+        dag,
+        plan.treatment,
+        plan.outcome,
+        record.detail,
+        plan.modifier if conditional else None,
+    )
+
+
 def assess_method(
     plan: Investigation,
+    graph: Hypothesis,
     samples: int,
-    method: str,
+    method: Method,
     rows: list[tuple[int, Record]],
 ) -> Verdict:
     """Apply the same contrast and sequencing checks at issue time and on replay."""
@@ -160,6 +194,11 @@ def assess_method(
     total: Literal["estimated", "abstained", "unassessed"] = "unassessed"
     diagnostic = False
     for _, record in rows:
+        if (
+            record.kind != "identification"
+            and record.kind not in method.capabilities
+        ):
+            raise ValueError("Outside declared method capabilities")
         if record.kind in ("identification", "total"):
             _check_contrast(plan, samples, record)
         if record.kind == "identification":
@@ -170,6 +209,8 @@ def assess_method(
             ):
                 raise ValueError("Invalid identification sequence")
             identified = record.status
+            if identified == "identified":
+                _check_identification(plan, graph, method, record)
         elif record.kind == "total":
             if total != "unassessed" or record.status not in (
                 "estimated",
@@ -180,12 +221,18 @@ def assess_method(
                 raise ValueError("Total without same-provider identification")
             total = record.status
         elif (
+            method.identification == "dowhy.backdoor"
+            and record.status != "abstained"
+            and (identified != "identified" or total != "estimated")
+        ):
+            raise ValueError("Downstream claim without an identified estimate")
+        elif (
             record.kind in ("sensitivity", "robustness")
             and record.status == "evaluated"
         ):
             diagnostic = True
     return Verdict(
-        method=method,
+        method=method.name,
         records=tuple(i for i, _ in rows),
         identification=identified,
         estimation=total,
@@ -255,8 +302,9 @@ def _proposal(
     verdicts = tuple(
         assess_method(
             run.plan,
+            graph,
             cohort.samples,
-            method.name,
+            method,
             [(i, r) for i, r in rows if r.method == method.name],
         )
         for method in providers

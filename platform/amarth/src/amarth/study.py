@@ -153,8 +153,14 @@ def _provider_records(
         for record in method.evaluate(private)
     )
 
+    if scope.graph is None:
+        raise ValueError("Missing provider graph")
     assess_method(
-        scope.plan, len(scope.frame), contract.name, list(enumerate(records))
+        scope.plan,
+        scope.graph,
+        len(scope.frame),
+        contract,
+        list(enumerate(records)),
     )
     return records
 
