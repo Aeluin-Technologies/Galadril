@@ -1,0 +1,24 @@
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+
+sh_test(
+    name = "handoff_test",
+    size = "large",
+    timeout = "long",
+    srcs = ["handoff.sh"],
+    args = [
+        "$(rootpath @amarth_population_li//file)",
+        "$(rootpath @amarth_population_gol//file)",
+    ],
+    data = [
+        "@amarth_population_li//file",
+        "@amarth_population_gol//file",
+    ],
+    exec_properties = {
+        "test.EstimatedCPU": "6000m",
+        "test.EstimatedFreeDiskBytes": "12GB",
+        "test.EstimatedMemory": "12GB",
+        "test.container-image": "docker://docker.io/library/rust@sha256:c49256cbe5ea0188bc658a689500d70c41eb51f009a7a7be209caf60a944f3ec",
+        "test.network": "external",
+    },
+    tags = ["manual", "requires-network"],
+)
