@@ -9,7 +9,7 @@ from itertools import batched
 from math import fsum, isclose
 from time import perf_counter_ns
 
-from science.registers.cohorts import tape
+from science.registers.cohorts import Comparison, tape
 from science.registers.decisions import validate_order
 from science.registers.exchange import invoke, prefix_for
 from science.registers.provider import Provider, Score
@@ -111,11 +111,21 @@ def _validate(items: tuple[Request, ...]) -> None:
             raise ValueError("Substituted field bundle")
 
 
+def _measurements(rows: tuple[Booking, ...]) -> tuple[Comparison, ...]:
+    """Admit shared endpoints only with distinct observation bundles."""
+    records = tuple(c for r in rows for c in r.pairs())
+    for record in records:
+        record.validate_measurement()
+    aliases = tuple(c.alias for c in records)
+    validate_order(aliases, aliases)
+    return records
+
+
 def requests(
     rows: tuple[Booking, ...], provider: Provider
 ) -> tuple[Request, ...]:
     """Score only the blinded fields. Each booking gets its own sampler tape."""
-    records = tuple(c for r in rows for c in r.pairs())
+    records = _measurements(rows)
     scores = provider.predict(records)
     validate_order(
         tuple(r.pin() for r in records), tuple(s.pin for s in scores)
@@ -192,6 +202,7 @@ def decode(items: tuple[Request, ...], wire: bytes) -> tuple[Evidence, ...]:
 def link(items: tuple[Request, ...], rows: tuple[Booking, ...]) -> Batch:
     """Reject substitutions against the frozen roster before any IPC."""
     _validate(items)
+    _measurements(rows)
     for item, row in zip(items, rows, strict=True):
         seed = int.from_bytes(tape("triad-v1", "sampler", row.pin())[:8], "big")
         if (

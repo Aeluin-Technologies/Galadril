@@ -14,6 +14,35 @@ from science.registers.triads import booking_panel, identity
 
 
 class TriadTest(unittest.TestCase):
+    def test_each_observation_has_one_alias_across_the_whole_roster(
+        self,
+    ) -> None:
+        first, second, *rest = booking_panel("stable", 7).rows
+        model = train()
+        for alias in (first.index_bridge.alias, second.direct.alias):
+            changed = replace(first.direct, alias=alias)
+            row = replace(first, direct=changed)
+            roster = (row, second, *rest)
+            self.assertEqual(
+                len({p.pin() for r in roster for p in r.pairs()}), 72
+            )
+            with self.subTest(alias=alias), self.assertRaises(ValueError):
+                requests(roster, model)
+
+    def test_malformed_comparison_does_not_reach_the_linker(self) -> None:
+        first, *rest = booking_panel("stable", 7).rows
+        model = train()
+        for invalid in (
+            replace(first.direct, alias="ff"),
+            replace(first.direct, alias=first.direct.alias.upper()),
+            replace(first.direct, intake=(8, 0, 0)),
+            replace(first.direct, receipt=(0, 16, 0)),
+            replace(first.direct, intake=(0, 0, 32)),
+            replace(first.direct, intake=(False, 1, 2)),
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                requests((replace(first, direct=invalid), *rest), model)
+
     def test_self_consistent_substitutions_must_fail_before_transfer(
         self,
     ) -> None:
