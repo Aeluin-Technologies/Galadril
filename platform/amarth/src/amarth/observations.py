@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 from math import isfinite
-from statistics import median
+from statistics import median_low
 from typing import Literal
 
 import numpy as np
@@ -101,6 +101,79 @@ class PreparedObservationWindow(BaseModel):
     sampling_interval_seconds: float
 
 
+class _PcmciEvidence(BaseModel):
+    model_config = ConfigDict(
+        frozen=True,
+        strict=True,
+        extra="forbid",
+        allow_inf_nan=False,
+        revalidate_instances="always",
+        hide_input_in_errors=True,
+    )
+
+
+class PcmciCell(_PcmciEvidence):
+    """One signed ParCorr statistic with raw MCI p and local BH q."""
+
+    source: int = Field(ge=0)
+    target: int = Field(ge=0)
+    lag: int = Field(gt=0)
+    statistic: float = Field(ge=-1, le=1)
+    p_value: float = Field(ge=0, le=1)
+    q_value: float = Field(ge=0, le=1)
+
+    @model_validator(mode="after")
+    def validate_adjustment(self) -> PcmciCell:
+        """Refuse an adjusted value below its raw test probability."""
+        if self.q_value < self.p_value:
+            raise ValueError("invalid PCMCI adjustment")
+        return self
+
+
+class PcmciWindow(_PcmciEvidence):
+    """Private, complete tests for a single measured regular window.
+
+    Profile v1 fixes Tigramite 5.2.10.1 PCMCI, analytic ParCorr, PC alpha
+    0.2, MCI alpha 0.05, maximum conditioning dimension 5 and lagged BH.
+    A valid shape grants neither statistical validity nor publication rights.
+    """
+
+    profile: Literal["pcmci.parcorr.bh.v1"]
+    columns: tuple[str, ...] = Field(min_length=2, max_length=32)
+    first_sample: datetime
+    last_sample: datetime
+    cadence: timedelta = Field(gt=timedelta(0))
+    samples: int = Field(ge=30, le=10_000)
+    tau_max: int = Field(ge=1, le=12)
+    cells: tuple[PcmciCell, ...] = Field(max_length=32 * 32 * 12)
+
+    @model_validator(mode="after")
+    def validate_family(self) -> PcmciWindow:
+        """Reject missing, duplicated, reordered or misaddressed tests."""
+        width = len(self.columns)
+        if len(set(self.columns)) != width or any(
+            not name or name.strip() != name for name in self.columns
+        ):
+            raise ValueError("invalid PCMCI column manifest")
+        if (
+            self.first_sample.utcoffset() != timedelta(0)
+            or self.last_sample.utcoffset() != timedelta(0)
+            or self.samples <= 3 * self.tau_max
+            or divmod(self.last_sample - self.first_sample, self.cadence)
+            != (self.samples - 1, timedelta(0))
+        ):
+            raise ValueError("invalid PCMCI sampling grid")
+        if len(self.cells) != width * width * self.tau_max:
+            raise ValueError("incomplete PCMCI family")
+        for index, cell in enumerate(self.cells):
+            pair, offset = divmod(index, self.tau_max)
+            if (cell.source, cell.target) != divmod(
+                pair, width
+            ) or cell.lag != offset + 1:
+                raise ValueError("inconsistent PCMCI cell order")
+        return self
+
+
 class WindowEvidence(BaseModel):
     """One analyzed interval, bounded by its first and last observed rows.
 
@@ -157,6 +230,23 @@ class WindowEvidence(BaseModel):
         return self
 
 
+def representative_window(windows: tuple[WindowEvidence, ...]) -> int:
+    """Choose the earliest witness at the lower median observed lag.
+
+    The legacy projection has room for only one pair of lag and statistic.
+    Keep the pair from one actual observation even across sign changes.
+    Older supporting windows may omit their lag altogether.
+    """
+    supported = [i for i, window in enumerate(windows) if window.supported]
+    if not supported:
+        raise ValueError("missing supporting window")
+    lags = [w.lag_steps for w in windows if w.lag_steps is not None]
+    if not lags:
+        return supported[0]
+    lag = median_low(lags)
+    return next(i for i in supported if windows[i].lag_steps == lag)
+
+
 class CausalLink(BaseModel):
     """Directional evidence with a legacy numerical score.
 
@@ -204,14 +294,14 @@ class CausalLink(BaseModel):
             for a, b in zip(windows, windows[1:], strict=False)
         ):
             raise ValueError("discovery windows overlap or are out of order")
-        lags = [w.lag_steps for w in windows if w.lag_steps is not None]
-        if self.lag_steps != (int(median(lags)) if lags else 0):
+        witness = windows[representative_window(windows)]
+        if self.lag_steps != (witness.lag_steps or 0):
             raise ValueError("summary lag disagrees with supporting windows")
         # Older reports carry no statistic. Once a report supplies this
         # evidence, require a complete, consistent set of supporting values.
         statistics = [w.statistic for w in windows if w.statistic is not None]
         if statistics and (
-            len(statistics) != count or self.effect_size != median(statistics)
+            len(statistics) != count or self.effect_size != witness.statistic
         ):
             raise ValueError(
                 "summary statistic disagrees with supporting windows"
