@@ -1,7 +1,6 @@
 """Private grader for the already exposed causRCA timed diagnosis cases."""
 
 import json
-from dataclasses import asdict
 from pathlib import Path
 from statistics import fmean
 from tempfile import TemporaryDirectory
@@ -85,7 +84,10 @@ def main() -> None:
                             scenario=case.scenario,
                             system=case.system,
                             run=case.run,
-                            **asdict(grade),
+                            any_hit=grade.any_hit,
+                            all_hit=grade.all_hit,
+                            official_hit=grade.official_hit,
+                            ap=grade.ap,
                         )
                     )
                 )

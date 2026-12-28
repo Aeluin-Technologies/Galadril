@@ -44,7 +44,7 @@ def _points(
 ) -> list[_Point]:
     if len(predictions) != (len(series.timestamps) - 128) // 4:
         raise ValueError("Unexpected number of rolling origins")
-    points = []
+    points: list[_Point] = []
     for i, reply in enumerate(predictions):
         target = series.values[128 + 4 * i + horizon - 1][station]
         traces = (

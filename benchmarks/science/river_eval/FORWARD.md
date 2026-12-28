@@ -10,6 +10,13 @@ Compare persistence and AR(3) from the frozen engine with statsmodels VAR(3) wit
 
 ## Revision
 
+The grader reconstructs the screen retrospectively from the initial prefixes.
+It did not commit a decision before running the provider. Models are refitted
+at every origin within each context. This compares local forecasting protocols
+and cannot establish transfer of fitted parameters from 2023 to 2024.
+Timestamps come from a small known grid. Their digests are enumerable and
+provide no confidentiality about the year.
+
 The initial hypothesis is that a lagged predictive relationship might transfer across years. Compare only the first 128 observations in each context before the first flood forecast. For a complete station, flag an empirical level shift when the flood median falls outside the observed reference range. A gap makes the screen inconclusive for that station. A flag puts transfer under review and leaves common forcing, measurement change and changed dynamics as alternatives. Unflagged values provide no invariance claim. Retain both revisions, their input commitments and post-origin performance. No automatic refit policy change, mechanism replacement, causal claim or intervention follows. The screen has no calibrated error rate.
 
 The private coordinator seals projected prefixes before the forecasting action. Each provider sees one anonymous history. The trusted batch runner processes overlapping histories in order. This does not isolate a malicious provider from other prefixes. The grader rechecks input identities and completeness before using targets. Report exposed regression evidence only. Independent Bavaria validation, unseen regional evaluation, tree and causal-provider comparisons, distributional forecasts, stationarity tests and operational qualification remain open.
