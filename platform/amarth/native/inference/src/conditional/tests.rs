@@ -465,7 +465,8 @@ fn retained_events_preserve_both_outcome_axes_in_canonical_order() -> Check {
     ] {
         q.observed = BTreeMap::from([(m, middle), (n, last)]);
         let proof = identify_conditional(&q)?;
-        let ConditionalVerified::Functional(f) = verify_conditional(&q, &proof)?
+        let ConditionalVerified::Functional(f) =
+            verify_conditional(&q, &proof)?
         else {
             return Err("unavailable joint".into());
         };
