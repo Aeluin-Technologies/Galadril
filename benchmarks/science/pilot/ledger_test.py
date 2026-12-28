@@ -21,7 +21,10 @@ class LedgerTest(unittest.TestCase):
                 for p in (first, second)
             )
             receipt = folder / "observed"
-            self.assertEqual(n                mismatches(manifest, [first, second], evidence=receipt), []n            )n            self.assertEqual(receipt.read_text(), manifest)
+            self.assertEqual(
+                mismatches(manifest, [first, second], evidence=receipt), []
+            )
+            self.assertEqual(receipt.read_text(), manifest)
             first.write_bytes(b"input")
             second.write_bytes(b"")
             self.assertEqual(
