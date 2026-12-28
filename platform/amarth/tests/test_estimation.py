@@ -6,7 +6,7 @@ from collections.abc import Hashable, Mapping
 from importlib import import_module
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Protocol, TypedDict, runtime_checkable
+from typing import Literal, Protocol, TypedDict, runtime_checkable
 from unittest.mock import Mock, patch
 
 import lightgbm as lgb
@@ -1119,11 +1119,15 @@ class _DirectDML(Protocol):
         self, X: object, *, T0: int, T1: int, alpha: float
     ) -> object: ...
 
+    def effect_interval(
+        self, X: object, *, T0: int, T1: int, alpha: float
+    ) -> object: ...
+
 
 def test_observed_mean_interval_matches_independent_econml_fit() -> None:
     """Compare the same fixed-X mean, including its nonzero modifier shift."""
     rng = np.random.default_rng(349)
-    x = rng.uniform(0.5, 2.5, 1024)
+    x = rng.uniform(-1.0, 2.0, 1024)
     t = rng.binomial(1, 0.5, 1024)
     y = x + (1 + x) * t + rng.normal(size=1024)
     frame = pd.DataFrame({"X": x, "T": t, "Y": y})
@@ -1131,7 +1135,13 @@ def test_observed_mean_interval_matches_independent_econml_fit() -> None:
     result = EmbeddingConfounderEstimator(
         discrete_treatment=True, refutation_simulations=0, n_jobs=1
     ).estimate_effect(
-        frame.copy(), "T", "Y", dag=dag, pre_treatment_modifier="X"
+        frame.copy(),
+        "T",
+        "Y",
+        dag=dag,
+        pre_treatment_modifier="X",
+        interval_design="randomized_binary",
+        interval_modifiers=(-0.5, 0.5),
     )
     assert result is not None
     assert result.observed_mean_ci95 is not None
@@ -1177,6 +1187,132 @@ def test_observed_mean_interval_matches_independent_econml_fit() -> None:
         rtol=0,
         atol=1e-10,
     )
+
+    assert tuple(x for x, _ in result.modifier_ci95) == (-0.5, 0.5)
+    for point, observed in result.modifier_ci95:
+        expected = model.effect_interval(
+            np.array([[point]]), T0=0, T1=1, alpha=0.05
+        )
+        assert observed is not None
+        np.testing.assert_allclose(
+            observed,
+            np.asarray(expected, dtype=np.float64).reshape(-1),
+            rtol=0,
+            atol=1e-10,
+        )
+
+
+def _point_fit(
+    fitted: object,
+    *,
+    points: tuple[float, ...] = (0.5,),
+    design: Literal["randomized_binary"] | None = "randomized_binary",
+    binary: bool = True,
+    reversed_arms: bool = False,
+    parent: bool = False,
+    repeated: bool = False,
+) -> HeterogeneousEstimateResult:
+    x = np.array(
+        [-1, -1, 0, 0, 1, 1] if repeated else [-2, -1, 0, 1, 1.5, 2],
+        dtype=np.float64,
+    )
+    frame = pd.DataFrame({"X": x, "T": [0, 1] * 3, "Y": x**2})
+    dag: nx.DiGraph[Hashable] = nx.DiGraph([("T", "Y"), ("X", "Y")])
+    if parent:
+        dag.add_edge("X", "T")
+    wrapper = SimpleNamespace(effect=Mock(return_value=1 + x), estimator=fitted)
+    with patch(
+        "amarth.estimation.heterogeneous.CausalModel",
+        return_value=_causal_model(SimpleNamespace(estimator=wrapper)),
+    ):
+        result = EmbeddingConfounderEstimator(
+            discrete_treatment=binary, refutation_simulations=0
+        ).estimate_effect(
+            frame,
+            "T",
+            "Y",
+            dag=dag,
+            pre_treatment_modifier="X",
+            contrast=(1.0, 0.0) if reversed_arms else (0.0, 1.0),
+            interval_modifiers=points,
+            interval_design=design,
+        )
+    assert result is not None
+    return result
+
+
+def test_point_intervals_are_optional_and_design_limited() -> None:
+    """A root treatment never implies randomized assignment by itself."""
+    interval = Mock()
+    fitted = SimpleNamespace(effect=Mock(), effect_interval=interval)
+    assert _point_fit(fitted, points=()).modifier_ci95 == ()
+    refused = ((0.5, None),)
+    assert _point_fit(fitted, design=None).modifier_ci95 == refused
+    assert _point_fit(fitted, binary=False).modifier_ci95 == refused
+    assert _point_fit(fitted, reversed_arms=True).modifier_ci95 == refused
+    assert _point_fit(fitted, parent=True).modifier_ci95 == refused
+    assert _point_fit(fitted, repeated=True).modifier_ci95 == refused
+    interval.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "points",
+    [
+        (float("inf"),),
+        (float("nan"),),
+        (False,),
+        (-0.0, 0.0),
+        tuple(float(i) for i in range(17)),
+    ],
+)
+def test_invalid_point_requests_fail_before_fit(
+    points: tuple[float, ...],
+) -> None:
+    with pytest.raises(ValueError, match="interval_modifiers"):
+        _point_fit(object(), points=points)
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        RuntimeError(),
+        (np.array([np.nan]), np.array([3.0])),
+        (np.ma.array([0.0], mask=True), np.array([3.0])),
+        (np.array([0.0, 1.0]), np.array([3.0])),
+        (np.array([[[0.0]]]), np.array([3.0])),
+        (np.array([3.0]), np.array([0.0])),
+        (np.array([1.0]), np.array([3.0])),
+    ],
+)
+def test_point_refusals_are_local_and_preserve_order(failure: object) -> None:
+    """Only supported points reach EconML, each with its own unit contrast."""
+    interval = Mock(
+        side_effect=[failure, (np.array([0.0]), np.array([1.0]))]
+    )
+    fitted = SimpleNamespace(
+        effect=Mock(side_effect=[np.array([1.5]), np.array([0.5])]),
+        effect_interval=interval,
+    )
+    result = _point_fit(fitted, points=(0.5, -1.5, -0.5, 1.75))
+    assert result.modifier_ci95 == (
+        (0.5, None),
+        (-1.5, None),
+        (-0.5, (0.0, 1.0)),
+        (1.75, None),
+    )
+    assert interval.call_count == 2
+    for call, point in zip(interval.call_args_list, (0.5, -0.5), strict=True):
+        np.testing.assert_array_equal(call.args[0], [[point]])
+        assert call.kwargs == {"T0": 0, "T1": 1, "alpha": 0.05}
+
+
+def test_point_prediction_must_match_the_fitted_effect_surface() -> None:
+    """A self-consistent interval for a different conditional effect fails."""
+    fitted = SimpleNamespace(
+        effect=Mock(return_value=np.array([2.0])),
+        effect_interval=Mock(return_value=(np.array([1.0]), np.array([3.0]))),
+    )
+    assert _point_fit(fitted).modifier_ci95 == ((0.5, None),)
 
 
 @pytest.mark.parametrize(
