@@ -1,0 +1,26 @@
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
+
+py_library(
+    name = "selection",
+    srcs = ["selection.py"],
+    imports = ["../../.."],
+    deps = [
+        "//platform/amarth/src/amarth/discovery:regime_provider",
+        "//platform/amarth/src/amarth/discovery:static_provider",
+        "//platform/amarth/src/amarth/discovery:temporal_provider",
+        "@pip//pydantic",
+    ],
+)
+
+py_test(
+    name = "selection_test",
+    srcs = ["selection_test.py"],
+    imports = ["../../.."],
+    legacy_create_init = False,
+    deps = [
+        ":selection",
+        "//platform/amarth/src/amarth/discovery:regime_provider",
+        "//platform/amarth/src/amarth/discovery:static_provider",
+        "//platform/amarth/src/amarth/discovery:temporal_provider",
+    ],
+)
