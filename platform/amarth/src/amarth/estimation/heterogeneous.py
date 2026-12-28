@@ -11,12 +11,13 @@ from collections.abc import Buffer, Hashable, Sequence
 from dataclasses import dataclass
 from math import isclose, isfinite
 from time import perf_counter
-from typing import Protocol, TypedDict, TypeIs, runtime_checkable
+from typing import Literal, Protocol, TypedDict, TypeIs, runtime_checkable
 
 import lightgbm as lgb
 import networkx as nx
 import numpy as np
 import pandas as pd
+from amarth.estimation import dml_intervals
 from amarth.estimation.dowhy import RefutationEvidence, refutation_options
 from dowhy import CausalModel
 from sklearn.decomposition import PCA
@@ -132,6 +133,9 @@ class HeterogeneousEstimateResult:
     It conditions on these rows and excludes population sampling of X.
     It does not bound individual effects or certify overlap, independent
     units, identification or empirical coverage. Missing evidence is None.
+    modifier_ci95 preserves request order and refusals for separate nominal
+    95% pointwise conditional effects. These are neither simultaneous bands
+    nor prediction intervals for individual outcomes.
     """
 
     treatment: str
@@ -144,6 +148,7 @@ class HeterogeneousEstimateResult:
     modifier_slope: float | None = None
     refutation: RefutationEvidence | None = None
     observed_mean_ci95: tuple[float, float] | None = None
+    modifier_ci95: dml_intervals.PointIntervals = ()
 
 
 class _LightGbmNuisanceOptions(TypedDict):
@@ -221,6 +226,8 @@ class EmbeddingConfounderEstimator:
         *,
         pre_treatment_modifier: str | None = None,
         contrast: tuple[float, float] = (0.0, 1.0),
+        interval_modifiers: tuple[float, ...] = (),
+        interval_design: Literal["randomized_binary"] | None = None,
     ) -> HeterogeneousEstimateResult | None:
         """Fit LinearDML conditional on the supplied pre-treatment modifier.
 
@@ -232,12 +239,21 @@ class EmbeddingConfounderEstimator:
         scales that effect once by the signed change in treatment.
         Return None if identification or conditional adjustment fails.
 
+        interval_modifiers requests up to 16 distinct finite floats. Point
+        intervals require interval_design="randomized_binary", an explicit
+        caller assertion of independent randomized 0-to-1 assignment with
+        overlap on the requested domain. Treatment must be a root with no
+        additional adjustment. Repeated levels must occur in both arms.
+        For distinct continuous observations, overlapping arm ranges prevent
+        outer extrapolation but cannot detect interior gaps or prove overlap.
+
         Raises:
             UnsupportedTreatmentContrast: The observed treatment range excludes
                 an endpoint or discrete arms disagree with the binary profile.
             ValueError: A legacy embedding argument is supplied, roles are
                 ambiguous, or the DAG and observed scalar data disagree.
         """
+        dml_intervals.validate_points(interval_modifiers)
         if embedding_col is not None or not pre_treatment_modifier:
             raise ValueError(
                 "DML requires an explicit pre-treatment scalar modifier"
@@ -347,6 +363,35 @@ class EmbeddingConfounderEstimator:
             estimator, effect_modifiers, cates, float(ate)
         )
 
+        pointwise: dml_intervals.PointIntervals = tuple(
+            (point, None) for point in interval_modifiers
+        )
+        if (
+            interval_modifiers
+            and interval_design == "randomized_binary"
+            and self.discrete_treatment
+            and contrast == (0.0, 1.0)
+            and graph.in_degree(treatment) == 0
+            and conditioning == (modifier_name,)
+            and modifier_slope is not None
+            and isinstance(estimator, _WithEstimator)
+        ):
+            try:
+                pointwise = dml_intervals.point_intervals(
+                    estimator.estimator,
+                    interval_modifiers,
+                    modifier=modifier,
+                    treatment=df[treatment].to_numpy(dtype=np.float64),
+                    ate=float(ate),
+                    slope=modifier_slope,
+                    repeated=not df[modifier_name].is_unique,
+                )
+            except Exception as error:
+                logger.warning(
+                    "failed_to_access_point_provider",
+                    error_type=type(error).__name__,
+                )
+
         refutation = RefutationEvidence("data_subset_refuter")
         if self.refutation_simulations > 0:
             refute_started = perf_counter()
@@ -381,6 +426,7 @@ class EmbeddingConfounderEstimator:
             summary=str(estimate),
             p_value=p_value,
             observed_mean_ci95=observed_mean_ci95,
+            modifier_ci95=pointwise,
         )
 
     def _build_nuisance_models(
@@ -672,12 +718,12 @@ def _mean_inference(
             return _inference_p_value(inference), None
         if not has_predictions or not has_mean:
             return None, None
-        predictions = _floating_result(inference.pred)
+        predictions = dml_intervals.floating_result(inference.pred)
         if predictions.shape not in ((cates.size,), (cates.size, 1)):
             return None, None
         if not np.allclose(predictions.ravel(), cates, rtol=0, atol=1e-10):
             return None, None
-        mean = _mean_scalar(inference.mean_point)
+        mean = dml_intervals.scalar(inference.mean_point)
         if not isclose(mean, ate, rel_tol=0, abs_tol=1e-10):
             return None, None
     except Exception as error:
@@ -716,28 +762,6 @@ def _inference_p_value(inference: object) -> float | None:
     return None
 
 
-def _floating_result(raw: object) -> _EmbeddingMatrix:
-    """Check masks and dtype before coercion can erase either."""
-    if np.ma.isMaskedArray(raw):
-        raise ValueError("Masked inference result")
-    if type(raw) is float or (
-        isinstance(raw, Buffer) and memoryview(raw).format in ("d", "f", "e")
-    ):
-        return _numerical_result(raw)
-    raise TypeError("Expected floating-point inference result")
-
-
-def _mean_scalar(raw: object) -> float:
-    values = _floating_result(raw)
-    if values.shape not in ((), (1,)) or not np.isfinite(values).all():
-        raise ValueError("Expected one finite scalar for the mean contrast")
-    return float(values.item())
-
-
-def _bounds(raw: object) -> TypeIs[tuple[object, object]]:
-    return isinstance(raw, tuple) and len(raw) == 2
-
-
 def _mean_interval(
     inference: object, mean: float
 ) -> tuple[float, float] | None:
@@ -746,16 +770,7 @@ def _mean_interval(
         if not isinstance(inference, _ReportsMeanInterval):
             return None
         bounds = inference.conf_int_mean(alpha=0.05)
-        if not _bounds(bounds):
-            return None
-        lower, upper = _mean_scalar(bounds[0]), _mean_scalar(bounds[1])
-        if not lower < mean < upper:
-            return None
-        # The pinned LinearDML interval is symmetric about this mean.
-        center = 0.5 * lower + 0.5 * upper
-        if not isclose(center, mean, rel_tol=1e-12, abs_tol=1e-10):
-            return None
-        return lower, upper
+        return dml_intervals.checked_bounds(bounds, mean)
     except Exception as error:
         logger.warning(
             "failed_to_extract_mean_interval", error_type=type(error).__name__
