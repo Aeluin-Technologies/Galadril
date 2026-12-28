@@ -1,5 +1,6 @@
 """Allowlisted historical comparisons. No trial payload enters test logs."""
 
+from hashlib import sha256
 from pathlib import Path
 from typing import Literal
 
@@ -82,3 +83,24 @@ def describe(expected: Path, replay: Path) -> None:
         f"max_mae_delta={max(mae, default=None)} "
         f"max_rmse_delta={max(rmse, default=None)}"
     )
+
+
+class _VarResult(BaseModel):
+    prediction_sha256: str
+    scores: dict[str, FiniteFloat]
+
+
+def var_scores(replay: Path) -> tuple[float, ...]:
+    """Bind the upstream AUROCs to the four actual frozen VAR matrices."""
+    scores: list[float] = []
+    for index in range(1, 5):
+        body = (replay / f"score-{index}.json").read_bytes()
+        try:
+            result = _VarResult.model_validate_json(body, strict=True)
+        except ValidationError:
+            raise ValueError("Invalid river score report") from None
+        matrix = (replay / "frozen" / f"var-{index}.json").read_bytes()
+        if sha256(matrix).hexdigest() != result.prediction_sha256:
+            raise ValueError("Score belongs to another VAR result")
+        scores.append(result.scores["AUROC"])
+    return tuple(scores)

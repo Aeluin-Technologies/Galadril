@@ -183,3 +183,9 @@ across identically bound requests. The two observed digest manifests
 and all graded reports remain in the private test output directory.
 Retain these artifacts under their original access policy. A small
 metric difference never changes the verdict on byte equality.
+
+Each frozen VAR matrix is also graded with the historical upstream scorer
+in a separate private action. Match its response digest to the actual matrix
+and compare AUROC to the four published pilot values in window order.
+Identical ranks may coexist with changed coefficient bytes. Neither check
+substitutes for the other.
