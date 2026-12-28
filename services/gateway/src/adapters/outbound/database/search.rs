@@ -11,11 +11,10 @@ use sqlx::Row;
 use crate::adapters::outbound::database::connection::Database;
 use crate::application::ports::embedding_profiles::EmbeddingProfile;
 use crate::application::ports::search_store::{
-    EmbeddingRow, EventRow, ObservationKind, SearchStore, StoredObservation,
+    EmbeddingRow, EventRow, ObservationKind, PRIVATE_WORKER_FIELDS,
+    SearchStore, StoredObservation, clamp_limit, scan_limit,
 };
 use crate::domain::profiled_embedding::ProfiledEmbedding;
-
-const HARD_LIMIT: i64 = 50;
 
 /// Pin the signed index role and its space as one JSONB predicate.
 fn index_identity(profile: &EmbeddingProfile) -> Value {
@@ -47,6 +46,31 @@ macro_rules! bound_observation {
     };
 }
 
+// Use the same bounded descriptor projection for evidence and event search.
+// Both callers supply raw.descriptors and consume public_source.metadata.
+macro_rules! public_source {
+    () => {
+        r#"
+            CROSS JOIN LATERAL (
+                SELECT COALESCE(jsonb_object_agg(key,value),'{}'::jsonb) AS metadata
+                FROM jsonb_each(CASE WHEN jsonb_typeof(raw.descriptors)='object'
+                    THEN raw.descriptors ELSE '{}'::jsonb END)
+                WHERE CASE
+                    WHEN key='participants' AND jsonb_typeof(value)='array'
+                        THEN jsonb_array_length(value)<=100 AND NOT EXISTS (
+                            SELECT 1 FROM jsonb_array_elements(value) AS member(item)
+                            WHERE jsonb_typeof(item)<>'string' OR length(item#>>'{}')>320
+                        )
+                    WHEN key IN ('source_kind','name','filename','mime')
+                        THEN jsonb_typeof(value)='string' AND octet_length(value#>>'{}')<=32768
+                    ELSE key IN ('title','originator','correlation_id','occurred_at')
+                         AND jsonb_typeof(value)='string' AND length(value#>>'{}')<=1024
+                END
+            ) public_source
+        "#
+    };
+}
+
 const EMBEDDING_PAGE: &str = concat!(
     r#"
             WITH compatible AS MATERIALIZED (
@@ -74,13 +98,6 @@ impl PgSearchStore {
     /// Creates the PostgreSQL cross-domain search adapter.
     pub fn new(database: Database) -> Self {
         Self { database }
-    }
-
-    /// Bounds SQL result counts to the public search contract.
-    fn clamp_limit(limit: usize) -> i64 {
-        i64::try_from(limit)
-            .unwrap_or(i64::MAX)
-            .clamp(1, HARD_LIMIT)
     }
 
     async fn fetch_evidence(
@@ -118,7 +135,7 @@ impl PgSearchStore {
                 least(coalesce(nullif(setting::bigint,0),15000),15000)::text,true)
              FROM pg_settings WHERE name='statement_timeout' AND unit='ms'"
         ).fetch_one(&mut *tx).await?;
-        let rows=sqlx::query(r#"
+        let rows=sqlx::query(concat!(r#"
             WITH candidates AS MATERIALIZED (
             SELECT COALESCE(p.source_id,e.properties->>'record_id',e.event_id) AS source_id,
                    e.event_id,e.event_time,COALESCE(p.unit_id,e.event_id) AS unit_id,
@@ -134,22 +151,7 @@ impl PgSearchStore {
             CROSS JOIN LATERAL (
                 SELECT COALESCE(p.metadata,e.properties->'source_metadata') AS descriptors
             ) raw
-            CROSS JOIN LATERAL (
-                SELECT COALESCE(jsonb_object_agg(key,value),'{}'::jsonb) AS metadata
-                FROM jsonb_each(CASE WHEN jsonb_typeof(raw.descriptors)='object'
-                    THEN raw.descriptors ELSE '{}'::jsonb END)
-                WHERE CASE
-                    WHEN key='participants' AND jsonb_typeof(value)='array'
-                        THEN jsonb_array_length(value)<=100 AND NOT EXISTS (
-                            SELECT 1 FROM jsonb_array_elements(value) AS member(item)
-                            WHERE jsonb_typeof(item)<>'string' OR length(item#>>'{}')>320
-                        )
-                    WHEN key IN ('source_kind','name','filename','mime')
-                        THEN jsonb_typeof(value)='string' AND octet_length(value#>>'{}')<=32768
-                    ELSE key IN ('title','originator','correlation_id','occurred_at')
-                         AND jsonb_typeof(value)='string' AND length(value#>>'{}')<=1024
-                END
-            ) public_source
+            "#,public_source!(),r#"
             WHERE e.tenant_id=$1 AND e.event_time>=to_timestamp($2::double precision/1000)
               AND e.event_time<to_timestamp($3::double precision/1000)
               AND ($4::text IS NULL OR lower(public_source.metadata->>'originator')=$4)
@@ -182,7 +184,7 @@ impl PgSearchStore {
                    CASE WHEN disclose THEN text ELSE '' END AS text,
                    CASE WHEN disclose THEN facts ELSE '[]'::jsonb END AS facts
             FROM projection ORDER BY event_time,event_id,unit_id,source_id
-        "#).bind(tenant).bind(filter.from_ms).bind(filter.until_ms).bind(&filter.originator).bind(&filter.participant).bind(&filter.correlation_id).bind(&filter.document_id).bind(&filter.ontology_id).bind(query).bind(Self::clamp_limit(limit) + i64::from(anchor.is_some()))
+        "#)).bind(tenant).bind(filter.from_ms).bind(filter.until_ms).bind(&filter.originator).bind(&filter.participant).bind(&filter.correlation_id).bind(&filter.document_id).bind(&filter.ontology_id).bind(query).bind(i64::try_from(clamp_limit(limit))? + i64::from(anchor.is_some()))
             .bind(after.map(|p| p.event.as_str()))
             .bind(after.map(|p| p.unit.as_str()))
             .bind(resume_time)
@@ -422,6 +424,7 @@ impl SearchStore for PgSearchStore {
         text: Option<&str>,
         limit: usize,
     ) -> Result<Vec<EventRow>> {
+        let limit = clamp_limit(limit);
         self.search_events_page(tenant_id, event_type, text, limit, 0)
             .await
     }
@@ -434,70 +437,48 @@ impl SearchStore for PgSearchStore {
         limit: usize,
         offset: u32,
     ) -> Result<Vec<EventRow>> {
-        let lim = Self::clamp_limit(limit);
+        let lim = scan_limit(limit)?;
 
-        let mut tx = self.database.tenant(tenant_id).await?;
-        let rows = if let Some(et) = event_type {
-            if let Some(t) = text {
-                sqlx::query(
-                    r#"
-                    SELECT event_id, event_type, event_time, properties
-                    FROM eskg_events
-                    WHERE tenant_id = $1
-                      AND event_type = $2
-                      AND search_text_matches(properties::text, $3)
-                    ORDER BY event_time DESC, event_id, event_type
-                    LIMIT $4 OFFSET $5
-                    "#,
-                )
-                .bind(tenant_id)
-                .bind(et)
-                .bind(t)
-                .bind(lim)
-                .bind(i64::from(offset))
-                .fetch_all(&mut *tx)
-                .await
-                .context("Failed to search eskg_events by type+text")?
-            } else {
-                sqlx::query(
-                    r#"
-                    SELECT event_id, event_type, event_time, properties
-                    FROM eskg_events
-                    WHERE tenant_id = $1
-                      AND event_type = $2
-                    ORDER BY event_time DESC, event_id, event_type
-                    LIMIT $3 OFFSET $4
-                    "#,
-                )
-                .bind(tenant_id)
-                .bind(et)
-                .bind(lim)
-                .bind(i64::from(offset))
-                .fetch_all(&mut *tx)
-                .await
-                .context("Failed to search eskg_events by type")?
-            }
-        } else if let Some(t) = text {
-            sqlx::query(
-                r#"
-                SELECT event_id, event_type, event_time, properties
-                FROM eskg_events
-                WHERE tenant_id = $1
-                  AND search_text_matches(properties::text, $2)
-                ORDER BY event_time DESC, event_id, event_type
-                LIMIT $3 OFFSET $4
-                "#,
-            )
-            .bind(tenant_id)
-            .bind(t)
-            .bind(lim)
-            .bind(i64::from(offset))
-            .fetch_all(&mut *tx)
-            .await
-            .context("Failed to search eskg_events by text")?
-        } else {
+        if event_type.is_none() && text.is_none() {
             bail!("search_events requires event_type or text");
-        };
+        }
+        let mut tx = self.database.tenant(tenant_id).await?;
+        // Match and return exactly the same projection. An empty public
+        // descriptor must be indistinguishable from an absent descriptor.
+        let rows = sqlx::query(concat!(
+            r#"
+            SELECT e.event_id, e.event_type, e.event_time, exposed.properties
+            FROM eskg_events e
+            CROSS JOIN LATERAL (
+                SELECT e.properties->'source_metadata' AS descriptors
+            ) raw
+            "#,
+            public_source!(),
+            r#"
+            CROSS JOIN LATERAL (
+                SELECT CASE WHEN jsonb_typeof(e.properties)='object' THEN
+                    ((e.properties - $4::text[]) - 'source_metadata') ||
+                    CASE WHEN public_source.metadata='{}'::jsonb THEN '{}'::jsonb
+                         ELSE jsonb_build_object('source_metadata',public_source.metadata)
+                    END
+                ELSE e.properties END AS properties
+            ) exposed
+            WHERE e.tenant_id=$1
+              AND ($2::text IS NULL OR e.event_type=$2)
+              AND ($3::text IS NULL OR search_text_matches(exposed.properties::text,$3))
+            ORDER BY e.event_time DESC, e.event_id, e.event_type
+            LIMIT $5 OFFSET $6
+            "#
+        ))
+        .bind(tenant_id)
+        .bind(event_type)
+        .bind(text)
+        .bind(PRIVATE_WORKER_FIELDS)
+        .bind(lim)
+        .bind(i64::from(offset))
+        .fetch_all(&mut *tx)
+        .await
+        .context("Failed to search public events")?;
 
         tx.commit()
             .await
@@ -530,6 +511,7 @@ impl SearchStore for PgSearchStore {
         embedding: &ProfiledEmbedding,
         k: usize,
     ) -> Result<Vec<EmbeddingRow>> {
+        let k = clamp_limit(k);
         self.search_embeddings_page(tenant_id, modality, embedding, k, 0)
             .await
     }
@@ -542,7 +524,7 @@ impl SearchStore for PgSearchStore {
         k: usize,
         offset: u32,
     ) -> Result<Vec<EmbeddingRow>> {
-        let lim = Self::clamp_limit(k);
+        let lim = scan_limit(k)?;
         let mut tx = self.database.tenant(tenant_id).await?;
 
         // Materialize the compatible slice before distance evaluation.
