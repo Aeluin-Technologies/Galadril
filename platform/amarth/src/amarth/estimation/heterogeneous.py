@@ -99,13 +99,19 @@ class _InfersAte(Protocol):
 
 
 @runtime_checkable
-class _ReportsMeanInterval(Protocol):
+class _ReportsPredictions(Protocol):
     @property
     def pred(self) -> object: ...
 
+
+@runtime_checkable
+class _ReportsMean(Protocol):
     @property
     def mean_point(self) -> object: ...
 
+
+@runtime_checkable
+class _ReportsMeanInterval(Protocol):
     def conf_int_mean(self, *, alpha: float) -> object: ...
 
 
@@ -309,7 +315,12 @@ class EmbeddingConfounderEstimator:
                 "DoWhy returned an estimator without a treatment effect"
             )
 
-        cates = _numerical_result(estimator.effect(effect_modifiers))
+        raw_effects = estimator.effect(effect_modifiers)
+        if np.ma.isMaskedArray(raw_effects):
+            raise ValueError(
+                "LinearDML requires one finite effect per observation"
+            )
+        cates = _numerical_result(raw_effects)
         if (
             cates.shape not in ((n_samples,), (n_samples, 1))
             or not np.isfinite(cates).all()
@@ -651,12 +662,30 @@ def _mean_inference(
         inference = fitted.ate_inference(
             modifiers.to_numpy(dtype=np.float64, copy=False), T0=0, T1=1
         )
+        # Legacy providers may expose only the test. Once a target is
+        # reported it binds both statistics, even on a p-only response.
+        has_predictions = isinstance(inference, _ReportsPredictions)
+        has_mean = isinstance(inference, _ReportsMean)
+        if not has_predictions and not has_mean:
+            if isinstance(inference, _ReportsMeanInterval):
+                return None, None
+            return _inference_p_value(inference), None
+        if not has_predictions or not has_mean:
+            return None, None
+        predictions = _floating_result(inference.pred)
+        if predictions.shape not in ((cates.size,), (cates.size, 1)):
+            return None, None
+        if not np.allclose(predictions.ravel(), cates, rtol=0, atol=1e-10):
+            return None, None
+        mean = _mean_scalar(inference.mean_point)
+        if not isclose(mean, ate, rel_tol=0, abs_tol=1e-10):
+            return None, None
     except Exception as error:
         logger.warning(
             "failed_to_extract_p_value", error_type=type(error).__name__
         )
         return None, None
-    return _inference_p_value(inference), _mean_interval(inference, cates, ate)
+    return _inference_p_value(inference), _mean_interval(inference, mean)
 
 
 def _inference_p_value(inference: object) -> float | None:
@@ -710,21 +739,12 @@ def _bounds(raw: object) -> TypeIs[tuple[object, object]]:
 
 
 def _mean_interval(
-    inference: object, cates: _EmbeddingMatrix, ate: float
+    inference: object, mean: float
 ) -> tuple[float, float] | None:
-    """Bind EconML's normal interval to the same ordered conditional effects."""
+    """Extract optional interval evidence after checking the common target."""
     try:
         if not isinstance(inference, _ReportsMeanInterval):
             return None
-        predictions = _floating_result(inference.pred)
-        if predictions.shape not in ((cates.size,), (cates.size, 1)):
-            return None
-        if not np.allclose(predictions.ravel(), cates, rtol=0, atol=1e-10):
-            return None
-        mean = _mean_scalar(inference.mean_point)
-        if not isclose(mean, ate, rel_tol=0, abs_tol=1e-10):
-            return None
-
         bounds = inference.conf_int_mean(alpha=0.05)
         if not _bounds(bounds):
             return None
