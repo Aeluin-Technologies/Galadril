@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from hashlib import sha256
 from itertools import combinations
 
@@ -26,16 +27,23 @@ from amarth.experiment import (
     ScientificMethod,
     Scope,
 )
-from amarth.inquiry import RevisionPlan, propose
+from amarth.inquiry import (
+    ContrastRequest,
+    RevisionPlan,
+    propose_contrasts,
+    propose,
+)
 from amarth.observations import ObservationWindow
 from amarth.structural import AdditiveModel, ConditionalEffect
 
 __all__ = [
+    "FollowUpReview",
     "Investigation",
     "Report",
     "investigate",
     "plan_revision",
     "replay_revision",
+    "review_follow_up",
 ]
 
 
@@ -300,6 +308,30 @@ def replay_revision(parent_run: str, parent_raw: str, child_raw: str) -> Report:
     ):
         raise ValueError("Invalid revision plan")
     return child
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class FollowUpReview:
+    """Keep proposals and refusals alongside unranked, private requests."""
+
+    report: Report
+    requests: tuple[ContrastRequest, ...]
+
+
+def review_follow_up(
+    parent_run: str, parent_raw: str, child_raw: str
+) -> FollowUpReview:
+    """Request further evidence after replay of two authorized documents.
+
+    The caller must authenticate both reads and recheck authority before
+    any use. This private projection grants no permission to acquire data.
+    Empty requests leave all existing observational probes in the report.
+    """
+    report = replay_revision(parent_run, parent_raw, child_raw)
+    guide = report.dossier.revision_plan
+    if guide is None:
+        raise ValueError("Missing replayed revision plan")
+    return FollowUpReview(report, propose_contrasts(report.plan, guide))
 
 
 def investigate(
