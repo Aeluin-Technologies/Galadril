@@ -1,0 +1,41 @@
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
+
+py_library(
+    name = "panel",
+    testonly = True,
+    srcs = [
+        "report.py",
+        "static_panel.py",
+    ],
+    imports = ["."],
+    deps = [
+        "//platform/amarth/src/amarth/discovery:static_provider",
+        "@pip//causal_learn",
+        "@pip//numpy",
+        "@pip//pydantic",
+    ],
+)
+
+py_test(
+    name = "test_panel",
+    srcs = ["test_panel.py"],
+    legacy_create_init = False,
+    deps = [
+        ":panel",
+        "//platform/amarth/src/amarth/discovery:static_provider",
+    ],
+)
+
+py_test(
+    name = "qualification",
+    size = "large",
+    srcs = ["qualification.py"],
+    env = {
+        "MKL_NUM_THREADS": "1",
+        "OMP_NUM_THREADS": "1",
+        "OPENBLAS_NUM_THREADS": "1",
+    },
+    legacy_create_init = False,
+    tags = ["manual"],
+    deps = [":panel"],
+)
