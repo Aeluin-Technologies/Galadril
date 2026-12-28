@@ -9,7 +9,7 @@ import pandas as pd
 
 from amarth.causal.alignment import aligned, grid
 from amarth.causal.search import SEARCH, association, discover, object_search
-from amarth.dossier import Basis, Cohort, assemble, source_digest
+from amarth.dossier import Basis, Cohort, assemble, assess_method, source_digest
 from amarth.experiment import (
     Investigation,
     Method,
@@ -135,32 +135,7 @@ def _admit_record(scope: Scope, contract: Method, result: Record) -> Record:
         or record.target not in scope.frame.columns
     ):
         raise ValueError("Method reported a variable outside its projection")
-    if record.kind in ("identification", "total"):
-        _check_contrast(scope, record)
     return record
-
-
-def _check_contrast(scope: Scope, record: Record) -> None:
-    """Bind the decision and estimate to the plan's one complete-case cohort."""
-    # Investigation requires an outcome lag of zero.
-    lag = next(
-        v.lag for v in scope.plan.variables if v.name == scope.plan.treatment
-    )
-    if (
-        record.source != scope.plan.treatment
-        or record.target != scope.plan.outcome
-        or record.lag != lag
-        or record.samples != len(scope.frame)
-    ):
-        raise ValueError("Method substituted the study contrast or cohort")
-    if record.status == "abstained":
-        return
-    if record.kind == "identification":
-        numbers = (record.value, record.lower, record.upper, record.probability)
-        if record.status != "identified" or any(n is not None for n in numbers):
-            raise ValueError("Expected a symbolic identification decision")
-    elif record.status != "estimated" or record.value is None:
-        raise ValueError("Expected a numerical total estimate")
 
 
 def _provider_records(
@@ -178,23 +153,9 @@ def _provider_records(
         for record in method.evaluate(private)
     )
 
-    decision: Record | None = None
-    seen_total = False
-    for record in records:
-        if record.kind == "identification":
-            if decision is not None or seen_total:
-                raise ValueError("Duplicate or late identification decision")
-            decision = record
-        elif record.kind == "total":
-            if seen_total:
-                raise ValueError("Duplicate total for the same contrast")
-            seen_total = True
-            if record.status == "estimated" and (
-                decision is None or decision.status != "identified"
-            ):
-                raise ValueError(
-                    "Estimated total requires prior identification"
-                )
+    assess_method(
+        scope.plan, len(scope.frame), contract.name, list(enumerate(records))
+    )
     return records
 
 
