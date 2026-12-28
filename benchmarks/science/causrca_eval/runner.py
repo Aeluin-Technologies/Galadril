@@ -364,5 +364,8 @@ def grade_linux(counters: _Counters, mapk: _Map, graph: _Graph) -> None:
             edges=tuple((edge.source, edge.target) for edge in panel.edges),
         )
         path = root / f"gcastle-{panel.key}.json"
-        with path.open("x", encoding="utf-8") as report, redirect_stdout(report):
+        with (
+            path.open("x", encoding="utf-8") as report,
+            redirect_stdout(report),
+        ):
             _discovery(source, result, graph)

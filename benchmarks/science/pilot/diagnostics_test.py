@@ -7,10 +7,26 @@ from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from science.pilot.diagnostics import describe, var_scores
+from science.pilot.diagnostics import control_changes, describe, var_scores
 
 
 class DiagnosticsTest(unittest.TestCase):
+    def test_control_drift_never_echoes_arbitrary_keys_or_text(self) -> None:
+        with TemporaryDirectory() as work:
+            folder = Path(work)
+            before = folder / "baseline.jsonl"
+            after = folder / "replay.jsonl"
+            before.write_text('{"Prec@1":0.1,"private":7}\n')
+            after.write_text('{"Prec@1":0.3,"private":8}\n')
+            with redirect_stdout(StringIO()) as log:
+                control_changes(before, after)
+            self.assertEqual(
+                log.getvalue(), "baseline.jsonl[0] Prec@1 0.1 -> 0.3\n"
+            )
+            after.write_text('{"Prec@1":"DO_NOT_LOG"}\n')
+            with self.assertRaisesRegex(ValueError, "Invalid control metric"):
+                control_changes(before, after)
+
     def test_var_scores_require_frozen_matrices(self) -> None:
         with TemporaryDirectory() as work:
             folder = Path(work)

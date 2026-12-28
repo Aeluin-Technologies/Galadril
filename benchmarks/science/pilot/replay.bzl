@@ -225,7 +225,9 @@ def upstream_controls():
     py_test(
         name = "upstream_replay",
         size = "large",
-        srcs = ["upstream_replay.py"],
+        srcs = ["diagnostics.py", "upstream_replay.py"],
+        imports = ["../.."],
+        deps = ["@pip//pydantic"],
         data = [
             ":grade_references",
             upstream + "baseline.jsonl",

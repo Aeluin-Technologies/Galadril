@@ -32,9 +32,7 @@ def verify(package: Path, evidence: Path) -> None:
         copyfile(actual, evidence / result.name)
         if actual.read_bytes() != result.read_bytes():
             changes.append(result.name)
-    print(
-        f"Compared {len(streams)} streams and {len(smoke)} river artifacts"
-    )
+    print(f"Compared {len(streams)} streams and {len(smoke)} river artifacts")
     aucs = var_scores(replay)
     print(f"VAR AUROC in frozen order {aucs}")
     if aucs != (0.25, 0.75, 0.375, 0.75):
