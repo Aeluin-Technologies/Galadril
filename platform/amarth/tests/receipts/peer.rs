@@ -2,6 +2,7 @@
 //! only. Never expose this test binary as a scientific or IAM service.
 
 mod anchor;
+mod finite;
 mod layout;
 #[cfg(test)]
 mod tests;
@@ -23,6 +24,8 @@ use galadril_ontology::{
 };
 use sha2::{Digest, Sha256};
 use study_receipts::{Evidence, Presentation, SCHEMA};
+
+pub use finite::review_finite;
 
 type Error = Box<dyn std::error::Error>;
 
