@@ -68,6 +68,13 @@ def _river_windows():
                     _RIVER + "cli",
                     "@tool %s @root/model < $(location %s) > $@" % (operation, path),
                 )
+    native.filegroup(
+        name = "river_pair",
+        testonly = True,
+        srcs = [windows[3], windows[4]],
+        tags = ["manual"],
+        visibility = ["//benchmarks/science/river_eval:__pkg__"],
+    )
     return windows + summaries
 
 def _grade_var(index):
@@ -191,6 +198,7 @@ def upstream_controls():
     # test are separate even for the methods that fit no parameters.
     batches = []
     replies = []
+    anonymous_test = []
     counts = [13, 6, 6, 33, 5, 3, 26, 3, 5]
     for i, count in enumerate(counts + counts):
         directory = "replay/batches/%s/" % i
@@ -200,6 +208,10 @@ def upstream_controls():
         batches.extend(cases)
         response = "replay/batches/%s.out" % i
         replies.append(response)
+        if i % 3 == 2:
+            anonymous_test.append(response)
+            if i < len(counts):
+                anonymous_test.extend(cases)
         _stage(
             "official_prediction_%s" % i,
             cases,
@@ -218,6 +230,18 @@ def upstream_controls():
         upstream + "project",
         _IN_REPLAY,
     )
+    # Keep the blinded replay and the custodian's archive in separate actions.
+    for label, inputs in [
+        ("diagnosis_rankings", anonymous_test),
+        ("diagnosis_archive", [":fetch_causrca"]),
+    ]:
+        native.filegroup(
+            name = label,
+            testonly = True,
+            srcs = inputs,
+            tags = ["manual"],
+            visibility = ["//benchmarks/science/causrca_eval:__pkg__"],
+        )
     reports = ["baseline.jsonl", "gcastle-coolant.json", "gcastle-probe.json"]
     _stage(
         "grade_references",
