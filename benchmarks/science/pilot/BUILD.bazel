@@ -106,6 +106,8 @@ upstream_controls()
 py_test(
     name = "diagnostics_test",
     size = "small",
-    srcs = ["diagnostics_test.py"],
-    deps = [":design"],
+    srcs = ["diagnostics.py", "diagnostics_test.py"],
+    main = "diagnostics_test.py",
+    imports = ["../.."],
+    deps = ["@pip//pydantic"],
 )
