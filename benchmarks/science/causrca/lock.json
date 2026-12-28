@@ -5,7 +5,7 @@
   "source": "https://doi.org/10.5281/zenodo.15876410",
   "artifacts": [{
     "key": "dataset_causRCA.zip",
-    "url": "https://zenodo.org/api/records/15876410/files/dataset_causRCA.zip/content",
+    "url": "https://zenodo.org/records/15876410/files/dataset_causRCA.zip?download=1",
     "sha256": "bf4f9099c0a61d839cc7d550bbe592ca1cbd5bd4801d90b62926f131a98e5100",
     "size": 3616850
   }]
