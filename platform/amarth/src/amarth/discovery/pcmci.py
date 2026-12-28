@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Hashable
-from typing import TypeGuard
+from typing import NamedTuple, TypeGuard
 
 import networkx as nx
 import numpy as np
@@ -43,6 +43,18 @@ def _probabilities(value: object, shape: _Shape) -> _Tensor:
     return value
 
 
+class PcmciMatrices(NamedTuple):
+    """Validated provider tensors indexed by source, target and lag.
+
+    Only positive lags belong to the tested family. Keep these transient
+    arrays private to the fit and freeze individual cells before transfer.
+    """
+
+    p_values: _Tensor
+    q_values: _Tensor
+    statistics: _Tensor
+
+
 class PcmciDiscoverer:
     """Discovers FDR-corrected directional dependencies using Tigramite."""
 
@@ -64,18 +76,14 @@ class PcmciDiscoverer:
         self.min_effect_size = min_effect_size
         self.max_conditioning_dimension = max_conditioning_dimension
 
-    def fit(self, df: pd.DataFrame) -> nx.DiGraph[Hashable]:
-        """Select by adjusted significance, then absolute signed statistic.
+    def test_family(self, numeric: pd.DataFrame) -> PcmciMatrices:
+        """Run one complete lag family before any descriptive projection.
 
-        Preserve the raw MCI p-value and its BH adjustment at that lag.
-        Raise ValueError if the provider returns an invalid test family.
+        The caller owns sampling and feature admission. The ordering is
+        exactly the input column order, including self-history.
         """
-        numeric = df.select_dtypes(include=[np.number])
-        graph: nx.DiGraph[Hashable] = nx.DiGraph()
-        graph.add_nodes_from(numeric.columns)
-        if len(numeric) <= (self.tau_max * 3) or len(numeric.columns) < 2:
-            return graph
-
+        if len(numeric) <= self.tau_max * 3 or len(numeric.columns) < 2:
+            raise ValueError("Insufficient data for the PCMCI family")
         values = np.ascontiguousarray(
             numeric.to_numpy(dtype=np.float64, copy=False)
         )
@@ -117,6 +125,22 @@ class PcmciDiscoverer:
         if np.any(q_matrix[:, :, 1:] < p_matrix[:, :, 1:]):
             raise ValueError("Invalid PCMCI adjustment")
 
+        return PcmciMatrices(p_matrix, q_matrix, value_matrix)
+
+    def fit(self, df: pd.DataFrame) -> nx.DiGraph[Hashable]:
+        """Select by adjusted significance, then absolute signed statistic.
+
+        Preserve the raw MCI p-value and its BH adjustment at that lag.
+        Raise ValueError if the provider returns an invalid test family.
+        """
+        numeric = df.select_dtypes(include=[np.number])
+        graph: nx.DiGraph[Hashable] = nx.DiGraph()
+        graph.add_nodes_from(numeric.columns)
+        if len(numeric) <= (self.tau_max * 3) or len(numeric.columns) < 2:
+            return graph
+
+        p_matrix, q_matrix, value_matrix = self.test_family(numeric)
+        variables = numeric.columns.tolist()
         for source_index, source in enumerate(variables):
             for target_index, target in enumerate(variables):
                 if source_index == target_index:
