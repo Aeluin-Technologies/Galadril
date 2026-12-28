@@ -1,8 +1,8 @@
 """Two-environment diagnostics on an already authorized independent projection."""
 
-from dataclasses import dataclass
+from hashlib import sha256
 from importlib.metadata import version
-from typing import Annotated, Self
+from typing import Annotated, Literal, Self
 
 import numpy as np
 from causallearn.utils.cit import CIT
@@ -16,6 +16,9 @@ from pydantic import (
 )
 
 type Name = Annotated[str, Field(pattern=r"^[a-zA-Z][a-zA-Z0-9_]{0,62}$")]
+type Digest = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+type Profile = Literal["causal-learn.0.1.4.8.kci.yex.v1"]
+_PROFILE: Profile = "causal-learn.0.1.4.8.kci.yex.v1"
 
 
 class _Contract(BaseModel):
@@ -32,7 +35,7 @@ class Binding(_Contract):
     """Opaque references from the host, never authority or an access token."""
 
     tenant: Name
-    projection: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+    projection: Digest
 
 
 class Environment(_Contract):
@@ -45,6 +48,8 @@ class Environment(_Contract):
     policy: Name
     regime: Name
     protocol: Name
+    context_origin: Literal["exogenous", "endogenous", "inferred", "unknown"]
+    assignment_record: Name
 
     @model_validator(mode="after")
     def check_period(self) -> Self:
@@ -59,9 +64,14 @@ class Environment(_Contract):
 
 
 class Unit(_Contract):
-    """One independent unit with a projection-wide stable pseudonymous key."""
+    """One observation and its projection-wide independent sampling cluster.
+
+    The host must resolve aliases before assigning these pseudonymous keys.
+    This independent-unit profile admits only one record per cluster.
+    """
 
     key: Name
+    cluster: Name
     parent: FiniteFloat
     target: FiniteFloat
 
@@ -99,41 +109,78 @@ class Comparison(_Contract):
         return self
 
 
-@dataclass(frozen=True)
-class Diagnostic:
-    """One approximate KCI probability in the predeclared family of three tests."""
+class _Inputs(_Contract):
+    """Commit to the exact ordered input, including keys withheld from KCI."""
 
-    raw_p: float
+    profile: Profile
+    design: Comparison
+    reference: Cohort
+    alternative: Cohort
+
+    def digest(self) -> str:
+        """Bind this profile's ordered serialization to the private replay."""
+        return sha256(self.model_dump_json().encode()).hexdigest()
+
+
+class Diagnostic(_Contract):
+    """One approximate KCI p-value in the predeclared family of three tests."""
+
+    raw_p: FiniteFloat = Field(ge=0, le=1)
 
     @property
     def rejected(self) -> bool:
-        """Control this three-test family by Bonferroni if the inputs are valid."""
+        """Apply the local Bonferroni threshold under valid test assumptions."""
         return self.raw_p <= 0.05 / 3
 
 
-@dataclass(frozen=True)
-class Evidence:
-    """Distributional evidence, without causal or invariance certification."""
+class Evidence(_Contract):
+    """Private distributional evidence requiring source replay before reuse."""
 
+    profile: Profile
+    input_sha256: Digest
     binding: Binding
     design: Comparison
     reference: Environment
     alternative: Environment
-    per_environment: int
+    per_environment: int = Field(ge=64, le=128)
+    reference_in_overlap: int = Field(ge=1, le=128)
+    alternative_in_overlap: int = Field(ge=1, le=128)
     parent_shift: Diagnostic
     target_shift: Diagnostic
     conditional_shift: Diagnostic
 
+    @property
+    def conditional_status(self) -> Literal["challenged", "indeterminate"]:
+        """Non-rejection cannot establish an invariant mechanism."""
+        return (
+            "challenged" if self.conditional_shift.rejected else "indeterminate"
+        )
 
-def _check(left: Cohort, right: Cohort) -> None:
+    def archive(self) -> bytes:
+        """Serialize a private replay record without individual observations."""
+        return self.model_dump_json().encode()
+
+
+def _check(left: Cohort, right: Cohort) -> tuple[int, int]:
+    """Screen declared sampling conditions before fitting any kernel."""
     if left.binding != right.binding:
         raise ValueError("Incompatible projection")
+    if any(c.environment.context_origin != "exogenous" for c in (left, right)):
+        raise ValueError("This profile requires declared exogenous contexts")
     if left.environment.context() == right.environment.context():
         raise ValueError("No distinct scientific context")
     if len(left.units) != len(right.units):
         raise ValueError("This profile requires balanced cohorts")
-    if len({u.key for u in left.units + right.units}) != 2 * len(left.units):
+    units = left.units + right.units
+    if len({u.key for u in units}) != len(units):
         raise ValueError("Reused sampling unit")
+    if len({u.cluster for u in units}) != len(units):
+        raise ValueError("Reused sampling cluster")
+    return _observed_support(left, right)
+
+
+def _observed_support(left: Cohort, right: Cohort) -> tuple[int, int]:
+    """Count rows in the shared parent range without trimming either sample."""
     intervals: list[tuple[float, float]] = []
     for cohort in (left, right):
         x = [u.parent for u in cohort.units]
@@ -141,8 +188,15 @@ def _check(left: Cohort, right: Cohort) -> None:
         if min(x) == max(x) or min(y) == max(y):
             raise ValueError("Constant measurement")
         intervals.append((min(x), max(x)))
-    if max(lo for lo, _ in intervals) >= min(hi for _, hi in intervals):
-        raise ValueError("No common parent support")
+    lo = max(low for low, _ in intervals)
+    hi = min(high for _, high in intervals)
+    # A range can straddle a hole containing the entire other cohort.
+    # This empirical guard cannot establish overlap in the population.
+    left_count = sum(lo <= unit.parent <= hi for unit in left.units)
+    right_count = sum(lo <= unit.parent <= hi for unit in right.units)
+    if lo >= hi or not left_count or not right_count:
+        raise ValueError("No observed common parent support")
+    return left_count, right_count
 
 
 def compare(
@@ -154,12 +208,14 @@ def compare(
     Only numeric columns leave the boundary. The host must authenticate and
     authorize the complete projection before either cohort can be inspected.
     """
-    design = Comparison.model_validate(design)
-    left, right = (
-        Cohort.model_validate(reference),
-        Cohort.model_validate(alternative),
+    study = _Inputs(
+        profile=_PROFILE,
+        design=design,
+        reference=reference,
+        alternative=alternative,
     )
-    _check(left, right)
+    left, right = study.reference, study.alternative
+    left_count, right_count = _check(left, right)
     if version("causal-learn") != "0.1.4.8":
         raise ValueError("Unsupported causal-learn version")
     inputs = np.asarray(
@@ -182,15 +238,40 @@ def compare(
 
         def evaluate(variable: int, given: tuple[int, ...]) -> Diagnostic:
             raw = test(variable, 1, given)
-            return Diagnostic(probability.validate_python(raw, strict=True))
+            return Diagnostic(
+                raw_p=probability.validate_python(raw, strict=True)
+            )
 
         return Evidence(
-            left.binding,
-            design,
-            left.environment,
-            right.environment,
-            len(left.units),
-            evaluate(2, ()),
-            evaluate(0, ()),
-            evaluate(0, (2,)),
+            profile=study.profile,
+            input_sha256=study.digest(),
+            binding=left.binding,
+            design=study.design,
+            reference=left.environment,
+            alternative=right.environment,
+            per_environment=len(left.units),
+            reference_in_overlap=left_count,
+            alternative_in_overlap=right_count,
+            parent_shift=evaluate(2, ()),
+            target_shift=evaluate(0, ()),
+            conditional_shift=evaluate(0, (2,)),
         )
+
+
+def verify(
+    design: Comparison,
+    reference: Cohort,
+    alternative: Cohort,
+    archive: bytes,
+) -> Evidence:
+    """Replay from independently authorized inputs and reject any byte drift.
+
+    A digest alone neither authenticates a caller nor authorizes a result.
+    The host supplies the original selection and verifies current rights.
+    """
+    if type(archive) is not bytes:
+        raise ValueError("Expected a private KCI byte archive")
+    fresh = compare(design, reference, alternative)
+    if fresh.archive() != archive:
+        raise ValueError("KCI evidence disagrees with replay")
+    return fresh
