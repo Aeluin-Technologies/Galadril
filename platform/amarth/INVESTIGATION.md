@@ -88,8 +88,8 @@ lookup, search across principals or fallback on missing authority.
   parent document. Never copy a fitted effect or use a prior as replication.
 * For each pair of active rival DAGs, including explicit latent vertices,
   search the common observed variables for a marginal or single-conditioner
-  d-separation entailed by exactly one graph. Enumerate smaller tests first,
-  then lexical order. This bounded set has at most 726 queries per graph
+  d-separation entailed by exactly one graph. Enumerate smaller tests first.
+  This bounded set has at most 726 contrasts per graph
   pair for twelve measured variables. Apply NetworkX on the full declared
   DAG. Neither a latent vertex nor an omitted variable is measurable.
   A separating graph implies conditional independence under causal Markov
@@ -115,3 +115,26 @@ rivals, a screened shared latent, an invalidated candidate, changed
 assumptions, ordering, a substituted parent and recomputed false advice.
 This profile uses the scoped causal history currently read by Vision.
 It does not establish a canonical ESKG v2 transaction or grant write access.
+
+## Revision planning v2 and the cost of a tie
+
+For common measured vertices V, let D(k) be the unordered pairs in V and
+conditioning sets in the remaining vertices of size k for which exactly
+one graph entails independence. Keep all of D(0) if nonempty, otherwise
+all of D(1). The bound is 66 marginal and 660 single-conditioner contrasts
+per pair. Each contrast calls the separation oracle on both graphs.
+
+An unambiguous contrast keeps the single witness. For two or more, return
+an unranked set and no single choice. Lexical order serves serialization
+only. Any bijective renaming must map the set onto the corresponding
+physical contrasts including conditioning features and predicting graph.
+Conditioner count is a design constraint. It does not measure acquisition
+cost, power or utility. Do not select all tests or infer a joint error rate.
+Predeclare any follow-up subset and control multiplicity separately.
+Refuse oversized plans before fitting. Never return only a prefix.
+
+The original v1 planner selected by lexical order. Six renamings of the
+same four inputs changed which physical pair it proposed. An exploratory
+prior-correlation control also lost power when the signal moved. Older
+plans remain historical records. They cannot certify a v2 transition.
+No observed correlations rank the v2 proposals.
