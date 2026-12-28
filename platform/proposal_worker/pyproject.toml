@@ -1,0 +1,25 @@
+[project]
+name = "galadril-proposal-worker"
+version = "0.1.0"
+requires-python = ">=3.13"
+dependencies = [
+    "galadril-pipeline==0.1.0",
+    "galadril-plugin-runtime==0.2.0",
+    "pydantic>=2.13.4",
+]
+
+[project.scripts]
+galadril-proposal-worker = "galadril_proposal_worker.worker:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/galadril_proposal_worker"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"../vision/execution_adapter/galadril_execution_adapter/__init__.py" = "galadril_execution_adapter/__init__.py"
+"../vision/execution_adapter/galadril_execution_adapter/local.py" = "galadril_execution_adapter/local.py"
+"../vision/execution_adapter/galadril_execution_adapter/wire.py" = "galadril_execution_adapter/wire.py"
+"../vision/execution_adapter/galadril_execution_adapter/worker.py" = "galadril_execution_adapter/worker.py"

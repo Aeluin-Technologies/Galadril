@@ -1,14 +1,19 @@
-"""Prove the shipped Vision executables do not package or link concrete plugins."""
+"""Prove the shipped host executables do not package or link concrete plugins."""
 
 load("@bazel_skylib//lib:unittest.bzl", "analysistest", "asserts")
 
 _PluginClosure = provider(fields = ["packages"])
 _CLOSURE_EDGES = ["actual", "compile_data", "data", "deps", "proc_macro_deps", "resolutions", "venv", "src", "srcs", "jars", "roots", "runtime_deps"]
-_PLUGIN_PATHS = ["/galadril_plugins/", "/plugins/law/", "/plugins/utils/", "/plugins/recours_contentieux_administratif/", "/plugins/contentieux_judiciaire/"]
+_SDK_DISTRIBUTIONS = ["galadril_plugin_sdk", "galadril_plugin_runtime", "galadril_plugin_clients"]
 
 def _concrete_plugin(file):
     path = "/" + file.short_path
-    return any([package in path for package in _PLUGIN_PATHS])
+    if path.startswith("/plugins/") or "/galadril_plugins/" in path:
+        return True
+    if file.extension == "whl":
+        distribution = file.basename.split("-")[0].lower()
+        return distribution.startswith("galadril_plugin_") and distribution not in _SDK_DISTRIBUTIONS
+    return False
 
 def _plugin_closure_impl(target, ctx):
     local_packages = [
@@ -17,7 +22,7 @@ def _plugin_closure_impl(target, ctx):
         if _concrete_plugin(file)
     ]
     package = "/" + target.label.package + "/"
-    if any([plugin in package for plugin in _PLUGIN_PATHS]):
+    if package.startswith("/plugins/") or "/galadril_plugins/" in package:
         local_packages.append(str(target.label))
     dependencies = []
     for edge in _CLOSURE_EDGES:
@@ -47,6 +52,20 @@ def _vision_plugin_closure_test_impl(ctx):
         worker[DefaultInfo].files_to_run.executable != None,
         "Inspect a deployed executable rather than a source-only target",
     )
+    if ctx.attr.isolated_proposal:
+        paths = ["/" + file.short_path for file in runfiles]
+        asserts.true(env, any(["/galadril_proposal_worker/worker.py" in path for path in paths]), "Missing proposal entrypoint")
+        forbidden = [
+            "/galadril_plugin_clients/",
+            "/galadril_mcp_core/",
+            "/galadril_scribe/",
+            "/galadril_plugin_runtime/credentials.py",
+            "/galadril_plugin_runtime/instances.py",
+            "/galadril_plugin_runtime/ingestion.py",
+            "/galadril_execution_adapter/ray_backend.py",
+        ]
+        unexpected = [path for path in paths if any([fragment in path for fragment in forbidden])]
+        asserts.equals(env, [], unexpected, "Proposal worker contains service adapters")
     if ctx.attr.scientific:
         asserts.true(
             env,
@@ -66,7 +85,10 @@ def _vision_plugin_closure_test_impl(ctx):
 
 vision_plugin_closure_test = analysistest.make(
     _vision_plugin_closure_test_impl,
-    attrs = {"scientific": attr.bool(default = True)},
+    attrs = {
+        "isolated_proposal": attr.bool(default = False),
+        "scientific": attr.bool(default = True),
+    },
     config_settings = {
         "//command_line_option:extra_execution_platforms": [
             str(Label("//build:rbe_network_linux_x86_64")),

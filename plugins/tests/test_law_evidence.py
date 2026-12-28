@@ -16,9 +16,8 @@ from galadril_plugin_sdk.instances import Assertion, InstanceProposal
 from galadril_plugins.recours_contentieux_administratif.pipelines.triage import (
     review_pipeline,
 )
+from galadril_proposal_worker import ProposalBinding, ProposalWorker
 from pydantic import JsonValue, TypeAdapter, ValidationError
-
-from plugins.proposal_worker import ProposalBinding, ProposalWorker
 
 _OBJECT = TypeAdapter(dict[str, JsonValue])
 _DOCUMENT = "a" * 32

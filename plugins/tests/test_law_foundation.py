@@ -13,9 +13,8 @@ from galadril_plugin_runtime import PluginRegistry
 from galadril_plugin_runtime.registry import PluginExecutionError
 from galadril_plugin_sdk import MarketplaceDescriptor, PluginManifest
 from galadril_plugin_sdk.instances import InstanceBody, InstanceProposal
+from galadril_proposal_worker import ProposalBinding, ProposalWorker
 from pydantic import JsonValue, TypeAdapter
-
-from plugins.proposal_worker import ProposalBinding, ProposalWorker
 
 _CAPABILITY = "law.algorithm.open_case"
 _RECORD = TypeAdapter(dict[str, JsonValue])

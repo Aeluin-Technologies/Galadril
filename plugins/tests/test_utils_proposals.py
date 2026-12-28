@@ -6,9 +6,9 @@ from uuid import UUID
 from galadril_plugin_runtime import PluginRegistry
 from galadril_plugin_runtime.registry import PluginExecutionError
 from galadril_plugin_sdk.instances import InstanceProposal
+from galadril_proposal_worker import ProposalBinding, ProposalWorker
 from pydantic import JsonValue, TypeAdapter
 
-from plugins.proposal_worker import ProposalBinding, ProposalWorker
 from plugins.tests.json_assertions import json_at
 
 _JSON = TypeAdapter(JsonValue)

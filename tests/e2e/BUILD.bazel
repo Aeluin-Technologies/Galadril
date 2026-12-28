@@ -1425,7 +1425,7 @@ pipeline_e2e_test(
         "//platform/plugin_runtime",
         "//platform/plugin_runtime:instances",
         "//platform/plugin_sdk",
-        "//plugins:proposal_worker_lib",
+        "//platform/proposal_worker",
         "//plugins:utils",
         "@pip//httpx",
         "@pip//pydantic",

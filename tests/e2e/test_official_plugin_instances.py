@@ -37,6 +37,7 @@ from galadril_plugins.utils.models import ConnectionInput, Credentials
 from galadril_plugins.utils.sync.envelope import attachment_bytes
 from galadril_plugins.utils.sync.library import associate_attachment
 from galadril_plugins.utils.sync.records import Occurrence, records
+from galadril_proposal_worker import ProposalBinding, ProposalWorker
 from gateway_scenario import (
     GatewayScenario,
     gateway_scenario,
@@ -52,8 +53,6 @@ from official_applications import (
 from official_letter import exercise_letter
 from pengolo_library import upload_pengolo_file
 from pydantic import JsonValue, SecretStr
-
-from plugins.proposal_worker import ProposalBinding, ProposalWorker
 
 pytestmark = pytest.mark.anyio
 _CONTENT = b"Notification"
