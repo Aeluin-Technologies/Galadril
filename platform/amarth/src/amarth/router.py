@@ -856,9 +856,9 @@ def _admit_pcmci_window(
         not window.columns.is_unique
         or any(not name or name.strip() != name for name in columns)
         or not all(
-            pd.api.types.is_integer_dtype(dtype)
-            or pd.api.types.is_float_dtype(dtype)
-            for dtype in window.dtypes
+            pd.api.types.is_integer_dtype(window[name])
+            or pd.api.types.is_float_dtype(window[name])
+            for name in columns
         )
     ):
         raise ValueError("invalid PCMCI columns")

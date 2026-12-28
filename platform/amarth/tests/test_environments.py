@@ -64,8 +64,9 @@ class EnvironmentsTest(unittest.TestCase):
     def test_measurements_must_survive_binary64_conversion(self) -> None:
         """Adjacent integer measurements must not collide before commitment."""
         for field in ("parent", "target"):
-            for value in (2**53 + 1, -(2**53 + 1)):
-                raw = _cohort(0).units[0].model_dump()
+            adjacent: tuple[int, int] = (2**53 + 1, -(2**53 + 1))
+            for value in adjacent:
+                raw: dict[str, object] = _cohort(0).units[0].model_dump()
                 raw[field] = value
                 with self.subTest(field=field, value=value):
                     with self.assertRaisesRegex(ValueError, "binary64"):
