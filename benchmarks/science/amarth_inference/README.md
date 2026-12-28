@@ -137,3 +137,66 @@ The exact transcript also marks primary versus supplementary rows.
 Wall time includes process startup and I/O in the native measurement.
 The maximum child RSS on Linux excludes the Python parent. This test
 does not measure ten-variable p95 latency or qualify an external provider.
+
+## Paired provider witnesses
+
+The [acceptance criteria](../../../platform/amarth/native/inference/EXTERNAL.md)
+predate the implementation. On BuildBuddy run `orders_test`, then the
+manual `ananke_orders_test` and `y0_orders_test` targets in this package
+with the same remote options as the three-node comparison. Use the separate
+`finite_test` as a native baseline. Compare only the 1,024 marginal
+`mask:2:1:all` keys. The providers see only the graph and question. Python
+records the observational law and exact control alongside the reply.
+
+The [first paired run](https://app.buildbuddy.io/invocation/dea57e08-de24-4d44-b06b-2999b1f2c9ab)
+at `60d2952a` used unmodified wheels. Each provider agreed on 768 positive
+and 256 negative questions, with zero missing answers or conflicts.
+
+| Provider | Import and source checks | Sum of 1,024 timed adapter calls | Process peak RSS |
+| --- | ---: | ---: | ---: |
+| y0 0.2.11 on CPython 3.13.18 | 2.447 s | 0.496 s | 94,448 KiB |
+| Ananke 0.5.0 on CPython 3.11.18 | 11.631 s | 0.805 s | 413,272 KiB |
+
+These are individual measurements on different runtimes. Adapter work
+includes graph checks and either rendering the expression or encoding
+the order. The first call can include lazy initialization. Peak RSS also
+includes the oracle and harness. The Rust subprocess took 228 ms including
+startup, transport, replay, estimation and independent negative searches.
+Child peak RSS may inherit the Python footprint and cannot isolate Rust
+memory. No speed ranking or deployment budget follows from these figures.
+
+The ordered `orders.jsonl` files retain all expressions, fixing steps and
+refusals. For Ananke, `orders-input.bin` contains 64 bytes of counts per
+question followed by a one-byte block count. Each block gives a one-byte
+district size D, D district indices and 5−D elimination indices in BCDXY
+order. Zero blocks denote an explicit negative decision. In this run 224
+negative replies included partial orders. The ledger preserves them but
+only independently replayed obstructions can support non-identification.
+All 768 positive questions passed Rust replay of the supplied orders.
+The maximum absolute error against the rational control was 8.882e-16.
+`orders-observed.tsv` contains both outcome levels or the obstruction.
+The numerical comparison does not evaluate y0's symbolic expressions.
+
+The fixture binds records by position in a closed panel. It supplies no
+signed production mapping. The independent `finite_gol_test` covers the
+native aggregate only. No GOL receipt here authenticates an external
+provider or licenses release. The service must bind input revisions,
+question, law, premises and provider evidence before any such use.
+
+### Upstream contribution
+
+Keep the [public y0 source](https://github.com/y0-causal-inference/y0/tree/c11df781ccbc78f7c35739c49bcc7f7c54d71163)
+independent of GOL. In a separate [source regression](https://app.buildbuddy.io/invocation/7a878ea1-5ed1-4388-8e88-927aa5b59cd1),
+the same three new checks failed before preserving the vertex set and
+passed afterwards. The two modules then had 38 passing and four skipped
+tests. The [fixed-order strict comparison](https://app.buildbuddy.io/invocation/8fe608f4-527e-42dd-b1a6-a8f02dc3532f)
+reproduced the exact 88 IDC errors. Restoring the vertices yielded 80
+expressions and eight explicit refusals on those keys. The other 680
+decisions were unchanged. Both runs keep the failing control.
+
+Propose the graph correction separately from an optional, versioned ID/IDC
+trace. Preserve typed expressions, the original question, edge layers,
+topological order, rule applications, subquery links, separation witnesses,
+normalization and explicit obstructions. Never execute printed formulas.
+The trace proposal is unimplemented. Use an Amarth adapter for GOL and
+retire any temporary patch once a released upstream version passes.
