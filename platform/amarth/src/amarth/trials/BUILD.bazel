@@ -20,3 +20,17 @@ py_library(
         "@pip//scipy",
     ],
 )
+
+py_library(
+    name = "population_effect",
+    testonly = True,
+    srcs = ["population_effect.py"],
+    imports = ["../.."],
+    visibility = ["//platform/amarth/tests:__pkg__"],
+    deps = [
+        ":trials",
+        "//platform/amarth/src/amarth",
+        "@pip//networkx",
+        "@pip//pandas",
+    ],
+)
