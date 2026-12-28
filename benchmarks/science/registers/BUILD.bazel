@@ -128,6 +128,29 @@ py_library(
     deps = [":collective", ":estimation", ":grading", ":provider", ":triads"],
 )
 
+py_library(
+    name = "checks",
+    testonly = True,
+    srcs = ["checks.py", "cover.py"],
+    imports = ["../.."],
+    deps = [
+        ":decisions",
+        ":provider",
+        "@pip//pydantic",
+        "@pip//scipy",  # keep: official MILP through a narrow protocol
+    ],
+)
+
+py_test(
+    name = "checks_test",
+    size = "medium",
+    srcs = ["checks_test.py"],
+    env = _ENV,
+    exec_properties = _PRIVATE,
+    legacy_create_init = False,
+    deps = [":checks"],
+)
+
 py_test(
     name = "triad_test",
     size = "medium",
@@ -140,6 +163,42 @@ py_test(
     deps = [":provider", ":triads", ":collective", ":triad_metrics"],
 )
 
+py_library(
+    name = "collection",
+    testonly = True,
+    srcs = ["collection.py"],
+    imports = ["../.."],
+    deps = [
+        ":collective",
+        ":provider",
+        ":triads",
+        "//benchmarks/eskg/capacity:resources",
+        "//benchmarks/science:evidence",
+    ],
+)
+
+py_test(
+    name = "checks_study",
+    size = "enormous",
+    srcs = ["checks_study.py"],
+    data = [_READER],
+    env = _ENV,
+    exec_properties = _PRIVATE,
+    legacy_create_init = False,
+    tags = ["manual", "benchmark"],
+    deps = [
+        ":checks",
+        ":collection",
+        ":collective",
+        ":grading",
+        ":provider",
+        ":triads",
+        "//benchmarks/eskg/capacity:resources",
+        "//benchmarks/science:evidence",
+        "@pip//pydantic",
+    ],
+)
+
 py_test(
     name = "triad_study",
     size = "enormous",
@@ -150,6 +209,7 @@ py_test(
     legacy_create_init = False,
     tags = ["manual", "benchmark"],
     deps = [
+        ":collection",
         ":collective",
         ":decisions",
         ":estimation",

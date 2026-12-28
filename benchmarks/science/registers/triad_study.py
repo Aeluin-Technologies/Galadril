@@ -2,15 +2,14 @@
 
 import json
 import resource
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from itertools import batched
 from time import perf_counter_ns
 
-from eskg.capacity.resources import percentiles, sample
+from eskg.capacity.resources import sample
 from pydantic import TypeAdapter
 from science.evidence import create, publish
 from science.registers.cohorts import ENVIRONMENTS, SUBJECTS
+from science.registers.collection import collect
 from science.registers.decisions import choice
 from science.registers.estimation import fit
 from science.registers.flat import Flat, train_flat
@@ -18,10 +17,8 @@ from science.registers.grading import responses_for
 from science.registers.provider import Provider, train
 from science.registers.sensitivity import conditional
 from science.registers.triad_metrics import Experiment, compare, fidelity
-from science.registers.triad_reader import Evidence, Request, link, requests
+from science.registers.triad_reader import Evidence, Request, requests
 from science.registers.triads import PROFILES, Booking, Panel, booking_panel
-
-_BATCH = SUBJECTS * 5
 
 
 @dataclass(frozen=True, slots=True)
@@ -32,43 +29,6 @@ class Receipt:
     request: Request
     evidence: Evidence
     scores: dict[str, float]
-
-
-def _collect(
-    profile: str,
-    items: tuple[Request, ...],
-    roster: tuple[Booking, ...],
-    costs: dict[str, object],
-) -> list[Evidence]:
-    if len(items) != len(roster) or len(items) != ENVIRONMENTS * SUBJECTS:
-        raise ValueError("Incomplete input roster")
-    received: list[Evidence] = []
-    times: list[int] = []
-    size = 0
-    start = perf_counter_ns()
-    with (
-        create(profile + ".bin") as archive,
-        ThreadPoolExecutor(max_workers=4) as pool,
-    ):
-        for batch in pool.map(
-            link,
-            batched(items, _BATCH, strict=True),
-            batched(roster, _BATCH, strict=True),
-        ):
-            size += archive.write(batch.wire)
-            times.append(batch.elapsed_ns)
-            received.extend(batch.evidence)
-    if len(received) != ENVIRONMENTS * SUBJECTS or len(
-        {e.revision for e in received}
-    ) != len(received):
-        raise ValueError("Missing or repeated booking revision")
-    costs.update(
-        transfer_wall_ns=perf_counter_ns() - start,
-        transfer_batch_ns=percentiles(times),
-        batch_size=_BATCH,
-        archive_bytes=size,
-    )
-    return received
 
 
 def _estimate(
@@ -123,7 +83,7 @@ def _profile(profile: str, provider: Provider, flat: Flat) -> dict[str, object]:
         "logistic_ns": scored - scoring,
         "flat_ns": perf_counter_ns() - scored,
     }
-    evidence = _collect(profile, items, roster, costs)
+    evidence, _ = collect(profile, items, roster, costs)
     serializer = TypeAdapter(Receipt)
     rows: list[Receipt] = []
     with create(profile + "_inputs.jsonl") as stream:
