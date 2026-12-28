@@ -6,14 +6,14 @@ environment("y0", PY313)
 
 environment("ananke", PY311)
 
-reference_test("y0_official", "y0", PY313)
-
 _DIFFERENTIAL = [
     "audit/ananke_reference.py",
     "audit/differential.py",
     "//benchmarks/science:evidence",
     "//benchmarks/science:files",
 ]
+
+reference_test("y0_official", "y0", PY313, _DIFFERENTIAL)
 
 reference_test("y0_loss", "y0", PY313, _DIFFERENTIAL)
 
