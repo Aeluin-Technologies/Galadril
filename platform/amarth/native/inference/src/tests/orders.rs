@@ -27,7 +27,7 @@ fn fixing_a_shared_collider_does_not_reduce_to_observational_risk() -> Check {
             Edge::bidirected(w, y, pin)?,
         ],
     )?;
-    let laws = [
+    let [one, two] = [
         (
             [
                 447, 153, 87, 81, 53, 19, 93, 91, 91, 93, 19, 53, 81, 87, 153,
@@ -43,9 +43,14 @@ fn fixing_a_shared_collider_does_not_reduce_to_observational_risk() -> Check {
             [(3.0 / 10.0, 3.0 / 11.0), (7.0 / 10.0, 101.0 / 140.0)],
         ),
     ];
-    for (counts, answers) in laws {
+    let first = Revision::new(pin.scope(), 2, 1)?;
+    let second = Revision::new(pin.scope(), 2, 2)?;
+    for (law, other, (counts, answers)) in
+        [(first, second, one), (second, first, two)]
+    {
         for (arm, (expected, observed)) in answers.into_iter().enumerate() {
             let mut q = question(&g, x, y);
+            q.law = law;
             q.interventions.insert(x, u32::try_from(arm)?);
             let sample = Sample {
                 revision: q.law,
@@ -68,6 +73,13 @@ fn fixing_a_shared_collider_does_not_reduce_to_observational_risk() -> Check {
                 let Verified::Functional(f) = verify(&q, &proof)? else {
                     return Err("identifiable response refused".into());
                 };
+                assert_eq!(
+                    f.estimate(Sample {
+                        revision: other,
+                        ..sample
+                    }),
+                    Err(Error::Invalid)
+                );
                 let risks = f.estimate(sample)?;
                 let [no, yes] = risks.as_slice() else {
                     return Err("missing response level".into());
