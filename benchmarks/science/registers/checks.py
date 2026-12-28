@@ -118,7 +118,7 @@ def grade(panel: Panel, plan: Plan, truth: tuple[int, ...]) -> Diagnostic:
         raise ValueError("Foreign roster")
     check = _mask(truth)
     selected = sum(1 << p for p in plan.selected)
-    labels = {
+    labels: set[Label] = {
         label
         for vector, label in plan.alternatives
         if (vector ^ check) & selected == 0
