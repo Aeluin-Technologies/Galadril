@@ -687,6 +687,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn study_input_rechecks_reader_and_receipt_without_recursive_release()
+    -> Result<()> {
+        let service = CausalService::with_release(
+            Arc::new(Runs),
+            Arc::new(Access),
+            Arc::new(Release),
+        );
+        let context = QueryContext::default();
+        let digest = format!("{:x}", Sha256::digest("evt_private"));
+        let pin = format!("run_a:{digest}");
+        let wrong_key = format!("run_b:{digest}");
+        let wrong_hash = format!("run_a:{}", "0".repeat(64));
+        for (tenant, user, entity, revision, allowed) in [
+            ("tenant_a", "study_reader", "entity_a", &pin, true),
+            ("tenant_a", "outsider", "entity_a", &pin, false),
+            ("tenant_b", "study_reader", "entity_a", &pin, false),
+            ("tenant_a", "study_reader", "entity_b", &pin, false),
+            ("tenant_a", "study_reader", "entity_a", &wrong_key, false),
+            ("tenant_a", "study_reader", "entity_a", &wrong_hash, false),
+        ] {
+            assert_eq!(
+                service
+                    .check_study_input(
+                        tenant, user, &context, entity, revision
+                    )
+                    .await?,
+                allowed
+            );
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn study_dependencies_recheck_the_current_reader_and_exact_receipt()
     -> Result<()> {
         let service = CausalService::with_release(
