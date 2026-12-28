@@ -164,17 +164,23 @@ fn another_approved_result_at_the_same_transaction_cannot_replace_the_cut()
         .ok_or("missing transfer")?
         .map_err(|_| "second control must be approved")?;
     assert_eq!(unrelated.revision(), cut(&owner)?.expected_revision);
+    assert_ne!(unrelated.proposal().digest()?, cut(&owner)?.expected_digest);
+    let read = Cell::new(false);
     let called = Cell::new(false);
     let result = condition(
         &store,
         cut(&owner)?,
-        |_, _| Ok(unrelated),
+        |_, _| {
+            read.set(true);
+            Ok(unrelated)
+        },
         |_, _| {
             called.set(true);
             Ok(Outcome::Estimate(0.0))
         },
     );
     assert!(result.is_err());
+    assert!(read.get());
     assert!(!called.get());
     Ok(())
 }
