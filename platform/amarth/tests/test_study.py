@@ -439,6 +439,9 @@ def test_effect_modification_uses_cross_fitting() -> None:
         _window(1800, interaction=True),
     )
     assert _value(report, "heterogeneity") == pytest.approx(3, abs=0.65)
+    (decision,) = [r for r in report.records if r.kind == "identification"]
+    assert decision.detail == "dowhy_backdoor:[z]"
+    assert Report.model_validate_json(report.model_dump_json()) == report
     assert not any(r.kind in ("direct", "indirect") for r in report.records)
 
 
@@ -705,6 +708,33 @@ def test_independent_units_are_paired_within_one_record() -> None:
             _plan(**invalid)
 
 
+@pytest.mark.parametrize("block", [1, 5])
+def test_refits_preserve_joint_uncertainty_and_factual_residuals(
+    block: int,
+) -> None:
+    """Keep factual attribution fixed when the resampling budget changes."""
+    window = _window(321)
+    reports = [
+        investigate(_plan(block_size=block, resamples=count), window)
+        for count in (32, 96)
+    ]
+    first, second = reports
+    for left, right in zip(first.records, second.records, strict=True):
+        if left.kind in ("mechanism", "attribution"):
+            assert left == right
+        if left.kind in (
+            "total",
+            "direct",
+            "indirect",
+            "intervention",
+            "counterfactual",
+        ):
+            assert left.value == right.value
+            assert left.lower is not None and left.upper is not None
+            assert right.lower is not None and right.upper is not None
+            assert (left.lower, left.upper) != (right.lower, right.upper)
+
+
 def test_warm_study_measurements() -> None:
     """Report repeatable one-worker timings beside the structural recovery oracle."""
     window = _window(500)
@@ -788,6 +818,114 @@ def test_reassembly_rejects_a_foreign_total_before_recomputing_digest(
             report.model_copy(update={"records": records}),
             report.dossier,
             tuple(p.cohort for p in report.dossier.proposals),
+        )
+
+
+@pytest.mark.parametrize(
+    ("kind", "change"),
+    [
+        ("association", {"kind": "total", "status": "estimated"}),
+        ("association", {"status": "identified"}),
+        ("hypothesis", {"probability": 0.9}),
+        ("hypothesis", {"value": 2.0}),
+        ("mechanism", {"status": "identified"}),
+    ],
+)
+def test_search_cannot_grant_a_structural_conclusion(
+    kind: str, change: dict[str, object]
+) -> None:
+    report = investigate(_plan(), _window(64))
+    assert any(r.kind == kind for r in report.records)
+    with pytest.raises(ValueError):
+        _replay(
+            report,
+            tuple(
+                r.model_copy(update=change) if r.kind == kind else r
+                for r in report.records
+            ),
+        )
+
+
+def _replay(report: Report, rows: tuple[Record, ...]) -> None:
+    """Rebuild the commitment, so a stale digest cannot mask a semantic error."""
+    from amarth.dossier import assemble
+
+    assemble(
+        report.model_copy(update={"records": rows}),
+        report.dossier,
+        tuple(p.cohort for p in report.dossier.proposals),
+    )
+
+
+@pytest.mark.parametrize(
+    "detail",
+    ["ok", "dowhy_backdoor:[]", "dowhy_backdoor:[z,z]", "dowhy_backdoor:[m,z]"],
+)
+def test_replay_checks_the_adjustment_against_this_graph(detail: str) -> None:
+    report = investigate(_plan(), _window(64))
+    with pytest.raises(ValueError):
+        _replay(
+            report,
+            tuple(
+                row.model_copy(update={"detail": detail})
+                if row.kind == "identification"
+                else row
+                for row in report.records
+            ),
+        )
+
+
+@pytest.mark.parametrize("conditional", [False, True])
+def test_shared_latents_preclude_scalar_backdoor_replay(
+    conditional: bool,
+) -> None:
+    """Z is W in the binary fixing example. The scalar profile must abstain."""
+    graph = {
+        **_graph("shared", "az ax bz by zm mx xy"),
+        "latent": ["a", "b"],
+        "assumptions": _DML_ASSUMPTIONS if conditional else _ASSUMPTIONS,
+    }
+    plan = _plan(graphs=[graph], modifier="z" if conditional else None)
+    report = investigate(plan, _window(160))
+    (proposal,) = report.dossier.proposals
+    assert proposal.next_step == "investigate_shared_causes"
+    (verdict,) = proposal.verdicts
+    (index,) = verdict.records
+    refusal = report.records[index]
+    assert refusal.detail == "latent_backdoor_not_excluded"
+    assert Report.model_validate_json(report.model_dump_json()) == report
+
+    # A provider may produce a numerical observational contrast without
+    # raising an error. Rehashing that contrast must never authorize it.
+    decision = refusal.model_copy(
+        update={
+            "status": "identified",
+            "detail": "dowhy_backdoor:[]",
+        }
+    )
+    total = refusal.model_copy(
+        update={
+            "status": "estimated",
+            "kind": "total",
+            "detail": "population_mean",
+            "value": 10 / 32,
+        }
+    )
+    kept = tuple(r for i, r in enumerate(report.records) if i != index)
+    with pytest.raises(ValueError):
+        _replay(report, (*kept, decision, total))
+    with pytest.raises(ValueError):
+        _replay(
+            report,
+            (
+                *kept,
+                refusal,
+                total.model_copy(
+                    update={
+                        "kind": "heterogeneity" if conditional else "direct"
+                    }
+                ),
+            ),
         )
 
 

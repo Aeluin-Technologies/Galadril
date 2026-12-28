@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-from collections.abc import Hashable
 from dataclasses import dataclass
 from math import isfinite
 
 import networkx as nx
 import numpy as np
 
+from amarth.estimation.adjustment import Dag as _Dag
+from amarth.estimation.adjustment import adjustment_detail, verified_adjustment
 from amarth.estimation.dowhy import DowhyEstimator
 from amarth.estimation.heterogeneous import (
     EmbeddingConfounderEstimator,
@@ -18,7 +19,6 @@ from amarth.experiment import Method, Record, Scope
 from amarth.simulation import WhatIfSimulator
 
 type _Matrix = np.ndarray[tuple[int, ...], np.dtype[np.float64]]
-type _Dag = nx.DiGraph[Hashable]
 
 
 def _graph(scope: Scope) -> _Dag | str:
@@ -27,17 +27,10 @@ def _graph(scope: Scope) -> _Dag | str:
     graph = scope.graph
     if graph is None:
         return "no_graph"
-    dag: _Dag = nx.DiGraph()
-    dag.add_edges_from((edge.source, edge.target) for edge in graph.edges)
-    for hidden in graph.latent:
-        # A private exogenous disturbance can be absorbed into the noise of
-        # its sole observed child. A shared disturbance cannot.
-        if dag.in_degree(hidden) or dag.out_degree(hidden) != 1:
-            return "latent_backdoor_not_excluded"
-    dag.remove_nodes_from(graph.latent)
-    x, y = plan.treatment, plan.outcome
-    if x not in dag or y not in dag or not nx.has_path(dag, x, y):
-        return "no_directed_path"
+    x = plan.treatment
+    dag = graph.adjustment_graph(x, plan.outcome)
+    if isinstance(dag, str):
+        return dag
     series = scope.frame[x]
     if (
         min(plan.control, plan.intervention) < series.min()
@@ -74,20 +67,51 @@ class _Fit:
         return total, direct, total - direct
 
 
+@dataclass(frozen=True, slots=True)
+class _Equation:
+    """Fixed column layout for one mechanism, shared only within its fit."""
+
+    name: str
+    parents: tuple[str, ...]
+    columns: tuple[int, ...]
+    children: tuple[str, ...]
+
+
+def _layout(dag: _Dag, names: tuple[str, ...]) -> tuple[_Equation, ...]:
+    indices = {name: i for i, name in enumerate(names)}
+    equations: list[_Equation] = []
+    for name in names:
+        parents = tuple(str(node) for node in dag.predecessors(name))
+        equations.append(
+            _Equation(
+                name,
+                parents,
+                tuple(indices[p] for p in parents),
+                tuple(str(child) for child in dag.successors(name)),
+            )
+        )
+    return tuple(equations)
+
+
 def _fit(
-    data: _Matrix, names: tuple[str, ...], dag: _Dag, outcome: str
+    data: _Matrix,
+    equations: tuple[_Equation, ...],
+    outcome: str,
+    *,
+    factual: bool,
 ) -> _Fit | None:
+    """Keep factual residuals only for attribution on the original rows."""
     centered = data - data.mean(axis=0)
     edges: dict[tuple[str, str], float] = {}
     residuals: dict[str, float] = {}
-    indices = {name: i for i, name in enumerate(names)}
-    for index, name in enumerate(names):
-        parents = [str(node) for node in dag.predecessors(name)]
+    for index, equation in enumerate(equations):
+        name, parents = equation.name, equation.parents
         response = centered[:, index]
         if not parents:
-            residuals[name] = float(response.flat[-1])
+            if factual:
+                residuals[name] = float(response.flat[-1])
             continue
-        design = centered[:, [indices[p] for p in parents]]
+        design = centered[:, equation.columns]
         coefficients, _, rank, _ = np.linalg.lstsq(
             design, response, rcond=1e-10
         )
@@ -95,41 +119,50 @@ def _fit(
             return None
         for parent, coefficient in zip(parents, coefficients.flat, strict=True):
             edges[parent, name] = float(coefficient)
-        residuals[name] = float((response - design @ coefficients).flat[-1])
+        if factual:
+            residuals[name] = float((response - design @ coefficients).flat[-1])
     impact: dict[str, float] = {}
-    for node in reversed(names):
+    for equation in reversed(equations):
+        node = equation.name
         impact[node] = (1.0 if node == outcome else 0.0) + sum(
-            edges[node, str(child)] * impact[str(child)]
-            for child in dag.successors(node)
+            edges[node, child] * impact[child] for child in equation.children
         )
     return _Fit(edges, impact, residuals)
 
 
 def _resample(
-    scope: Scope, names: tuple[str, ...], dag: _Dag, data: _Matrix
+    scope: Scope,
+    names: tuple[str, ...],
+    equations: tuple[_Equation, ...],
+    data: _Matrix,
 ) -> _Matrix | None:
     """Refit every equation jointly, keeping each factual row intact."""
     plan = scope.plan
     rng = np.random.default_rng(plan.seed)
     draws: list[tuple[float, ...]] = []
     x, y = plan.treatment, plan.outcome
-    previous_x = float(data.flat[names.index(x) - len(names)])
-    previous_y = float(data.flat[names.index(y) - len(names)])
+    treatment, outcome = names.index(x), names.index(y)
+    previous_x = float(data.flat[treatment - len(names)])
+    previous_y = float(data.flat[outcome - len(names)])
+    length = plan.block_size
+    blocks = (len(data) + length - 1) // length
+    offsets = np.arange(length)
     for _ in range(plan.resamples):
-        length = plan.block_size
-        starts = rng.integers(
-            0, len(data) - length + 1, size=(len(data) + length - 1) // length
+        starts = rng.integers(0, len(data) - length + 1, size=blocks)
+        indices = (
+            starts
+            if length == 1
+            else (starts[:, None] + offsets).ravel()[: len(data)]
         )
-        indices = (starts[:, None] + np.arange(length)).ravel()[: len(data)]
         sample = data[indices]
-        fit = _fit(sample, names, dag, y)
+        fit = _fit(sample, equations, y, factual=False)
         if fit is None:
             continue
         effects = fit.propagate(x, y, plan.intervention - plan.control)
         change = fit.impact[x]
         intervention = float(
-            sample[:, names.index(y)].mean()
-            + change * (plan.intervention - sample[:, names.index(x)].mean())
+            sample[:, outcome].mean()
+            + change * (plan.intervention - sample[:, treatment].mean())
         )
         counterfactual = previous_y + change * (plan.intervention - previous_x)
         draws.append((*effects, intervention, counterfactual))
@@ -185,29 +218,6 @@ def _placebo(
     )
 
 
-def _verified_adjustment(
-    dag: _Dag, treatment: str, outcome: str, selected: tuple[str, ...] | None
-) -> tuple[str, ...] | None:
-    """Check DoWhy's selected set against the assumed observed DAG.
-
-    An explicit empty set can close every backdoor path. Missing evidence
-    cannot. Descendants must be checked before cutting the causal paths.
-    """
-    if selected is None or len(set(selected)) != len(selected):
-        return None
-    for node in selected:
-        if node not in dag or node in (treatment, outcome):
-            return None
-        if nx.has_path(dag, treatment, node):
-            return None
-
-    backdoor = dag.copy()
-    backdoor.remove_edges_from(dag.out_edges(treatment))
-    if not nx.is_d_separator(backdoor, {treatment}, {outcome}, set(selected)):
-        return None
-    return tuple(sorted(selected))
-
-
 class AdditiveModel:
     """Estimate linear structural effects with joint uncertainty and replay factual noise."""
 
@@ -259,7 +269,8 @@ class AdditiveModel:
         x, y = plan.treatment, plan.outcome
         names = tuple(str(n) for n in nx.topological_sort(dag))
         data = scope.frame.loc[:, list(names)].to_numpy(dtype=np.float64)
-        fit = _fit(data, names, dag, y)
+        equations = _layout(dag, names)
+        fit = _fit(data, equations, y, factual=True)
         if fit is None:
             return (
                 scope.record(
@@ -281,7 +292,7 @@ class AdditiveModel:
                     "no_adjustment",
                 ),
             )
-        adjustment = _verified_adjustment(dag, x, y, estimate.adjustment)
+        adjustment = verified_adjustment(dag, x, y, estimate.adjustment)
         if adjustment is None:
             return (
                 scope.record(
@@ -296,10 +307,10 @@ class AdditiveModel:
                 self.contract,
                 "identification",
                 "identified",
-                f"dowhy_backdoor:[{','.join(adjustment)}]",
+                adjustment_detail(adjustment),
             )
         ]
-        bounds = _resample(scope, names, dag, data)
+        bounds = _resample(scope, names, equations, data)
         if bounds is None:
             return (
                 *rows,
@@ -398,7 +409,7 @@ class ConditionalEffect:
 
     contract = Method(
         name="amarth.conditional",
-        version="5",
+        version="6",
         capabilities=("total", "heterogeneity", "robustness"),
         assumptions=(
             "causal_sufficiency",
@@ -490,7 +501,7 @@ class ConditionalEffect:
                 self.contract,
                 "identification",
                 "identified",
-                "conditional_backdoor",
+                adjustment_detail(result.conditioning),
             ),
             scope.record(
                 self.contract,

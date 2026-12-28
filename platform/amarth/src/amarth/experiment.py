@@ -7,6 +7,7 @@ from graphlib import CycleError, TopologicalSorter
 from operator import not_
 from typing import Annotated, Literal, Protocol, Self
 
+import networkx as nx
 import pandas as pd
 from pydantic import (
     BaseModel,
@@ -18,6 +19,7 @@ from pydantic import (
 )
 
 from amarth.dossier import Digest, Dossier, assemble
+from amarth.estimation.adjustment import Dag
 
 type Name = Annotated[str, Field(pattern=r"^[a-zA-Z][a-zA-Z0-9_]{0,62}$")]
 type Scale = Annotated[StrictInt, Field(ge=1, le=96)]
@@ -105,6 +107,26 @@ class Hypothesis(_Contract):
                 and lags[edge.source] < lags[edge.target]
             ):
                 raise ValueError("Future parent")
+
+    def adjustment_graph(self, treatment: str, outcome: str) -> Dag | str:
+        """Admit only the observed-DAG profile used by the scalar providers.
+
+        A private exogenous disturbance can be absorbed into the noise of its
+        sole observed child. Refusal here leaves general identification open.
+        """
+        dag: Dag = nx.DiGraph()
+        dag.add_edges_from((edge.source, edge.target) for edge in self.edges)
+        for hidden in self.latent:
+            if dag.in_degree(hidden) or dag.out_degree(hidden) != 1:
+                return "latent_backdoor_not_excluded"
+        dag.remove_nodes_from(self.latent)
+        if (
+            treatment not in dag
+            or outcome not in dag
+            or not nx.has_path(dag, treatment, outcome)
+        ):
+            return "no_directed_path"
+        return dag
 
 
 class Investigation(_Contract):

@@ -398,9 +398,61 @@ async def test_relationship_observation_uses_the_bounded_window(
     )
 
 
+def _recommit_invalid_claim(report: Report, substitution: str) -> Report:
+    """Recommit a false claim on the same roster, preserving record offsets."""
+    from amarth.dossier import Basis
+
+    if substitution == "adjustment":
+        rows = tuple(
+            r.model_copy(update={"detail": "dowhy_backdoor:[y]"})
+            if r.kind == "identification"
+            else r
+            for r in report.records
+        )
+        edited = report.model_copy(update={"records": rows})
+    elif substitution == "profile":
+        search, provider = report.methods
+        edited = report.model_copy(
+            update={
+                "methods": (
+                    search,
+                    provider.model_copy(update={"identification": "none"}),
+                )
+            }
+        )
+    else:
+        rows = tuple(
+            r.model_copy(
+                update={"kind": "total", "status": "estimated", "value": 1.0}
+            )
+            if r.kind == "scope"
+            else r
+            for r in report.records
+        )
+        edited = report.model_copy(update={"records": rows})
+    dossier = edited.dossier
+    digest = hashlib.sha256(b"amarth.scalar.dossier.v1\0")
+    digest.update(edited.model_dump_json(exclude={"dossier"}).encode())
+    digest.update(
+        dossier.model_dump_json(include=set(Basis.model_fields)).encode()
+    )
+    for proposal in dossier.proposals:
+        digest.update(proposal.cohort.model_dump_json().encode())
+    return edited.model_copy(
+        update={
+            "dossier": dossier.model_copy(
+                update={"commitment": digest.hexdigest()}
+            )
+        }
+    )
+
+
 @pytest.mark.anyio
 @pytest.mark.usefixtures("admitted_sql_transport")
-@pytest.mark.parametrize("substitution", ["none", "plan", "document", "window"])
+@pytest.mark.parametrize(
+    "substitution",
+    ["none", "plan", "document", "window", "adjustment", "context", "profile"],
+)
 async def test_simulation_is_preserved_without_certifying_counterfactuals(
     substitution: str,
 ) -> None:
@@ -463,6 +515,8 @@ async def test_simulation_is_preserved_without_certifying_counterfactuals(
         report = investigate(plan, inputs, predecessor=predecessor)
         if substitution == "document":
             return report.model_copy(update={"evidence": "f" * 64})
+        if substitution in ("adjustment", "context", "profile"):
+            return _recommit_invalid_claim(report, substitution)
         return report
 
     with (
@@ -488,7 +542,7 @@ async def test_simulation_is_preserved_without_certifying_counterfactuals(
             return
         result = await job
     assert result["status"] == "success"
-    assert result["cache_key"] == "revision-18"
+    assert result["cache_key"] == "revision-20"
     (stored,) = (
         args[-1]
         for query, args in client.connection.calls
@@ -2732,6 +2786,8 @@ async def test_predictions_are_not_accepted_as_factual_intervention_evidence() -
         "question",
         "legacy",
         "duration",
+        "context",
+        "profile",
         "withdrawn_at_write",
     ],
 )
@@ -2816,7 +2872,7 @@ async def test_causal_revision_checks_predecessor_before_writing(
             "control": -1.0 if scope == "question" else 0.0,
         }
     )
-    parent = investigate(
+    previous_result = investigate(
         previous,
         ObservationWindow(
             start=datetime(2026, 1, 1, tzinfo=UTC),
@@ -2824,7 +2880,10 @@ async def test_causal_revision_checks_predecessor_before_writing(
             bucket=timedelta(hours=2 if scope == "duration" else 1),
             observations=(),
         ),
-    ).model_dump_json()
+    )
+    if scope in ("context", "profile"):
+        previous_result = _recommit_invalid_claim(previous_result, scope)
+    parent = previous_result.model_dump_json()
     runner = AmarthCausalRunner(
         pg=client.pg,
         graph=_graph_scope(),

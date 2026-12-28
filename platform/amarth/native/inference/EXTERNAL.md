@@ -35,6 +35,33 @@ provider observation. It is not a nested fixing trace. Do not execute a
 printed formula or substitute a native derivation as a certificate of that
 formula. No proof promotion upon agreement of decisions alone.
 
+## Mandatory regression for an apparently successful answer
+
+Take the binary chain W → M → X → Y with W ↔ X and W ↔ Y. Each row gives
+the Bernoulli success probabilities, with independent uniform disturbances
+and independent fair latent bits A and B. The second W is deterministic.
+
+| Law | W | M | X | Y |
+|---|---|---|---|---|
+| 1 | (1+2A+4B)/8 | (1+2W)/4 | (1+4M+2A)/8 | (1+2X+4B)/8 |
+| 2 | A OR B | (1+3W)/5 | (1+4M+4A)/10 | (1+4X+4B)/10 |
+
+Replacing the assignment of X and averaging the last column over B gives
+risks (3/8,5/8) and (3/10,7/10). Enumerating the four latent states yields
+the two positive observed frequency tables in [orders.rs](src/tests/orders.rs).
+Conditioning on X instead gives (11/32,21/32) and (3/11,101/140).
+In law 1 the observational risk difference therefore overstates the causal
+contrast by 25%. This is a fixed counterexample, not a population error rate.
+
+For either value m, form K_m(x,y) = Σ_w p(w)p(x | w,m)p(y | w,m,x).
+Setting M blocks the directed chain into X. W is a collider on the remaining
+path X ↔ W ↔ Y. Normalizing K_m over Y gives the interventional response.
+Require both levels under both interventions from native identification
+and the external fixing order M,W,X for district {Y}. Reject the DAG
+shortcut even with the correct pins. The scalar adjustment profile must
+abstain on the expanded graph. That limitation of the profile cannot be
+reported as a general obstruction to identification.
+
 ## Prospective comparison
 
 Use the [frozen five-node panel](../../../../docs/src/science/amarth/identification.md)
