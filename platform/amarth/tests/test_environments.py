@@ -4,8 +4,8 @@ import unittest
 from random import Random
 from unittest.mock import patch
 
-import numpy as np
 import amarth.discovery.environments as environments
+import numpy as np
 from amarth.discovery.environments import (
     Binding,
     Cohort,
@@ -38,6 +38,7 @@ def _cohort(site: int, *, slope: float = 2.0, shift: float = 0.0) -> Cohort:
         sample.append(
             Unit(
                 key=f"site{site}_{i}",
+                cluster=f"subject{site}_{i}",
                 parent=x,
                 target=slope * x + rng.gauss(0, 0.4),
             )
@@ -52,6 +53,8 @@ def _cohort(site: int, *, slope: float = 2.0, shift: float = 0.0) -> Cohort:
             policy="policy_a",
             regime="baseline",
             protocol="independent_sites",
+            context_origin="exogenous",
+            assignment_record="synthetic_sites_v1",
         ),
         units=tuple(sample),
     )
@@ -106,11 +109,15 @@ class EnvironmentsTest(unittest.TestCase):
         self.assertEqual(result.reference.region, "region_0")
         self.assertEqual(result.alternative.region, "region_1")
         self.assertEqual(result.per_environment, 96)
+        self.assertEqual(result.conditional_status, "indeterminate")
+        self.assertLessEqual(result.reference_in_overlap, 96)
+        self.assertLessEqual(result.alternative_in_overlap, 96)
 
     def test_changed_slope(self) -> None:
         """Opposite slopes can preserve the marginal outcome law."""
         result = compare(_design(), _cohort(0), _cohort(1, slope=-2.0))
         self.assertTrue(result.conditional_shift.rejected)
+        self.assertEqual(result.conditional_status, "challenged")
         self.assertLessEqual(result.conditional_shift.raw_p, 0.05 / 3)
         self.assertEqual(result.binding, _cohort(0).binding)
 
