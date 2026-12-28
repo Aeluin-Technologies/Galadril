@@ -3,13 +3,15 @@
 use std::collections::BTreeSet;
 
 use eskg_postgres::Commitment;
-use galadril_ontology::authorization::Computation;
+use galadril_ontology::authorization::{Computation, Flow};
 use galadril_ontology::connection::Stage;
 use galadril_ontology::knowledge::{
-    Gate, Partition, ResultKind, ScientificInput, ScientificRead, Unavailable,
+    Partition, ResultKind, ScientificInput, ScientificRead, Unavailable,
 };
 use galadril_ontology::{QualifiedName, SymbolRef};
 use study_receipts::Presentation;
+
+use crate::{Guards, Obligation};
 
 /// Verbatim receipt and audit metadata. No public deserialization path.
 /// The original authority handles stay with the host for live admission.
@@ -24,6 +26,8 @@ pub struct Slot {
     pub(crate) receipt: Vec<u8>,
     pub(crate) obligations: BTreeSet<Commitment>,
     pub(crate) record: Vec<u8>,
+    provenance: Commitment,
+    flow: Flow,
 }
 
 impl Slot {
@@ -36,13 +40,23 @@ impl Slot {
     pub fn review<'a>(
         offer: &Presentation<'_>,
         read: &'a ScientificRead<'a>,
-        gate: &Gate<'_>,
+        guards: &Guards<'_>,
+        seal: &Obligation,
         context: &mut Computation,
         expected: &'a ScientificInput<'a>,
-        authorize: impl FnMut(Stage, &BTreeSet<Commitment>) -> Option<Partition>,
+        mut authorize: impl FnMut(
+            Stage,
+            &BTreeSet<Commitment>,
+        ) -> Option<Partition>,
     ) -> Result<Self, Unavailable> {
+        let gate = guards.gate();
         let checked =
-            offer.review(read, gate, context, expected, authorize)?;
+            offer.review(read, &gate, context, expected, |stage, pins| {
+                if !guards.matches(expected, seal) {
+                    return None;
+                }
+                authorize(stage, pins)
+            })?;
         let transfer = checked.value();
         let input = transfer.input();
         let (source, target) = transfer.read().endpoints();
@@ -52,6 +66,18 @@ impl Slot {
         if !std::ptr::eq(input, expected) || checked.label() != gate.sink {
             return Err(Unavailable);
         }
+        // A union of authorization pins loses the role and occurrence of
+        // each dependency. Commit the ordered bindings independently.
+        let bindings = (
+            guards.control.audit(),
+            guards
+                .roots
+                .iter()
+                .map(Obligation::audit)
+                .collect::<Vec<_>>(),
+        );
+        let lineage =
+            serde_json::to_vec(&bindings).map_err(|_| Unavailable)?;
         let record = serde_json::to_vec(&(
             source.key(),
             target.key(),
@@ -64,6 +90,7 @@ impl Slot {
             &gate.route.destination,
             checked.label(),
             checked.obligations(),
+            (&bindings, seal.audit()),
         ))
         .map_err(|_| Unavailable)?;
         Ok(Self {
@@ -77,6 +104,8 @@ impl Slot {
             receipt: receipt.to_vec(),
             obligations: checked.obligations().clone(),
             record,
+            provenance: eskg_postgres::Canonical::digest(&lineage),
+            flow: checked.label().clone(),
         })
     }
 
@@ -88,6 +117,8 @@ impl Slot {
 
     pub(crate) fn same_study(&self, other: &Self) -> bool {
         self.subject == other.subject &&
+            self.provenance == other.provenance &&
+            self.flow == other.flow &&
             self.partition == other.partition &&
             self.issuer == other.issuer &&
             self.run == other.run &&

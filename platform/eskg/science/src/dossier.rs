@@ -62,8 +62,11 @@ impl Dossier {
             b"study.proof.v1",
             &[
                 &model.receipt,
+                b"Mechanism",
                 &model.record,
+                b"Identification",
                 &identification.record,
+                b"Estimate",
                 &estimate.record,
             ],
         )?;
