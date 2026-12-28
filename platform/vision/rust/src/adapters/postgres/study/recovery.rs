@@ -141,6 +141,25 @@ impl StudyTransaction<'_> {
         Ok(Some(completed))
     }
 
+    /// Require the exact checkpointed worker body before acknowledging
+    /// an observed result. No publication is performed by this adapter.
+    ///
+    /// # Errors
+    /// Rejects a missing completion or any difference in the event.
+    pub async fn verify_result(
+        &mut self,
+        body: &Value,
+    ) -> Result<(), LedgerError> {
+        let completed = self
+            .completed(self.command)
+            .await?
+            .ok_or(LedgerError::InvalidState)?;
+        if completed.wire().decode()? != *body {
+            return Err(LedgerError::InvalidResult);
+        }
+        Ok(())
+    }
+
     /// Transfer an expired running attempt without an upsert.
     ///
     /// # Errors
@@ -155,14 +174,20 @@ impl StudyTransaction<'_> {
             return Ok(Claim::Completed(done));
         }
         let token = Uuid::new_v4();
-        let updated=sqlx::query("UPDATE public.pipeline_executions
+        let updated = sqlx::query(
+            "UPDATE public.pipeline_executions
           SET lease_token=$3,lease_expires_at=pg_catalog.clock_timestamp()
               + pg_catalog.make_interval(secs=>$4), updated_at=pg_catalog.clock_timestamp()
           WHERE tenant_id=$1 AND idempotency_key=$2 AND status='running'
             AND lease_expires_at<=pg_catalog.clock_timestamp()
-            AND study_anchor IS NOT NULL AND sink_effect_committed")
-          .bind(command.publication().tenant_id()).bind(command.idempotency_key()).bind(token)
-          .bind(f64::from(duration.seconds())).execute(&mut *self.conn).await?;
+            AND study_anchor IS NOT NULL AND sink_effect_committed",
+        )
+        .bind(command.publication().tenant_id())
+        .bind(command.idempotency_key())
+        .bind(token)
+        .bind(f64::from(duration.seconds()))
+        .execute(&mut *self.conn)
+        .await?;
         if updated.rows_affected() == 0 {
             return Ok(Claim::InProgress);
         }

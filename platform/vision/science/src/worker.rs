@@ -222,7 +222,13 @@ where
         scope: &PublicationId,
         event: WorkerPublication,
     ) -> Result<(), BrokerFailure> {
-        if scope != self.event.identity() {
+        if scope != self.event.identity() ||
+            event.correlation_id.as_uuid() != self.event.correlation_id() ||
+            event.payload.get("event_id") !=
+                Some(&serde_json::json!(event.key.as_uuid())) ||
+            event.payload.get("command_id") !=
+                Some(&serde_json::json!(self.event.event_id()))
+        {
             return Err(BrokerFailure::Rejected);
         }
         let step = match event.destination {
@@ -230,8 +236,13 @@ where
             WorkerDestination::Results => RecoveryStep::ObserveResult,
             _ => return Err(BrokerFailure::Rejected),
         };
-        self.run(step, async |_| Ok(()))
-            .await
-            .map_err(|_| BrokerFailure::Rejected)
+        self.run(step, async move |mut tx| {
+            if step == RecoveryStep::ObserveResult {
+                tx.verify_result(&event.payload).await?;
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|_| BrokerFailure::Rejected)
     }
 }
