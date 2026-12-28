@@ -50,11 +50,47 @@ No estimator, outcome oracle, scientific algorithm or wire adapter lives in
 the driver. The BuildBuddy target
 `//benchmarks/science/amarth_inference:panel_test` checks the original
 768 keys in order across six passes and hashes every native decision
-against the archived transcript. This native regression leaves the y0
-differential open. The [archived recipe](https://github.com/Aeluin-Technologies/Galadril/blob/be07d8e0f871ea0895fe573a9b9db056e319d314/benchmarks/science/amarth_inference/README.md)
-uses an isolated lock with incompatible scientific dependencies. It requires
-a separate BuildBuddy environment. Treat the archived host timings only
-as historical observations.
+against the archived transcript. The [archived recipe](https://github.com/Aeluin-Technologies/Galadril/blob/be07d8e0f871ea0895fe573a9b9db056e319d314/benchmarks/science/amarth_inference/README.md)
+used an isolated lock incompatible with the application runtime.
+Treat the archived host timings only as historical observations.
+
+### Replaying the references
+
+The [frozen protocol](audit/references.json) predates the new runs.
+Use separate BuildBuddy actions for the strict official target and the
+diagnostic group. Explicitly select these manual test labels in
+`//benchmarks/science/amarth_inference` with test result caching disabled,
+the CI configuration, no tag filter and remote execution only. Each test
+receives a fresh prefix on a network-disabled Linux Firecracker worker.
+Only the test environment builders fetch the pinned binary distributions.
+The [launcher](audit/reference.sh) verifies the protocol digest. Each
+reference checks its own sources. No provider enters the application lock.
+
+| Target | Question | Success criterion on each of six passes |
+|---|---|---|
+| `y0_official_test` | Unmodified y0 0.2.11 on Python 3.13 | All 384 ID and 384 IDC calls agree. Currently fails. |
+| `y0_loss_test` | Same wheel with additional graph inspections | Same 88 ordered exceptions and missing isolates, all other decisions agree. This checks the diagnosis only. |
+| `y0_vertices_test` | Separate one-line source experiment | All edges and vertices retained as required after each transformation, 768 agreements, no exceptions |
+| `ananke_test` | Ananke 0.5.0 OneLineID on Python 3.11 | All 384 marginal ID decisions agree, including graph and fixed-node checks. No IDC claim. |
+
+Use `panel_test`, `differential_test` and `ananke_reference_test` for the
+input, projection and refusal checks. Each full reference run writes
+`decisions.tsv` in the test outputs, including on an official rejection.
+Partial traces are labeled `partial-decisions.tsv`. Compare the first
+seven fields in order within the declared question set. The last three
+columns measure native search, native verification and the provider path
+in nanoseconds. The diagnostic paths include extra graph inspections.
+Ananke initializes lazily on the first query. These timings do not
+support a speed ranking. Repeated passes add no distinct questions.
+
+For treatment X, delete incoming arrows and all bidirected edges incident
+to X. Every original vertex still belongs to this graph. The wheel
+explicitly supplies only X to the constructor. Endpoints of remaining
+edges reappear, while other isolates disappear. The experimental prefix
+replaces that one argument with the full vertex set and checks both
+source digests. It keeps the rest of the identification code unchanged.
+Neither run checks equality of the resulting symbolic formulas. GOL
+checks the separate five-node numerical replay described below.
 
 The isolated y0 driver intentionally reports failure on any rejected provider
 call or decision mismatch. Do not ignore its exit status. On the reviewed
@@ -62,8 +98,8 @@ wheel 88 IDC calls per pass failed with KeyError, including every empty
 graph. The other 680 decisions per pass agreed. Keep all failed keys and
 their digest in the transcript. A missing provider, changed source, invalid
 result, interrupted run or failed native replay is incomplete evidence.
-Use an external execution deadline. The audit has fixed panel sizes and
-does not supervise arbitrary workers.
+Each manual target has a 900-second deadline including staging. The audit
+has fixed panel sizes and does not supervise arbitrary workers.
 
 The [provider audit](https://github.com/Aeluin-Technologies/Galadril/blob/be07d8e0f871ea0895fe573a9b9db056e319d314/docs/science/amarth/providers/Inference.md)
 records the protocol, failure diagnosis and limitations.

@@ -89,6 +89,7 @@ assumption is inferred from observational data.
 
 | Study | Scientific check | GOL boundary | Persistence |
 |---|---|---|---|
+| [Three-node ID and IDC](../../../../../benchmarks/science/amarth_inference/README.md#replaying-the-references) | Bounded Rust decisions against y0 and marginal Ananke | No GOL in the symbolic comparison | Per-call ledgers including failed calls |
 | Finite identification | Exact rationals against bounded Rust identification | One aggregate Identification receipt after the numerical gate | Private test artifacts |
 | Paired trial | DoWhy and exact conditional randomization | Mechanism, Identification and Estimate for each revision | Private PostgreSQL journal |
 | [Identity sensitivity](../../../../../platform/amarth/tests/population/README.md) | Joint LI draws and conditional DoWhy contrasts on a synthetic register | Incoming restricted IdentityHypothesis at Read and Release only | Reopened in-memory LI journal |
@@ -107,6 +108,54 @@ The host controls the grants. No individual identification certificate,
 empirical theorem, PostgreSQL publication or service credential follows
 from this aggregate read. The 88 historical external IDC exceptions
 remain separate.
+
+### Identity worker control
+
+The [negative control](https://app.buildbuddy.io/invocation/3c9e4acf-a472-47c1-bff9-79dad499077f)
+at 7679af12 set the historical worker override to a command that fails.
+The two cases requiring a real fit failed and eleven other tests passed.
+With the same override, the [fixed launcher](https://app.buildbuddy.io/invocation/4d15df20-f535-45a7-9455-c40cfbe83ca0)
+at 0c06afe2 passed all thirteen tests using the declared runfile. Both
+profiles retained their registered results. This check covers command
+selection in the private harness. The runfiles tree and host remain trusted.
+
+## Three-node comparison on BuildBuddy
+
+The [protocol](../../../../../benchmarks/science/amarth_inference/audit/references.json)
+at 3fd19e26 predates the new provider executions. At 3cfab2ba the
+[strict official comparison](https://app.buildbuddy.io/invocation/408aa2dd-55b5-43c7-a865-4dd3c2637c06)
+**failed** and the [separate diagnostics](https://app.buildbuddy.io/invocation/df15e0e9-df97-41f3-bcd4-52dbef59d91d)
+reproduced the exact ordered failures. Counts below describe each of six
+passes over the same 64 graphs. Positive and negative columns count
+agreements with the bounded Rust verifier. All returned verdicts agreed.
+
+| Provider | ID positive | ID negative | IDC positive | IDC negative | IDC exceptions |
+|---|---:|---:|---:|---:|---:|
+| y0 0.2.11 unmodified | 325 | 59 | 212 | 84 | 88 |
+| y0 with added projection checks | 325 | 59 | 212 | 84 | 88 |
+| y0 with the isolated vertex-preserving change | 325 | 59 | 292 | 92 | 0 |
+| Ananke 0.5.0 | 325 | 59 | Outside scope | Outside scope | Outside scope |
+
+The direct and instrumented unmodified ledgers have identical first seven
+columns, including the header and LF terminators. Their SHA-256 is
+`7ce3fc730f21776dc4c64b2d8793afec4e51591de8b2f47f1a12e26c070f1844`.
+All 88 KeyErrors per pass coincided with the loss of isolated vertices.
+Rust classified those keys as 80 functionals and eight obstructions.
+Preserving the nodes removed the exceptions on this profile. The original
+wheel remains blocked for IDC. This comparison checks functional existence
+only. Formula equivalence and empirical validity remain separate questions.
+
+The same diagnostics ran both five-node targets. All three archived files
+matched byte for byte with and without the GOL review. The peak process
+RSS for the three-node direct, instrumented, corrected and marginal Ananke
+processes was 95,864, 95,132, 95,240 and 413,916 KiB respectively. Runtime
+profiles include different setup and graph checks. There is no common
+8 vCPU and 32 GiB hardware qualification here.
+
+The earlier run at a89adaad recorded an empty unit-test log for
+`differential_test`. The launcher was missing its unittest entry point.
+Exclude that initial target from the evidence. The 3cfab2ba logs record
+three differential tests, three panel tests and two Ananke adapter tests.
 
 ## Private study with GOL
 
