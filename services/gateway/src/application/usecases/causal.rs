@@ -816,7 +816,7 @@ mod tests {
         let service = CausalService::with_release(
             Arc::new(Runs),
             Arc::new(Access),
-            verifier.clone(),
+            Arc::<InputCheck>::clone(&verifier),
         );
         let context = QueryContext::default();
         let digest = format!("{:x}", Sha256::digest("evt_private"));
