@@ -48,6 +48,31 @@ macro_rules! bound_observation {
     };
 }
 
+// Use the same bounded descriptor projection for evidence and event search.
+// Both callers supply raw.descriptors and consume public_source.metadata.
+macro_rules! public_source {
+    () => {
+        r#"
+            CROSS JOIN LATERAL (
+                SELECT COALESCE(jsonb_object_agg(key,value),'{}'::jsonb) AS metadata
+                FROM jsonb_each(CASE WHEN jsonb_typeof(raw.descriptors)='object'
+                    THEN raw.descriptors ELSE '{}'::jsonb END)
+                WHERE CASE
+                    WHEN key='participants' AND jsonb_typeof(value)='array'
+                        THEN jsonb_array_length(value)<=100 AND NOT EXISTS (
+                            SELECT 1 FROM jsonb_array_elements(value) AS member(item)
+                            WHERE jsonb_typeof(item)<>'string' OR length(item#>>'{}')>320
+                        )
+                    WHEN key IN ('source_kind','name','filename','mime')
+                        THEN jsonb_typeof(value)='string' AND octet_length(value#>>'{}')<=32768
+                    ELSE key IN ('title','originator','correlation_id','occurred_at')
+                         AND jsonb_typeof(value)='string' AND length(value#>>'{}')<=1024
+                END
+            ) public_source
+        "#
+    };
+}
+
 const EMBEDDING_PAGE: &str = concat!(
     r#"
             WITH compatible AS MATERIALIZED (
@@ -119,7 +144,7 @@ impl PgSearchStore {
                 least(coalesce(nullif(setting::bigint,0),15000),15000)::text,true)
              FROM pg_settings WHERE name='statement_timeout' AND unit='ms'"
         ).fetch_one(&mut *tx).await?;
-        let rows=sqlx::query(r#"
+        let rows=sqlx::query(concat!(r#"
             WITH candidates AS MATERIALIZED (
             SELECT COALESCE(p.source_id,e.properties->>'record_id',e.event_id) AS source_id,
                    e.event_id,e.event_time,COALESCE(p.unit_id,e.event_id) AS unit_id,
@@ -135,22 +160,7 @@ impl PgSearchStore {
             CROSS JOIN LATERAL (
                 SELECT COALESCE(p.metadata,e.properties->'source_metadata') AS descriptors
             ) raw
-            CROSS JOIN LATERAL (
-                SELECT COALESCE(jsonb_object_agg(key,value),'{}'::jsonb) AS metadata
-                FROM jsonb_each(CASE WHEN jsonb_typeof(raw.descriptors)='object'
-                    THEN raw.descriptors ELSE '{}'::jsonb END)
-                WHERE CASE
-                    WHEN key='participants' AND jsonb_typeof(value)='array'
-                        THEN jsonb_array_length(value)<=100 AND NOT EXISTS (
-                            SELECT 1 FROM jsonb_array_elements(value) AS member(item)
-                            WHERE jsonb_typeof(item)<>'string' OR length(item#>>'{}')>320
-                        )
-                    WHEN key IN ('source_kind','name','filename','mime')
-                        THEN jsonb_typeof(value)='string' AND octet_length(value#>>'{}')<=32768
-                    ELSE key IN ('title','originator','correlation_id','occurred_at')
-                         AND jsonb_typeof(value)='string' AND length(value#>>'{}')<=1024
-                END
-            ) public_source
+            "#,public_source!(),r#"
             WHERE e.tenant_id=$1 AND e.event_time>=to_timestamp($2::double precision/1000)
               AND e.event_time<to_timestamp($3::double precision/1000)
               AND ($4::text IS NULL OR lower(public_source.metadata->>'originator')=$4)
@@ -183,7 +193,7 @@ impl PgSearchStore {
                    CASE WHEN disclose THEN text ELSE '' END AS text,
                    CASE WHEN disclose THEN facts ELSE '[]'::jsonb END AS facts
             FROM projection ORDER BY event_time,event_id,unit_id,source_id
-        "#).bind(tenant).bind(filter.from_ms).bind(filter.until_ms).bind(&filter.originator).bind(&filter.participant).bind(&filter.correlation_id).bind(&filter.document_id).bind(&filter.ontology_id).bind(query).bind(Self::clamp_limit(limit) + i64::from(anchor.is_some()))
+        "#)).bind(tenant).bind(filter.from_ms).bind(filter.until_ms).bind(&filter.originator).bind(&filter.participant).bind(&filter.correlation_id).bind(&filter.document_id).bind(&filter.ontology_id).bind(query).bind(Self::clamp_limit(limit) + i64::from(anchor.is_some()))
             .bind(after.map(|p| p.event.as_str()))
             .bind(after.map(|p| p.unit.as_str()))
             .bind(resume_time)
@@ -437,55 +447,46 @@ impl SearchStore for PgSearchStore {
     ) -> Result<Vec<EventRow>> {
         let lim = Self::clamp_limit(limit);
 
-        let mut tx = self.database.tenant(tenant_id).await?;
-        let rows = if let Some(t) = text {
-            // Filtering the returned payload alone would still let a proof
-            // match the query and displace public results before LIMIT.
-            sqlx::query(
-                r#"
-                SELECT event_id, event_type, event_time, properties
-                FROM eskg_events
-                WHERE tenant_id = $1
-                  AND ($2::text IS NULL OR event_type = $2)
-                  AND search_text_matches(
-                      CASE WHEN jsonb_typeof(properties) = 'object'
-                           THEN (properties - $3::text[])::text
-                           ELSE properties::text
-                      END, $4)
-                ORDER BY event_time DESC, event_id, event_type
-                LIMIT $5 OFFSET $6
-                "#,
-            )
-            .bind(tenant_id)
-            .bind(event_type)
-            .bind(PRIVATE_WORKER_FIELDS)
-            .bind(t)
-            .bind(lim)
-            .bind(i64::from(offset))
-            .fetch_all(&mut *tx)
-            .await
-            .context("Failed to search public event text")?
-        } else if let Some(et) = event_type {
-            sqlx::query(
-                r#"
-                SELECT event_id, event_type, event_time, properties
-                FROM eskg_events
-                WHERE tenant_id = $1
-                  AND event_type = $2
-                ORDER BY event_time DESC, event_id, event_type
-                LIMIT $3 OFFSET $4
-                "#,
-            )
-            .bind(tenant_id)
-            .bind(et)
-            .bind(lim)
-            .bind(i64::from(offset))
-            .fetch_all(&mut *tx)
-            .await
-            .context("Failed to search eskg_events by type")?
-        } else {
+        if event_type.is_none() && text.is_none() {
             bail!("search_events requires event_type or text");
-        };
+        }
+        let mut tx = self.database.tenant(tenant_id).await?;
+        // Match and return exactly the same projection. An empty public
+        // descriptor must be indistinguishable from an absent descriptor.
+        let rows = sqlx::query(concat!(
+            r#"
+            SELECT e.event_id, e.event_type, e.event_time, exposed.properties
+            FROM eskg_events e
+            CROSS JOIN LATERAL (
+                SELECT e.properties->'source_metadata' AS descriptors
+            ) raw
+            "#,
+            public_source!(),
+            r#"
+            CROSS JOIN LATERAL (
+                SELECT CASE WHEN jsonb_typeof(e.properties)='object' THEN
+                    ((e.properties - $4::text[]) - 'source_metadata') ||
+                    CASE WHEN public_source.metadata='{}'::jsonb THEN '{}'::jsonb
+                         ELSE jsonb_build_object('source_metadata',public_source.metadata)
+                    END
+                ELSE e.properties END AS properties
+            ) exposed
+            WHERE e.tenant_id=$1
+              AND ($2::text IS NULL OR e.event_type=$2)
+              AND ($3::text IS NULL OR search_text_matches(exposed.properties::text,$3))
+            ORDER BY e.event_time DESC, e.event_id, e.event_type
+            LIMIT $5 OFFSET $6
+            "#
+        ))
+        .bind(tenant_id)
+        .bind(event_type)
+        .bind(text)
+        .bind(PRIVATE_WORKER_FIELDS)
+        .bind(lim)
+        .bind(i64::from(offset))
+        .fetch_all(&mut *tx)
+        .await
+        .context("Failed to search public events")?;
 
         tx.commit()
             .await

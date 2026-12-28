@@ -149,8 +149,8 @@ pub trait SearchStore: Send + Sync {
         self.evidence_rows(tenant, filter, query, &keys).await
     }
 
-    /// Adapters must implement continuation explicitly rather than repeat page
-    /// one.
+    /// Match and return the same public projection, including the bounded
+    /// source metadata allowlist. Reject unsupported continuations.
     async fn search_events_page(
         &self,
         tenant_id: &str,
