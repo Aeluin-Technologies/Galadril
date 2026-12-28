@@ -1,0 +1,22 @@
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
+
+py_library(
+    name = "scoring",
+    testonly = True,
+    srcs = [
+        "__init__.py",
+        "scoring.py",
+    ],
+    imports = ["../.."],
+    deps = [
+        "//benchmarks/science/metrics",
+        "@pip//scipy",  # keep: narrow runtime protocol for Wilson intervals
+    ],
+)
+
+py_test(
+    name = "calibration_test",
+    size = "small",
+    srcs = ["calibration_test.py"],
+    deps = [":scoring"],
+)
