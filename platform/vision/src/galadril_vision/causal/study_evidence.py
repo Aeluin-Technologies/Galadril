@@ -14,7 +14,7 @@ class CausalJobError(GaladrilVisionError):
     """Raised when a causal job fails."""
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, repr=False)
 class Predecessor:
     """Keep the original read for reauthorization alongside the document digest."""
 

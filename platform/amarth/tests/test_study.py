@@ -804,6 +804,34 @@ def test_revision_never_inherits_a_changed_design_or_an_invisible_node() -> (
         plan_revision(plan.model_copy(update={"control": -2.0}), 1.0, parent)
 
 
+def test_conditional_revision_carries_only_prior_checks_for_unchanged_scales() -> (
+    None
+):
+    from amarth.study import plan_revision
+
+    graph = _conditional_graph()
+    prior = _plan(graphs=[graph], modifier="z", scales=[1, 2])
+    document = investigate(prior, _window(64)).model_dump_json()
+    current = prior.model_copy(update={"previous_run": "a" * 64})
+    review = plan_revision(current, 1.0, document)
+    assert review.selected == "amarth.conditional"
+    assert review.excluded == "amarth.additive"
+    assert [r.parent_proposal for r in review.continuity] == [0, 1]
+    assert all(
+        r.open_check == "collect_complete_cases" for r in review.continuity
+    )
+    changed = _plan(
+        graphs=[{**graph, "assumptions": _DML_ASSUMPTIONS[:-1]}],
+        modifier="z",
+        scales=[1, 2],
+        previous_run="a" * 64,
+    )
+    assert all(
+        r.open_check is None
+        for r in plan_revision(changed, 1.0, document).continuity
+    )
+
+
 def test_incompatible_provider_is_not_called_for_a_shared_cause() -> None:
     shared = {**_graph("hidden", "ux uy xy"), "latent": ["u"]}
     with patch(
