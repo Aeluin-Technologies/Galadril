@@ -135,6 +135,14 @@ pub(super) const EVIDENCE_TYPE: &str = "causal_run";
 
 #[async_trait::async_trait]
 pub(super) trait CausalRelease: Send + Sync {
+    /// Validate a stored input whose read obligations are already in the
+    /// consuming receipt. This check alone does not grant release.
+    fn authenticate_input(
+        &self,
+        tenant: &str,
+        envelope: &CausalEnvelope,
+    ) -> Result<()>;
+
     async fn authorize(
         &self,
         tenant: &str,
@@ -147,6 +155,22 @@ pub(super) trait CausalRelease: Send + Sync {
 
 #[async_trait::async_trait]
 impl CausalRelease for super::gol::GolService {
+    fn authenticate_input(
+        &self,
+        tenant: &str,
+        envelope: &CausalEnvelope,
+    ) -> Result<()> {
+        self.verify_record_input(
+            tenant,
+            (
+                &envelope.gol_id,
+                &envelope.gol_symbol_key,
+                &envelope.gol_receipt,
+            ),
+            &envelope.gol_value,
+        )
+    }
+
     async fn authorize(
         &self,
         tenant: &str,
@@ -326,6 +350,36 @@ impl CausalService {
             .is_some())
     }
 
+    /// Recheck a flat input pin without recursively releasing its ancestors.
+    /// The caller checks every retained source, symbol and field separately.
+    pub(super) async fn check_study_input(
+        &self,
+        tenant: &str,
+        user: &str,
+        context: &QueryContext,
+        entity: &str,
+        pin: &str,
+    ) -> Result<bool> {
+        let Some(key) = CausalReplayKey::parse(pin) else {
+            return Ok(false);
+        };
+        let Some((_, _, envelope)) = self
+            .lookup(
+                tenant,
+                user,
+                &entity_context(context, entity),
+                entity,
+                Some(key.cache_key),
+                Some(key.receipt_hash),
+            )
+            .await?
+        else {
+            return Ok(false);
+        };
+        self.release.authenticate_input(tenant, &envelope)?;
+        Ok(true)
+    }
+
     async fn admit(
         &self,
         tenant_id: &str,
@@ -346,12 +400,44 @@ impl CausalService {
                 ["cache_key", "status", "target", "investigation"].as_slice(),
             ),
         };
-        let context = QueryContext {
-            entity_id: Some(entity_id.to_owned()),
-            modality: None,
-            state_type: None,
-            ..context.clone()
+        let context = entity_context(context, entity_id);
+        let Some((key, digest, envelope)) = self
+            .lookup(
+                tenant_id,
+                user_id,
+                &context,
+                entity_id,
+                cache_key,
+                expected_hash,
+            )
+            .await?
+        else {
+            return Ok(None);
         };
+        if self
+            .release
+            .authorize(tenant_id, user_id, &context, &envelope, fields)
+            .await
+            .is_err()
+        {
+            tracing::warn!(
+                event.name = "gol.causal.release_denied",
+                reason = "authorization"
+            );
+            return Ok(None);
+        }
+        Ok(Some((key, digest, envelope)))
+    }
+
+    async fn lookup(
+        &self,
+        tenant_id: &str,
+        user_id: &str,
+        context: &QueryContext,
+        entity_id: &str,
+        cache_key: Option<&str>,
+        expected_hash: Option<&str>,
+    ) -> Result<Option<(String, String, CausalEnvelope)>> {
         if !self
             .auth
             .is_authorized(
@@ -360,7 +446,7 @@ impl CausalService {
                 Permission::View,
                 "entity_state",
                 entity_id,
-                Some(&context),
+                Some(context),
             )
             .await?
         {
@@ -403,18 +489,6 @@ impl CausalService {
             return Ok(None);
         }
 
-        if self
-            .release
-            .authorize(tenant_id, user_id, &context, &envelope, fields)
-            .await
-            .is_err()
-        {
-            tracing::warn!(
-                event.name = "gol.causal.release_denied",
-                reason = "authorization"
-            );
-            return Ok(None);
-        }
         Ok(Some((run.cache_key, receipt_hash, envelope)))
     }
 
@@ -451,6 +525,15 @@ impl CausalService {
     }
 }
 
+fn entity_context(context: &QueryContext, entity: &str) -> QueryContext {
+    QueryContext {
+        entity_id: Some(entity.to_owned()),
+        modality: None,
+        state_type: None,
+        ..context.clone()
+    }
+}
+
 pub(super) async fn causal_evidence_visible(
     service: Option<&CausalService>,
     (tenant, user): (&str, &str),
@@ -481,6 +564,17 @@ mod tests {
 
     #[async_trait::async_trait]
     impl CausalRelease for Release {
+        fn authenticate_input(
+            &self,
+            tenant: &str,
+            envelope: &CausalEnvelope,
+        ) -> Result<()> {
+            ensure!(
+                tenant == "tenant_a" && envelope.gol_receipt == "evt_private"
+            );
+            Ok(())
+        }
+
         async fn authorize(
             &self,
             _: &str,

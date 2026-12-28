@@ -13,8 +13,8 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::{
-    Actor, Dependency, GolService, LineageOrigin, Permission, QueryContext,
-    Worker, reference_key,
+    Actor, Dependency, GolService, LabelReceipt, LineageOrigin, Permission,
+    QueryContext, RequestedEffect, Worker, reference_key,
 };
 use crate::application::ports::search_store::{
     ObservationKind, StoredObservation,
@@ -148,6 +148,49 @@ fn pin(target: &str, id: &str, revision: String) -> Dependency {
     }
 }
 
+/// A status-only cache hit does not consume the private investigation.
+/// A projected or full read of it must identify exactly one successful row.
+fn study_input(effect: &RequestedEffect) -> Result<Option<Dependency>> {
+    if effect.destination != "causal_state" ||
+        Operation::from(effect.operation) != Operation::Read
+    {
+        return Ok(None);
+    }
+    let fields = effect.read_fields()?.collect::<BTreeSet<_>>();
+    if !fields.contains("investigation") {
+        return Ok(None);
+    }
+    ensure!(
+        ["cache_key", "target", "status"]
+            .iter()
+            .all(|field| fields.contains(field)),
+        "Incomplete study input"
+    );
+    let value = effect.proposal.as_ref().context("Missing study input")?;
+    let entity = text(value, "target")?
+        .strip_prefix("entity:")
+        .filter(|s| !s.trim().is_empty())
+        .context("Missing study subject")?;
+    let key = text(value, "cache_key")?;
+    let token = effect
+        .receipt
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .context("Unsigned study input")?;
+    ensure!(
+        text(value, "status")? == "success" &&
+            !text(value, "investigation")?.is_empty() &&
+            key.len() == 64 &&
+            key.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
+        "Invalid study input"
+    );
+    Ok(Some(pin(
+        "study_input",
+        entity,
+        format!("{key}:{:x}", Sha256::digest(token.as_bytes())),
+    )))
+}
+
 fn instance_digest(context: &Value) -> Result<String> {
     Ok(format!(
         "{:x}",
@@ -239,6 +282,26 @@ impl GolService {
             "stored:event" => "event",
             "stored:entity_state" => "entity_state",
             "stored:pipeline" => "pipeline",
+            "stored:study_input" => {
+                let service = self
+                    .analytics_causal
+                    .get()
+                    .and_then(std::sync::Weak::upgrade)
+                    .context("Study unavailable")?;
+                ensure!(
+                    service
+                        .check_study_input(
+                            &actor.tenant,
+                            &actor.subject_id,
+                            facts,
+                            id,
+                            &dependency.revision
+                        )
+                        .await?,
+                    "Study input revoked"
+                );
+                return Ok(());
+            },
             "stored:study" => {
                 let (run, digest) = dependency
                     .revision
@@ -309,6 +372,62 @@ impl GolService {
         Ok(())
     }
 
+    /// Flatten a direct parent into the current read set before any write.
+    /// Original revisions remain material even when the worker has advanced.
+    pub(super) fn include_study_input(
+        &self,
+        effect: &RequestedEffect,
+        receipt: &mut LabelReceipt,
+    ) -> Result<()> {
+        if let Some(dependency) = study_input(effect)? {
+            receipt.dependencies.insert(dependency);
+            self.retain_record_fields(
+                receipt,
+                &effect.target,
+                effect.read_fields()?,
+            )?;
+        }
+        Ok(())
+    }
+
+    fn retain_record_fields<'a>(
+        &self,
+        receipt: &mut LabelReceipt,
+        key: &str,
+        fields: impl Iterator<Item = &'a str>,
+    ) -> Result<()> {
+        let Reference::Symbol(symbol) = &receipt.target else {
+            anyhow::bail!("Expected signed record")
+        };
+        ensure!(reference_key(&receipt.target) == key, "Wrong signed target");
+        let (module, _) = key.split_once("::").context("Unknown target")?;
+        let ontology = self
+            .backend()?
+            .authority
+            .module_owners
+            .get(&module.parse()?)
+            .map_or_else(|| module.to_owned(), ToString::to_string);
+        let mut read = Dependency {
+            ontology,
+            target: key.to_owned(),
+            instance_id: receipt.instance_id.clone(),
+            revision: receipt.source_revision.clone(),
+            operation: Operation::Read,
+        };
+        receipt.dependencies.insert(read.clone());
+        for field in fields {
+            read.target = reference_key(
+                &galadril_ontology::FieldRef::new(
+                    symbol.clone(),
+                    field.parse()?,
+                )
+                .into(),
+            );
+            receipt.dependencies.insert(read.clone());
+        }
+        Ok(())
+    }
+
     fn include_observation(
         &self,
         worker: &Worker,
@@ -317,27 +436,24 @@ impl GolService {
         mut additions: BTreeSet<Dependency>,
     ) -> Result<()> {
         let backend = self.backend()?;
-        let receipt =
+        let mut receipt =
             backend.signer.as_ref().context("Missing signer")?.verify(
                 evidence.encoded,
                 &worker.admission.actor.tenant,
                 evidence.instance,
                 evidence.value,
             )?;
-        let Reference::Symbol(symbol) = &receipt.target else {
-            anyhow::bail!("Expected signed record")
-        };
         ensure!(
-            reference_key(&receipt.target) == evidence.key,
-            "Wrong signed target"
+            fields
+                .iter()
+                .all(|field| evidence.value.get(field).is_some()),
+            "Missing selected field"
         );
-        let (module, _) =
-            evidence.key.split_once("::").context("Unknown target")?;
-        let ontology = backend
-            .authority
-            .module_owners
-            .get(&module.parse()?)
-            .map_or_else(|| module.to_owned(), ToString::to_string);
+        self.retain_record_fields(
+            &mut receipt,
+            evidence.key,
+            fields.iter().map(String::as_str),
+        )?;
         worker.admission.context.include_input(&receipt.flow)?;
         // Only pin a leaf investigation. Its immutable receipt is checked
         // before expanding dependencies on release, so a substitution or
@@ -352,28 +468,6 @@ impl GolService {
             );
         }
         additions.extend(receipt.dependencies);
-        let mut read = Dependency {
-            ontology,
-            target: evidence.key.to_owned(),
-            instance_id: receipt.instance_id,
-            revision: receipt.source_revision,
-            operation: Operation::Read,
-        };
-        additions.insert(read.clone());
-        for field in fields {
-            ensure!(
-                evidence.value.get(field).is_some(),
-                "Missing selected field"
-            );
-            read.target = reference_key(
-                &galadril_ontology::FieldRef::new(
-                    symbol.clone(),
-                    field.parse()?,
-                )
-                .into(),
-            );
-            additions.insert(read.clone());
-        }
         worker.retain_dependencies(additions).map(drop)
     }
 
