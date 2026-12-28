@@ -94,6 +94,19 @@ py_test(
 )
 
 py_test(
+    name = "power_test",
+    size = "small",
+    srcs = ["power_test.py"],
+    env = _ENV,
+    exec_properties = REFERENCE_WORKER,
+    tags = ["manual", "benchmark"],
+    deps = [
+        "//benchmarks/science:evidence",
+        "@pip//statsmodels",  # keep: loaded via the public power analysis protocol
+    ],
+)
+
+py_test(
     name = "evidence_test",
     size = "medium",
     srcs = ["evidence_test.py"],

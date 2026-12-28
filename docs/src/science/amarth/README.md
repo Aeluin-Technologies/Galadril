@@ -5,6 +5,7 @@ This is a design and acceptance record. No release, automatic action or general 
 The [research register](references.md) connects published results to the assumptions Amarth must check, independent challenges and replay evidence. It distinguishes a proposed use from a measured capability.
 
 The [cooperation design](cooperation.md) defines cross-engine obligations and the [paired protocol](cooperation-protocol.md) specifies how to measure their contribution.
+The [split-register design](split-allocation.md) separates linkage decisions from identification after a policy change.
 
 ## Scientific object
 

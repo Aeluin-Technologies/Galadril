@@ -94,10 +94,68 @@ class RevisionPlan(_Frozen):
     probes: tuple[Probe, ...] = Field(max_length=6)
 
 
+class ContrastRequest(_Frozen):
+    """Seek comparable randomized records, without authorizing any action.
+
+    Under stable modular mechanisms, the no-path graph rules out a mean
+    change. The rival permits one but can also generate a null response.
+    """
+
+    design: Literal["independent_randomized_mean_contrast"] = (
+        "independent_randomized_mean_contrast"
+    )
+    requires_review: Literal[True] = True
+    no_path: str
+    path_possible: str
+    treatment: str
+    outcome: str
+    control: float
+    intervention: float
+
+
 def _full_graph(graph: Hypothesis) -> Dag:
     dag: Dag = nx.DiGraph()
     dag.add_edges_from((edge.source, edge.target) for edge in graph.edges)
     return dag
+
+
+def propose_contrasts(
+    plan: Investigation, guide: RevisionPlan
+) -> tuple[ContrastRequest, ...]:
+    """Inspect every exhausted pair of an already replayed revision."""
+    if (
+        plan.scales != (1,)
+        or plan.modifier
+        or any(v.lag for v in plan.variables)
+    ):
+        return ()
+
+    x, y = plan.treatment, plan.outcome
+    # Missing endpoints make a graph silent about the contrast. Never
+    # remove a latent mediator before checking directed reachability.
+    paths = {
+        g.name: nx.has_path(_full_graph(g), x, y)
+        for g in plan.graphs
+        if g.status == "assumed" and {x, y} <= g.nodes
+    }
+    requests: list[ContrastRequest] = []
+    for pair in guide.probes:
+        if pair.reason != "bounded_search_exhausted":
+            continue
+        left, right = paths.get(pair.left), paths.get(pair.right)
+        if left is None or right is None or left == right:
+            continue
+        requests.append(
+            ContrastRequest(
+                no_path=pair.right if left else pair.left,
+                path_possible=pair.left if left else pair.right,
+                treatment=x,
+                outcome=y,
+                control=plan.control,
+                intervention=plan.intervention,
+            )
+        )
+    return tuple(requests)
 
 
 def _probe(left: Hypothesis, right: Hypothesis) -> Probe:

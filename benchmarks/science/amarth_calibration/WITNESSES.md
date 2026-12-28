@@ -44,3 +44,54 @@ have poor power. Failure to reject does not establish a causal direction,
 nor does rejecting the implication identify the other model. The linear
 Gaussian design cannot validate the method under dependent sampling,
 nonlinear mechanisms, selection effects or adaptive multiple testing.
+
+## Randomized follow-up on an unresolved pair
+
+Freeze this separate diagnostic at review b287f5f1 before opening streams
+6–9. The original two planning windows use slope 0.6. They only select
+the structural question. No fitted parameter, subject or outcome transfers.
+Only the theoretical laws in cells 6 and 7 share the stated covariance.
+This tests a preselected contrast on new populations. It does not validate
+transport or stability between planning and confirmation.
+Verify that only the chain versus fork review requests a mean contrast,
+that neither proposal is dropped and that the observed-data search still
+abstains. Preserve all earlier streams and output files unchanged.
+
+Use the [equal-law example](../../../platform/amarth/INVESTIGATION.md)
+as a population oracle. Verify the covariance matrices from the two
+independent-noise factorizations and compare the two population effects.
+In each fresh cohort randomize 64 independent units to each requested
+level of X. Take independent standard normal U,V. Apply the following
+fixed laws in stream order, with the same seed convention as above.
+
+| Stream | Generating law | Mean difference | Interpretation |
+|---|---|---|---|
+| 6 | M = √2 U, Y = M + V | 0 | Fork, false challenge rate |
+| 7 | M = X + U, Y = M + V | 1 | Observationally matched chain, power |
+| 8 | M = X + U, Y = 0.1 M + V | 0.1 | Weak alternative, power |
+| 9 | M = X + U, Y = M − X + V | 0 | Outside the pair, exact cancellation |
+
+Use one two-sided SciPy equal-variance independent t-test per cohort,
+appropriate for these i.i.d. Gaussian disturbances within treatment arms.
+Record every raw p-value and estimated difference, the mean bias, rejection
+counts at 0.05 and exact binomial intervals over 1,000 cohorts per law.
+No pooled test or automatic promotion. The last stream tests sensitivity
+to an omitted mechanism. Nonrejection cannot vindicate the fork even at
+the population null. This design does not estimate CAnDOIT performance,
+establish real-world feasibility, or compare the full Galadril stack.
+
+## Retrospective sample size calculation
+
+After observing the rejection rates in 185b1f2a, use the separate
+`//benchmarks/science/amarth_calibration:power_test` diagnostic.
+Only the two prespecified nonzero effects have a finite sample-size
+question. Use the generating laws, never sample estimates. Under
+assignment the two chain responses have within-arm variances 2 and
+1.01, respectively. Their standardized contrasts are 1/√2 and 0.1/√1.01.
+Use [statsmodels TTestIndPower](https://www.statsmodels.org/stable/generated/statsmodels.stats.power.TTestIndPower.power.html)
+for equal-sized independent Gaussian groups at two-sided size 0.05.
+Report power at 64 per arm, and bracket 80% by consecutive integer
+group sizes. Zero mean change leaves only nominal rejection under
+these laws, even with unlimited samples. This is a sensitivity
+calculation, without a new holdout, external authorization, operational
+cost model, or a recommendation to obtain these sample sizes.
