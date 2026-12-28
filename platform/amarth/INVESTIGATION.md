@@ -52,7 +52,9 @@ independent scientific replication require additional evidence.
 
 For the additive profile keep the sorted DoWhy adjustment. Conditional
 profile 6 records the joint conditioning set, including the modifier. The
-modifier must precede treatment and be a parent of the response. In both
+modifier must be a parent of the response and cannot descend from treatment.
+Within one tick or a simultaneous panel, its pre-treatment role is a declared
+assumption. The data alone cannot establish that ordering. In both
 cases reject descendants of treatment, missing, repeated or unknown nodes,
 and require d-separation after cutting all outgoing treatment edges. Only
 private single-child exogenous noise can be dropped. A shared disturbance
