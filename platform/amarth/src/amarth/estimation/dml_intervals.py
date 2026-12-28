@@ -23,10 +23,14 @@ class _PointProvider(Protocol):
     ) -> object: ...
 
 
-def validate_points(points: tuple[float, ...]) -> None:
+def _tuple_items(value: object) -> TypeIs[tuple[object, ...]]:
+    return isinstance(value, tuple)
+
+
+def validate_points(points: object) -> None:
     """Bound provider calls and prevent ambiguous point keys before fitting."""
     if (
-        not isinstance(points, tuple)
+        not _tuple_items(points)
         or len(points) > 16
         or any(type(x) is not float or not isfinite(x) for x in points)
         or len(set(points)) != len(points)
@@ -54,15 +58,11 @@ def scalar(raw: object, *, pointwise: bool = False) -> float:
     return float(values.item())
 
 
-def _bounds(raw: object) -> TypeIs[tuple[object, object]]:
-    return isinstance(raw, tuple) and len(raw) == 2
-
-
 def checked_bounds(
     bounds: object, effect: float, *, pointwise: bool = False
 ) -> Bounds | None:
     """The pinned normal interval must be centered at the same contrast."""
-    if not _bounds(bounds):
+    if not _tuple_items(bounds) or len(bounds) != 2:
         return None
     lower = scalar(bounds[0], pointwise=pointwise)
     upper = scalar(bounds[1], pointwise=pointwise)
