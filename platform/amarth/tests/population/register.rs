@@ -9,21 +9,48 @@ use li_storage::ledger::population::handoff::{Archive, BLOCK_BYTES};
 use li_storage::ledger::proposals::Right;
 use li_storage::postcard_adapter::serialize;
 
-use super::pair::{Booking, solve};
+use super::pair::{Booking, Bridge, solve};
 use super::{Test, consume_population};
 use crate::amarth::journal;
 
 const MAX_PAIRS: usize = 240;
-const MAX_INPUT: u64 = 192 * MAX_PAIRS as u64;
+const MAX_INPUT: u64 = 448 * MAX_PAIRS as u64;
 
 fn parse(line: &str) -> Test<Booking<'_>> {
-    let mut fields = line.split('\t');
+    let collective = line.strip_prefix("T1\t");
+    let mut fields = collective.unwrap_or(line).split('\t');
     let input = fields.next().ok_or("missing input")?;
     let model = fields.next().ok_or("missing model")?;
     let bits = fields.next().ok_or("missing score")?.parse::<u64>()?;
     let seed = fields.next().ok_or("missing seed")?.parse::<u64>()?;
-    for pin in [input, model] {
+    let bridge = if collective.is_some() {
+        let mut extra = || -> Test<f64> {
+            let value = f64::from_bits(
+                fields.next().ok_or("missing score")?.parse::<u64>()?,
+            );
+            if !(value > 0. && value < 1.) {
+                return Err("unavailable comparison".into());
+            }
+            Ok(value)
+        };
+        Some(Bridge {
+            scores: [extra()?, extra()?],
+            roots: [
+                fields.next().ok_or("missing 01")?,
+                fields.next().ok_or("missing 02")?,
+                fields.next().ok_or("missing 12")?,
+            ],
+        })
+    } else {
+        None
+    };
+    let mut distinct = BTreeSet::new();
+    for pin in [input, model]
+        .into_iter()
+        .chain(bridge.iter().flat_map(|b| b.roots))
+    {
         if pin.len() != 64 ||
+            !distinct.insert(pin) ||
             !pin.bytes()
                 .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()) ||
             pin.bytes().all(|b| b == b'0')
@@ -43,10 +70,11 @@ fn parse(line: &str) -> Test<Booking<'_>> {
         model,
         score,
         seed,
+        bridge,
     })
 }
 
-fn project(row: &Booking<'_>, output: &mut Vec<u8>) -> Test {
+fn project(row: &Booking<'_>, prefix: &str, output: &mut Vec<u8>) -> Test {
     let owner = solve(Some(row))?;
     let store = journal(&owner)?;
     let question = &owner.reviewed.manifest.question;
@@ -65,6 +93,20 @@ fn project(row: &Booking<'_>, output: &mut Vec<u8>) -> Test {
                 received.draws().len() != 128
             {
                 return Err("unavailable transfer".into());
+            }
+            if bytes.len() > BLOCK_BYTES {
+                return Err("oversized booking".into());
+            }
+            if row.bridge.is_some() {
+                super::triad::write_summary(
+                    &received,
+                    prefix,
+                    blake3::Hash::from(view.digest),
+                    bytes.len(),
+                    output,
+                )?;
+                output.write_all(&bytes)?;
+                return Ok(());
             }
             let [conditional] =
                 received.proposal().report.probabilities.as_slice()
@@ -91,9 +133,6 @@ fn project(row: &Booking<'_>, output: &mut Vec<u8>) -> Test {
             // Every compact decision is followed by the unmodified LI
             // exchange. The receiving process reads only complete
             // successful batches.
-            if bytes.len() > BLOCK_BYTES {
-                return Err("oversized pair".into());
-            }
             writeln!(
                 output,
                 "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
@@ -121,17 +160,30 @@ fn batch(input: &str) -> Test<Vec<u8>> {
         return Err("invalid batch length".into());
     }
     let mut seen = BTreeSet::new();
+    let mut seeds = BTreeSet::new();
+    let mut evidence = BTreeSet::new();
+    let mut context = None;
     let mut rows = Vec::new();
     for line in input.lines() {
         let row = parse(line)?;
-        if !seen.insert(row.input) || seen.len() > MAX_PAIRS {
+        let signature = (row.bridge.is_some(), row.model);
+        if line.len() > 447 ||
+            !seen.insert(row.input) ||
+            seen.len() > MAX_PAIRS ||
+            !seeds.insert(row.seed) ||
+            *context.get_or_insert(signature) != signature ||
+            row.bridge
+                .iter()
+                .flat_map(|b| b.roots)
+                .any(|root| !evidence.insert(root))
+        {
             return Err("invalid booking roster".into());
         }
-        rows.push(row);
+        rows.push((row, line));
     }
     let mut output = Vec::new();
-    for row in rows {
-        project(&row, &mut output)?;
+    for (row, line) in rows {
+        project(&row, line, &mut output)?;
     }
     Ok(output)
 }
