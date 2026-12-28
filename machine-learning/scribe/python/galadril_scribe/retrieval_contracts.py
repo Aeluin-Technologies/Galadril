@@ -13,7 +13,7 @@ from pydantic import (
     model_validator,
 )
 
-from galadril_scribe.retrieval import Fact, Passage
+from galadril_scribe.retrieval import Fact, Passage, validate_graph_occurrences
 
 UnitId = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
 Vector = Annotated[
@@ -205,6 +205,8 @@ class RankPassages(Contract):
             link.passage_id not in identifiers for link in self.eskg_links
         ):
             raise ValueError("Graph links must stay inside the evidence scope")
+        if self.strategy == "hipporag2":
+            validate_graph_occurrences(self.passages, self.eskg_links)
         return self
 
 
