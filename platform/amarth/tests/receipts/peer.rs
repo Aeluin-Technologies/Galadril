@@ -10,11 +10,11 @@ use std::collections::BTreeSet;
 use std::io::{self, Read};
 use std::num::NonZeroU32;
 
-use eskg_science::{Dossier, Slot};
+use eskg_science::{Dossier, Guards, Obligation, Slot};
 use galadril_ontology::authorization::{Clearance, Computation, Flow};
 use galadril_ontology::connection::{Connection, Stage};
 use galadril_ontology::knowledge::{
-    Dependency, Gate, Identity, ListPosition, ListView, Partition, ResultKind,
+    Identity, ListPosition, ListView, Partition, ResultKind,
     ScientificContract, ScientificInput, ScientificRead, ScientificRoot,
 };
 use galadril_ontology::shapes::Schema;
@@ -69,7 +69,7 @@ fn review(
     study: &Study,
     kind: &str,
     view: &ListView<'_>,
-    gate: &Gate<'_>,
+    guards: &Guards<'_>,
     original: Evidence<'_>,
     roots: &[ScientificRoot<'_>],
     proposed: Evidence<'_>,
@@ -77,7 +77,7 @@ fn review(
     let source = endpoint(study, "study.producer", kind)?;
     let target = endpoint(study, "study.review", kind)?;
     let read = ScientificRead::check(&source, &target, view)?;
-    let partition = gate.control.partition();
+    let partition = guards.control.handle().partition();
     let run =
         Identity::new("experiment".parse()?, source.key().clone(), study.run)?;
     let bytes = original.canonical()?;
@@ -92,12 +92,12 @@ fn review(
             .finalize()
             .into()
     });
-    let seal = Dependency::new(partition, obligation, gate.sink.clone())?;
+    let seal = Obligation::new(partition, obligation, guards.sink.clone())?;
     let manifest = ScientificInput {
         producer: &source,
         run: &run,
         payload: &payload,
-        seal: &seal,
+        seal: seal.handle(),
         expected_roots: study.count,
         roots,
     };
@@ -114,7 +114,8 @@ fn review(
     let checked = Slot::review(
         &offer,
         &read,
-        gate,
+        guards,
+        &seal,
         &mut context()?,
         &manifest,
         |stage, obligations| {
@@ -148,7 +149,7 @@ fn slots(
     let view =
         ListView::check(&schema, &module, &ty, &ty, ListPosition::Read)?;
     let partition = study.partition;
-    let control = Dependency::new(
+    let control = Obligation::new(
         partition,
         study.control,
         Flow::new(study.classification),
@@ -158,30 +159,31 @@ fn slots(
         purpose: "audit".parse()?,
         destination: "laboratory".parse()?,
     };
-    let gate = Gate {
-        control: &control,
-        sink: &sink,
-        route: &route,
-    };
     let dependencies = admitted
         .roster
         .iter()
-        .map(|id| Dependency::new(partition, *id, sink.clone()))
+        .map(|id| Obligation::new(partition, *id, sink.clone()))
         .collect::<Result<Vec<_>, _>>()?;
+    let guards = Guards {
+        control: &control,
+        roots: &dependencies,
+        sink: &sink,
+        route: &route,
+    };
     let roots = admitted
         .roster
         .iter()
         .zip(&dependencies)
         .map(|(&occurrence, dependency)| ScientificRoot {
             occurrence,
-            dependency,
+            dependency: dependency.handle(),
         })
         .collect::<Vec<_>>();
     study
         .kinds
         .iter()
         .map(|kind| {
-            review(study, kind, &view, &gate, admitted, &roots, proposed)
+            review(study, kind, &view, &guards, admitted, &roots, proposed)
         })
         .collect()
 }

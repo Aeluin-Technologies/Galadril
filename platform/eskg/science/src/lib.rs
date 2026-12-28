@@ -6,8 +6,10 @@
 
 mod admission;
 mod dossier;
+mod guards;
 mod review;
 
 pub use admission::{Permit, Verified};
 pub use dossier::Dossier;
+pub use guards::{Guards, Obligation};
 pub use review::Slot;
