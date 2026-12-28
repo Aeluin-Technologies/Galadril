@@ -3,9 +3,9 @@
 import hashlib
 from dataclasses import dataclass
 
-from amarth.dossier import question_key
+from amarth.inquiry import RevisionPlan
 from amarth.observations import ObservationWindow
-from amarth.study import Investigation, Report, method_identity
+from amarth.study import Investigation, Report, method_identity, plan_revision
 from galadril_ontology import GolDenied, GolEffect
 from galadril_vision.common.exceptions import GaladrilVisionError
 
@@ -19,7 +19,8 @@ class Predecessor:
     """Keep the original read for reauthorization alongside the document digest."""
 
     read: GolEffect
-    document: str
+    raw: str
+    guide: RevisionPlan
     receipt: str
 
     @classmethod
@@ -31,20 +32,16 @@ class Predecessor:
         bucket_seconds: float,
     ) -> "Predecessor":
         """Check the same question after GOL admission, before any cache lookup."""
-        encoded = raw.encode()
-        if not read.receipt or len(encoded) > 1_048_576:
+        if not read.receipt:
             raise GolDenied("Invalid investigation predecessor")
         try:
-            parent = Report.model_validate_json(encoded, strict=True)
+            guide = plan_revision(plan, bucket_seconds, raw)
         except ValueError:
             raise GolDenied("Invalid investigation predecessor") from None
-        if parent.dossier.question != question_key(
-            plan, bucket_seconds
-        ) or parent.methods != method_identity(parent.plan):
-            raise GolDenied("Invalid investigation predecessor")
         return cls(
             read=read,
-            document=hashlib.sha256(encoded).hexdigest(),
+            raw=raw,
+            guide=guide,
             receipt=hashlib.sha256(read.receipt.encode()).hexdigest(),
         )
 
@@ -54,7 +51,7 @@ def study_summary(
     plan: Investigation,
     window: ObservationWindow,
     source: str,
-    predecessor: str | None,
+    parent: Predecessor | None,
 ) -> dict[str, object]:
     """Validate the actual bytes to sign against the request pinned before analysis."""
     document = report.model_dump_json(warnings="error")
@@ -63,6 +60,11 @@ def study_summary(
         raise CausalJobError("Investigation exceeds evidence budget")
     try:
         checked = Report.model_validate_json(encoded, strict=True)
+        expected = (
+            plan_revision(plan, window.bucket.total_seconds(), parent.raw)
+            if parent is not None
+            else None
+        )
     except ValueError:
         raise GolDenied("Invalid investigation result") from None
     if (
@@ -72,7 +74,9 @@ def study_summary(
         or checked.dossier.start != window.start
         or checked.dossier.end != window.end
         or checked.dossier.source != source
-        or checked.dossier.predecessor != predecessor
+        or checked.dossier.revision_plan != expected
+        or checked.dossier.predecessor
+        != (expected.predecessor if expected else None)
     ):
         raise GolDenied("Investigation inputs changed")
     return {
