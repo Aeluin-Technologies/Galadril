@@ -20,6 +20,7 @@ from science.amarth_calibration.experiment import (
     run_trial,
 )
 from science.amarth_calibration.scoring import Summary, summarize
+from science.amarth_calibration.verdict import Decision, overall, panel, threshold
 
 
 def _paired(
@@ -61,7 +62,9 @@ def _run(phase: str, output: Path) -> None:
     (output / "protocol.json").write_bytes(MANIFEST.read_bytes())
     report: dict[str, object] = {"protocol_sha256": DIGEST, "phase": phase}
     cells: dict[str, list[Summary]] = {"amarth": [], "official": []}
-    failed = False
+    discordant = False
+    extraction_errors = 0
+    criteria: dict[str, Decision] = {}
     for surface in design.surfaces:
         trials: list[Trial] = []
         path = output / f"{surface}.jsonl"
@@ -82,7 +85,15 @@ def _run(phase: str, output: Path) -> None:
         ]
         mismatches = sum(v > design.comparison_absolute_tolerance for v in deltas)
         changed = sum(t.p_availability_changed for t in trials)
-        failed |= len(deltas) != count or mismatches > 0 or changed > 0
+        discordant |= len(deltas) != count or mismatches > 0 or changed > 0
+        extraction_errors += amarth.inference_failures + direct.inference_failures
+        for path_name, cell in (("amarth", amarth), ("official", direct)):
+            for key, verdict in panel(phase, surface, cell).items():
+                criteria[f"{surface}.{path_name}.{key}"] = verdict
+        bounds = _paired(design, phase, surface, trials)
+        for target in ("mean", "pehe"):
+            bound = bounds[target] if bounds is not None else None
+            criteria[f"{surface}.paired.{target}"] = threshold(phase, bound, 0)
         report[surface] = {
             "population_ate": float(surface == "linear"),
             "panel_sha256": sha256(path.read_bytes()).hexdigest(),
@@ -91,23 +102,36 @@ def _run(phase: str, output: Path) -> None:
             "max_abs_delta": max(deltas, default=None),
             "different_p_availability": changed,
             "mismatches": mismatches,
-            "paired_upper_95": _paired(design, phase, surface, trials),
+            "paired_upper_95": bounds,
             "generation_ns": sum(t.generation_ns for t in trials),
             "grading_ns": sum(t.grading_ns for t in trials),
         }
-    report["median_absolute_standardized_bias"] = {
+    medians = {
         name: {
             "mean": _median_bias(results, slope=False),
             "slope": _median_bias(results, slope=True),
         }
         for name, results in cells.items()
     }
+    for path_name, targets in medians.items():
+        for target, bias in targets.items():
+            decision = threshold(phase, bias, 0.10)
+            # On a complete panel None means nonzero bias at zero variance.
+            if phase == "calibration" and bias is None and all(
+                cell.accepted == count for cell in cells[path_name]
+            ):
+                decision = "fail"
+            criteria[f"{path_name}.median_bias.{target}"] = decision
+    report["median_absolute_standardized_bias"] = medians
+    report["agreement"] = "fail" if discordant else "pass"
+    report["calibration"] = {"verdict": overall(criteria), "criteria": criteria}
+    report["inference_failures"] = extraction_errors
     report["linux_peak_rss_kib"] = getrusage(RUSAGE_SELF).ru_maxrss
     serialized = json.dumps(report, allow_nan=False, sort_keys=True)
     (output / "summary.json").write_text(serialized + "\n", encoding="ascii")
     print(serialized, flush=True)
-    if failed:
-        raise ValueError("Incomplete or discordant paired replay. See summary.json")
+    if discordant or extraction_errors:
+        raise ValueError("Incomplete or discordant replay. See summary.json")
 
 
 if __name__ == "__main__":
