@@ -1,0 +1,92 @@
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
+load("@rules_rust//rust:defs.bzl", "rust_binary")
+
+genrule(
+    name = "native_reports",
+    testonly = True,
+    outs = ["reports.csv"],
+    cmd = "$(execpath //platform/amarth/native/inference:comparison) > $@",
+    tools = ["//platform/amarth/native/inference:comparison"],
+)
+
+py_library(
+    name = "comparison",
+    testonly = True,
+    srcs = ["comparison.py"],
+    imports = ["../.."],
+    deps = [
+        "@pip//dowhy",  # keep: loaded through a runtime protocol
+        "@pip//econml",  # keep: loaded through a runtime protocol
+        "@pip//networkx",
+        "@pip//numpy",
+        "@pip//pandas",  # keep: loaded through a runtime protocol
+        "@pip//pydantic",
+        "@pip//scikit_learn",  # keep: loaded through a runtime protocol
+    ],
+)
+
+py_test(
+    name = "comparison_test",
+    size = "medium",
+    srcs = ["comparison_test.py"],
+    data = [":native_reports"],
+    env = {
+        "OMP_NUM_THREADS": "1",
+        "OPENBLAS_NUM_THREADS": "1",
+    },
+    deps = [":comparison"],
+)
+
+rust_binary(
+    name = "replay",
+    testonly = True,
+    srcs = ["audit/replay.rs"],
+    crate_root = "audit/replay.rs",
+    edition = "2024",
+    deps = [
+        "//platform/amarth/native/graph:graph",
+        "//platform/amarth/native/inference:inference",
+    ],
+)
+
+py_library(
+    name = "panel",
+    testonly = True,
+    srcs = ["audit/panel.py"],
+    imports = ["../.."],
+)
+
+py_test(
+    name = "panel_test",
+    size = "small",
+    srcs = ["audit/panel_test.py"],
+    data = [":replay"],
+    main = "audit/panel_test.py",
+    deps = [":panel"],
+)
+
+py_library(
+    name = "finite",
+    testonly = True,
+    srcs = ["finite.py"],
+    imports = ["../.."],
+)
+
+rust_binary(
+    name = "finite_replay",
+    testonly = True,
+    srcs = ["finite_replay.rs"],
+    edition = "2024",
+    deps = [
+        "//platform/amarth/native/graph:graph",
+        "//platform/amarth/native/inference:inference",
+    ],
+)
+
+py_test(
+    name = "finite_test",
+    size = "medium",
+    srcs = ["finite_test.py"],
+    data = [":finite_replay"],
+    deps = [":finite"],
+)

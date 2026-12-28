@@ -1,0 +1,103 @@
+# Matched binary intervention benchmark
+
+Run `//benchmarks/science/amarth_inference:comparison_test` on BuildBuddy.
+This test-only target builds a fresh Rust fixture generator. It supplies
+the exact same cell counts, target masses and verified native result to the
+comparison. No benchmark label enters the generator. External fits receive
+only the expanded observations. The expected effects live in the test.
+No live cohort, service access, graph repair or release is involved.
+
+The sole graph is W → A, W → Y, A → Y. Each complete independent row has
+one binary baseline, one binary assigned treatment and one binary outcome.
+Assume consistency, no interference, conditional exchangeability given W
+and stable conditional arm means in the target. For each treatment level
+the Rust fixture replays the DAG proof before calling `standardize`.
+Counts follow A, W, Y order with Y fastest. Both paths require at least
+two observations per arm and a 5% arm share in each stratum. A failed
+support check prevents both library fits. The expansion limit is 4096 rows.
+
+DoWhy 0.14 must identify exactly W as the adjustment set. Its regression
+uses an intercept, A, W and the A × W interaction. It predicts under each
+intervention at both W levels. EconML 0.17.0 uses a T-learner with linear
+regression per arm and W as its feature. Both specifications are saturated
+on this binary domain. Neither method samples, tunes or needs a seed.
+The comparator explicitly averages both stratum contrasts using the fixed
+target masses, which can differ from the observed proportions.
+
+| Rows | Target W=0 to W=1 | Stratum risk differences | Expected target difference |
+| ---: | --- | --- | ---: |
+| 400 | 3 to 1 | 0.5, −0.5 | 0.25 |
+| 120 | 3 to 1 | 0.7, −0.2 | 0.475 |
+| 120 | 1 to 3 | 0.7, −0.2 | 0.025 |
+| 16 | 1 to 1 | −0.5, −0.5 | −0.5 |
+| 16 | 1 to 1 | Empty arms | Refused |
+
+The two 120-row paths reuse exactly the same observations. Their observed
+W ratio is 90 to 30. A default empirical average would miss the third
+target by 0.45. A direct optimized Rust run with Python 3.13 on macOS
+arm64 gave absolute errors below 2e−15 for all reported points, against a
+prespecified tolerance of 1e−10. DoWhy issued an upstream pandas warning
+about the deprecated copy argument. This comparison checks point-estimate
+agreement only. It establishes neither external interval coverage nor
+validity of the causal assumptions. See the [native interval oracle](../../../platform/amarth/native/inference/README.md)
+for independent coverage evidence.
+
+## Isolated provider audit
+
+The [decision panel](audit/panel.py) checks symbolic existence only. Its
+[driver](audit/replay.rs) calls the existing Rust search and verifier.
+No estimator, outcome oracle, scientific algorithm or wire adapter lives in
+the driver. The BuildBuddy target
+`//benchmarks/science/amarth_inference:panel_test` checks the original
+768 keys in order across six passes and hashes every native decision
+against the archived transcript. This native regression leaves the y0
+differential open. The [archived recipe](https://github.com/Aeluin-Technologies/Galadril/blob/be07d8e0f871ea0895fe573a9b9db056e319d314/benchmarks/science/amarth_inference/README.md)
+uses an isolated lock with incompatible scientific dependencies. It requires
+a separate BuildBuddy environment. Treat the archived host timings only
+as historical observations.
+
+The isolated y0 driver intentionally reports failure on any rejected provider
+call or decision mismatch. Do not ignore its exit status. On the reviewed
+wheel 88 IDC calls per pass failed with KeyError, including every empty
+graph. The other 680 decisions per pass agreed. Keep all failed keys and
+their digest in the transcript. A missing provider, changed source, invalid
+result, interrupted run or failed native replay is incomplete evidence.
+Use an external execution deadline. The audit has fixed panel sizes and
+does not supervise arbitrary workers.
+
+The [provider audit](https://github.com/Aeluin-Technologies/Galadril/blob/be07d8e0f871ea0895fe573a9b9db056e319d314/docs/science/amarth/providers/Inference.md)
+records the protocol, failure diagnosis and limitations.
+
+## Five-node oracle
+
+Run `//benchmarks/science/amarth_inference:finite_test` on BuildBuddy after
+the historical transcript check. Follow the [frozen protocol](../../../docs/src/science/amarth/identification.md#proposed-frozen-qualification-panel).
+The Python side computes the exact interventional distribution with integer
+weights, then independently integrates observed conditional risks with
+rational arithmetic. For each endpoint bow it instead demonstrates two
+models with identical observations and unequal intervention responses.
+The Rust fixture only receives the observed counts and reconstructs the
+graphs in the declared order. Search, certificate replay and numerical
+evaluation use the archived libraries.
+
+The primary denominator is 1,024 masks × two questions at X=1. The
+10,240 additional checks exercise the other action and conditioning levels
+and an asymmetric law. For bows the two profiles repeat the same witnesses.
+Repeated checks add no independent observations. Conditioning is limited
+to one binary baseline variable C in these five-node graphs. This panel
+cannot establish general IDC correctness. For functional cases only,
+the test compares the exact conditioning mass with a separately verified
+marginal probability of C under intervention, even when IDC exchanges C.
+Obstruction rows check the verdict only and carry no numerical mass.
+A timeout, missing row, altered order, invalid verdict, incomplete distribution
+or absolute error at or above 1e-10 fails the whole test.
+
+The test output archive contains little-endian unsigned 16-bit counts for
+32 cells per table, with Y fastest, then X, D, C and B. Mask is the outer
+loop and the denominator offset takes values 2 then 3. Exact and native
+transcripts use keys `mask:offset:X:C`, where `all` denotes a marginal.
+Numerical columns are the two Y probabilities and the conditioning mass.
+The exact transcript also marks primary versus supplementary rows.
+Wall time includes process startup and I/O in the native measurement.
+The maximum child RSS on Linux excludes the Python parent. This test
+does not measure ten-variable p95 latency or qualify an external provider.
