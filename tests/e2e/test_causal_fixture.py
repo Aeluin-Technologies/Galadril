@@ -252,7 +252,7 @@ def test_causal_fixture_produces_discoverable_lag(
     extra_seconds: int,
     window_phase_seconds: int,
 ) -> None:
-    """Checks that the real causal analyzer can recover the fixture's lag."""
+    """Recover the one-step signal only when observations span equal steps."""
     model = E2EDeterministicModel()
     model.download(str(tmp_path))
     model.load(str(tmp_path))
@@ -290,17 +290,39 @@ def test_causal_fixture_produces_discoverable_lag(
         observations=tuple(observations),
     )
 
-    result = AmarthRouter(strict_dag=True).analyze_observation_window(
+    result = AmarthRouter(strict_dag=False).analyze_observation_window(
         window,
         "E2E_OBSERVATION.confidence",
         analysis_window_size="30m",
     )
 
-    assert any(
-        link.source_feature == "E2E_OBSERVATION.signal"
-        and link.target_feature == "E2E_OBSERVATION.confidence"
-        for link in result["causal_links"]
-    )
+    signal_feature = "E2E_OBSERVATION.signal"
+    outcome_feature = "E2E_OBSERVATION.confidence"
+    links = result["causal_links"]
+    assert result["metadata"]["samples_processed"] == 30
+    assert result["metadata"]["inferred_params"]["tau_max"] == 1
+    if extra_every:
+        # A step in observation order is not a step in elapsed time.
+        assert result["metadata"]["windows_analyzed"] == 0
+        assert links == []
+    else:
+        assert result["metadata"]["windows_analyzed"] == 1
+        assert [
+            (link.source_feature, link.target_feature) for link in links
+        ] == [(signal_feature, outcome_feature)]
+    assert result["metadata"]["counterfactual_ready"] is False
+    assert result["causal_effects"] == []
+    for link in links:
+        assert (
+            1
+            <= link.lag_steps
+            <= result["metadata"]["inferred_params"]["tau_max"]
+        )
+        assert (
+            link.time_lag_seconds
+            == link.lag_steps * window.bucket.total_seconds()
+        )
+        assert link.supports_counterfactual is False
 
 
 if __name__ == "__main__":

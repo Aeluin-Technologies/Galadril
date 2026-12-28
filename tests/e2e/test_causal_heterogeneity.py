@@ -54,7 +54,14 @@ async def test_live_conditional_contrast() -> None:
             {
                 "name": "interaction",
                 "edges": [{"source": n, "target": "y"} for n in "xz"],
-                "assumptions": ["causal_sufficiency", "independent_errors"],
+                "assumptions": [
+                    "causal_sufficiency",
+                    "independent_errors",
+                    "independent_sampling_units",
+                    "pre_treatment_modifier",
+                    "linear_effect_modification",
+                    "overlap",
+                ],
             }
         ],
     }

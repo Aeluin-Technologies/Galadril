@@ -28,6 +28,7 @@ galadril = [
     "botocore-stubs",
     "flask-cors",
     "libcst",
+    "ortools",
     "pandas-stubs",
     "ruff",
     "tree-sitter",

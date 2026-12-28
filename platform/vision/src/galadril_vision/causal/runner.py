@@ -11,7 +11,6 @@ from datetime import UTC, datetime, timedelta
 from typing import (
     TYPE_CHECKING,
     Literal,
-    Protocol,
     SupportsFloat,
     SupportsIndex,
     cast,
@@ -53,11 +52,7 @@ from galadril_vision.connectors.postgres.fence import (
     ExecutionFence,
     ExecutionFenceLost,
 )
-from galadril_vision.connectors.postgres.graph import (
-    CausalLinkWrite,
-    GraphStore,
-    prepare_causal_link,
-)
+from galadril_vision.connectors.postgres.graph import GraphStore
 from galadril_vision.connectors.postgres.vector import (
     INDEXED_OBSERVATIONS,
     indexed_observation_parameters,
@@ -90,15 +85,6 @@ _ESTIMATE_COLUMNS = (
 )
 
 
-class _CausalEffect(Protocol):
-    """Fields Vision persists from an Amarth effect estimate."""
-
-    treatment: str
-    outcome: str
-    ate: float
-    refutation_passed: bool
-
-
 @dataclass(frozen=True, slots=True)
 class CausalSliceSpec:
     """Bounds one tenant-isolated ESKG observation slice."""
@@ -126,7 +112,6 @@ _ALLOWED_ESKG_RELATIONSHIPS: tuple[str, ...] = (
     "DERIVED_FROM",
     "MENTIONS",
     "DESCRIBES",
-    "CAUSES",
 )
 
 _PRESENCE_PIVOT_RELATIONSHIPS: tuple[str, ...] = (
@@ -363,7 +348,7 @@ async def _causal_transaction(
 
     A cache writer reserves the key before asking Gateway for a write permit.
     Readers put the transaction entirely inside their already active permit.
-    Causal graph writes and the cache write must fit in the initial batch.
+    All operations must fit in the initial batch.
     """
     if len(effects) > _MAX_GOL_EFFECTS:
         raise GolDenied("Causal effects exceed the Gateway batch limit")
@@ -696,22 +681,33 @@ def _relationship_timestamp(
     properties: Mapping[str, object],
     window_start: datetime,
     window_end: datetime,
-) -> datetime:
-    value = properties.get("timestamp") or properties.get("observed_at")
-    if isinstance(value, datetime):
-        parsed = value
-    elif isinstance(value, str):
+) -> datetime | None:
+    """Admit an observation no earlier than every supplied evidence clock.
+
+    An event time and the time it became observable can differ. The current
+    observation contract carries one instant. Reject an unknown clock or a
+    clock outside the slice instead of fabricating a time at its boundary.
+    """
+    available: datetime | None = None
+    for key in ("timestamp", "observed_at"):
+        if key not in properties:
+            continue
+        value = properties[key]
         try:
-            parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-        except ValueError:
-            return window_start
-    else:
-        return window_start
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=window_start.tzinfo or UTC)
-    if not window_start <= parsed <= window_end:
-        return window_start
-    return parsed
+            parsed = (
+                datetime.fromisoformat(value)
+                if isinstance(value, str)
+                else value
+            )
+            if not isinstance(parsed, datetime) or parsed.utcoffset() is None:
+                return None
+            instant = parsed.astimezone(UTC)
+        except (OverflowError, ValueError):
+            return None
+        if not window_start <= instant <= window_end:
+            return None
+        available = instant if available is None else max(available, instant)
+    return available
 
 
 def _build_observation_window(
@@ -783,12 +779,16 @@ def _build_observation_window(
             source_node_id=source,
             target_node_id=target,
             relationship_type=relationship_type,
-            observed_at=_relationship_timestamp(
-                properties, window_start, window_end
-            ),
+            observed_at=available,
             properties=_relationship_properties(properties),
         )
         for source, target, relationship_type, properties in relationship_rows
+        if (
+            available := _relationship_timestamp(
+                properties, window_start, window_end
+            )
+        )
+        is not None
     )
     return ObservationWindow(
         start=window_start,
@@ -802,7 +802,12 @@ def _build_observation_window(
 def _root_estimates(
     entity_id: str, links: Sequence[CausalLink]
 ) -> list[dict[str, JsonValue]]:
-    """Publishes root statistics without exposing source identities or paths."""
+    """Project statistics into the closed CausalRun column set.
+
+    For temporal discovery the legacy confidence column repeats descriptive
+    stability. CausalRun cannot transport local windows or a score-kind tag.
+    No window-level significance is projected for multi-window analyses.
+    """
     estimates: list[dict[str, JsonValue]] = [
         {
             "effect_size": link.effect_size,
@@ -811,7 +816,7 @@ def _root_estimates(
             "p_value": link.p_value,
             "q_value": link.q_value,
             "stability": link.stability,
-            "supports_counterfactual": link.supports_counterfactual,
+            "supports_counterfactual": False,
         }
         for link in links
         if entity_id in link.target_node_ids
@@ -875,7 +880,8 @@ def _analyze(
 ) -> AnalysisResult | Report:
     """Keep statistical links separate from claims under supplied causal hypotheses."""
     if study is None:
-        return AmarthRouter(strict_dag=True).analyze_observation_window(
+        # Positive-lag feedback is descriptive and skips effect estimation.
+        return AmarthRouter(strict_dag=False).analyze_observation_window(
             window, outcome, analysis_window_size=duration
         )
     return investigate(study, window)
@@ -968,7 +974,7 @@ class AmarthCausalRunner:
         )
         window_start = window_end - effective_spec.lookback
         cache_payload: dict[str, object] = {
-            "v": 7,
+            "v": 13 if effective_spec.investigation is None else 14,
             "embedding_space": self._embedding_profile.space_id
             if self._embedding_profile
             else None,
@@ -1086,18 +1092,19 @@ class AmarthCausalRunner:
                 return outcome
             raise CausalJobError("Causal analysis unavailable") from None
 
-        graph_writes: list[CausalLinkWrite] = []
         if isinstance(result, Report):
             summary = study_summary(result)
-        else:
-            summary, graph_writes = await self._link_summary(
-                result,
-                entity_id,
-                effective_spec.target,
+        elif result["metadata"].get("windows_analyzed") == 0:
+            return await self._skip(
+                effective_spec,
                 cache_key,
-                observation_window,
+                window_start,
+                window_end,
+                "insufficient_temporal_support",
                 execution_fence,
             )
+        else:
+            summary = self._link_summary(result, entity_id, execution_fence)
         summary.update(
             entity_scope_size=entity_count,
             event_scope_size=event_count,
@@ -1119,7 +1126,6 @@ class AmarthCausalRunner:
             ),
             output,
             execution_fence,
-            graph_writes=graph_writes,
         )
 
     def _admit_occurrence(
@@ -1169,60 +1175,29 @@ class AmarthCausalRunner:
             )
         return binding
 
-    async def _link_summary(
-        self,
+    @staticmethod
+    def _link_summary(
         result: AnalysisResult,
         entity_id: str,
-        target: str,
-        cache_key: str,
-        window: ObservationWindow,
         fence: ExecutionFence | None,
-    ) -> tuple[dict[str, object], list[CausalLinkWrite]]:
-        """Only legacy analyses can prepare graph writes and root estimates."""
-        links = result["causal_links"]
-        effects = result["causal_effects"]
-        metadata = result["metadata"]
-        effects_by_edge = {
-            (effect.treatment, effect.outcome): effect for effect in effects
-        }
-        graph_writes: list[CausalLinkWrite] = []
-        for link in links:
-            properties = self._causal_properties(
-                link=link,
-                effect=effects_by_edge.get(
-                    (link.source_feature, link.target_feature)
-                ),
-                inference_id=cache_key,
-                window_start=window.start,
-                window_end=window.end,
-                bucket=window.bucket,
-                target=target,
-                samples_processed=metadata["samples_processed"],
-            )
-            if fence is None:
-                await self._graph.upsert_causal_link(
-                    source_feature=link.source_feature,
-                    target_feature=link.target_feature,
-                    properties=properties,
-                    tenant_id=self._tenant_id,
-                )
-            else:
-                graph_writes.append(
-                    prepare_causal_link(
-                        link.source_feature,
-                        link.target_feature,
-                        properties,
-                        self._tenant_id,
-                    )
-                )
+    ) -> dict[str, object]:
+        """Retain authorized statistics without asserting graph causation.
 
+        The observational path has no identification or intervention
+        certificate. Neither a legacy flag nor a reported estimate can
+        authorize a CAUSES write. Preserve the existing fenced report bound
+        even though only the run itself now requires a write receipt.
+        """
+        links = result["causal_links"]
+        if fence is not None and len(links) + 1 > _MAX_GOL_EFFECTS:
+            raise GolDenied("Causal report exceeds the Gateway batch limit")
         return {
             "root_estimates": _root_estimates(entity_id, links),
-            "persisted_edges": len(links),
+            "persisted_edges": 0,
             "causal_links": len(links),
-            "validated_effects": len(effects),
-            "counterfactual_ready": metadata["counterfactual_ready"],
-        }, graph_writes
+            "validated_effects": 0,
+            "counterfactual_ready": False,
+        }
 
     async def _collect_window(
         self,
@@ -1302,31 +1277,22 @@ class AmarthCausalRunner:
         cache: _CausalCacheWrite,
         result: dict[str, JsonValue],
         fence: ExecutionFence | None,
-        *,
-        graph_writes: Sequence[CausalLinkWrite] = (),
     ) -> dict[str, JsonValue]:
         effect = cache.effect(self._tenant_id)
-        effects = (effect, *(link.effect() for link in graph_writes))
         try:
             async with _causal_transaction(
                 self._pg,
                 self._tenant_id,
-                effects,
+                (effect,),
                 fence,
                 cache_key=cache.cache_key,
             ) as (connection, receipts):
-                cache_receipt, *graph_receipts = receipts
+                (cache_receipt,) = receipts
                 if not await cache.write(
                     connection, self._tenant_id, effect, cache_receipt
                 ):
                     raise GolDenied("Causal cache changed during publication")
 
-                if graph_writes:
-                    await self._graph.write_causal_links(
-                        connection,
-                        self._tenant_id,
-                        tuple(zip(graph_writes, graph_receipts, strict=True)),
-                    )
                 if fence is not None:
                     await fence.record_result(connection, result)
         except _CacheAlreadyCommitted:
@@ -1484,45 +1450,6 @@ class AmarthCausalRunner:
             result,
             fence,
         )
-
-    @staticmethod
-    def _causal_properties(
-        *,
-        link: CausalLink,
-        effect: _CausalEffect | None,
-        inference_id: str,
-        window_start: datetime,
-        window_end: datetime,
-        bucket: timedelta,
-        target: str,
-        samples_processed: int,
-    ) -> dict[str, JsonValue]:
-        """Serializes statistical evidence and replay metadata onto CAUSES."""
-        properties: dict[str, JsonValue] = {
-            "inference_id": inference_id,
-            "confidence_score": link.confidence_score,
-            "time_lag_seconds": link.time_lag_seconds,
-            "lag_steps": str(link.lag_steps),
-            "effect_size": link.effect_size,
-            "p_value": link.p_value,
-            "q_value": link.q_value,
-            "stability": link.stability,
-            "method": link.method,
-            "window_start": window_start.isoformat(),
-            "window_end": window_end.isoformat(),
-            "bucket_seconds": bucket.total_seconds(),
-            "target": target,
-            "samples_processed": str(samples_processed),
-            "source_node_ids": list(link.source_node_ids),
-            "target_node_ids": list(link.target_node_ids),
-            "supports_counterfactual": link.supports_counterfactual,
-            "counterfactual_model": "dowhy.gcm.StructuralCausalModel",
-            "updated_at": window_end.isoformat(),
-        }
-        if effect is not None:
-            properties["average_treatment_effect"] = effect.ate
-            properties["refutation_passed"] = effect.refutation_passed
-        return properties
 
 
 def _slice_limit(value: object, *, default: int, minimum: int) -> int:

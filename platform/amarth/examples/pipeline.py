@@ -43,23 +43,18 @@ def generate_synthetic_data(
     generator = np.random.default_rng(42)
     feature = generator.normal(size=n_samples)
     secondary = generator.normal(size=n_samples)
-    context = generator.normal(size=n_samples)
+    context = np.tanh(generator.normal(size=n_samples))
     mediator = generator.normal(scale=0.25, size=n_samples)
     outcome = generator.normal(scale=0.35, size=n_samples)
 
     mediator[2:] += 0.85 * feature[:-2]
-    heterogeneous_effect = 1.2 + (0.3 * np.tanh(context))
+    heterogeneous_effect = 1.2 + (0.3 * context)
     outcome[4:] += (
         heterogeneous_effect[1:-3] * feature[1:-3]
         + (0.65 * mediator[3:-1])
         - (0.55 * secondary[:-4])
     )
 
-    projection = generator.normal(size=(32, 2))
-    latent = np.column_stack((context, np.square(context)))
-    embeddings = np.tanh(latent @ projection.T) + generator.normal(
-        scale=0.35, size=(n_samples, 32)
-    )
     return pd.DataFrame(
         {
             "timestamp": pd.date_range(
@@ -69,7 +64,7 @@ def generate_synthetic_data(
             "mediator_M": mediator,
             "secondary_S": secondary,
             "outcome_Y": outcome,
-            "embedding": [row.astype(np.float32) for row in embeddings],
+            "context": context,
         }
     )
 
@@ -114,20 +109,29 @@ def run_pipeline() -> None:
     logger.info("discovered_edges", edges=list(dag.edges(data=True)))
     assert_expected_relations(dag)
 
-    direct_edge = dag.edges["feature_X", "outcome_Y"]
-    lag = int(direct_edge["optimal_lag"])
-    aligned = pd.DataFrame(
-        {
-            "feature_X": frame["feature_X"].iloc[:-lag].to_numpy(copy=False),
-            "outcome_Y": frame["outcome_Y"].iloc[lag:].to_numpy(copy=False),
-            "embedding": frame["embedding"].iloc[:-lag].to_list(),
-        }
+    # Align one row per outcome using the generating hypothesis. The
+    # exogenous context is observed before assigning X at the same tick.
+    aligned = (
+        pd.DataFrame(
+            {
+                "feature_X": frame["feature_X"].shift(3),
+                "context": frame["context"].shift(3),
+                "mediator_M": frame["mediator_M"].shift(1),
+                "secondary_S": frame["secondary_S"].shift(4),
+                "outcome_Y": frame["outcome_Y"],
+            }
+        )
+        .iloc[4:]
+        .reset_index(drop=True)
     )
     effect_dag: nx.DiGraph[Hashable] = nx.DiGraph()
-    effect_dag.add_edge("feature_X", "outcome_Y", **direct_edge)
+    effect_dag.add_edges_from(
+        (relation.source, relation.target) for relation in EXPECTED_RELATIONS
+    )
+    effect_dag.add_edge("context", "outcome_Y")
 
     classic = DowhyEstimator(strict_dag=True).estimate_effect(
-        df=aligned[["feature_X", "outcome_Y"]],
+        df=aligned,
         dag=effect_dag,
         treatment="feature_X",
         outcome="outcome_Y",
@@ -139,14 +143,13 @@ def run_pipeline() -> None:
     )
 
     heterogeneous = EmbeddingConfounderEstimator(
-        max_embedding_components=16,
         refutation_simulations=5,
         n_jobs=1,
     ).estimate_effect(
         df=aligned,
         treatment="feature_X",
         outcome="outcome_Y",
-        embedding_col="embedding",
+        pre_treatment_modifier="context",
         dag=effect_dag,
     )
     assert heterogeneous is not None, "EconML estimation returned no result"

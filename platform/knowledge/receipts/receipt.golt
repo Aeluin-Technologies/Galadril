@@ -1,0 +1,8 @@
+module study.evidence version "1.0.0";
+record Receipt @label(Internal) {
+    archive: String;
+    plan: String;
+    roster: String;
+    selection: String;
+    source: String;
+}

@@ -15,6 +15,13 @@ def object_key(node: str) -> str:
     return "sha256:" + sha256(node.encode()).hexdigest()
 
 
+def _claim_record(seen: set[str], key: str) -> None:
+    """Prevent replays before time aggregation or within-record expansion."""
+    if not key.strip() or key in seen:
+        raise ValueError("Missing or repeated sampling record")
+    seen.add(key)
+
+
 def _independent_grid(
     plan: Investigation, window: ObservationWindow
 ) -> pd.DataFrame:
@@ -29,6 +36,7 @@ def _independent_grid(
         for unit in plan.independent_units
     }
     rows: deque[dict[str, float]] = deque(maxlen=plan.max_samples)
+    seen: set[str] = set()
     for observation in window.observations:
         if observation.observation_type != kind or (
             first.node is not None
@@ -40,8 +48,12 @@ def _independent_grid(
         ):
             continue
         scalars = observation.scalar_values
+        claimed = False
         for binding in fields.values():
             if all(key in scalars for key in binding.values()):
+                if plan.modifier is not None and not claimed:
+                    _claim_record(seen, observation.observation_id)
+                    claimed = True
                 rows.append(
                     {name: scalars[key] for name, key in binding.items()}
                 )
@@ -60,7 +72,9 @@ def grid(
     cells: dict[str, dict[int, list[float]]] = {
         v.name: defaultdict(list) for v in plan.variables
     }
+    seen: set[str] = set()
     for observation in window.observations:
+        claimed = False
         prefix = observation.observation_type + "."
         tick = (observation.observed_at - window.start) // width
         for variable in plan.variables:
@@ -75,6 +89,9 @@ def grid(
                     variable.feature[len(prefix) :]
                 )
                 if value is not None:
+                    if plan.modifier is not None and not claimed:
+                        _claim_record(seen, observation.observation_id)
+                        claimed = True
                     cells[variable.name][tick].append(value)
     columns = {
         name: {

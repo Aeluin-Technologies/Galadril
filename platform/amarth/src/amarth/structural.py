@@ -182,12 +182,35 @@ def _placebo(
     )
 
 
+def _verified_adjustment(
+    dag: _Dag, treatment: str, outcome: str, selected: tuple[str, ...] | None
+) -> tuple[str, ...] | None:
+    """Check DoWhy's selected set against the assumed observed DAG.
+
+    An explicit empty set can close every backdoor path. Missing evidence
+    cannot. Descendants must be checked before cutting the causal paths.
+    """
+    if selected is None or len(set(selected)) != len(selected):
+        return None
+    for node in selected:
+        if node not in dag or node in (treatment, outcome):
+            return None
+        if nx.has_path(dag, treatment, node):
+            return None
+
+    backdoor = dag.copy()
+    backdoor.remove_edges_from(dag.out_edges(treatment))
+    if not nx.is_d_separator(backdoor, {treatment}, {outcome}, set(selected)):
+        return None
+    return tuple(sorted(selected))
+
+
 class AdditiveModel:
     """Estimate linear structural effects with joint uncertainty and replay factual noise."""
 
     contract = Method(
         name="amarth.additive",
-        version="1",
+        version="2",
         capabilities=(
             "total",
             "direct",
@@ -255,13 +278,22 @@ class AdditiveModel:
                     "no_adjustment",
                 ),
             )
+        adjustment = _verified_adjustment(dag, x, y, estimate.adjustment)
+        if adjustment is None:
+            return (
+                scope.record(
+                    self.contract,
+                    "identification",
+                    "abstained",
+                    "unverified_backdoor_adjustment",
+                ),
+            )
         rows = [
             scope.record(
                 self.contract,
                 "identification",
                 "identified",
-                "backdoor_parents:"
-                + ",".join(str(p) for p in dag.predecessors(x)),
+                f"dowhy_backdoor:[{','.join(adjustment)}]",
             )
         ]
         bounds = _resample(scope, names, dag, data)
@@ -363,9 +395,16 @@ class ConditionalEffect:
 
     contract = Method(
         name="amarth.conditional",
-        version="1",
+        version="4",
         capabilities=("total", "heterogeneity", "robustness"),
-        assumptions=("causal_sufficiency", "independent_errors"),
+        assumptions=(
+            "causal_sufficiency",
+            "independent_errors",
+            "independent_sampling_units",
+            "pre_treatment_modifier",
+            "linear_effect_modification",
+            "overlap",
+        ),
         requirements=(
             "pre_treatment_modifier",
             "overlap",
@@ -410,14 +449,26 @@ class ConditionalEffect:
                     "requires_pre_treatment_modifier",
                 ),
             )
-        frame = scope.frame.copy()
-        frame[z] = [
-            (float(v),) for v in np.asarray(frame[z], dtype=np.float64).flat
-        ]
+        # A single unreplicated level must never disable the support check
+        # for the whole population. A wholly continuous modifier still needs
+        # independent design evidence for conditional overlap.
+        strata = scope.frame.groupby(z, observed=True)[x]
+        if scope.frame[z].nunique() < len(scope.frame) and (
+            strata.min().max() > min(plan.control, plan.intervention)
+            or strata.max().min() < max(plan.control, plan.intervention)
+        ):
+            return (
+                scope.record(
+                    self.contract,
+                    "identification",
+                    "abstained",
+                    "outside_modifier_support",
+                ),
+            )
         model = EmbeddingConfounderEstimator(refutation_simulations=0)
-        reduced = dag.copy()
-        reduced.remove_node(z)
-        result = model.estimate_effect(frame, x, y, z, reduced)
+        result = model.estimate_effect(
+            scope.frame, x, y, dag=dag, pre_treatment_modifier=z
+        )
         if (
             result is None
             or result.modifier_slope is None
@@ -437,7 +488,7 @@ class ConditionalEffect:
                 self.contract,
                 "identification",
                 "identified",
-                "pre_treatment_adjustment",
+                "conditional_backdoor",
             ),
             scope.record(
                 self.contract,

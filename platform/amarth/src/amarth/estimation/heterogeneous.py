@@ -1,7 +1,7 @@
 """Heterogeneous treatment effect estimation using DoWhy and EconML.
 
-Uses Double Machine Learning (DML) with LightGBM to handle high-dimensional
-embeddings (e.g., pgvector) as confounders while avoiding statistical bias.
+DoWhy identifies adjustment on the declared DAG. LinearDML models a
+declared pre-treatment scalar modifier. Vector preparation is descriptive.
 """
 
 from __future__ import annotations
@@ -11,12 +11,13 @@ from collections.abc import Buffer, Hashable, Sequence
 from dataclasses import dataclass
 from math import isfinite
 from time import perf_counter
-from typing import Protocol, TypedDict, runtime_checkable
+from typing import Protocol, TypedDict, TypeIs, runtime_checkable
 
 import lightgbm as lgb
 import networkx as nx
 import numpy as np
 import pandas as pd
+from amarth.estimation.dowhy import RefutationEvidence, refutation_options
 from dowhy import CausalModel
 from sklearn.decomposition import PCA
 from sklearn.exceptions import DataConversionWarning
@@ -57,6 +58,7 @@ class _DmlModel(Protocol):
         *,
         method_name: str,
         method_params: dict[str, object],
+        effect_modifiers: list[str],
     ) -> object: ...
 
     def refute_estimate(
@@ -68,8 +70,14 @@ class _DmlModel(Protocol):
         method_name: str,
         subset_fraction: float,
         num_simulations: int,
+        random_state: np.random.RandomState,
         n_jobs: int,
     ) -> object: ...
+
+
+@runtime_checkable
+class _BackdoorEstimand(Protocol):
+    def get_backdoor_variables(self) -> object: ...
 
 
 @runtime_checkable
@@ -93,12 +101,6 @@ class _ReportsPValue(Protocol):
     def pvalue(self) -> object: ...
 
 
-@runtime_checkable
-class _RefutationOutcome(Protocol):
-    @property
-    def new_effect(self) -> object: ...
-
-
 logger = get_logger(__name__)
 
 
@@ -114,6 +116,7 @@ class HeterogeneousEstimateResult:
     summary: str
     p_value: float | None
     modifier_slope: float | None = None
+    refutation: RefutationEvidence | None = None
 
 
 class _LightGbmNuisanceOptions(TypedDict):
@@ -129,7 +132,7 @@ class _LightGbmNuisanceOptions(TypedDict):
 
 
 class EmbeddingConfounderEstimator:
-    """Estimates causal effects controlling for high-dimensional embeddings."""
+    """Estimate heterogeneous effects with explicitly declared scalar roles."""
 
     __slots__ = (
         "discrete_treatment",
@@ -152,7 +155,8 @@ class EmbeddingConfounderEstimator:
             discrete_treatment: True if the treatment is categorical/boolean.
             max_embedding_components: Maximum PCA dimensions passed to DML.
             refutation_simulations: Bounded DoWhy subset refits; zero disables.
-            n_jobs: Thread limit for LightGBM and DoWhy refutation.
+            n_jobs: Thread limit for LightGBM. DoWhy draws subsets serially
+                from a fresh local stream for each estimate.
 
         Raises:
             ValueError: If a resource bound is invalid.
@@ -173,54 +177,31 @@ class EmbeddingConfounderEstimator:
         df: pd.DataFrame,
         treatment: str,
         outcome: str,
-        embedding_col: str,
+        embedding_col: str | None = None,
         dag: nx.DiGraph[Hashable] | None = None,
+        *,
+        pre_treatment_modifier: str | None = None,
     ) -> HeterogeneousEstimateResult | None:
-        """Estimates the causal effect controlling for the embedding vector.
+        """Fit LinearDML conditional on the supplied pre-treatment modifier.
 
-        When a graph is provided, its node keys identify additional dataframe
-        columns that may confound the treatment and outcome.
+        The caller supplies a fully observed causal DAG and asserts that the
+        scalar modifier was measured before treatment. DoWhy selects adjustment
+        variables. A modifier may have both roles only under that hypothesis.
+        Return None if identification or conditional adjustment fails.
 
         Raises:
-            ValueError: The embedding column is absent or ambiguous, the
-                vectors are invalid, or the generated features overlap
-                existing columns.
+            ValueError: A legacy embedding argument is supplied, roles are
+                ambiguous, or the DAG and observed scalar data disagree.
         """
+        if embedding_col is not None or not pre_treatment_modifier:
+            raise ValueError(
+                "DML requires an explicit pre-treatment scalar modifier"
+            )
+        modifier_name = pre_treatment_modifier
+        graph = _observed_graph(df, dag, treatment, outcome, modifier_name)
         n_samples = len(df)
-        df_processed, emb_feature_names = self._unpack_embeddings(
-            df, embedding_col
-        )
-
-        logger.info(
-            "embeddings_unpacked",
-            dimensions=len(emb_feature_names),
-            samples=n_samples,
-        )
-
-        confounders: set[Hashable] = set(emb_feature_names)
-        if dag is not None:
-            if treatment in dag:
-                confounders.update(dag.predecessors(treatment))
-            if outcome in dag:
-                confounders.update(dag.predecessors(outcome))
-
-            confounders.discard(treatment)
-            confounders.discard(outcome)
-
-            if treatment in dag:
-                confounders = {
-                    node
-                    for node in confounders
-                    if node not in dag or not nx.has_path(dag, treatment, node)
-                }
-
-        model = _dml_model(
-            df_processed,
-            treatment,
-            outcome,
-            sorted(confounders, key=str),
-            emb_feature_names,
-        )
+        modifiers = [modifier_name]
+        model = _dml_model(df.copy(), treatment, outcome, graph, modifiers)
 
         try:
             identified_estimand = model.identify_effect(
@@ -228,6 +209,11 @@ class EmbeddingConfounderEstimator:
             )
         except ValueError as e:
             logger.error("unidentifiable_effect", error_type=type(e).__name__)
+            return None
+
+        if not _valid_conditioning(
+            identified_estimand, graph, treatment, outcome, modifier_name
+        ):
             return None
 
         model_y, model_t, cv_folds = self._build_nuisance_models(n_samples)
@@ -243,6 +229,7 @@ class EmbeddingConfounderEstimator:
         estimate = model.estimate_effect(
             identified_estimand,
             method_name="backdoor.econml.dml.LinearDML",
+            effect_modifiers=modifiers,
             method_params={
                 "init_params": {
                     "model_y": model_y,
@@ -262,10 +249,10 @@ class EmbeddingConfounderEstimator:
             "dml_model_fitted",
             elapsed_seconds=round(perf_counter() - fit_started, 3),
             samples=n_samples,
-            dimensions=len(emb_feature_names),
+            dimensions=len(modifiers),
         )
 
-        effect_modifiers = df_processed.loc[:, emb_feature_names]
+        effect_modifiers = df.loc[:, modifiers]
         if not isinstance(estimate, _WithEstimator):
             raise TypeError("DoWhy returned an estimate without an estimator")
         estimator = estimate.estimator
@@ -275,35 +262,47 @@ class EmbeddingConfounderEstimator:
             )
 
         cates = _numerical_result(estimator.effect(effect_modifiers))
+        if (
+            cates.shape not in ((n_samples,), (n_samples, 1))
+            or not np.isfinite(cates).all()
+        ):
+            raise ValueError(
+                "LinearDML requires one finite effect per observation"
+            )
+        cates = cates.ravel()
         modifier_slope: float | None = None
-        if len(emb_feature_names) == 1 and cates.size == len(effect_modifiers):
-            modifier = effect_modifiers.to_numpy(dtype=np.float64).ravel()
-            centered = modifier - modifier.mean()
-            spread = float(centered @ centered)
-            if spread > 0:
-                modifier_slope = float(
-                    centered @ (cates.ravel() - cates.mean()) / spread
-                )
+        modifier = effect_modifiers.to_numpy(dtype=np.float64).ravel()
+        centered = modifier - modifier.mean()
+        spread = float(centered @ centered)
+        if spread > 0:
+            modifier_slope = float(centered @ (cates - cates.mean()) / spread)
         ate = np.mean(cates)
         cate_std = np.std(cates)
+        if (
+            not np.isfinite(ate)
+            or not np.isfinite(cate_std)
+            or (modifier_slope is not None and not np.isfinite(modifier_slope))
+        ):
+            raise ValueError("LinearDML produced a non-finite summary")
         p_value = _inference_p_value(estimator, effect_modifiers)
 
-        refutation_passed = False
+        refutation = RefutationEvidence("data_subset_refuter")
         if self.refutation_simulations > 0:
             refute_started = perf_counter()
             refute = model.refute_estimate(
                 identified_estimand,
                 estimate,
-                method_name="data_subset_refuter",
+                method_name=refutation.method,
                 subset_fraction=0.8,
                 num_simulations=self.refutation_simulations,
-                n_jobs=self.n_jobs,
+                **refutation_options(),
             )
-            if not isinstance(refute, _RefutationOutcome):
-                raise TypeError(
-                    "DoWhy returned a refutation without an effect result"
-                )
-            refutation_passed = refute.new_effect is not None
+            refutation = RefutationEvidence.from_dowhy(
+                refute,
+                method=refutation.method,
+                ate=float(ate),
+                simulations=self.refutation_simulations,
+            )
             logger.info(
                 "dml_refutation_completed",
                 elapsed_seconds=round(perf_counter() - refute_started, 3),
@@ -316,7 +315,8 @@ class EmbeddingConfounderEstimator:
             ate=float(ate),
             cate_std=float(cate_std),
             modifier_slope=modifier_slope,
-            refutation_passed=refutation_passed,
+            refutation_passed=refutation.passed,
+            refutation=refutation,
             summary=str(estimate),
             p_value=p_value,
         )
@@ -371,10 +371,14 @@ class EmbeddingConfounderEstimator:
 
         return model_y, model_t, cv_folds
 
-    def _unpack_embeddings(
+    def prepare_embeddings(
         self, df: pd.DataFrame, col_name: str
     ) -> tuple[pd.DataFrame, list[str]]:
-        """Expands validated embeddings into scalar columns with the same index."""
+        """Prepare features without assigning them a causal or adjustment role.
+
+        PCA can discard confounding information. A projection does not
+        inherit the causal role of its inputs.
+        """
         column = df.get(col_name)
         if not isinstance(column, pd.Series):
             raise ValueError(
@@ -439,11 +443,85 @@ def _project_embeddings(
     return result
 
 
+def _observed_graph(
+    frame: pd.DataFrame,
+    dag: nx.DiGraph[Hashable] | None,
+    treatment: str,
+    outcome: str,
+    modifier: str,
+) -> nx.DiGraph[Hashable]:
+    """Require one observed scalar per node and a pre-treatment parent of Y."""
+    roles = {treatment, outcome, modifier}
+    if (
+        dag is None
+        or not nx.is_directed_acyclic_graph(dag)
+        or dag.is_multigraph()
+        or len(roles) != 3
+        or not roles.issubset(dag)
+        or not frame.columns.is_unique
+        or set(frame.columns) != set(dag)
+        or not all(isinstance(node, str) for node in dag)
+        or any(
+            data.get("status") == "conflict_dir"
+            for _, _, data in dag.edges(data=True)
+        )
+    ):
+        raise ValueError(
+            "DML requires a complete observed DAG with distinct scalar roles"
+        )
+    if (
+        not nx.has_path(dag, treatment, outcome)
+        or not dag.has_edge(modifier, outcome)
+        or nx.has_path(dag, treatment, modifier)
+    ):
+        raise ValueError(
+            "DML requires a treatment path and a pre-treatment modifier"
+        )
+    if (
+        frame.empty
+        or frame.select_dtypes(exclude=[np.integer, np.floating]).shape[1]
+        or not np.isfinite(frame.to_numpy(dtype=np.float64)).all()
+    ):
+        raise ValueError("DML requires finite observed scalar columns")
+    return dag.copy()
+
+
+def _is_adjustment(value: object) -> TypeIs[list[object]]:
+    return isinstance(value, list)
+
+
+def _valid_conditioning(
+    estimand: object,
+    dag: nx.DiGraph[Hashable],
+    treatment: str,
+    outcome: str,
+    modifier: str,
+) -> bool:
+    """Check that adding the modifier leaves backdoor paths blocked."""
+    if not isinstance(estimand, _BackdoorEstimand):
+        return False
+    adjustment = estimand.get_backdoor_variables()
+    if not _is_adjustment(adjustment):
+        return False
+    conditioned: set[Hashable] = {modifier}
+    for node in adjustment:
+        if (
+            not isinstance(node, str)
+            or node not in dag
+            or nx.has_path(dag, treatment, node)
+        ):
+            return False
+        conditioned.add(node)
+    backdoor = dag.copy()
+    backdoor.remove_edges_from(list(backdoor.out_edges(treatment)))
+    return nx.is_d_separator(backdoor, {treatment}, {outcome}, conditioned)
+
+
 def _dml_model(
     data: pd.DataFrame,
     treatment: str,
     outcome: str,
-    confounders: list[Hashable],
+    dag: nx.DiGraph[Hashable],
     modifiers: list[str],
 ) -> _DmlModel:
     """Binds the untyped DoWhy class to its DML operations."""
@@ -451,9 +529,8 @@ def _dml_model(
         data=data,
         treatment=treatment,
         outcome=outcome,
-        common_causes=confounders,
         effect_modifiers=modifiers,
-        graph=None,
+        graph=dag,
     )
 
 
@@ -481,10 +558,22 @@ def _inference_p_value(
         )
         if not isinstance(inference, _ReportsPValue):
             raise TypeError("EconML did not expose a p-value")
-        raw_p = _numerical_result(inference.pvalue())
-        first = next(raw_p.flat, None)
-        if first is not None and isfinite(first):
-            return min(1.0, max(0.0, float(first)))
+        # A scalar contrast cannot select one outcome from a vector. Check
+        # the source type before coercion, which turns a boolean into 0 or 1.
+        raw = inference.pvalue()
+        if isinstance(raw, bool) or np.ma.isMaskedArray(raw):
+            return None
+        if isinstance(raw, Buffer) and memoryview(raw).format not in (
+            "d",
+            "f",
+            "e",
+        ):
+            return None
+        values = _numerical_result(raw)
+        if values.size == 1:
+            probability = float(values.item())
+            if isfinite(probability) and 0.0 <= probability <= 1.0:
+                return probability
     except Exception as error:
         logger.warning(
             "failed_to_extract_p_value", error_type=type(error).__name__

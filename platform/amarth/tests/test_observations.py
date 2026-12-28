@@ -5,12 +5,28 @@ from datetime import UTC, datetime, timedelta
 import numpy as np
 import pytest
 from amarth import (
+    CausalLink,
     GraphRelationshipObservation,
     Observation,
     ObservationWindow,
     prepare_observation_window,
 )
 from pydantic import ValidationError
+
+
+def test_link_without_structural_evidence_defaults_to_ineligible() -> None:
+    """Missing eligibility must never turn into a counterfactual claim."""
+    link = CausalLink(
+        source_feature="x",
+        target_feature="y",
+        confidence_score=1.0,
+        time_lag_seconds=1.0,
+        lag_steps=1,
+        effect_size=0.8,
+        stability=1.0,
+        method="tigramite.pcmci",
+    )
+    assert link.supports_counterfactual is False
 
 
 def test_prepare_observation_window_joins_multimodal_features() -> None:

@@ -1,0 +1,221 @@
+//! Offline qualification peer. Public inputs and controlled permissions
+//! only. Never expose this test binary as a scientific or IAM service.
+
+mod anchor;
+mod layout;
+
+use std::collections::BTreeSet;
+use std::io::{self, Read};
+use std::num::NonZeroU32;
+use std::process::ExitCode;
+
+use galadril_ontology::authorization::{Clearance, Computation, Flow};
+use galadril_ontology::connection::{Connection, Stage};
+use galadril_ontology::knowledge::{
+    Dependency, Gate, Identity, ListPosition, ListView, Partition, ResultKind,
+    ScientificContract, ScientificInput, ScientificRead, ScientificRoot,
+};
+use galadril_ontology::shapes::Schema;
+use galadril_ontology::{
+    Classification, ModuleVersion, Ontology, TypeRef, Version,
+};
+use sha2::{Digest, Sha256};
+use study_receipts::{Evidence, Presentation, SCHEMA};
+
+type Error = Box<dyn std::error::Error>;
+
+struct Study {
+    subject: (&'static str, &'static str),
+    run: &'static str,
+    count: u32,
+    partition: Partition,
+    control: [u8; 32],
+    kinds: &'static [&'static str],
+}
+
+fn endpoint(
+    study: &Study,
+    port: &str,
+    kind: &str,
+) -> Result<ScientificContract, Error> {
+    let owner =
+        ModuleVersion::new("gol.science".parse()?, Version::new(1, 0, 0));
+    let body = serde_json::from_value(serde_json::json!({"fields":{
+        "contractModule":port,"contractVersion":"1.0.0","contractName":kind,
+        "subjectModule":study.subject.0,"subjectVersion":"1.0.0","subjectName":study.subject.1,
+        "payloadModule":"study.evidence","payloadVersion":"1.0.0","payloadName":"Receipt",
+        "kind":kind
+    }}))?;
+    Ok(ScientificContract::decode(
+        &owner.reference("ResultContract".parse()?),
+        &body,
+    )?)
+}
+
+fn context() -> Result<Computation, Error> {
+    Ok(Computation::from_inputs(
+        Clearance::new(Classification::Restricted),
+        Flow::new(Classification::Public),
+    )?)
+}
+
+/// Each slot uses a separate run and obligation for the same underlying
+/// study. The host resolves all authority handles independently of stdin.
+fn review(
+    study: &Study,
+    kind: &str,
+    view: &ListView<'_>,
+    gate: &Gate<'_>,
+    original: Evidence<'_>,
+    roots: &[ScientificRoot<'_>],
+    proposed: Evidence<'_>,
+) -> Result<ResultKind, Error> {
+    let source = endpoint(study, "study.producer", kind)?;
+    let target = endpoint(study, "study.review", kind)?;
+    let read = ScientificRead::check(&source, &target, view)?;
+    let partition = gate.control.partition();
+    let run =
+        Identity::new("experiment".parse()?, source.key().clone(), study.run)?;
+    let bytes = original.canonical()?;
+    let aliases = BTreeSet::new();
+    let values = [bytes.as_slice()];
+    let payload =
+        view.observe(&mut context()?, &aliases, view.requirements(), &values)?;
+    let obligation = Sha256::new()
+        .chain_update(kind)
+        .chain_update(&bytes)
+        .finalize();
+    let seal =
+        Dependency::new(partition, obligation.into(), gate.sink.clone())?;
+    let manifest = ScientificInput {
+        producer: &source,
+        run: &run,
+        payload: &payload,
+        seal: &seal,
+        expected_roots: study.count,
+        roots,
+    };
+    let offer = Presentation {
+        producer: &source,
+        recipient: &target,
+        run: &run,
+        partition,
+        evidence: proposed,
+    };
+    let mut required = BTreeSet::from([study.control, obligation.into()]);
+    required.extend(original.roster.iter().copied());
+    let mut stages = Vec::new();
+    let checked = offer.review(
+        &read,
+        gate,
+        &mut context()?,
+        &manifest,
+        |stage, obligations| {
+            stages.push(stage);
+            // Distinct input guards plus the result and query guards.
+            (required.len() == roots.len() + 2 && obligations == &required)
+                .then_some(partition)
+        },
+    )?;
+    if stages != [Stage::Read, Stage::Release] ||
+        checked.label() != gate.sink ||
+        checked.value().input().producer.kind() != source.kind() ||
+        !std::ptr::eq(checked.value().input(), &raw const manifest)
+    {
+        return Err("unreviewed result".into());
+    }
+    Ok(checked.value().input().producer.kind())
+}
+
+fn inspect(
+    study: &Study,
+    admitted: Evidence<'_>,
+    proposed: Evidence<'_>,
+) -> Result<Vec<ResultKind>, Error> {
+    let schema = Schema::compile(SCHEMA)?;
+    let module = Ontology::new(schema.module().clone());
+    let ty = TypeRef::List {
+        element: Box::new(TypeRef::Named(
+            schema.module().reference("Receipt".parse()?),
+        )),
+        max_length: NonZeroU32::MIN,
+    };
+    let view =
+        ListView::check(&schema, &module, &ty, &ty, ListPosition::Read)?;
+    let partition = study.partition;
+    let control = Dependency::new(
+        partition,
+        study.control,
+        Flow::new(Classification::Restricted),
+    )?;
+    let sink = Flow::new(Classification::Restricted);
+    let route = Connection {
+        purpose: "audit".parse()?,
+        destination: "laboratory".parse()?,
+    };
+    let gate = Gate {
+        control: &control,
+        sink: &sink,
+        route: &route,
+    };
+    let dependencies = admitted
+        .roster
+        .iter()
+        .map(|id| Dependency::new(partition, *id, sink.clone()))
+        .collect::<Result<Vec<_>, _>>()?;
+    let roots = admitted
+        .roster
+        .iter()
+        .zip(&dependencies)
+        .map(|(&occurrence, dependency)| ScientificRoot {
+            occurrence,
+            dependency,
+        })
+        .collect::<Vec<_>>();
+    study
+        .kinds
+        .iter()
+        .map(|kind| {
+            review(study, kind, &view, &gate, admitted, &roots, proposed)
+        })
+        .collect()
+}
+
+fn run() -> Result<Vec<ResultKind>, Error> {
+    let mut raw = Vec::new();
+    io::stdin().lock().take(32769).read_to_end(&mut raw)?;
+    if raw.len() > 32768 {
+        return Err("oversized input".into());
+    }
+    // The test supervisor chooses the manifest. No selector travels in stdin.
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    match args.as_slice() {
+        [cut] => return anchor::inspect_cut(cut, &raw),
+        [] => {},
+        _ => return Err("unknown study".into()),
+    }
+    let request: layout::Offer = serde_json::from_slice(&raw)?;
+    let original = layout::reference()?;
+    let proposed = request.proposed()?;
+    let study = Study {
+        subject: ("study.oats", "GrainContrast"),
+        run: "yates_1931_v1",
+        count: 72,
+        partition: Partition::new([1; 32], [2; 32])?,
+        control: [3; 32],
+        kinds: &["Mechanism", "Identification", "Estimate"],
+    };
+    inspect(&study, original.evidence(), proposed.evidence())
+}
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(kinds) => {
+            let names: Vec<_> =
+                kinds.iter().map(|kind| format!("{kind:?}")).collect();
+            println!("{}", names.join(" "));
+            ExitCode::SUCCESS
+        },
+        Err(_) => ExitCode::FAILURE,
+    }
+}

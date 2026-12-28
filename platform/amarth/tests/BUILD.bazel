@@ -1,7 +1,93 @@
 load("@rules_python//python:defs.bzl", "py_test")
+load("@rules_rust//rust:defs.bzl", "rust_binary")
 
 # gazelle:resolve py amarth.estimation.dowhy //platform/amarth/src/amarth
 # gazelle:resolve py amarth.estimation.heterogeneous //platform/amarth/src/amarth
+
+rust_binary(
+    name = "review_oats",
+    testonly = True,
+    srcs = glob(["receipts/*.rs"]),
+    compile_data = [
+        "fixtures/anchor-1.json",
+        "fixtures/anchor-2.json",
+        "fixtures/yates.oats.txt",
+        "fixtures/yates.replay.json",
+        "//platform/amarth:IDENTITY_STUDY.md",
+        "//platform/amarth:PAIRED_TRIAL.md",
+    ],
+    crate_root = "receipts/main.rs",
+    edition = "2024",
+    deps = [
+        "//platform/knowledge/receipts:study_receipts",
+        "@crates//:galadril-ontology",
+        "@crates//:serde",
+        "@crates//:serde_json",
+        "@crates//:sha2",
+    ],
+)
+
+py_test(
+    name = "test_identity_transfer",
+    srcs = ["test_identity_transfer.py"],
+    data = [
+        ":review_oats",
+        "fixtures/anchor-1.json",
+        "fixtures/anchor-2.json",
+    ],
+    legacy_create_init = False,
+    deps = ["//platform/amarth/src/amarth/trials"],
+)
+
+py_test(
+    name = "test_transfer",
+    srcs = ["test_transfer.py"],
+    data = [
+        ":review_oats",
+        "fixtures/yates.oats.txt",
+        "fixtures/yates.replay.json",
+        "//platform/amarth:PAIRED_TRIAL.md",
+    ],
+    legacy_create_init = False,
+    deps = ["//platform/amarth/src/amarth/trials"],
+)
+
+py_test(
+    name = "test_static",
+    srcs = ["test_static.py"],
+    legacy_create_init = False,
+    deps = [
+        "//platform/amarth/src/amarth/discovery:static_provider",
+        "@pip//numpy",
+        "@pip//pydantic",
+    ],
+)
+
+py_test(
+    name = "test_environments",
+    srcs = ["test_environments.py"],
+    legacy_create_init = False,
+    deps = [
+        "//platform/amarth/src/amarth/discovery:environment_provider",
+        "@pip//causal_learn",
+        "@pip//numpy",
+        "@pip//pydantic",
+    ],
+)
+
+py_test(
+    name = "test_paired",
+    srcs = ["test_paired.py"],
+    data = [
+        "fixtures/yates.oats.txt",
+        "fixtures/yates.replay.json",
+    ],
+    legacy_create_init = False,
+    deps = [
+        "//platform/amarth/src/amarth",
+        "//platform/amarth/src/amarth/trials",
+    ],
+)
 
 py_test(
     name = "test_observations",
@@ -24,6 +110,7 @@ py_test(
         "@pip//numpy",
         "@pip//pandas",
         "@pip//pytest",
+        "@pip//tigramite",
     ],
 )
 
@@ -69,6 +156,7 @@ py_test(
     legacy_create_init = False,
     deps = [
         "//platform/amarth/src/amarth",
+        "@pip//dowhy",
         "@pip//networkx",
         "@pip//numpy",
         "@pip//pandas",
@@ -100,6 +188,7 @@ py_test(
         "@pip//numpy",
         "@pip//pandas",
         "@pip//pytest",
+        "@pip//tigramite",
     ],
 )
 
@@ -151,5 +240,30 @@ py_test(
     deps = [
         "//platform/amarth/src/amarth",
         "@pip//pytest",
+    ],
+)
+
+py_test(
+    name = "test_temporal",
+    srcs = ["test_temporal.py"],
+    legacy_create_init = False,
+    deps = [
+        "//platform/amarth/src/amarth/discovery:temporal_provider",
+        "@pip//numpy",
+        "@pip//pydantic",
+        "@pip//tigramite",
+    ],
+)
+
+py_test(
+    name = "test_regimes",
+    srcs = ["test_regimes.py"],
+    legacy_create_init = False,
+    deps = [
+        "//platform/amarth/src/amarth/discovery:regime_provider",
+        "//platform/amarth/src/amarth/discovery:temporal_provider",
+        "@pip//numpy",
+        "@pip//pydantic",
+        "@pip//tigramite",
     ],
 )

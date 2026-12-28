@@ -1,6 +1,30 @@
 load("@rules_python//python:defs.bzl", "py_library")
 
 py_library(
+    name = "static_provider",
+    srcs = ["constraint.py"],
+    imports = ["../.."],
+    visibility = ["//platform/amarth:__subpackages__"],
+    deps = [
+        "@pip//causal_learn",  # keep
+        "@pip//numpy",
+        "@pip//pydantic",
+    ],
+)
+
+py_library(
+    name = "environment_provider",
+    srcs = ["environments.py"],
+    imports = ["../.."],
+    visibility = ["//platform/amarth:__subpackages__"],
+    deps = [
+        "@pip//causal_learn",
+        "@pip//numpy",
+        "@pip//pydantic",
+    ],
+)
+
+py_library(
     name = "discovery",
     srcs = [
         "__init__.py",
@@ -14,6 +38,35 @@ py_library(
         "@pip//numpy",
         "@pip//pandas",
         "@pip//structlog",
+        "@pip//tigramite",
+    ],
+)
+
+py_library(
+    name = "temporal_provider",
+    srcs = ["temporal.py"],
+    imports = ["../.."],
+    visibility = ["//platform/amarth:__subpackages__"],
+    deps = [
+        "@pip//joblib",  # keep
+        "@pip//numpy",
+        "@pip//pydantic",
+        "@pip//tigramite",
+    ],
+)
+
+py_library(
+    name = "regime_provider",
+    srcs = ["regimes.py"],
+    imports = ["../.."],
+    visibility = ["//platform/amarth:__subpackages__"],
+    deps = [
+        ":temporal_provider",
+        "@pip//networkx",  # keep
+        "@pip//numpy",
+        "@pip//ortools",  # keep
+        "@pip//pydantic",
+        "@pip//scikit_learn",  # keep
         "@pip//tigramite",
     ],
 )
