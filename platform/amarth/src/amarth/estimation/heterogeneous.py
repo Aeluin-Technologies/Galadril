@@ -9,7 +9,7 @@ from __future__ import annotations
 import warnings
 from collections.abc import Buffer, Hashable, Sequence
 from dataclasses import dataclass
-from math import isfinite
+from math import isclose, isfinite
 from time import perf_counter
 from typing import Protocol, TypedDict, TypeIs, runtime_checkable
 
@@ -93,7 +93,20 @@ class _PredictsEffects(Protocol):
 
 @runtime_checkable
 class _InfersAte(Protocol):
-    def ate_inference(self, modifiers: _EmbeddingMatrix, /) -> object: ...
+    def ate_inference(
+        self, modifiers: _EmbeddingMatrix, /, *, T0: int, T1: int
+    ) -> object: ...
+
+
+@runtime_checkable
+class _ReportsMeanInterval(Protocol):
+    @property
+    def pred(self) -> object: ...
+
+    @property
+    def mean_point(self) -> object: ...
+
+    def conf_int_mean(self, *, alpha: float) -> object: ...
 
 
 @runtime_checkable
@@ -106,7 +119,14 @@ logger = get_logger(__name__)
 
 @dataclass
 class HeterogeneousEstimateResult:
-    """Container for Heterogeneous Causal Estimation results."""
+    """LinearDML effects per unit of treatment.
+
+    observed_mean_ci95 is EconML's nominal 95% confidence interval for
+    the equally weighted mean conditional effect at the observed modifiers.
+    It conditions on these rows and excludes population sampling of X.
+    It does not bound individual effects or certify overlap, independent
+    units, identification or empirical coverage. Missing evidence is None.
+    """
 
     treatment: str
     outcome: str
@@ -117,6 +137,7 @@ class HeterogeneousEstimateResult:
     p_value: float | None
     modifier_slope: float | None = None
     refutation: RefutationEvidence | None = None
+    observed_mean_ci95: tuple[float, float] | None = None
 
 
 class _LightGbmNuisanceOptions(TypedDict):
@@ -311,7 +332,9 @@ class EmbeddingConfounderEstimator:
             or (modifier_slope is not None and not np.isfinite(modifier_slope))
         ):
             raise ValueError("LinearDML produced a non-finite summary")
-        p_value = _inference_p_value(estimator, effect_modifiers)
+        p_value, observed_mean_ci95 = _mean_inference(
+            estimator, effect_modifiers, cates, float(ate)
+        )
 
         refutation = RefutationEvidence("data_subset_refuter")
         if self.refutation_simulations > 0:
@@ -346,6 +369,7 @@ class EmbeddingConfounderEstimator:
             refutation=refutation,
             summary=str(estimate),
             p_value=p_value,
+            observed_mean_ci95=observed_mean_ci95,
         )
 
     def _build_nuisance_models(
@@ -611,10 +635,13 @@ def _numerical_result(value: object) -> _EmbeddingMatrix:
     raise TypeError("EconML returned a non-numeric result")
 
 
-def _inference_p_value(
-    estimator: _PredictsEffects, modifiers: pd.DataFrame
-) -> float | None:
-    """Reads optional ATE inference while keeping third-party failures private."""
+def _mean_inference(
+    estimator: _PredictsEffects,
+    modifiers: pd.DataFrame,
+    cates: _EmbeddingMatrix,
+    ate: float,
+) -> tuple[float | None, tuple[float, float] | None]:
+    """Request the same unit contrast once and extract each field separately."""
     try:
         if not isinstance(estimator, _WithEstimator):
             raise TypeError("DoWhy did not expose the fitted EconML estimator")
@@ -622,8 +649,19 @@ def _inference_p_value(
         if not isinstance(fitted, _InfersAte):
             raise TypeError("EconML did not expose ATE inference")
         inference = fitted.ate_inference(
-            modifiers.to_numpy(dtype=np.float64, copy=False)
+            modifiers.to_numpy(dtype=np.float64, copy=False), T0=0, T1=1
         )
+    except Exception as error:
+        logger.warning(
+            "failed_to_extract_p_value", error_type=type(error).__name__
+        )
+        return None, None
+    return _inference_p_value(inference), _mean_interval(inference, cates, ate)
+
+
+def _inference_p_value(inference: object) -> float | None:
+    """Read the optional two-sided test independently of interval support."""
+    try:
         if not isinstance(inference, _ReportsPValue):
             raise TypeError("EconML did not expose a p-value")
         # A scalar contrast cannot select one outcome from a vector. Check
@@ -647,3 +685,59 @@ def _inference_p_value(
             "failed_to_extract_p_value", error_type=type(error).__name__
         )
     return None
+
+
+def _floating_result(raw: object) -> _EmbeddingMatrix:
+    """Check masks and dtype before coercion can erase either."""
+    if np.ma.isMaskedArray(raw):
+        raise ValueError("Masked inference result")
+    if type(raw) is float or (
+        isinstance(raw, Buffer) and memoryview(raw).format in ("d", "f", "e")
+    ):
+        return _numerical_result(raw)
+    raise TypeError("Expected floating-point inference result")
+
+
+def _mean_scalar(raw: object) -> float:
+    values = _floating_result(raw)
+    if values.shape not in ((), (1,)) or not np.isfinite(values).all():
+        raise ValueError("Expected one finite scalar for the mean contrast")
+    return float(values.item())
+
+
+def _bounds(raw: object) -> TypeIs[tuple[object, object]]:
+    return isinstance(raw, tuple) and len(raw) == 2
+
+
+def _mean_interval(
+    inference: object, cates: _EmbeddingMatrix, ate: float
+) -> tuple[float, float] | None:
+    """Bind EconML's normal interval to the same ordered conditional effects."""
+    try:
+        if not isinstance(inference, _ReportsMeanInterval):
+            return None
+        predictions = _floating_result(inference.pred)
+        if predictions.shape not in ((cates.size,), (cates.size, 1)):
+            return None
+        if not np.allclose(predictions.ravel(), cates, rtol=0, atol=1e-10):
+            return None
+        mean = _mean_scalar(inference.mean_point)
+        if not isclose(mean, ate, rel_tol=0, abs_tol=1e-10):
+            return None
+
+        bounds = inference.conf_int_mean(alpha=0.05)
+        if not _bounds(bounds):
+            return None
+        lower, upper = _mean_scalar(bounds[0]), _mean_scalar(bounds[1])
+        if not lower < mean < upper:
+            return None
+        # The pinned LinearDML interval is symmetric about this mean.
+        center = 0.5 * lower + 0.5 * upper
+        if not isclose(center, mean, rel_tol=1e-12, abs_tol=1e-10):
+            return None
+        return lower, upper
+    except Exception as error:
+        logger.warning(
+            "failed_to_extract_mean_interval", error_type=type(error).__name__
+        )
+        return None
