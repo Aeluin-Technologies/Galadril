@@ -131,6 +131,18 @@ class _LightGbmNuisanceOptions(TypedDict):
     verbose: int
 
 
+class UnsupportedTreatmentContrast(ValueError):
+    """The projected observations contradict the requested support profile."""
+
+    def __init__(self, *, modifier_only: bool) -> None:
+        self.reason = (
+            "outside_modifier_support"
+            if modifier_only
+            else "outside_adjustment_support"
+        )
+        super().__init__(self.reason)
+
+
 class EmbeddingConfounderEstimator:
     """Estimate heterogeneous effects with explicitly declared scalar roles."""
 
@@ -181,15 +193,21 @@ class EmbeddingConfounderEstimator:
         dag: nx.DiGraph[Hashable] | None = None,
         *,
         pre_treatment_modifier: str | None = None,
+        contrast: tuple[float, float] = (0.0, 1.0),
     ) -> HeterogeneousEstimateResult | None:
         """Fit LinearDML conditional on the supplied pre-treatment modifier.
 
         The caller supplies a fully observed causal DAG and asserts that the
         scalar modifier was measured before treatment. DoWhy selects adjustment
         variables. A modifier may have both roles only under that hypothesis.
+        The requested control and intervention constrain empirical support.
+        The fitted linear effect is still per unit of treatment. The caller
+        scales that effect once by the signed change in treatment.
         Return None if identification or conditional adjustment fails.
 
         Raises:
+            UnsupportedTreatmentContrast: The empirical treatment range in an
+                observed adjustment stratum excludes a requested endpoint.
             ValueError: A legacy embedding argument is supplied, roles are
                 ambiguous, or the DAG and observed scalar data disagree.
         """
@@ -211,10 +229,12 @@ class EmbeddingConfounderEstimator:
             logger.error("unidentifiable_effect", error_type=type(e).__name__)
             return None
 
-        if not _valid_conditioning(
+        conditioning = _conditioning_set(
             identified_estimand, graph, treatment, outcome, modifier_name
-        ):
+        )
+        if conditioning is None:
             return None
+        _require_support(df, treatment, modifier_name, conditioning, contrast)
 
         model_y, model_t, cv_folds = self._build_nuisance_models(n_samples)
 
@@ -490,31 +510,65 @@ def _is_adjustment(value: object) -> TypeIs[list[object]]:
     return isinstance(value, list)
 
 
-def _valid_conditioning(
+def _conditioning_set(
     estimand: object,
     dag: nx.DiGraph[Hashable],
     treatment: str,
     outcome: str,
     modifier: str,
-) -> bool:
-    """Check that adding the modifier leaves backdoor paths blocked."""
+) -> tuple[str, ...] | None:
+    """Retain the adjustment actually checked with the modifier for this DAG."""
     if not isinstance(estimand, _BackdoorEstimand):
-        return False
+        return None
     adjustment = estimand.get_backdoor_variables()
     if not _is_adjustment(adjustment):
-        return False
-    conditioned: set[Hashable] = {modifier}
+        return None
+    conditioned = {modifier}
     for node in adjustment:
         if (
             not isinstance(node, str)
             or node not in dag
             or nx.has_path(dag, treatment, node)
         ):
-            return False
+            return None
         conditioned.add(node)
     backdoor = dag.copy()
     backdoor.remove_edges_from(list(backdoor.out_edges(treatment)))
-    return nx.is_d_separator(backdoor, {treatment}, {outcome}, conditioned)
+    if not nx.is_d_separator(backdoor, {treatment}, {outcome}, conditioned):
+        return None
+    return tuple(sorted(conditioned))
+
+
+def _require_support(
+    frame: pd.DataFrame,
+    treatment: str,
+    modifier: str,
+    conditioning: tuple[str, ...],
+    contrast: tuple[float, float],
+) -> None:
+    """Reject range violations on the joint projection of repeated levels.
+
+    A continuous column with entirely distinct measurements must not hide a
+    violation on a repeated covariate. Keep singleton cells of repeated axes.
+    Passing this necessary check cannot certify positivity between observations.
+    """
+    control, intervention = contrast
+    if (
+        not isfinite(control)
+        or not isfinite(intervention)
+        or control == intervention
+    ):
+        raise ValueError("Invalid treatment contrast")
+    low, high = sorted(contrast)
+    doses = frame[treatment]
+    if doses.min() > low or doses.max() < high:
+        raise UnsupportedTreatmentContrast(modifier_only=False)
+    levels = [name for name in conditioning if not frame[name].is_unique]
+    if not levels:
+        return
+    strata = frame.groupby(levels, observed=True, sort=False)[treatment]
+    if strata.min().max() > low or strata.max().min() < high:
+        raise UnsupportedTreatmentContrast(modifier_only=levels == [modifier])
 
 
 def _dml_model(
