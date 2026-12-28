@@ -1,0 +1,145 @@
+"""Private, prospective cost of exactly one independently approved contrast."""
+
+from dataclasses import dataclass
+from hashlib import sha256
+from typing import Annotated, Literal, Protocol
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from amarth.dossier import Digest
+from amarth.experiment import Name
+from amarth.study import FollowUpReview, review_follow_up
+
+type _Count = Annotated[int, Field(ge=0, le=2**63 - 1)]
+
+
+class Basis(BaseModel):
+    """External design and prices, fixed before independent acquisition.
+
+    The protocol digest binds the environment, population, response scale,
+    horizon and all assumptions of the balanced Gaussian profile. The owner
+    must authenticate this declaration separately from both study documents.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+        strict=True,
+        frozen=True,
+        allow_inf_nan=False,
+        revalidate_instances="always",
+        hide_input_in_errors=True,
+    )
+    profile: Literal["fixed_balanced_gaussian_v1"]
+    parent_run: Digest
+    parent_sha256: Digest
+    child_sha256: Digest
+    protocol_sha256: Digest
+    minimum_difference: float = Field(gt=0)
+    variance_upper_bound: float = Field(gt=0)
+    fixed_cost: _Count
+    unit_cost: int = Field(ge=1, le=2**63 - 1)
+    accounting_unit: Name
+    available: _Count
+    capacity: _Count
+
+    def digest(self) -> str:
+        """Hash the validated v1 encoding, including every resource limit."""
+        checked = Basis.model_validate(self, strict=True)
+        return sha256(checked.model_dump_json().encode()).hexdigest()
+
+
+@dataclass(frozen=True, slots=True)
+class Boundary:
+    """Consecutive integer arm sizes bracketing the stipulated power."""
+
+    per_arm: int
+    previous_power: float
+    power: float
+    provider: str
+    alpha: float = 0.05
+    target: float = 0.8
+
+
+class PowerAnalysis(Protocol):
+    """Find a proposed boundary under the fixed single-test design."""
+
+    def __call__(self, delta: float, variance: float, /) -> Boundary: ...
+
+
+@dataclass(frozen=True, slots=True)
+class Quote:
+    """An indivisible measurement plan. Shortages cannot change its size."""
+
+    design: Boundary
+    required: int
+    cost: int
+    shortfall: int
+    missing_units: int
+    requires_review: Literal[True] = True
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class Review:
+    """Keep all rival names, probes, refusals and approvals in scope."""
+
+    follow_up: FollowUpReview
+    basis: Basis
+    quote: Quote | None
+
+
+def _fingerprint(document: str) -> str:
+    if len(document) > 1_048_576:
+        raise ValueError("Oversized study document")
+    return sha256(document.encode()).hexdigest()
+
+
+def propose_budget(
+    parent_run: str,
+    parent_raw: str,
+    child_raw: str,
+    basis: Basis,
+    expected_digest: str,
+    analysis: PowerAnalysis,
+) -> Review:
+    """Bind the plan before scientific work and charge one shared contrast."""
+    checked = Basis.model_validate(basis, strict=True)
+    if (
+        checked.digest() != expected_digest
+        or checked.parent_run != parent_run
+        or checked.parent_sha256 != _fingerprint(parent_raw)
+        or checked.child_sha256 != _fingerprint(child_raw)
+    ):
+        raise ValueError("Unbound planning input")
+    review = review_follow_up(parent_run, parent_raw, child_raw)
+    if not review.requests:
+        return Review(review, checked, None)
+    if (
+        len(
+            {
+                (r.design, r.treatment, r.outcome, r.control, r.intervention)
+                for r in review.requests
+            }
+        )
+        != 1
+    ):
+        raise ValueError("Multiple distinct contrasts")
+    size = analysis(checked.minimum_difference, checked.variance_upper_bound)
+    if (
+        size.per_arm < 3
+        or size.alpha != 0.05
+        or size.target != 0.8
+        or not 0 <= size.previous_power < size.target <= size.power <= 1
+    ):
+        raise ValueError("Unverified integer power boundary")
+    total = 2 * size.per_arm
+    cost = checked.fixed_cost + total * checked.unit_cost
+    if cost > 2**63 - 1:
+        raise ValueError("Cost exceeds accounting range")
+    quote = Quote(
+        size,
+        total,
+        cost,
+        max(0, cost - checked.available),
+        max(0, total - checked.capacity),
+    )
+    return Review(review, checked, quote)
