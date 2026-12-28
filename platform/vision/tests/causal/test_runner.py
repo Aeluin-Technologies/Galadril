@@ -400,7 +400,9 @@ async def test_relationship_observation_uses_the_bounded_window(
 
 @pytest.mark.anyio
 @pytest.mark.usefixtures("admitted_sql_transport")
-@pytest.mark.parametrize("substitution", ["none", "plan", "document", "window"])
+@pytest.mark.parametrize(
+    "substitution", ["none", "plan", "document", "window", "adjustment"]
+)
 async def test_simulation_is_preserved_without_certifying_counterfactuals(
     substitution: str,
 ) -> None:
@@ -463,6 +465,35 @@ async def test_simulation_is_preserved_without_certifying_counterfactuals(
         report = investigate(plan, inputs, predecessor=predecessor)
         if substitution == "document":
             return report.model_copy(update={"evidence": "f" * 64})
+        if substitution == "adjustment":
+            # Recommit a structurally invalid adjustment on the same roster.
+            # A byte integrity check alone would admit this response.
+            from amarth.dossier import Basis
+
+            rows = tuple(
+                r.model_copy(update={"detail": "dowhy_backdoor:[y]"})
+                if r.kind == "identification"
+                else r
+                for r in report.records
+            )
+            edited = report.model_copy(update={"records": rows})
+            dossier = edited.dossier
+            digest = hashlib.sha256(b"amarth.scalar.dossier.v1\0")
+            digest.update(edited.model_dump_json(exclude={"dossier"}).encode())
+            digest.update(
+                dossier.model_dump_json(
+                    include=set(Basis.model_fields)
+                ).encode()
+            )
+            for proposal in dossier.proposals:
+                digest.update(proposal.cohort.model_dump_json().encode())
+            return edited.model_copy(
+                update={
+                    "dossier": dossier.model_copy(
+                        update={"commitment": digest.hexdigest()}
+                    )
+                }
+            )
         return report
 
     with (
