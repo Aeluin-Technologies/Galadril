@@ -233,3 +233,30 @@ It reports repeated rows and self-loops in each plan. Each alarm's set of
 direct non-alarm parents counts a repeated predecessor once. A self-loop
 cannot connect a non-alarm parent to an alarm. The official graph input,
 rankings and grading conventions are unchanged.
+
+### Measured minimal-cover regression
+
+[BuildBuddy](https://app.buildbuddy.io/invocation/6b372e3c-d80b-4b46-9fe2-857c4597c425)
+ran the executable changes from `dee85dcd610734f04be6ffb71b96ac0bae992a02`
+in combined tree `dda45b40f12c052f81c246c2bf4c20cd61214d7c`. Both
+`investigation_test` and `industry_replay` passed. The full graph contained
+104 rows with two repetitions and no self-loops. Official autonomous
+Top-1/Top-3 any-hit stayed at 3/14 and 6/14. Expert any-hit stayed at 8/14
+and 13/14. These rankings and the simulated inspections answer different
+questions.
+
+| Policy across 14 runs | Checks | Exact set retained | Mean channel recall | Sum of worst branch sizes | False rivals | Empty | Unique correct | Unique wrong |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| No check | 0 | 6 | 92.86% | 28 | 22 | 1 | 6 | 2 |
+| Expert first lead | 14 | 6 | 78.57% | 24 | 13 | 3 | 6 | 1 |
+| Minimax | 5 | 6 | 75.00% | 23 | 7 | 1 | 6 | 7 |
+
+**Reject automatic diagnosis.** Minimax inspected only the five probe runs.
+Before inspection every manipulated probe channel occurred in some rival,
+but the joint truth appeared in none. The simulated check reduced 20 false
+rivals to five, leaving a uniquely wrong answer on every probe run. Even an
+error-free inspection cannot repair a missing hypothesis. The other nine
+cases supplied one empty family and eight singletons with two wrong. No
+policy increased uniquely correct outcomes. The supplied diagnosis horizon,
+three exposed scenarios and simulated answers preclude a field performance
+claim or an estimate of inspection reliability.
