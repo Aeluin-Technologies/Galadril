@@ -44,7 +44,10 @@ class DifferentialTest(unittest.TestCase):
             Mixed(partial, reverse),
             Mixed(forward, partial),
         ):
-            with self.subTest(candidate=candidate), self.assertRaises(ValueError):
+            with (
+                self.subTest(candidate=candidate),
+                self.assertRaises(ValueError),
+            ):
                 check_projection(candidate, (0, 1, 2), [(0, 1)], [(0, 1)])
 
     def test_native_digest_is_independent_of_reference(self) -> None:

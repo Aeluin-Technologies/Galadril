@@ -8,6 +8,35 @@ environment("ananke", PY311)
 
 reference_test("y0_official", "y0", PY313)
 
+_DIFFERENTIAL = [
+    "audit/ananke_reference.py",
+    "audit/differential.py",
+    "//benchmarks/science:evidence",
+    "//benchmarks/science:files",
+]
+
+reference_test("y0_loss", "y0", PY313, _DIFFERENTIAL)
+
+reference_test("y0_vertices", "y0", PY313, _DIFFERENTIAL)
+
+reference_test("ananke", "ananke", PY311, _DIFFERENTIAL)
+
+py_test(
+    name = "differential_test",
+    size = "small",
+    srcs = [
+        "audit/ananke_reference.py",
+        "audit/differential.py",
+        "audit/differential_test.py",
+    ],
+    imports = ["../.."],
+    main = "audit/differential_test.py",
+    deps = [
+        ":panel",
+        "//benchmarks/science:evidence",
+    ],
+)
+
 py_test(
     name = "ananke_reference_test",
     size = "small",
