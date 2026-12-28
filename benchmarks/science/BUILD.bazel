@@ -23,6 +23,25 @@ py_library(
 )
 
 py_library(
+    name = "evidence",
+    testonly = True,
+    srcs = ["evidence.py"],
+    imports = [".."],
+    visibility = [
+        "//benchmarks/science:__subpackages__",
+        "//platform/amarth/tests:__subpackages__",
+    ],
+    deps = [":files"],
+)
+
+py_test(
+    name = "evidence_test",
+    size = "small",
+    srcs = ["evidence_test.py"],
+    deps = [":evidence"],
+)
+
+py_library(
     name = "store",
     imports = [".."],
     srcs = ["store.py"],

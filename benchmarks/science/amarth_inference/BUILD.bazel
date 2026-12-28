@@ -88,5 +88,8 @@ py_test(
     size = "medium",
     srcs = ["finite_test.py"],
     data = [":finite_replay"],
-    deps = [":finite"],
+    deps = [
+        ":finite",
+        "//benchmarks/science:evidence",
+    ],
 )
