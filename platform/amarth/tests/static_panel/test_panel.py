@@ -1,8 +1,9 @@
 """Scientific accounting for partial graphs and paired replay."""
 
 import unittest
+from dataclasses import replace
 
-from static_panel import Counts, evaluate, measure, truth
+from static_panel import summarize, Counts, evaluate, measure, truth
 
 
 class PanelTest(unittest.TestCase):
@@ -30,6 +31,33 @@ class PanelTest(unittest.TestCase):
         self.assertEqual(result.marks, Counts(0, 0, 6))
         self.assertEqual(result.marks.f1(), 0)
         self.assertEqual(result.shd, 3)
+
+    def test_aggregate(self) -> None:
+        """A missing graph reduces unconditional recall and breaks replay."""
+        trial = evaluate(1, 0, 1)[0]
+        expected = truth(1, trial.method)
+        success = replace(
+            trial,
+            status="matched",
+            actual=expected,
+            reference=expected,
+            score=measure(trial.method, expected, expected),
+            control=Counts(3, 0, 0),
+        )
+        missing = replace(
+            success,
+            repetition=2,
+            status="abstained",
+            actual=None,
+            score=measure(trial.method, expected, None),
+            control=Counts(0, 0, 3),
+        )
+        result = summarize([success, missing])
+        self.assertFalse(result.clean_replay)
+        self.assertFalse(result.recovery_thresholds)
+        self.assertEqual(result.skeleton.recall, 0.5)
+        self.assertEqual(result.accepted_skeleton.recall, 1.0)
+        self.assertEqual(result.control_difference, (0.0, 0.0))
 
     def test_replay(self) -> None:
         """Use only the development split to exercise all official providers."""
