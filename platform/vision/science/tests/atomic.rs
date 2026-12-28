@@ -235,6 +235,20 @@ async fn activation_and_execution_share_one_decision() -> Result<()> {
     );
     let recovered = study.current(connect(&options).await?, head).await?;
     ensure!(recovered.result == candidate && recovered.head == head);
+    // A replacement token may reclaim the same attempt. An incremented
+    // broker attempt cannot inherit an already committed causal effect.
+    let original = lease.command();
+    let later = ExecutionCommand::new(
+        original.publication().clone(),
+        original.command_id(),
+        original.correlation_id(),
+        original.step(),
+        1,
+    )?
+    .with_sink_scope("approved", &serde_json::Map::new())?;
+    if let Ok(changed) = Study::bind(&host, &old, &first, &later, CACHE) {
+        ensure!(changed.current(connect(&options).await?, head).await.is_err());
+    }
     host.deny.set(Some(Stage::Commit));
     ensure!(study.current(connect(&options).await?, head).await.is_err());
     host.deny.set(None);
