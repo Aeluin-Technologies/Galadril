@@ -104,6 +104,65 @@ py_test(
     deps = [":estimation", ":grading", ":provider"],
 )
 
+py_library(
+    name = "triads",
+    testonly = True,
+    srcs = ["flat.py", "triads.py"],
+    imports = ["../.."],
+    deps = [":provider", "@pip//pydantic", "@pip//scikit_learn"],
+)
+
+py_library(
+    name = "collective",
+    testonly = True,
+    srcs = ["sensitivity.py", "triad_reader.py"],
+    imports = ["../.."],
+    deps = [":decisions", ":estimation", ":exchange", ":provider", ":triads"],
+)
+
+py_library(
+    name = "triad_metrics",
+    testonly = True,
+    srcs = ["triad_metrics.py"],
+    imports = ["../.."],
+    deps = [":collective", ":estimation", ":grading", ":provider", ":triads"],
+)
+
+py_test(
+    name = "triad_test",
+    size = "medium",
+    srcs = ["triad_test.py"],
+    data = [_READER],
+    env = _ENV,
+    exec_properties = _PRIVATE,
+    legacy_create_init = False,
+    tags = ["manual", "integration"],
+    deps = [":provider", ":triads", ":collective", ":triad_metrics"],
+)
+
+py_test(
+    name = "triad_study",
+    size = "enormous",
+    srcs = ["triad_study.py"],
+    data = [_READER],
+    env = _ENV,
+    exec_properties = _PRIVATE,
+    legacy_create_init = False,
+    tags = ["manual", "benchmark"],
+    deps = [
+        ":collective",
+        ":decisions",
+        ":estimation",
+        ":grading",
+        ":provider",
+        ":triad_metrics",
+        ":triads",
+        "//benchmarks/eskg/capacity:resources",
+        "//benchmarks/science:evidence",
+        "@pip//pydantic",
+    ],
+)
+
 py_test(
     name = "study",
     size = "enormous",
