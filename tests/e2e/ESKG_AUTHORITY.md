@@ -43,7 +43,10 @@ The external page remains capped at 50 hits. At most 1,024 candidates across
 all sources can be checked, including replay of the visible prefix. One extra
 row witnesses overflow. If the requested page or its permitted lookahead
 cannot be decided within that budget, Gateway rejects the request without
-returning partial results or a cursor. The cap bounds rows, not their byte
-size. Exhaustion of this budget can affect availability. Separate sources and
-requests do not share a snapshot. These checks do not serialize revocation
-with publication across services.
+returning partial results or a cursor. For a page size of one and two readable
+events A and B, 1,022 preceding denials leave room for A and the lookahead B.
+With 1,023 denials the page fails, while explicit top-one still returns A.
+
+The cap bounds rows, not their byte size. Exhaustion can affect availability.
+Separate sources and requests do not share a snapshot. These checks do not
+serialize revocation with publication across services.

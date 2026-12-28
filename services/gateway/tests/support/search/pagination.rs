@@ -142,6 +142,46 @@ async fn explicit_limit_counts_only_authorized_events() -> Result<()> {
 }
 
 #[tokio::test]
+async fn last_scan_slot_can_supply_a_hit_or_lookahead() -> Result<()> {
+    let context = QueryContext::default();
+    let query = StructuredSearchQuery {
+        event_type: Some("projection"),
+        ..StructuredSearchQuery::default()
+    };
+    // Pin the advertised budget independently of the implementation constant.
+    let page = visible_events(1_022)
+        .structured_search_page("tenant_a", "user_a", &context, query, 1, None)
+        .await?;
+    ensure!(
+        matches!(page.items.as_slice(), [GlobalSearchHit::Event { event_id, .. }]
+            if event_id == "public-a")
+    );
+    ensure!(page.after.is_some());
+
+    // A now occupies slot 1,024. B witnesses overflow and cannot justify
+    // either a cursor or a claim that the current page is the last one.
+    let search = visible_events(1_023);
+    let page = search
+        .structured_search_page("tenant_a", "user_a", &context, query, 1, None)
+        .await;
+    ensure!(
+        matches!(page, Err(error) if error.to_string() == "Search scan incomplete")
+    );
+    let hits = search
+        .search_events_explicit(
+            "tenant_a",
+            "user_a",
+            &context,
+            query.event_type,
+            None,
+            1,
+        )
+        .await?;
+    ensure!(matches!(hits.as_slice(), [hit] if hit.event_id == "public-a"));
+    Ok(())
+}
+
+#[tokio::test]
 async fn incomplete_scan_never_fabricates_exhaustion_or_a_cursor() {
     let search = visible_events(SEARCH_SCAN_LIMIT);
     let context = QueryContext::default();
