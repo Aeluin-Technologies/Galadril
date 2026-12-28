@@ -12,7 +12,6 @@ from clients import (
     POSTGRES_DSN,
     TENANT_ID,
     UPLOADER_ID,
-    canonical_spicedb_object_id,
     consume_cpu_result,
     gateway_tls_context,
     vision_runtime_ready,
@@ -97,7 +96,7 @@ async def _authorized(
             return False
         for kind, resource in (
             ("pipeline", f"{TENANT_ID}/{PIPELINE_ID}"),
-            ("raw", canonical_spicedb_object_id(key)),
+            ("raw", key),
         ):
             if not await session.spicedb.allowed(
                 resource_type=kind,
