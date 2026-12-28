@@ -3,6 +3,7 @@
 import json
 from collections.abc import Buffer
 from datetime import UTC, datetime, timedelta
+from hashlib import sha256
 from importlib import import_module
 from math import sqrt
 from typing import Literal, Protocol, runtime_checkable
@@ -10,6 +11,7 @@ from typing import Literal, Protocol, runtime_checkable
 import numpy as np
 from amarth.inquiry import ContrastRequest, Separation
 from amarth.observations import Observation, ObservationWindow
+from amarth.planning import Basis, review_budget
 from amarth.study import (
     Investigation,
     investigate,
@@ -93,6 +95,57 @@ def _history(day: int) -> ObservationWindow:
     )
 
 
+def _quotes(key: str, parent: str, child: str) -> None:
+    """Replay two separate costing scenarios, never two confirmatory tests."""
+    scenarios: list[dict[str, object]] = []
+    for delta, variance in ((1.0, 2.0), (0.1, 1.01)):
+        # This fixture has no independent authority. Its fixed prices are
+        # illustrative only and never come from simulated responses.
+        protocol = (
+            "fork-v1/fresh-index-subjects/response-units/one-step/"
+            "balanced-complete-gaussian/no-interference/full-compliance"
+        )
+        basis = Basis(
+            profile="fixed_balanced_gaussian_v1",
+            parent_run=key,
+            parent_sha256=sha256(parent.encode()).hexdigest(),
+            child_sha256=sha256(child.encode()).hexdigest(),
+            protocol_sha256=sha256(protocol.encode()).hexdigest(),
+            minimum_difference=delta,
+            variance_upper_bound=variance,
+            fixed_cost=17,
+            unit_cost=3,
+            accounting_unit="credit",
+            available=401,
+            capacity=128,
+        )
+        approved = basis.digest()
+        reviewed = review_budget(key, parent, child, basis, approved)
+        quote = reviewed.quote
+        if quote is None or len(reviewed.follow_up.requests) != 1:
+            raise ValueError("Missing or repeated measurement quote")
+        scenarios.append(
+            {
+                "binding": approved,
+                "protocol": protocol,
+                "basis": basis.model_dump(),
+                "requests": [
+                    r.model_dump() for r in reviewed.follow_up.requests
+                ],
+                "required": quote.required,
+                "cost": quote.cost,
+                "missing_units": quote.missing_units,
+                "shortfall": quote.shortfall,
+                "requires_review": quote.requires_review,
+                "provider": quote.design.provider,
+                "per_arm": quote.design.per_arm,
+                "power": quote.design.power,
+                "previous_power": quote.design.previous_power,
+            }
+        )
+    publish("budget.json", json.dumps(scenarios, allow_nan=False).encode())
+
+
 def _freeze(
     rival: Rival,
 ) -> tuple[Separation | None, tuple[ContrastRequest, ...]]:
@@ -109,6 +162,8 @@ def _freeze(
         raise ValueError("Inconsistent transition")
     if rival != "fork" and review.requests:
         raise ValueError("Unexpected escalation of an observational probe")
+    if rival == "fork":
+        _quotes(key, parent, raw)
     publish(
         f"{rival}.json",
         json.dumps({"key": key, "parent": parent, "child": raw}).encode(),

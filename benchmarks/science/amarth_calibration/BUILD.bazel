@@ -86,6 +86,7 @@ py_test(
         "//benchmarks/eskg/capacity:resources",
         "//benchmarks/science:evidence",
         "//platform/amarth/src/amarth",
+        "//platform/amarth/src/amarth/planning",
         "@pip//numpy",
         "@pip//pydantic",
         "@pip//scipy",  # keep: marginal test loaded via its public protocol
@@ -102,6 +103,7 @@ py_test(
     tags = ["manual", "benchmark"],
     deps = [
         "//benchmarks/science:evidence",
+        "//platform/amarth/src/amarth/planning:power",
         "@pip//statsmodels",  # keep: loaded via the public power analysis protocol
     ],
 )

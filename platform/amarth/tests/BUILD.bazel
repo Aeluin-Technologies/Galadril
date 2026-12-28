@@ -256,6 +256,7 @@ py_test(
     legacy_create_init = False,
     deps = [
         "//platform/amarth/src/amarth",
+        "//platform/amarth/src/amarth/planning",
         "@pip//pydantic",
         "@pip//pytest",
     ],
