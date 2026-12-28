@@ -1,6 +1,7 @@
 """Regression probes for independent inference outputs and decision rules."""
 
 import unittest
+from dataclasses import replace
 from unittest.mock import patch
 
 import numpy as np
@@ -53,6 +54,52 @@ class _PartialInference:
 
 
 class EvidenceTest(unittest.TestCase):
+    def test_six_bounds_are_mandatory_even_for_matching_point_estimates(
+        self,
+    ) -> None:
+        from science.amarth_calibration.experiment import interval_error
+
+        reference = Estimate(
+            mean=1.0,
+            slope=1.0,
+            p=0.01,
+            interval=(0.8, 1.2),
+            low=(0.3, 0.7),
+            high=(1.3, 1.7),
+        )
+        self.assertEqual(interval_error(reference, reference), 0.0)
+        for field in ("interval", "low", "high"):
+            missing = replace(reference, **{field: None})
+            with self.subTest(field=field):
+                self.assertIsNone(interval_error(reference, missing))
+                self.assertIsNone(interval_error(missing, reference))
+                self.assertIsNone(interval_error(missing, missing))
+        for altered in (
+            replace(reference, interval=(0.6, 1.2)),
+            replace(reference, interval=(0.8, 1.4)),
+            replace(reference, low=(0.1, 0.7)),
+            replace(reference, low=(0.3, 0.9)),
+            replace(reference, high=(1.1, 1.7)),
+            replace(reference, high=(1.3, 1.9)),
+        ):
+            error = interval_error(altered, reference)
+            if error is None:
+                self.fail("An observed discrepancy needs a magnitude")
+            self.assertAlmostEqual(error, 0.2)
+
+    def test_interval_panel_changes_only_the_registered_streams(self) -> None:
+        from science.amarth_calibration.experiment import load
+
+        legacy = load()
+        prospective = load(intervals=True)
+        self.assertEqual(legacy.split, {"replay": 1, "calibration": 2})
+        self.assertEqual(prospective.split, {"replay": 3, "calibration": 4})
+        unrelated = {"profile", "historical_base", "split"}
+        self.assertEqual(
+            legacy.model_dump(exclude=unrelated),
+            prospective.model_dump(exclude=unrelated),
+        )
+
     def test_partial_extraction_preserves_independent_evidence(self) -> None:
         design = ProtocolV1.model_validate_json(MANIFEST.read_bytes())
         prediction = Prediction(
