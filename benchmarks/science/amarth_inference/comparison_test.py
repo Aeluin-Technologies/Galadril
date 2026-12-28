@@ -21,7 +21,10 @@ class ComparisonTest(unittest.TestCase):
 
     def test_matched_estimates_and_refusals(self) -> None:
         """All three estimators must recover the same stratum-weighted mean."""
-        cases = load(Path("benchmarks/science/amarth_inference/reports.csv"))
+        with Path("benchmarks/science/amarth_inference/reports.csv").open(
+            "rb"
+        ) as stream:
+            cases = load(stream)
         self.assertEqual(len(cases), 5)
         for case, truth in zip(
             cases, (0.25, 0.475, 0.025, -0.5, None), strict=True

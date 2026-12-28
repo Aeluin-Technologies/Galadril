@@ -1,20 +1,20 @@
 """Single-process timing of the fixed, generated comparison report."""
 
 import sys
-from pathlib import Path
+from io import BytesIO
 from statistics import median, quantiles
 from time import perf_counter_ns
 
 from science.amarth_inference.comparison import compare, load
 
 
-def measure(path: Path) -> None:
-    """Verify all estimates and refusals on every timed repetition."""
+def measure(report: bytes) -> None:
+    """Time parsing separately from I/O and verify each estimate and refusal."""
     times: dict[str, list[int]] = {}
     for trial in range(31):
         start = perf_counter_ns()
-        cases = load(path)
-        stages = {"load": perf_counter_ns() - start}
+        cases = load(BytesIO(report))
+        stages = {"parse": perf_counter_ns() - start}
         for case, truth in zip(
             cases, (0.25, 0.475, 0.025, -0.5, None), strict=True
         ):
@@ -46,4 +46,6 @@ def measure(path: Path) -> None:
 
 
 if __name__ == "__main__":
-    measure(Path(sys.argv[1]))
+    if len(sys.argv) != 1:
+        raise SystemExit("Pass reports.csv on standard input")
+    measure(sys.stdin.buffer.read(4097))
