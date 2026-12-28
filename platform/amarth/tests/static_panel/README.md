@@ -26,3 +26,11 @@ Retain every repetition including failures, warnings and raw matrices. Require e
 Report replicate distributions and percentile 95% intervals from 2,000 paired resamples of the 100 repetition IDs per scenario (entropy 20261226,1,i,2,0), including differences against density controls. Only scenario 1 has recovery thresholds, separately per method, unconditional skeleton F1 ≥ 0.85 and compelled-mark F1 ≥ 0.80. Report threshold failures without discarding results. Any provider mismatch, failed execution, unexpected admission or missing refusal invalidates a clean replay. No finite-sample calibration, identification, class certification, performance or operational claim.
 
 Run the manual Bazel test on BuildBuddy only, one worker process, one BLAS thread, 900 s budget. Preserve undeclared outputs with the invocation and commit. Elapsed times include cold imports, peak RSS is cumulative on Linux. A subsequent change to the protocol requires a new version and fresh holdout.
+
+## Replay audit after the first run
+
+Keep the first experiment at `2f2a9ad4` unchanged. The audited writer adds per-call adapter_status and reference_status to trials, with separate counters in each summary. Never infer these fields for historical records. A rerun on the same seeds checks accounting only. It cannot provide fresh independent evidence.
+
+A failed search leaves the other call and its matrix intact. Only the adapter's explicit singular, unstable or nonfinite input covariance checks count as abstentions. Provider, version and decoding errors count as failures. Expected admission refusals require the exact model-level validation reason. Both calls are skipped on design refusal.
+
+A holdout cell requires all 100 ordered repetitions from split 2. Scorable cells require scores and density controls even for missing graphs. A clean replay also requires two successful calls and equal matrices on every eligible repetition, or the prescribed refusal with two skipped calls on each ineligible repetition.

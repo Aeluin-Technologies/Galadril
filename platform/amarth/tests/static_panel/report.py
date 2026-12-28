@@ -5,7 +5,7 @@ from dataclasses import dataclass
 
 import numpy as np
 from numpy.typing import NDArray
-from static_panel import Counts, Trial
+from static_panel import Counts, Trial, eligible
 
 type Interval = tuple[float, float] | None
 
@@ -28,6 +28,8 @@ class Summary:
     method: str
     family: str
     outcomes: dict[str, int]
+    adapter_outcomes: dict[str, int]
+    reference_outcomes: dict[str, int]
     clean_replay: bool
     recovery_thresholds: bool | None
     skeleton: Accuracy
@@ -80,13 +82,32 @@ def _interval(values: NDArray[np.float64]) -> Interval:
     return float(low), float(high)
 
 
+def _clean(row: Trial, scorable: bool) -> bool:
+    if scorable:
+        return (
+            row.status == "matched"
+            and row.adapter_status == row.reference_status == "ok"
+            and row.actual is not None
+            and row.actual == row.reference
+        )
+    return (
+        row.status == "refused"
+        and row.adapter_status == row.reference_status == "skipped"
+        and row.actual is None
+        and row.reference is None
+    )
+
+
 def summarize(trials: list[Trial]) -> Summary:
     """Resample the same ordered repetition IDs for all methods and controls."""
+    if len(trials) != 100:
+        raise ValueError("A holdout cell requires exactly 100 repetitions")
     first = trials[0]
     case, method = first.case, first.method
+    scorable = eligible(case, method)
     if any(
         (row.case, row.method, row.split, row.repetition)
-        != (case, method, first.split, i)
+        != (case, method, 2, i)
         for i, row in enumerate(trials, 1)
     ):
         raise ValueError("Unpaired or missing repetitions")
@@ -97,7 +118,7 @@ def summarize(trials: list[Trial]) -> Summary:
         if row.actual is not None and row.score is not None
     ]
     controls = [row.control for row in trials if row.control is not None]
-    if len(scores) != len(controls) or len(scores) not in (0, len(trials)):
+    if len(scores) != len(controls) or len(scores) != (100 if scorable else 0):
         raise ValueError("Incomplete scores or density controls")
     skeletons = [score.skeleton for score in scores]
     marks = [score.marks for score in scores]
@@ -126,7 +147,9 @@ def summarize(trials: list[Trial]) -> Summary:
         method,
         "PAG" if method == "fci" else "CPDAG",
         dict(outcomes),
-        outcomes["matched" if scores else "refused"] == len(trials),
+        dict(Counter(row.adapter_status.partition(":")[0] for row in trials)),
+        dict(Counter(row.reference_status.partition(":")[0] for row in trials)),
+        all(_clean(row, scorable) for row in trials),
         thresholds,
         skeleton,
         _accuracy([score.skeleton for score in accepted]),
