@@ -123,8 +123,28 @@ async fn evidence_cursor_resumes_at_the_next_visible_row_only() -> Result<()> {
             .await
             .is_err()
     );
+    let another_request = QueryContext {
+        request_id: "another".to_owned(),
+        trace_id: Some("fresh".into()),
+        ..context.clone()
+    };
+    let changed = QueryContext {
+        region: Some("different".into()),
+        ..another_request.clone()
+    };
+    ensure!(
+        search
+            .evidence("tenant_a", "user_a", &changed, request(Some(cursor)))
+            .await
+            .is_err()
+    );
     let second = search
-        .evidence("tenant_a", "user_a", &context, request(Some(cursor)))
+        .evidence(
+            "tenant_a",
+            "user_a",
+            &another_request,
+            request(Some(cursor)),
+        )
         .await?;
     ensure!(
         matches!(second.items.as_slice(), [item] if item.event_id == "event-2")
@@ -140,6 +160,51 @@ async fn evidence_cursor_resumes_at_the_next_visible_row_only() -> Result<()> {
     ensure!(
         revoked
             .evidence("tenant_a", "user_a", &context, request(Some(cursor)))
+            .await
+            .is_err()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn evidence_cursor_supports_wide_fallback_identities() -> Result<()> {
+    let search = service(AuthorizationDecision::Allow);
+    let context = QueryContext::default();
+    let request =
+        |after| crate::application::usecases::evidence::EvidenceRequest {
+            filter: crate::domain::evidence::EvidenceFilter {
+                from_ms: 0,
+                until_ms: 1000,
+                originator: None,
+                participant: None,
+                correlation_id: Some("wide".into()),
+                document_id: None,
+                ontology_id: None,
+            },
+            query: None,
+            limit: 1,
+            after,
+        };
+    let first = search
+        .evidence("tenant_a", "user_a", &context, request(None))
+        .await?;
+    let cursor = first.after.as_deref().context("missing continuation")?;
+    let second = search
+        .evidence("tenant_a", "user_a", &context, request(Some(cursor)))
+        .await?;
+    ensure!(
+        matches!(second.items.as_slice(), [item] if item.event_id == "ê".repeat(256))
+    );
+    ensure!(second.after.is_none());
+    let oversized = "A".repeat(8193);
+    ensure!(
+        search
+            .evidence(
+                "tenant_a",
+                "user_a",
+                &context,
+                request(Some(&oversized))
+            )
             .await
             .is_err()
     );
@@ -340,7 +405,7 @@ async fn evidence_scan_revocation_stops_chronology_and_transfer() -> Result<()>
                         until_ms: 1000,
                         originator: None,
                         participant: None,
-                        correlation_id: None,
+                        correlation_id: Some("withdraw-before-read".into()),
                         document_id: None,
                         ontology_id: None,
                     },

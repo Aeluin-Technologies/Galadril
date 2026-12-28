@@ -10,6 +10,17 @@ from eskg.graphalytics.validation import verify
 
 
 class ControlsTest(unittest.TestCase):
+    def test_inventory_preserves_repeated_reversed_and_loop_rows(self) -> None:
+        from eskg.graphalytics.controls import edge_inventory
+
+        with TemporaryDirectory() as work:
+            path = Path(work) / "graph.e"
+            path.write_text("4 8\n8 4\n8 4\n8 8\n")
+            self.assertEqual(
+                edge_inventory(path, weighted=False),
+                {"rows": 4, "loops": 1, "descending": 2, "order_errors": 1},
+            )
+
     def test_graph_properties(self) -> None:
         ids = np.array([4, 8, 11], dtype=np.uint64)
         with TemporaryDirectory() as work:

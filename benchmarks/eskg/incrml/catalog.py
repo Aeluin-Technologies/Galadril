@@ -37,7 +37,7 @@ SERIES = (
     ),
     Series(
         "VVC",
-        28760,
+        28761,
         Artifact(6374462876, "1b45aa95b9a848f1609cda97a8d06bdb"),
         Artifact(487296924, "fcc02bf9f86eb4042a153e91dd04a885"),
     ),

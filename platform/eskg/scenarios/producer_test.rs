@@ -67,14 +67,34 @@ fn item(kind: Kind, number: u32, revision: u64) -> Result<Ref> {
     )
 }
 
-#[test]
-fn one_hundred_distinct_producer_workflows() -> Result<()> {
+/// Inputs and independent signed conclusion for one private publication.
+pub struct Generation {
+    /// The exact program the producer used for its signed certificate.
+    pub program: galadril_ontology::rules::Program,
+    /// Current assertions and the retained structural history.
+    pub cut: eskg_gol::maintenance::Cut,
+    /// The ground disagreement atom at valid instant seven.
+    pub goal: galadril_ontology::deduction::Atom,
+    /// Whether the producer proved that atom.
+    pub present: bool,
+}
+
+/// Verify all producer messages and return both generations of each case.
+///
+/// # Errors
+/// Rejects invalid fixture inputs, failed validation or untrusted signatures.
+///
+/// # Panics
+/// This test-only oracle asserts that all 100 normalized histories are
+/// distinct and that both cuts satisfy each independent fixture expectation.
+pub fn histories() -> Result<Vec<[Generation; 2]>> {
     use Change::*;
     use Shape::*;
     let initial = producers::compile(1)?;
     let migrated = producers::compile(2)?;
     assert_ne!(initial.pin(), migrated.pin());
     let mut traces = BTreeSet::new();
+    let mut cases = Vec::new();
     for change in [
         Late, Partial, Withdraw, Oppose, Expire, Rule, Ontology, Model, Merge,
         Split,
@@ -94,14 +114,26 @@ fn one_hundred_distinct_producer_workflows() -> Result<()> {
             let case = traces.len();
             let trace =
                 workflow::run(change, shape, case, &initial, &migrated);
-            assert!(trace.is_ok(), "{change:?}/{shape:?}: {trace:?}");
             assert!(
-                traces.insert(trace?),
+                trace.is_ok(),
+                "{change:?}/{shape:?}: {:?}",
+                trace.as_ref().err()
+            );
+            let (normalized, generations) = trace?;
+            assert!(
+                traces.insert(normalized),
                 "repeated normalized trace {change:?}/{shape:?}"
             );
+            cases.push(generations);
         }
     }
     assert_eq!(traces.len(), 100);
+    Ok(cases)
+}
+
+#[test]
+fn one_hundred_distinct_producer_workflows() -> Result<()> {
+    assert_eq!(histories()?.len(), 100);
     Ok(())
 }
 

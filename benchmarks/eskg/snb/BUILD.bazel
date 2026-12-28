@@ -2,10 +2,20 @@ load("@rules_python//python:defs.bzl", "py_library", "py_test")
 load("//benchmarks/eskg:worker.bzl", "PUBLIC_WORKER")
 
 py_library(
+    name = "compressed",
+    testonly = True,
+    srcs = ["compressed.py"],
+    imports = ["../.."],
+    visibility = ["//benchmarks/eskg/snb:__subpackages__"],
+    deps = ["@pip//pyarrow"],
+)
+
+py_library(
     name = "manifest",
     testonly = True,
     srcs = ["manifest.py"],
     imports = ["../.."],
+    visibility = ["//benchmarks/eskg/snb:__subpackages__"],
 )
 
 py_test(
@@ -31,7 +41,7 @@ py_test(
         deps = [
             ":manifest",
             "//benchmarks/eskg:download",
-            "@pip//pyarrow",
+            ":compressed",
         ],
     )
     for workload in ["interactive", "bi"]

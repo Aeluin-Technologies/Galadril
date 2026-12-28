@@ -19,7 +19,7 @@ TABLES = (
     "STOP_TIMES",
     "TRIPS",
 )
-RATES = (0, 1, 5, 25, 50, 75, 100)
+RATES: tuple[int, ...] = (0, 1, 5, 25, 50, 75, 100)
 
 
 class Operation(StrEnum):
@@ -165,11 +165,9 @@ class Change:
 
     def partial(self, base: Fixture) -> Fixture:
         """Accept reported upserts but defer implicit deletions to a checkpoint."""
-        present = {(row[0], row[1]): row for row in base.rows()}
-        for sign, row in self.events:
-            if sign == 1:
-                present[(row[0], row[1])] = row
-        return Fixture.from_rows(frozenset(present.values()))
+        return _upsert(
+            base.rows(), tuple(row for sign, row in self.events if sign == 1)
+        )
 
 
 def _toggle(bit: str) -> str:
@@ -227,13 +225,17 @@ def _successor(
     )
 
 
-def edits(base: Fixture, op: Operation, rate: int) -> Change:
+def edits(
+    base: Fixture, op: Operation, rate: int, *, minimum_one: bool = False
+) -> Change:
     """Freeze a successor and event trace against an unchanged pre-state."""
     base.validate()
     if any(row[1].startswith("eskg-copy:") for row in base.rows()):
         raise ValueError("Reserved GTFS clone ID")
     keys = tuple(dict(base.calendar)) if op == Operation.MODIFY else base.routes
     selected = select(keys, op, rate)
+    if minimum_one and rate and keys and not selected:
+        selected = select(keys, op, 100)[:1]
     after = _successor(base, op, selected) if selected else base
     after.validate()
     old, new = base.rows(), after.rows()
@@ -248,30 +250,100 @@ def edits(base: Fixture, op: Operation, rate: int) -> Change:
     )
 
 
-def reconcile(base: Fixture, case: Change, feed: Feed) -> Fixture:
-    """Check event application or a complete snapshot after optional partial input."""
-    before = base.rows()
-    expected = case.after.rows()
+@dataclass(frozen=True, slots=True)
+class SignedInput:
+    """Explicit delivery has no complete future projection."""
+
+    events: tuple[tuple[int, Row], ...]
+
+
+@dataclass(frozen=True, slots=True)
+class PartialInput:
+    """Only positive upserts are visible until the complete checkpoint."""
+
+    upserts: tuple[Row, ...]
+    checkpoint: Fixture
+
+
+@dataclass(frozen=True, slots=True)
+class Replay:
+    """Preserve the pre-checkpoint state even after full reconciliation."""
+
+    intermediate: frozenset[Row] | None
+    final: Fixture
+
+
+def delivery(case: Change, feed: Feed) -> SignedInput | PartialInput | Fixture:
+    """Prepare only the information the corresponding feed supplies."""
     if feed == Feed.EXPLICIT:
-        state: set[Row] = set(before)
-        for sign, row in case.events:
+        return SignedInput(case.events)
+    if feed == Feed.PARTIAL:
+        return PartialInput(
+            tuple(row for sign, row in case.events if sign == 1), case.after
+        )
+    return case.after
+
+
+def _upsert(before: frozenset[Row], upserts: tuple[Row, ...]) -> Fixture:
+    present = {(row[0], row[1]): row for row in before}
+    for row in upserts:
+        present[(row[0], row[1])] = row
+    return Fixture.from_rows(frozenset(present.values()))
+
+
+def apply_delivery(
+    base: Fixture, data: SignedInput | PartialInput | Fixture
+) -> Replay:
+    """Replay the supplied data without a reference answer."""
+    before = base.rows()
+    if isinstance(data, SignedInput):
+        state = set(before)
+        for sign, row in data.events:
             if sign == -1 and row in state:
                 state.remove(row)
             elif sign == 1 and row not in state:
                 state.add(row)
             else:
                 raise ValueError("Invalid event")
+        return Replay(None, Fixture.from_rows(frozenset(state)))
+
+    intermediate = None
+    if isinstance(data, PartialInput):
+        intermediate = _upsert(before, data.upserts).rows()
+        before = intermediate
+        checkpoint = data.checkpoint
     else:
-        if feed == Feed.PARTIAL:
-            before = case.partial(base).rows()
-        current = {(row[0], row[1]): row for row in before}
-        complete = {(row[0], row[1]): row for row in expected}
-        for key in current.keys() - complete.keys():
-            del current[key]
-        for key, value in complete.items():
-            if current.get(key) != value:
-                current[key] = value
-        state = set(current.values())
-    if state != expected:
+        checkpoint = data
+    current = {(row[0], row[1]): row for row in before}
+    complete = {(row[0], row[1]): row for row in checkpoint.rows()}
+    for key in current.keys() - complete.keys():
+        del current[key]
+    for key, value in complete.items():
+        if current.get(key) != value:
+            current[key] = value
+    return Replay(intermediate, Fixture.from_rows(frozenset(current.values())))
+
+
+def verify_delivery(
+    base: Fixture, case: Change, feed: Feed, observed: Replay
+) -> None:
+    """Check both cuts independently of the upsert and checkpoint algorithms."""
+    expected = case.after.rows()
+    if feed == Feed.PARTIAL:
+        retained = {row[:2] for row in expected}
+        deferred = frozenset(
+            row for row in base.rows() if row[:2] not in retained
+        )
+        if observed.intermediate != expected | deferred:
+            raise ValueError("Partial pre-checkpoint state differs")
+    elif observed.intermediate is not None:
+        raise ValueError("Unexpected intermediate state")
+    if observed.final.rows() != expected:
         raise ValueError("Replayed changes diverged from complete GTFS state")
-    return Fixture.from_rows(frozenset(state))
+
+
+def reconcile(base: Fixture, case: Change, feed: Feed) -> Fixture:
+    """Replay one contract and verify every observable cut."""
+    observed = apply_delivery(base, delivery(case, feed))
+    verify_delivery(base, case, feed, observed)
+    return observed.final

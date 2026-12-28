@@ -1,0 +1,51 @@
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_test")
+load("//benchmarks/eskg:worker.bzl", "LINUX_IMAGE")
+load("//build:testing.bzl", "DOCKER_TEST_EXEC_PROPERTIES")
+
+package(default_visibility = ["//visibility:private"])
+
+_DEPS = [
+    "//benchmarks/eskg/storage:fixture",
+    "@crates//:anyhow",
+    "@crates//:serde_json",
+    "@crates//:sqlx",
+    "@crates//:tokio",
+]
+
+rust_binary(
+    name = "writer",
+    testonly = True,
+    srcs = [
+        "effect.rs",
+        "writer.rs",
+    ],
+    crate_root = "writer.rs",
+    edition = "2024",
+    deps = _DEPS,
+)
+
+rust_test(
+    name = "recovery_test",
+    size = "enormous",
+    srcs = [
+        "effect.rs",
+        "oracle.rs",
+        "recovery.rs",
+        "schedule.rs",
+    ],
+    crate_root = "recovery.rs",
+    data = [
+        ":writer",
+        "//benchmarks/eskg/storage:provision",
+    ],
+    edition = "2024",
+    exec_properties = DOCKER_TEST_EXEC_PROPERTIES | {"test.container-image": LINUX_IMAGE},
+    tags = [
+        "benchmark",
+        "integration",
+        "no-cache",
+        "no-sandbox",
+        "requires-docker",
+    ],
+    deps = _DEPS,
+)

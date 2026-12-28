@@ -8,6 +8,34 @@ from eskg.graphalytics.worker import Profile, run
 
 
 class WorkerTest(unittest.TestCase):
+    def test_only_the_observed_descriptor_exceptions_are_admitted(self) -> None:
+        from eskg.graphalytics.worker import check_inventory
+
+        patent = Profile(
+            "cit-Patents", 3774768, 16518948, True, False, {"wcc": None}
+        )
+        stats = {
+            "rows": 16518947,
+            "descending": 16518209,
+            "loops": 0,
+            "order_errors": 0,
+        }
+        self.assertFalse(check_inventory(patent, stats))
+        with self.assertRaises(ValueError):
+            check_inventory(patent, {**stats, "rows": 16518946})
+        graph = Profile(
+            "graph500-23", 4610222, 129333677, False, False, {"wcc": None}
+        )
+        mixed = {**stats, "rows": 129333677, "descending": 63951071}
+        self.assertTrue(check_inventory(graph, mixed))
+        with self.assertRaises(ValueError):
+            check_inventory(graph, {**mixed, "loops": 1})
+        with self.assertRaises(ValueError):
+            check_inventory(
+                Profile("test", 4, 3, False, False, {"wcc": None}),
+                {**stats, "rows": 3, "descending": 1},
+            )
+
     def test_round_trip_and_reference_mismatch(self) -> None:
         with TemporaryDirectory() as work:
             folder = Path(work)

@@ -14,6 +14,20 @@ FLOATING = frozenset({"sssp", "pr", "lcc"})
 ALGORITHMS = EXACT | FLOATING | {"wcc"}
 
 
+def vertex_column(raw: NDArray[np.generic]) -> IDs:
+    """Reject conversions, null promotion and unexpected column shapes."""
+    if raw.ndim != 1 or raw.dtype != np.dtype(np.uint64):
+        raise ValueError("Expected a complete unsigned vertex column")
+    return np.asarray(raw, dtype=np.uint64)
+
+
+def floating_column(raw: NDArray[np.generic]) -> NDArray[np.float64]:
+    """Require native float64 output from the explicitly typed CSV reader."""
+    if raw.ndim != 1 or raw.dtype != np.dtype(np.float64):
+        raise ValueError("Expected a float64 column")
+    return np.asarray(raw, dtype=np.float64)
+
+
 def batches(
     path: Path, columns: dict[str, pa.DataType]
 ) -> pa.RecordBatchReader:
@@ -35,7 +49,9 @@ def batches(
 def vertex_ids(path: Path) -> IDs:
     """Read the spec's strictly ordered EVLP vertex catalogue."""
     with batches(path, {"vertex": pa.uint64()}) as stream:
-        vertices: IDs = stream.read_all().column("vertex").to_numpy()
+        vertices: IDs = vertex_column(
+            stream.read_all().column("vertex").to_numpy()
+        )
     if not vertices.size or np.any(vertices[1:] <= vertices[:-1]):
         raise ValueError("Invalid vertex order or duplicate vertex")
     return vertices
@@ -53,8 +69,11 @@ def results(path: Path, algorithm: str, vertices: IDs) -> Values:
         table = stream.read_all()
     if table.num_rows != vertices.size:
         raise ValueError("Unexpected result count")
-    ids: IDs = table.column("vertex").to_numpy()
-    output: Values = table.column("value").to_numpy()
+    ids = vertex_column(table.column("vertex").to_numpy())
+    raw = table.column("value").to_numpy()
+    output = (
+        floating_column(raw) if algorithm in FLOATING else vertex_column(raw)
+    )
     if not np.array_equal(ids, vertices):
         order = np.argsort(ids)
         if not np.array_equal(ids[order], vertices):
@@ -66,7 +85,7 @@ def results(path: Path, algorithm: str, vertices: IDs) -> Values:
         if algorithm != "sssp" and np.any(output > 1):
             raise ValueError("Invalid probability or coefficient")
     elif algorithm == "bfs" and np.any(
-        (output >= vertices.size) & (output != 2**63 - 1)
+        (output >= vertices.size) & np.not_equal(output, 2**63 - 1)
     ):
         raise ValueError("Invalid depth or unreachable sentinel")
     elif algorithm == "cdlp" and not np.isin(output, vertices).all():
@@ -85,7 +104,7 @@ def verify(algorithm: str, expected: Values, actual: Values) -> None:
         for left, right in ((expected, actual), (actual, expected)):
             order = np.argsort(left)
             a, b = left[order], right[order]
-            if np.any((a[1:] == a[:-1]) & (b[1:] != b[:-1])):
+            if np.any(np.equal(a[1:], a[:-1]) & np.not_equal(b[1:], b[:-1])):
                 raise ValueError("Components were split or merged")
     else:
         finite = np.isfinite(expected)

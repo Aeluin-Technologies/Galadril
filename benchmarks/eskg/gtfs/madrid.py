@@ -3,7 +3,6 @@
 import json
 import os
 import resource
-from dataclasses import asdict
 from datetime import date, timedelta
 from hashlib import sha256
 from pathlib import Path
@@ -146,7 +145,7 @@ def run(root: Path) -> None:
             refused.append(name)
             _record("query_syntax_error", name=name)
         else:
-            _record("query", name=name, **asdict(answer))
+            _record("query", name=name, **answer.fields())
     _edits(tables)
     _disk(root, "completed")
     if refused:

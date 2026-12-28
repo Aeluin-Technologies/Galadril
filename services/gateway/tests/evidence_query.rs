@@ -42,11 +42,24 @@ fn evidence_projection_retains_event_provenance_and_rank_status()
         serde_json::json!({"sourceId":"mail","eventId":"event","eventTimeMs":1,"unitId":"a".repeat(64),"title":"Subject","text":"Body","metadata":{},"facts":[{"subject":"Alice","predicate":"sent","object":"message"}]}),
     )?;
     row.event_time_us = 1_003;
-    let position = evidence::EvidencePosition::from(&row);
+    let position = evidence::EvidencePosition::try_from(&row)?;
+    assert!(position.requires_anchor());
+    let internal = evidence::EvidencePosition::scan_past(&row);
+    assert!(!internal.requires_anchor());
+    assert!(serde_json::to_value(internal).is_err());
     assert_eq!(position.micros, 1_003);
     assert_eq!(position.source, "mail");
     assert_eq!(position.event, "event");
     assert_eq!(position.unit, row.unit_id);
+    let mut rewritten = row.clone();
+    rewritten.text = "replacement".into();
+    assert_ne!(position, evidence::EvidencePosition::try_from(&rewritten)?);
+    rewritten = row.clone();
+    rewritten.facts.clear();
+    assert_ne!(position, evidence::EvidencePosition::try_from(&rewritten)?);
+    rewritten = row.clone();
+    rewritten.metadata = serde_json::json!({"originator":"changed"});
+    assert_ne!(position, evidence::EvidencePosition::try_from(&rewritten)?);
     assert!(serde_json::to_value(&row)?.get("eventTimeUs").is_none());
     let page = evidence::EvidencePage {
         items: vec![row],

@@ -8,19 +8,49 @@ from unittest.mock import patch
 
 import httpx
 
-from eskg.download import fetch
+from eskg.download import fetch, publisher_client
 
 URL = "https://zenodo.org/records/10171157/files/example"
 BODY = b"example"
 
 
 class DownloadTest(unittest.TestCase):
+    def test_publisher_can_identify_the_benchmark_client(self) -> None:
+        with publisher_client() as client:
+            self.assertTrue(
+                client.headers["User-Agent"].startswith("Galadril-ESKG/")
+            )
+
+    def test_pinned_mongo_archive_requires_the_exact_publisher(self) -> None:
+        with (
+            TemporaryDirectory() as directory,
+            patch(
+                "eskg.download.publisher_client",
+                return_value=httpx.Client(
+                    transport=httpx.MockTransport(
+                        lambda _: httpx.Response(200, content=BODY)
+                    )
+                ),
+            ),
+        ):
+            target = Path(directory) / "mongo"
+            digest = hashlib.sha256(BODY).hexdigest()
+            self.assertEqual(
+                fetch(
+                    "https://fastdl.mongodb.org/linux/archive.tgz",
+                    target,
+                    max_bytes=7,
+                    sha256=digest,
+                ),
+                digest,
+            )
+
     def test_exact_capture_and_rejection(self) -> None:
         digest = hashlib.sha256(BODY).hexdigest()
         with (
             TemporaryDirectory() as directory,
             patch(
-                "eskg.download._client",
+                "eskg.download.publisher_client",
                 side_effect=lambda: httpx.Client(
                     transport=httpx.MockTransport(
                         lambda _: httpx.Response(200, content=BODY)
@@ -62,7 +92,7 @@ class DownloadTest(unittest.TestCase):
         with (
             TemporaryDirectory() as directory,
             patch(
-                "eskg.download._client",
+                "eskg.download.publisher_client",
                 side_effect=lambda: httpx.Client(
                     transport=httpx.MockTransport(redirect)
                 ),
@@ -74,6 +104,7 @@ class DownloadTest(unittest.TestCase):
                 "https://zenodo.org:8080/a",
                 "https://user@zenodo.org/a",
                 "https://zenodo.org.invalid/a",
+                "https://fastdl.mongodb.org.invalid/a",
                 URL,
             ):
                 with self.assertRaises(ValueError):

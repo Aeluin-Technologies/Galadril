@@ -127,6 +127,7 @@ pub(super) fn compile(generation: u8) -> Result<Model> {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct Report {
+    reference: Ref,
     index: u32,
     sign: Polarity,
     digest: [u8; 32],
@@ -327,6 +328,7 @@ impl Session<'_> {
                 _ => return Err(Error::InvalidTuple),
             };
             let report = Report {
+                reference: address.clone(),
                 index: contribution.index().get(),
                 sign,
                 interval: contribution.assertion().validity(),
@@ -462,7 +464,7 @@ impl Session<'_> {
         records: &[Report],
         candidates: Option<[u8; 32]>,
         revised: bool,
-    ) -> Result<Option<Vec<Ref>>> {
+    ) -> Result<(Option<Vec<Ref>>, crate::Generation)> {
         self.replay(records)?;
         let facts: std::collections::BTreeSet<_> = records
             .iter()
@@ -524,8 +526,33 @@ impl Session<'_> {
         let target = program
             .atom("Disagreement", &["Endpoint"], Polarity::Support)
             .map_err(|_| Error::InvalidTuple)?;
-        if !replay.contains(target) {
-            return Ok(None);
+        let claims = records
+            .iter()
+            .filter(|row| row.interval.contains(ValidAt(7)))
+            .map(|row| {
+                let atom = program
+                    .atom("Report", &["Endpoint"], row.sign)
+                    .map_err(|_| Error::InvalidTuple)?;
+                Ok((row.reference.clone(), atom))
+            })
+            .collect::<Result<std::collections::BTreeMap<_, _>>>()?;
+        let present = replay.contains(target);
+        let generation = crate::Generation {
+            program,
+            cut: eskg_gol::maintenance::Cut {
+                tenant: Key::new("tenant")?,
+                domain: Key::new(&format!("workflow-{}", self.case))?,
+                tenant_pin: [1; 32],
+                pin,
+                revision: self.cut,
+                claims,
+                proofs: Vec::new(),
+            },
+            goal: target,
+            present,
+        };
+        if !present {
+            return Ok((None, generation));
         }
         let admitted = self.ingest(Publisher::Amarth,&item(Kind::DerivedKnowledge,9,self.cut)?,"DerivedKnowledge",json!({
             "fields":{"conclusion":id(17)?,"derivation":id(18)?,"premises":[id(32)?,id(33)?],
@@ -549,7 +576,7 @@ impl Session<'_> {
                 item(Kind::Evidence, 33, contrary)?,
             ]
         );
-        Ok(Some(premises))
+        Ok((Some(premises), generation))
     }
 }
 

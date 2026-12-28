@@ -17,7 +17,7 @@ use tokio::time::sleep;
 
 use crate::support::{Host, command, proposal, submit};
 
-struct Writer {
+pub(super) struct Writer {
     child: Child,
     pipe: ChildStdout,
     gate: Option<(TcpStream, TcpStream)>,
@@ -82,6 +82,16 @@ impl Writer {
             }
             sleep(Duration::from_millis(2)).await;
         }
+        self.allow_commit(observer, c, cut).await?;
+        self.terminate().await
+    }
+
+    async fn allow_commit(
+        &mut self,
+        observer: &mut PgConnection,
+        c: &Command,
+        cut: u8,
+    ) -> Result<()> {
         if cut >= 8 {
             self.child
                 .stdin
@@ -100,6 +110,10 @@ impl Writer {
                 ensure!(self.pipe.read_u8().await? == b'A')
             }
         }
+        Ok(())
+    }
+
+    pub(super) async fn terminate(mut self) -> Result<()> {
         self.child.kill().await?;
         ensure!(self.child.wait().await?.signal() == Some(9));
         Ok(())
@@ -107,6 +121,73 @@ impl Writer {
 }
 
 type Counts = (i64, i64, i64, i64, i64, i64);
+
+fn durable(cut: u8) -> Counts {
+    match cut {
+        0..=2 => (0, 0, 0, 0, 0, 0),
+        3..=7 => (1, 1, 0, 0, 0, 0),
+        _ => (1, 0, 1, 2, 1, 1),
+    }
+}
+
+pub(super) async fn stalled(
+    options: &PgConnectOptions,
+    observer: &mut PgConnection,
+    seed: u8,
+) -> Result<Writer> {
+    let c = command(seed)?;
+    let mut writer = Writer::staged(options.get_port(), seed).await?;
+    writer.allow_commit(observer, &c, seed / 10).await?;
+    let mut tx = observer.begin().await?;
+    check_durable(&mut tx, &c, seed / 10).await?;
+    tx.commit().await?;
+    Ok(writer)
+}
+
+async fn check_durable(
+    conn: &mut PgConnection,
+    c: &Command,
+    cut: u8,
+) -> Result<()> {
+    ensure!(counts(conn, c).await? == durable(cut));
+    let positions: Vec<(i64, i64, bool, bool)> = sqlx::query_as(
+        "SELECT position,epoch,known_at IS NOT NULL,
+                anchor<>decode(repeat('00',32),'hex') FROM eskg.frontier",
+    )
+    .fetch_all(conn)
+    .await?;
+    let expected = match cut {
+        0..=2 => None,
+        3..=7 => Some((0, 1, false, false)),
+        _ => Some((1, 1, true, true)),
+    };
+    ensure!(positions == expected.as_slice());
+    Ok(())
+}
+
+pub(super) async fn verify_recovery(
+    options: &PgConnectOptions,
+    observer: &mut PgConnection,
+    seed: u8,
+) -> Result<()> {
+    let c = command(seed)?;
+    let mut tx = observer.begin().await?;
+    check_durable(&mut tx, &c, seed / 10).await?;
+    tx.commit().await?;
+    let (a, b, d) = tokio::try_join!(
+        connect(options),
+        connect(options),
+        connect(options)
+    )?;
+    let (left, right, ()) =
+        tokio::try_join!(reconcile(a, &c), reconcile(b, &c), changed(d, &c))?;
+    ensure!(left == right && matches!(left, State::Active(_)));
+    let mut after = observer.begin().await?;
+    check_durable(&mut after, &c, 9).await?;
+    after.commit().await?;
+    ensure!(submit(observer, &Host::open(), &c, Action::Read).await? == left);
+    Ok(())
+}
 
 async fn counts(observer: &mut PgConnection, c: &Command) -> Result<Counts> {
     sqlx::query("SELECT set_config('app.tenant_id',$1,true),set_config('app.eskg_domain',$2,true)")

@@ -25,3 +25,29 @@ answer caused by a withdrawal, opposition or expiry. Unrelated hidden material
 must have no such effect. A fixture manifest binds the entire correction batch.
 External authority, artifact custody, complete business-level GOL evidence,
 distributed revocation and database recovery require separate checks.
+
+## Persisted control
+
+`//platform/eskg/postgres:workflows_test` consumes the same 100 verified
+histories. Each case uses a separate domain of one synthetic tenant. The
+producer signs its own GOL snapshot. The test passes the program, pin,
+active assertion occurrences and structural proofs to the private
+maintenance component. The component also binds the domain and provenance
+manifest. Its independent certificate therefore has a different scope.
+The test compares membership of the disagreement atom and each contributing
+assertion to the producer expectation.
+
+For both generations, record first, recompute and activate, then retry
+activation with the same candidate. The second generation starts from the
+recovered first one. Compare the incremental result with full computation,
+including ordered postings and certificate bytes. Close the publishing
+connection after all cases. On a new connection, refuse each historical
+and current denial separately, then read both receipts and reconstruct
+each certificate against the retained input. Seventy current generations
+still establish disagreement. Thirty must return no such explanation.
+
+The test authority holds the original approved command and the controller
+retains the independent inputs and expected receipt. Recovery from the
+database alone is outside this contract. The crash schedules and the
+ten-tenant policy controls are separate experiments. No external producer,
+user session or deployment is changed.

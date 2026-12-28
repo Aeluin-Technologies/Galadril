@@ -137,6 +137,72 @@ impl EntityStateStore for MemoryStates {
 
 struct MemorySearch;
 
+impl MemorySearch {
+    async fn fetch_evidence(
+        &self,
+        tenant: &str,
+        filter: &crate::domain::evidence::ValidatedEvidenceFilter,
+        query: Option<&str>,
+        after: Option<&crate::domain::evidence::EvidencePosition>,
+        limit: usize,
+        selected: Option<&[crate::domain::evidence::EvidencePosition]>,
+    ) -> Result<Vec<crate::domain::evidence::EvidenceRow>> {
+        ensure!(tenant == "tenant_a");
+        Ok({
+            let first = crate::domain::evidence::EvidenceRow {
+                source_id: "mail-1".into(),
+                event_id: "event-1".into(),
+                event_time_ms: 2,
+                event_time_us: 2000,
+                unit_id: "a".repeat(64),
+                title: "Correspondence".into(),
+                text: "Authorized evidence".into(),
+                metadata: serde_json::json!({}),
+                facts: vec![],
+                score: 0.,
+            };
+            let rows = if filter.fields().correlation_id.as_deref() ==
+                Some("wide")
+            {
+                let fallback = "é".repeat(256);
+                vec![
+                    crate::domain::evidence::EvidenceRow {
+                        event_id: fallback.clone(),
+                        unit_id: fallback.clone(),
+                        source_id: fallback,
+                        ..first.clone()
+                    },
+                    crate::domain::evidence::EvidenceRow {
+                        event_id: "ê".repeat(256),
+                        ..first
+                    },
+                ]
+            } else if query == Some("joint") ||
+                filter.fields().correlation_id.as_deref() == Some("pair")
+            {
+                let other = crate::domain::evidence::EvidenceRow {
+                    event_id: "event-2".into(),
+                    unit_id: "b".repeat(64),
+                    ..first.clone()
+                };
+                vec![first, other]
+            } else {
+                vec![first]
+            };
+            rows.into_iter()
+                .filter(|row| {
+                    after.is_none_or(|anchor| {
+                        (&row.event_id, &row.unit_id) >
+                            (&anchor.event, &anchor.unit)
+                    })
+                })
+                .filter(|row| selected.is_none_or(|keys| keys.contains(&crate::domain::evidence::EvidencePosition::scan_past(row))))
+                .take(limit)
+                .collect()
+        })
+    }
+}
+
 #[async_trait::async_trait]
 impl SearchStore for MemorySearch {
     async fn partition_candidates(
@@ -165,49 +231,48 @@ impl SearchStore for MemorySearch {
         Ok(tenant == "tenant_a")
     }
 
-    async fn evidence_page(
+    async fn evidence_keys(
         &self,
         tenant: &str,
         filter: &crate::domain::evidence::ValidatedEvidenceFilter,
         query: Option<&str>,
         after: Option<&crate::domain::evidence::EvidencePosition>,
-        _: usize,
+        limit: usize,
+    ) -> Result<Vec<crate::domain::evidence::EvidencePosition>> {
+        let probes = self
+            .fetch_evidence(tenant, filter, query, after, limit, None)
+            .await?;
+        Ok(probes
+            .iter()
+            .map(crate::domain::evidence::EvidencePosition::scan_past)
+            .collect())
+    }
+
+    async fn evidence_rows(
+        &self,
+        tenant: &str,
+        filter: &crate::domain::evidence::ValidatedEvidenceFilter,
+        query: Option<&str>,
+        selected: &[crate::domain::evidence::EvidencePosition],
     ) -> Result<Vec<crate::domain::evidence::EvidenceRow>> {
-        ensure!(tenant == "tenant_a");
-        Ok({
-            let first = crate::domain::evidence::EvidenceRow {
-                source_id: "mail-1".into(),
-                event_id: "event-1".into(),
-                event_time_ms: 2,
-                event_time_us: 2000,
-                unit_id: "a".repeat(64),
-                title: "Correspondence".into(),
-                text: "Authorized evidence".into(),
-                metadata: serde_json::json!({}),
-                facts: vec![],
-                score: 0.,
-            };
-            let rows = if query == Some("joint") ||
-                filter.fields().correlation_id.as_deref() == Some("pair")
-            {
-                let other = crate::domain::evidence::EvidenceRow {
-                    event_id: "event-2".into(),
-                    unit_id: "b".repeat(64),
-                    ..first.clone()
-                };
-                vec![first, other]
-            } else {
-                vec![first]
-            };
-            rows.into_iter()
-                .filter(|row| {
-                    after.is_none_or(|anchor| {
-                        (&row.event_id, &row.unit_id) >
-                            (&anchor.event, &anchor.unit)
-                    })
-                })
-                .collect()
-        })
+        ensure!(
+            filter.fields().correlation_id.as_deref() !=
+                Some("withdraw-before-read"),
+            "Revoked selection reached payload storage"
+        );
+        if selected.is_empty() {
+            return Ok(Vec::new());
+        }
+        anyhow::ensure!(selected.len() <= 50, "Invalid evidence selection");
+        self.fetch_evidence(
+            tenant,
+            filter,
+            query,
+            None,
+            selected.len(),
+            Some(selected),
+        )
+        .await
     }
 
     async fn search_events(

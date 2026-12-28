@@ -35,7 +35,7 @@ class Entry(Contract):
 
     member: str = Field(min_length=1, max_length=1024)
     sha256: Digest
-    version: int = Field(ge=0, le=28_760)
+    version: int = Field(ge=0, le=28_761)
     instant_us: int = Field(ge=-(1 << 63), lt=1 << 63)
     table: Name
 
@@ -110,7 +110,7 @@ def _rows(body: bytes, table: Table) -> Iterator[JsonValue]:
         delimiter=table.delimiter,
         strict=True,
     )
-    header = next(reader, [])
+    header = next(reader, list[str]())
     if not header or len(set(header)) != len(header):
         raise ValueError("Missing or repeated source columns")
     if not set((*table.keys, *table.values)).issubset(header):
@@ -125,9 +125,10 @@ def _encode(values: tuple[JsonValue, ...]) -> bytes:
     ).encode()
 
 
-def _project(
+def project_table(
     body: bytes, table: Table, state: dict[bytes, bytes], remaining: int
 ) -> int:
+    """Append keyed observations, failing on any duplicate or invalid field."""
     for index, row in enumerate(_rows(body, table)):
         if index >= remaining:
             raise ValueError("Unpacked projection exceeds record budget")
@@ -204,7 +205,8 @@ def extract(
             state = states[entry.version]
             before = len(state)
             remaining -= (
-                _project(body, tables[entry.table], state, remaining) - before
+                project_table(body, tables[entry.table], state, remaining)
+                - before
             )
     if expected:
         raise ValueError("Missing source releases")

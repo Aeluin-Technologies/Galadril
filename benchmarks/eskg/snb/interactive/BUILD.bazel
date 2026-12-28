@@ -1,0 +1,56 @@
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
+load("//benchmarks/eskg:worker.bzl", "PUBLIC_WORKER")
+
+py_library(
+    name = "inputs",
+    testonly = True,
+    srcs = ["inputs.py"],
+    imports = ["../../.."],
+)
+
+py_test(
+    name = "inputs_test",
+    size = "small",
+    srcs = ["inputs_test.py"],
+    deps = [":inputs"],
+)
+
+py_test(
+    name = "inventory",
+    size = "large",
+    srcs = ["inventory.py"],
+    exec_properties = PUBLIC_WORKER,
+    tags = ["benchmark", "manual", "requires-network"],
+    deps = [":inputs", "//benchmarks/eskg:download"],
+)
+
+[
+    py_test(
+        name = "compile_and_start" if scale == "0" else profile + "_sf" + scale,
+        size = "enormous",
+        srcs = [
+            "control.py",
+            "database.py",
+            "dataset.py",
+            "provision.py",
+        ],
+        args = [scale, profile],
+        exec_properties = PUBLIC_WORKER | {
+            "test.EstimatedCPU": "8",
+            "test.EstimatedMemory": "34359738368",
+            "test.EstimatedFreeDiskBytes": "90GB" if scale == "10" else "30GB",
+        },
+        main = "control.py",
+        tags = ["benchmark", "manual", "requires-network"],
+        deps = [
+            ":inputs",
+            "//benchmarks/eskg:download",
+            "//benchmarks/eskg/snb:compressed",
+            "//benchmarks/eskg/snb:manifest",
+            "@pip//psycopg",
+            "@pip//psycopg_binary",
+        ],
+    )
+    for profile in ["development", "coverage"]
+    for scale in (["0", "1", "10"] if profile == "development" else ["1", "10"])
+]

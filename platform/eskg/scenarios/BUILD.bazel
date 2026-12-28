@@ -1,11 +1,19 @@
-load("@rules_rust//rust:defs.bzl", "rust_test")
+load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
 
 rust_test(
     name = "producer_test",
     size = "small",
+    crate = ":producer_histories",
+)
+
+rust_library(
+    name = "producer_histories",
+    testonly = True,
     srcs = glob(["*.rs"]),
+    crate_name = "eskg_producer_histories",
     crate_root = "producer_test.rs",
     edition = "2024",
+    visibility = ["//platform/eskg/postgres:__pkg__"],
     deps = [
         "//platform/eskg/core",
         "//platform/eskg/gol",

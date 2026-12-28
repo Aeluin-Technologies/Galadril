@@ -18,6 +18,7 @@ use crate::application::ports::conversation_agent::{
 };
 use crate::domain::evidence::{
     EvidenceFilter, EvidencePage, EvidencePosition, EvidenceRow,
+    ValidatedEvidenceFilter,
 };
 
 pub struct EvidenceRequest<'a> {
@@ -38,8 +39,12 @@ fn cursor_key() -> Result<&'static VaultKey> {
         .map_err(|_| anyhow::anyhow!("Evidence cursor unavailable"))
 }
 
+// Three 256-character keys can take 4,608 bytes after JSON escaping.
+// Include the projection, AEAD envelope and base64 expansion in the bound.
+const MAX_CURSOR_BYTES: usize = 8192;
+
 fn open_cursor(scope: &str, value: &str) -> Result<EvidencePosition> {
-    ensure!(value.len() <= 1024, "Invalid evidence cursor");
+    ensure!(value.len() <= MAX_CURSOR_BYTES, "Invalid evidence cursor");
     let bytes = envelope::open(
         &cursor_key()?.expand()?,
         scope.as_bytes(),
@@ -140,6 +145,50 @@ impl EvidenceAccess<'_> {
         Ok(())
     }
 
+    /// Probe private keys under a finite deadline. Only authorized positions
+    /// consume the page budget. No transaction spans a policy RPC.
+    async fn select(
+        &self,
+        store: &dyn crate::application::ports::search_store::SearchStore,
+        filter: &ValidatedEvidenceFilter,
+        query: Option<&str>,
+        resume: Option<&EvidencePosition>,
+        limit: usize,
+    ) -> Result<(Vec<EvidencePosition>, Option<String>)> {
+        let mut cursor = resume.cloned();
+        let mut selected = Vec::with_capacity(limit);
+        loop {
+            let keys = store
+                .evidence_keys(self.tenant, filter, query, cursor.as_ref(), 32)
+                .await?;
+            ensure!(keys.len() <= 32, "Invalid evidence batch");
+            let more = keys.len() == 32;
+            if more {
+                ensure!(
+                    keys.last() != cursor.as_ref(),
+                    "Evidence query unavailable"
+                );
+                cursor = keys.last().cloned();
+            }
+            for key in keys {
+                ensure!(
+                    !key.requires_anchor(),
+                    "Invalid private evidence key"
+                );
+                if self.visible("event", &key.event).await? {
+                    if selected.len() == limit {
+                        return Ok((selected, Some(key.event)));
+                    }
+                    selected.push(key);
+                }
+            }
+            if !more {
+                return Ok((selected, None));
+            }
+            tokio::task::yield_now().await;
+        }
+    }
+
     async fn recheck(&self, inputs: &[&str]) -> Result<()> {
         self.check_selectors().await?;
         for input in inputs {
@@ -196,7 +245,18 @@ impl SearchService {
                 user,
                 &filter,
                 query,
-                profile.as_ref().map(|p| p.space_id())
+                &profile,
+                (
+                    context.mfa_verified,
+                    &context.entity_id,
+                    &context.modality,
+                    &context.state_type,
+                    &context.gis_zone,
+                    &context.role,
+                    &context.region,
+                    context.internal_device,
+                    context.hour_utc,
+                ),
             ))?)
         );
         let resume = after
@@ -217,37 +277,47 @@ impl SearchService {
                 "Evidence authorization changed"
             );
         }
-        let mut scan_after = resume.clone();
-        let mut items = Vec::with_capacity(limit);
-        let mut scanned = 0usize;
-        let lookahead = 'scan: loop {
-            ensure!(scanned < 256, "Evidence query unavailable");
-            let candidates = self
-                .store
-                .evidence_page(tenant, &filter, query, scan_after.as_ref(), 32)
-                .await?;
-            ensure!(candidates.len() <= 32, "Invalid evidence batch");
-            let batch_len = candidates.len();
-            scan_after = candidates.last().map(EvidencePosition::from);
-            for row in candidates {
-                scanned += 1;
-                if access.visible("event", &row.event_id).await? {
-                    if items.len() == limit {
-                        break 'scan Some(row.event_id);
-                    }
-                    items.push(row);
-                }
-            }
-            if batch_len < 32 {
-                break None;
-            }
-        };
+        let deadline =
+            tokio::time::Instant::now() + std::time::Duration::from_secs(15);
+        let (selected, lookahead) = tokio::time::timeout_at(
+            deadline,
+            access.select(
+                self.store.as_ref(),
+                &filter,
+                query,
+                resume.as_ref(),
+                limit,
+            ),
+        )
+        .await
+        .context("Evidence query unavailable")??;
+        let controls = resume
+            .iter()
+            .chain(&selected)
+            .map(|pos| pos.event.as_str())
+            .chain(lookahead.as_deref())
+            .collect::<Vec<_>>();
+        let mut items = tokio::time::timeout_at(deadline, async {
+            access.recheck(&controls).await?;
+            self.store
+                .evidence_rows(tenant, &filter, query, &selected)
+                .await
+        })
+        .await
+        .context("Evidence query unavailable")??;
+        ensure!(
+            items.len() == selected.len() &&
+                items.iter().zip(&selected).all(|(item, key)| {
+                    &EvidencePosition::scan_past(item) == key
+                }),
+            "Evidence query unavailable"
+        );
         // Chronological continuation is independent of reranking, removed
         // candidates, and the number of hidden rows visited in storage.
         let after = if lookahead.is_some() {
-            let position = EvidencePosition::from(
+            let position = EvidencePosition::try_from(
                 items.last().context("Missing evidence anchor")?,
-            );
+            )?;
             let payload = secrecy::zeroize::Zeroizing::new(
                 serde_json::to_vec(&position)?,
             );
@@ -256,17 +326,14 @@ impl SearchService {
                 scope.as_bytes(),
                 &payload,
             )?);
-            ensure!(encoded.len() <= 1024, "Evidence query unavailable");
+            ensure!(
+                encoded.len() <= MAX_CURSOR_BYTES,
+                "Evidence query unavailable"
+            );
             Some(encoded)
         } else {
             None
         };
-        let controls = resume
-            .iter()
-            .map(|pos| pos.event.as_str())
-            .chain(items.iter().map(|row| row.event_id.as_str()))
-            .chain(lookahead.as_deref())
-            .collect::<Vec<_>>();
         let mut engine = "chronology".to_owned();
         let mut warnings = Vec::new();
         if query.is_some() && profile.is_none() {
@@ -348,7 +415,6 @@ impl SearchService {
         tracing::debug!(
             event.name = "evidence.query.completed",
             returned = items.len(),
-            scanned,
             ranked = profile.is_some()
         );
         Ok(EvidencePage {

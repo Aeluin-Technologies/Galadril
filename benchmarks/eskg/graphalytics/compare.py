@@ -8,6 +8,15 @@ from time import perf_counter_ns
 from eskg.graphalytics.validation import ALGORITHMS, compare
 
 
+class Inputs(argparse.Namespace):
+    """Required positionals validated by the argument parser."""
+
+    algorithm: str
+    vertices: Path
+    reference: Path
+    candidate: Path
+
+
 def main() -> None:
     """Check a single applicable pair, failing on any mismatched vertex."""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -15,7 +24,7 @@ def main() -> None:
     parser.add_argument("vertices", type=Path)
     parser.add_argument("reference", type=Path)
     parser.add_argument("candidate", type=Path)
-    options = parser.parse_args()
+    options = parser.parse_args(namespace=Inputs())
     start = perf_counter_ns()
     rows = compare(
         options.algorithm,

@@ -1,0 +1,18 @@
+// Each context identifies a disjoint verified snapshot, including empty ones.
+.decl Frame(f:number)
+.input Frame
+.decl Edge(f:number, x:number, y:number, sign:number)
+.input Edge
+.decl Reach(f:number, x:number, y:number)
+Reach(f,x,y) :- Edge(f,x,y,0).
+Reach(f,x,z) :- Reach(f,x,y), Edge(f,y,z,0).
+.decl Refuted(f:number, x:number, y:number)
+Refuted(f,x,y) :- Edge(f,x,y,1).
+.decl Result(f:number, kind:number, bit:number)
+Result(f,0,4*x+y) :- Reach(f,x,y).
+Result(f,1,4*x+y) :- Refuted(f,x,y).
+Result(f,2,16*x+4*y+z) :- Reach(f,x,y), Edge(f,y,z,0).
+Result(f,3,4*x+y) :- Edge(f,x,y,0).
+Result(f,4,4*x+y) :- Edge(f,x,y,1).
+Result(f,5,0) :- Frame(f).
+.output Result

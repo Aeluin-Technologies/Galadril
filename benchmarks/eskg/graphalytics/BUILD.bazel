@@ -49,7 +49,7 @@ py_test(
     name = "validation_test",
     size = "small",
     srcs = ["validation_test.py"],
-    deps = [":validation"],
+    deps = [":validation", "@pip//numpy"],
 )
 
 py_library(
@@ -74,10 +74,24 @@ py_binary(
 )
 
 py_library(
+    name = "analytics",
+    srcs = ["analytics.py"],
+    imports = ["../.."],
+    deps = [":validation", "@pip//numpy", "@pip//scipy"],
+)
+
+py_test(
+    name = "analytics_test",
+    size = "small",
+    srcs = ["analytics_test.py"],
+    deps = [":analytics", ":worker", "@pip//numpy", "@pip//scipy"],
+)
+
+py_library(
     name = "worker",
     srcs = ["worker.py"],
     imports = ["../.."],
-    deps = [":controls", ":validation", "@pip//pyarrow"],
+    deps = [":analytics", ":controls", ":validation", "@pip//pyarrow"],
 )
 
 py_test(
@@ -105,6 +119,6 @@ py_test(
         ("fixtures", ["test-sssp-directed", "test-sssp-undirected"], "1"),
         ("kgs", ["kgs"], "2"),
         ("datagen", ["datagen-7_5-fb"], "3"),
-        ("graph500", ["graph500-23"], "6"),
+        ("graph500", ["graph500-23"], "10"),
     ]
 ]

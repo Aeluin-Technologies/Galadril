@@ -1,11 +1,13 @@
 # gazelle:ignore
 load("@rules_python//python:defs.bzl", "py_library", "py_test")
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_test")
 load("//benchmarks/eskg:worker.bzl", "PUBLIC_WORKER")
 
 py_library(
     name = "source",
     srcs = ["source.py"],
     imports = ["../.."],
+    visibility = ["//benchmarks/eskg/capacity:__pkg__"],
 )
 
 py_test(
@@ -36,6 +38,7 @@ py_library(
     name = "replay",
     srcs = ["replay.py"],
     imports = ["../.."],
+    visibility = ["//benchmarks/eskg/capacity:__pkg__"],
     deps = [":source"],
 )
 
@@ -73,6 +76,75 @@ py_test(
             ":revisions",
             ":source",
             "//benchmarks/eskg:download",
+        ],
+    )
+    for key, dataset in [("github", "thgl-github"), ("polecat", "tkgl-polecat")]
+]
+
+py_library(
+    name = "temporal",
+    testonly = True,
+    srcs = ["journal.py", "temporal.py"],
+    imports = ["../.."],
+    deps = ["@pip//numpy"],
+)
+
+py_test(
+    name = "temporal_test",
+    size = "small",
+    srcs = ["temporal_test.py"],
+    deps = [":temporal", "@pip//numpy"],
+)
+
+rust_binary(
+    name = "journal",
+    testonly = True,
+    srcs = ["journal.rs"],
+    edition = "2024",
+    deps = [
+        "//platform/eskg/core",
+        "@crates//:anyhow",
+    ],
+)
+
+rust_test(
+    name = "journal_identity_test",
+    size = "small",
+    srcs = ["journal.rs"],
+    crate_root = "journal.rs",
+    edition = "2024",
+    deps = [
+        "//platform/eskg/core",
+        "@crates//:anyhow",
+    ],
+)
+
+py_test(
+    name = "journal_test",
+    size = "small",
+    srcs = ["journal_test.py"],
+    args = ["$(rootpath :journal)"],
+    data = [":journal"],
+    deps = [":temporal", "@pip//numpy"],
+)
+
+[
+    py_test(
+        name = key + "_temporal",
+        size = "enormous",
+        srcs = ["run.py", "temporal_run.py"],
+        args = [dataset, "$(rootpath :journal)"],
+        data = [":journal"],
+        exec_properties = PUBLIC_WORKER | {"test.EstimatedComputeUnits": "3"},
+        main = "temporal_run.py",
+        tags = ["manual", "benchmark", "requires-network"],
+        deps = [
+            ":replay",
+            ":revisions",
+            ":source",
+            ":temporal",
+            "//benchmarks/eskg:download",
+            "@pip//numpy",
         ],
     )
     for key, dataset in [("github", "thgl-github"), ("polecat", "tkgl-polecat")]

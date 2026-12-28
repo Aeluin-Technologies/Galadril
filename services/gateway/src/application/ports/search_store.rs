@@ -96,18 +96,47 @@ pub trait SearchStore: Send + Sync {
         profile: &EmbeddingProfile,
     ) -> Result<bool>;
 
-    /// Return the next bounded candidates strictly after the exact position.
-    /// Callers must authorize every event before use.
-    async fn evidence_page(
+    /// Probe matching private identities in chronological order. Validate
+    /// any supplied public anchor before returning the exclusive suffix.
+    async fn evidence_keys(
         &self,
         _tenant: &str,
         _filter: &crate::domain::evidence::ValidatedEvidenceFilter,
         _query: Option<&str>,
         _after: Option<&crate::domain::evidence::EvidencePosition>,
         _limit: usize,
+    ) -> Result<Vec<crate::domain::evidence::EvidencePosition>> {
+        anyhow::bail!("Pipeline evidence is unavailable")
+    }
+
+    /// Materialize only the selected keys. Callers must verify the exact
+    /// sequence and current grants before releasing any result.
+    async fn evidence_rows(
+        &self,
+        _tenant: &str,
+        _filter: &crate::domain::evidence::ValidatedEvidenceFilter,
+        _query: Option<&str>,
+        _selected: &[crate::domain::evidence::EvidencePosition],
     ) -> Result<Vec<crate::domain::evidence::EvidenceRow>> {
         anyhow::bail!("Pipeline evidence is unavailable")
     }
+
+    /// Exercise both storage phases with an unrestricted test principal.
+    #[cfg(test)]
+    async fn evidence_page(
+        &self,
+        tenant: &str,
+        filter: &crate::domain::evidence::ValidatedEvidenceFilter,
+        query: Option<&str>,
+        after: Option<&crate::domain::evidence::EvidencePosition>,
+        limit: usize,
+    ) -> Result<Vec<crate::domain::evidence::EvidenceRow>> {
+        let keys = self
+            .evidence_keys(tenant, filter, query, after, limit)
+            .await?;
+        self.evidence_rows(tenant, filter, query, &keys).await
+    }
+
     /// Adapters must implement continuation explicitly rather than repeat page
     /// one.
     async fn search_events_page(

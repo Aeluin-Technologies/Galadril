@@ -1,0 +1,12 @@
+{"exit":3,"invocation":"c55e1a54-75d2-4df5-99ef-64b10e86d6bd","sha":"6fbcf70b0764e2178e0735be577bee9cbc737e93","targets":[{"attempt":1,"cached":false,"duration_ms":4256027,"label":"//benchmarks/eskg/snb/interactive:coverage_sf10","status":"FAILED","strategy":"remote"},{"attempt":1,"cached":false,"duration_ms":291,"label":"//benchmarks/eskg/snb/interactive:inputs_test","status":"PASSED","strategy":"remote"}]}
+{"data":{"artifacts":23,"phase":"verified-software"},"label":"//benchmarks/eskg/snb/interactive:coverage_sf10"}
+{"data":{"phase":"compiled","sources":293},"label":"//benchmarks/eskg/snb/interactive:coverage_sf10"}
+{"data":{"expanded":23309724,"role":"parameters","sf":10,"sha256":"a021adc5ce9054083f1e3558ba47c5d13ed72804e838d92d49edb5b45e4b6796"},"label":"//benchmarks/eskg/snb/interactive:coverage_sf10"}
+{"data":{"expanded":2981391708,"role":"updates","sf":10,"sha256":"28d59d630460a21648bc79da82942617837b1285a965cddb083b87117d28a060"},"label":"//benchmarks/eskg/snb/interactive:coverage_sf10"}
+{"data":{"expanded":10673349163,"role":"initial","sf":10,"sha256":"3f31c253332050e0663492b83718ea74c020678dd8cfbadfedd6dc6a82a13df9"},"label":"//benchmarks/eskg/snb/interactive:coverage_sf10"}
+{"data":{"elapsed_s":132.05,"free":78124576768,"phase":"schema","sf":10},"label":"//benchmarks/eskg/snb/interactive:coverage_sf10"}
+{"data":{"elapsed_s":364.45,"free":75913392128,"phase":"load","sf":10},"label":"//benchmarks/eskg/snb/interactive:coverage_sf10"}
+{"data":{"elapsed_s":503.2,"free":69862481920,"phase":"schema_constraints","sf":10},"label":"//benchmarks/eskg/snb/interactive:coverage_sf10"}
+{"data":{"elapsed_s":578.74,"free":69862445056,"phase":"schema_foreign_keys","sf":10},"label":"//benchmarks/eskg/snb/interactive:coverage_sf10"}
+{"data":{"elapsed_s":3600.05,"free":34506653696,"phase":"create-validation-parameters","returncode":null,"sf":10,"timed_out":true,"timeout_s":3600},"label":"//benchmarks/eskg/snb/interactive:coverage_sf10"}
+{"data":{"category":"timeout","recent_operation_names":["LdbcUpdate5AddForumMembership","LdbcUpdate5AddForumMembership","LdbcShortQuery1PersonProfile","LdbcShortQuery2PersonPosts","LdbcShortQuery3PersonFriends","LdbcQuery13"]},"label":"//benchmarks/eskg/snb/interactive:coverage_sf10"}

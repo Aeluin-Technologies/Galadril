@@ -10,20 +10,27 @@ _HOSTS = frozenset(
     {
         "codeload.github.com",
         "datasets.ldbcouncil.org",
+        "fastdl.mongodb.org",
         "files.pythonhosted.org",
         "github.com",
         "object-arbutus.alliancecan.ca",
         "raw.githubusercontent.com",
+        "release-assets.githubusercontent.com",
+        "repo.maven.apache.org",
         "zenodo.org",
     }
 )
 
 
-def _client() -> httpx.Client:
+def publisher_client() -> httpx.Client:
+    """Create a bounded client that identifies the study to its publishers."""
     return httpx.Client(
         trust_env=False,
         timeout=httpx.Timeout(90, connect=15),
-        headers={"Accept-Encoding": "identity"},
+        headers={
+            "Accept-Encoding": "identity",
+            "User-Agent": "Galadril-ESKG/1.0 (+https://github.com/Aeluin-Technologies)",
+        },
     )
 
 
@@ -50,7 +57,7 @@ def fetch(
         raise ValueError("Invalid acquisition limit")
     address = httpx.URL(url)
     try:
-        with _client() as client:
+        with publisher_client() as client:
             for _ in range(4):
                 if (
                     address.scheme != "https"

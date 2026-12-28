@@ -50,7 +50,8 @@ class Rule:
 
 def _template(pattern: str, row: Bindings) -> str | None:
     result = pattern
-    for field in re.findall(r"\{(\w+)\}", pattern):
+    for match in re.finditer(r"\{(\w+)\}", pattern):
+        field = match.group(1)
         value = row[field]
         if value is None:
             return None
@@ -76,11 +77,15 @@ def _object(rule: Rule, row: Bindings) -> str | None:
     return literal + ("^^" + rule.datatype if rule.datatype else "")
 
 
-def triples(data: Data, maps: tuple[Rule, ...]) -> Iterator[str]:
+def triples(
+    data: Data, maps: tuple[Rule, ...], *, only: Rule | None = None
+) -> Iterator[str]:
     """Build triples with indexed joins and set-valued parent subjects."""
     subjects = {m.map_id or m.table: (m.table, m.subject) for m in maps}
     indexes: dict[tuple[str, str], dict[str, set[str]]] = {}
     for rule in maps:
+        if only is not None and rule is not only:
+            continue
         lookup = (rule.target, rule.parent)
         if rule.target and lookup not in indexes:
             table, pattern = subjects[rule.target]

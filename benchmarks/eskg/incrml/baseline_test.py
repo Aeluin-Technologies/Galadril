@@ -11,16 +11,70 @@ from tempfile import TemporaryDirectory
 
 from eskg.incrml.catalog import SERIES
 from eskg.incrml.inventory import inspect_archive
+from eskg.incrml.probe import structure
 from eskg.incrml.replay import Change, apply_changes, compare, ordered
 
 
 class BaselineTest(unittest.TestCase):
     """Preserve repeated snapshots and exact predecessor semantics."""
 
+    def test_probe_omits_values(self) -> None:
+        result = structure(b'{"members":[{"station":"hidden"}]}')
+        self.assertIn("members[].station", result)
+        self.assertNotIn("hidden", str(result))
+
+    def test_probe_omits_board_identifiers(self) -> None:
+        result = structure(
+            b'<rssverkeersdata><rss_bord id="secret"><inDienst>1</inDienst></rss_bord></rssverkeersdata>'
+        )
+        self.assertIn("rss_bord@id", result)
+        self.assertNotIn("secret", str(result))
+
+    def test_project_incomplete_json_schema_only(self) -> None:
+        result = structure(
+            b'{"features":[{"id":"hidden","properties":{"temperature":'
+        )
+        self.assertIn("json:temperature", result)
+        self.assertNotIn("hidden", str(result))
+
+    def test_discovery_refuses_truncated_results_archive(self) -> None:
+        from eskg.incrml.prefix import preview
+
+        with io.BytesIO() as data:
+            with tarfile.open(fileobj=data, mode="w:xz") as archive:
+                member = tarfile.TarInfo("KMI-CHANGE/results/output.zip")
+                member.size = 1024
+                archive.addfile(member, io.BytesIO(b"x" * member.size))
+            with self.assertRaises(ValueError):
+                preview(data.getvalue())
+
+    def test_nonoverlapping_ranges(self) -> None:
+        from eskg.incrml.ranges import intervals
+
+        for size in range(1, 150):
+            parts = intervals(size, 17)
+            self.assertEqual(
+                list(range(size)),
+                [i for start, end in parts for i in range(start, end)],
+            )
+
+    def test_discover_alias_before_large_result(self) -> None:
+        from eskg.incrml.prefix import layout
+
+        with io.BytesIO() as data:
+            with tarfile.open(fileobj=data, mode="w:xz") as archive:
+                member = tarfile.TarInfo("alternate-root/results/output.zip")
+                member.size = 7
+                archive.addfile(member, io.BytesIO(b"private"))
+            result = layout(data.getvalue())
+            self.assertEqual(result, ["alternate-root/results/output.zip"])
+
     def test_release(self) -> None:
         selected = [s for s in SERIES if not s.prefix.startswith("GTFS")]
         self.assertEqual(len(selected), 4)
-        self.assertEqual(sum(s.count for s in selected), 30_351)
+        self.assertEqual(sum(s.count for s in selected), 30_352)
+        vvc = next(item for item in selected if item.prefix == "VVC")
+        self.assertEqual(vvc.count, 28_761)
 
     def test_version_schedule(self) -> None:
         self.assertEqual(ordered([1, 2, 3], 3), (1, 2, 3))

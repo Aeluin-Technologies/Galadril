@@ -9,8 +9,8 @@ from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 from typing import BinaryIO
 
-import pyarrow
 from eskg.download import fetch
+from eskg.snb.compressed import open_zstd
 from eskg.snb.manifest import (
     SHA256,
     SIZES,
@@ -69,7 +69,7 @@ def capture(workload: Workload, scale: int) -> None:
                 ),
                 flush=True,
             )
-            with pyarrow.input_stream(str(path), compression="zstd") as stream:
+            with open_zstd(path) as stream:
                 count, expanded, sample = inventory(stream)
             print(
                 json.dumps(
