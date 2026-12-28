@@ -1122,7 +1122,10 @@ def test_binary_dml_distinguishes_supported_and_missing_arms() -> None:
     assert result.modifier_slope == pytest.approx(3.0, abs=0.2)
 
     # Both arms still occur marginally after removing one assignment cell.
-    incomplete = frame.loc[(prior == 0) | (treatment == 0)]
+    incomplete = frame.drop(
+        index=np.flatnonzero((prior == 1) & (treatment == 1))
+    )
+    assert len(incomplete) == 768
     with pytest.raises(UnsupportedTreatmentContrast, match="modifier_support"):
         _fit_scalar(estimator, incomplete)
     with pytest.raises(UnsupportedTreatmentContrast):
