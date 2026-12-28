@@ -171,6 +171,36 @@ def _make_cache_key(payload: Mapping[str, object]) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
+def _discovery_identity(window: ObservationWindow) -> str:
+    """Bind the scalar study projection and discovery-only graph inputs.
+
+    Stream each extra feature separately to avoid copying the entire window.
+    Positions bind vectors to the ordered observations in the scalar digest.
+    """
+    digest = hashlib.sha256(study_identity(window).encode("ascii"))
+    for position, row in enumerate(window.observations):
+        if row.embeddings:
+            digest.update(
+                orjson.dumps(
+                    (position, row.embeddings), option=orjson.OPT_SORT_KEYS
+                )
+            )
+    for edge in window.relationships:
+        digest.update(
+            orjson.dumps(
+                (
+                    edge.source_node_id,
+                    edge.target_node_id,
+                    edge.relationship_type,
+                    edge.observed_at,
+                    edge.properties,
+                ),
+                option=orjson.OPT_SORT_KEYS,
+            )
+        )
+    return digest.hexdigest()
+
+
 def _parse_entity_target(target: str) -> str | None:
     if not target.startswith("entity:"):
         return None
@@ -974,9 +1004,9 @@ class AmarthCausalRunner:
         )
         window_start = window_end - effective_spec.lookback
         cache_payload: dict[str, object] = {
-            # Earlier generations could combine a lag and a statistic from
-            # different windows or accept an ambiguous inference result.
-            "v": 15 if effective_spec.investigation is None else 16,
+            # Discovery v15 could reuse a success after a late correction.
+            # Investigations already bind their admitted scalar evidence.
+            "v": 17 if effective_spec.investigation is None else 16,
             "embedding_space": self._embedding_profile.space_id
             if self._embedding_profile
             else None,
@@ -1006,16 +1036,6 @@ class AmarthCausalRunner:
                     study, effective_spec.target, effective_outcome
                 )
             )
-        cache_key = _make_cache_key(cache_payload)
-        if study is None:
-            cached = await _successful_run(
-                self._pg, self._tenant_id, cache_key, effective_spec.target
-            )
-            if cached is not None:
-                return await self._report_cache_hit(
-                    cached, cache_key, execution_fence
-                )
-
         entity_id = _parse_entity_target(effective_spec.target)
         standalone = (
             source is not None and effective_spec.target == source.target
@@ -1025,7 +1045,7 @@ class AmarthCausalRunner:
         if not entity_id or (source is not None and not predictions):
             return await self._skip(
                 effective_spec,
-                cache_key,
+                _make_cache_key(cache_payload),
                 window_start,
                 window_end,
                 "empty_slice"
@@ -1041,6 +1061,42 @@ class AmarthCausalRunner:
         ) = await self._collect_window(
             effective_spec, entity_id, window_start, window_end, predictions
         )
+        # Keep the existing investigation skip key for an empty projection.
+        if study is not None and not observation_window.observations:
+            return await self._skip(
+                effective_spec,
+                _make_cache_key(cache_payload),
+                window_start,
+                window_end,
+                "empty_slice",
+                execution_fence,
+            )
+
+        # A late correction can occur under the same GOL generation.
+        # Complete authorization and collection before reading a success.
+        identity = asyncio.create_task(
+            asyncio.to_thread(
+                _discovery_identity if study is None else study_identity,
+                observation_window,
+            )
+        )
+        try:
+            cache_payload["observations"] = await asyncio.shield(identity)
+        except asyncio.CancelledError:
+            await _drain_owned(identity)
+            raise
+        if study is None:
+            cache_payload.update(
+                entity_scope_size=entity_count, event_scope_size=event_count
+            )
+        cache_key = _make_cache_key(cache_payload)
+        cached = await _successful_run(
+            self._pg, self._tenant_id, cache_key, effective_spec.target
+        )
+        if cached is not None:
+            return await self._report_cache_hit(
+                cached, cache_key, execution_fence
+            )
         if not observation_window.observations:
             return await self._skip(
                 effective_spec,
@@ -1051,18 +1107,6 @@ class AmarthCausalRunner:
                 execution_fence,
             )
 
-        if study is not None:
-            cache_payload["observations"] = await asyncio.to_thread(
-                study_identity, observation_window
-            )
-            cache_key = _make_cache_key(cache_payload)
-            cached = await _successful_run(
-                self._pg, self._tenant_id, cache_key, effective_spec.target
-            )
-            if cached is not None:
-                return await self._report_cache_hit(
-                    cached, cache_key, execution_fence
-                )
         analysis = asyncio.create_task(
             asyncio.to_thread(
                 _analyze,

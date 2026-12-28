@@ -664,9 +664,7 @@ async def test_causal_cache_denial_performs_no_unauthorized_database_io(
             ),
             pytest.raises(GolDenied),
         ):
-            await runner.run(
-                spec=build_slice_spec_from_step_params({"target": "other"})
-            )
+            await runner.run()
     else:
         with (
             pytest.raises(GolDenied),
@@ -677,7 +675,10 @@ async def test_causal_cache_denial_performs_no_unauthorized_database_io(
         ):
             await runner.run()
 
-    assert client.connection.statements == int(authorized_read)
+    assert client.connection.statements == 2 * int(authorized_read)
+    if authorized_read:
+        assert "FROM entity_states" in client.connection.calls[0][0]
+        assert "SELECT result_summary" in client.connection.calls[1][0]
     assert all(
         "INSERT INTO causal_runs" not in query
         for query, _ in client.connection.calls
@@ -743,6 +744,100 @@ def admitted_sql_transport() -> Iterator[None]:
 
 @pytest.mark.anyio
 @pytest.mark.usefixtures("admitted_sql_transport")
+async def test_discovery_replay_recollects_the_admitted_window() -> None:
+    """Corrections within one lease must displace an earlier signed success."""
+    at = datetime(2026, 6, 1, 12, tzinfo=UTC)
+    observed = at - timedelta(seconds=1)
+    signed: dict[str, JsonValue] = {
+        "tenant_id": "tenant-a",
+        "entity_id": "one",
+        "event_id": "event-one",
+        "state_type": "Trial",
+        "event_time": observed.isoformat(),
+        "confidence": 0.9,
+    }
+    metadata: dict[str, object] = {
+        "gol_state_symbol_key": "test::ObservationState",
+        "gol_state_id": "state-one",
+        "gol_state_value": signed,
+        "gol_state_receipt": "initial-receipt",
+    }
+    rows: list[tuple[object, ...]] = [
+        (observed, "Trial", metadata, "one", "event-one")
+    ]
+    committed: dict[str, dict[str, JsonValue]] = {}
+
+    class Connection(_Connection):
+        async def execute(
+            self, query: str, parameters: tuple[object, ...]
+        ) -> _Cursor:
+            result = await super().execute(query, parameters)
+            if "FROM entity_states" in query:
+                return _Cursor(rows)
+            if "INSERT INTO causal_runs" in query:
+                _, key, _, _, _, status, document = parameters
+                assert isinstance(key, str) and isinstance(document, str)
+                if status == "success":
+                    assert key not in committed
+                    committed[key] = _JSON_OBJECT.validate_json(document)
+            if "SELECT result_summary" in query:
+                key = parameters[1]
+                assert isinstance(key, str)
+                if key in committed:
+                    return Mock(
+                        spec=_Cursor,
+                        fetchone=AsyncMock(return_value=(committed[key],)),
+                    )
+            return result
+
+    client = _Client()
+    client.connection = Connection()
+    analysis = _ObservationCapture()
+    edge: dict[str, JsonValue] = {"timestamp": observed.isoformat()}
+    graph = _graph_scope((("one", "two", "TRIGGERS", edge),))
+    runner = _causal_runner(client, graph=graph, k_max=2)
+    with patch(
+        "galadril_vision.causal.runner.AmarthRouter", return_value=analysis
+    ):
+        original = await runner.run(at=at)
+        assert original["status"] == "success"
+        signed["display_label"] = "excluded from the authorized projection"
+        replay = await runner.run(at=at)
+        assert replay["reason"] == "cache_hit"
+        assert replay["cache_key"] == original["cache_key"]
+
+        signed["confidence"] = 0.3
+        metadata["gol_state_receipt"] = "corrected-receipt"
+        corrected = await runner.run(at=at)
+        assert corrected["status"] == "success"
+        assert corrected["cache_key"] != original["cache_key"]
+        edge["weight"] = 0.5
+        revised = await runner.run(at=at)
+        assert revised["status"] == "success"
+        assert revised["cache_key"] != corrected["cache_key"]
+
+        before = client.connection.statements
+        metadata.pop("gol_state_receipt")
+        with pytest.raises(GolDenied, match="Causal evidence unavailable"):
+            await runner.run(at=at)
+        assert all(
+            "causal_runs" not in query
+            for query, _ in client.connection.calls[before:]
+        )
+        rows.clear()
+        removed = await runner.run(at=at)
+        assert removed["reason"] == "empty_slice"
+        removed_key = removed["cache_key"]
+        assert isinstance(removed_key, str) and removed_key not in committed
+
+    assert [
+        window.observations[0].scalar_values["confidence"]
+        for window in analysis.windows
+    ] == [0.9, 0.3, 0.3]
+
+
+@pytest.mark.anyio
+@pytest.mark.usefixtures("admitted_sql_transport")
 async def test_unsigned_causal_cache_hit_is_never_returned() -> None:
     """A row indexed under the correct tenant and target still needs a receipt."""
     client = _Client()
@@ -756,7 +851,7 @@ async def test_unsigned_causal_cache_hit_is_never_returned() -> None:
 @pytest.mark.anyio
 @pytest.mark.parametrize(
     ("target", "reason", "statements"),
-    [("entity:one", "empty_slice", 5), ("other", "unsupported_target", 4)],
+    [("entity:one", "empty_slice", 5), ("other", "unsupported_target", 3)],
 )
 @pytest.mark.usefixtures("admitted_sql_transport")
 async def test_causal_runner_records_skips_without_starting_analysis(
@@ -1265,7 +1360,7 @@ async def test_legacy_router_uses_distinct_cache_revision() -> None:
     async def prior_success(
         _pg: PostgresClient, _tenant: str, key: str, _target: str
     ) -> GolEffect | None:
-        if key in {f"revision-{version}" for version in range(9, 15)}:
+        if key in {f"revision-{version}" for version in range(9, 17)}:
             return Mock(spec=GolEffect)
         return None
 
@@ -1279,7 +1374,7 @@ async def test_legacy_router_uses_distinct_cache_revision() -> None:
     ):
         result = await _causal_runner(client).run()
     assert result["reason"] == "empty_slice"
-    assert result["cache_key"] == "revision-15"
+    assert result["cache_key"] == "revision-17"
 
 
 @pytest.mark.anyio
@@ -1392,7 +1487,7 @@ async def test_causal_replay_uses_only_admitted_cache_scope(
             result = await _causal_runner(client).run()
             assert result["status"] == "skipped"
             assert result["reason"] == "cache_hit"
-            assert result["cache_key"] == client.connection.calls[0][1][1]
+            assert result["cache_key"] == client.connection.calls[1][1][1]
         elif signed_scope == "failed":
             result = await _causal_runner(client).run()
             assert result["status"] == "skipped"
@@ -1401,8 +1496,10 @@ async def test_causal_replay_uses_only_admitted_cache_scope(
             with pytest.raises(GolDenied, match="cache scope changed"):
                 await _causal_runner(client).run()
 
+    assert "FROM entity_states" in client.connection.calls[0][0]
+    assert "SELECT result_summary" in client.connection.calls[1][0]
     assert client.connection.statements == (
-        5 if signed_scope == "failed" else 1
+        5 if signed_scope == "failed" else 2
     )
     analysis.assert_not_called()
 
@@ -1464,7 +1561,8 @@ async def test_causal_root_evidence_enforces_the_requested_budget(
     ):
         await _causal_runner(client).run(spec=spec)
 
-    assert client.connection.statements == 2
+    assert client.connection.statements == 1
+    assert "FROM entity_states" in client.connection.calls[0][0]
     analysis.assert_not_called()
 
 
@@ -1660,7 +1758,8 @@ async def test_malformed_relational_state_is_rejected_before_authorization() -> 
 
     authorize.assert_not_called()
     analyze.assert_not_called()
-    assert client.connection.statements == 2
+    assert client.connection.statements == 1
+    assert "FROM entity_states" in client.connection.calls[0][0]
 
 
 @pytest.mark.anyio
