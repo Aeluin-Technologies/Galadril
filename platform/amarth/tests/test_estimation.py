@@ -355,6 +355,8 @@ def embedding_frame() -> pd.DataFrame:
 def _fit_scalar(
     estimator: EmbeddingConfounderEstimator,
     frame: pd.DataFrame,
+    *,
+    contrast: tuple[float, float] = (0.0, 1.0),
 ) -> HeterogeneousEstimateResult | None:
     """Supply a scalar modifier under a declared backdoor hypothesis."""
     graph: nx.DiGraph[Hashable] = nx.DiGraph(
@@ -366,6 +368,7 @@ def _fit_scalar(
         "outcome",
         dag=graph,
         pre_treatment_modifier="prior",
+        contrast=contrast,
     )
 
 
@@ -1097,6 +1100,33 @@ def test_effect_output_requires_one_finite_scalar_per_observation(
             EmbeddingConfounderEstimator(refutation_simulations=0),
             embedding_frame,
         )
+
+
+def test_binary_dml_distinguishes_supported_and_missing_arms() -> None:
+    """Run DoWhy and LinearDML on a balanced two-stratum randomized design."""
+    rng = np.random.default_rng(349)
+    prior = np.repeat([0.0, 1.0], 512)
+    treatment = np.concatenate(
+        [rng.permutation(np.repeat([0, 1], 256)) for _ in range(2)]
+    )
+    outcome = prior + treatment * (2.0 + 3.0 * prior) + rng.normal(0, 0.1, 1024)
+    frame = pd.DataFrame(
+        {"prior": prior, "treatment": treatment, "outcome": outcome}
+    )
+    estimator = EmbeddingConfounderEstimator(
+        discrete_treatment=True, refutation_simulations=0
+    )
+    result = _fit_scalar(estimator, frame)
+    assert result is not None
+    assert result.ate == pytest.approx(3.5, abs=0.15)
+    assert result.modifier_slope == pytest.approx(3.0, abs=0.2)
+
+    # Both arms still occur marginally after removing one assignment cell.
+    incomplete = frame.loc[(prior == 0) | (treatment == 0)]
+    with pytest.raises(UnsupportedTreatmentContrast, match="modifier_support"):
+        _fit_scalar(estimator, incomplete)
+    with pytest.raises(UnsupportedTreatmentContrast):
+        _fit_scalar(estimator, frame, contrast=(0.0, 0.5))
 
 
 @pytest.mark.parametrize("simulations", [0, 3])
