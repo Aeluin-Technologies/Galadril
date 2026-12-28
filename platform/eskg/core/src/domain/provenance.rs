@@ -185,6 +185,8 @@ impl Provenance {
     /// Find all recorded consumers reachable by one or more edges from an
     /// exact revision. An impact is a reason for rechecking, even when another
     /// proof survives. A missing posting says nothing about new matches.
+    /// Charge one unit for a populated seed and one per reachable posting.
+    /// A cycle can return the seed itself without expanding it twice.
     ///
     /// # Errors
     /// Rejects foreign scope or exhaustion of the seed and posting budget.
@@ -198,10 +200,12 @@ impl Provenance {
             .postings
             .get(seed.stable())
             .and_then(|pins| pins.get(seed));
-        self.walk(first, budget)
+        self.walk(first, |pin| pin == seed, budget)
     }
 
     /// Seed every registered revision of a line, as for a source revocation.
+    /// Charge one unit per populated seed revision and one per reachable
+    /// posting, even when multiple revisions consume each other.
     ///
     /// # Errors
     /// Rejects foreign scope or exhaustion of the seed and posting budget.
@@ -216,6 +220,7 @@ impl Provenance {
                 .get(line)
                 .into_iter()
                 .flat_map(BTreeMap::values),
+            |pin| pin.stable() == line,
             budget,
         )
     }
@@ -223,6 +228,7 @@ impl Provenance {
     fn walk<'a>(
         &'a self,
         seeds: impl IntoIterator<Item = &'a BTreeSet<Ref>>,
+        seeded: impl Fn(&Ref) -> bool,
         mut budget: usize,
     ) -> Result<BTreeSet<&'a Ref>, Error> {
         let mut pending = Vec::new();
@@ -234,7 +240,10 @@ impl Provenance {
         while let Some(posts) = pending.pop() {
             for pin in posts {
                 charge(&mut budget)?;
+                // Every seed is scheduled before traversal, but only a
+                // nonempty path makes it an affected consumer.
                 if seen.insert(pin) &&
+                    !seeded(pin) &&
                     let Some(next) = self
                         .postings
                         .get(pin.stable())
