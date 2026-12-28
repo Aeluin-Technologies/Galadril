@@ -1426,6 +1426,31 @@ pipeline_e2e_test(
 )
 
 pipeline_e2e_test(
+    name = "knowledge_pipeline_test",
+    src = "test_knowledge_pipeline.py",
+    intake = True,
+    vision_database = True,
+    extra_images = ["vision_native_ingress", "vision_native_local_fixture"],
+    deps = [
+        ":e2e_assertions",
+        ":e2e_clients",
+        ":gateway_scenario",
+        ":gol_authoring",
+        ":pipeline_ingestion",
+        ":pipeline_publication",
+        ":plugin_application",
+        ":vision_cpu_fixture",
+        "//platform/pipeline/src/galadril_pipeline",
+        "//platform/plugin_runtime:instances",
+        "//platform/plugin_sdk",
+        "//platform/vision/src/galadril_vision/knowledge",
+        "//tests/e2e/fixtures/paths:host",
+        "@pip//httpx",
+        "@pip//psycopg",
+    ],
+)
+
+pipeline_e2e_test(
     name = "knowledge_lifecycle_test",
     src = "test_knowledge_lifecycle.py",
     scribe = True,
@@ -1502,6 +1527,7 @@ test_suite(
         ":embedding_spaces_test",
         ":gol_lifecycle_test",
         ":knowledge_lifecycle_test",
+        ":knowledge_pipeline_test",
         ":pengolo_execution_test",
         ":official_plugin_instances_test",
         ":plugin_instances_test",

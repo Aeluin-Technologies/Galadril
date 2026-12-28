@@ -103,6 +103,30 @@ async def _check_journal() -> None:
         assert await cursor.fetchone() == (0,)
 
 
+async def _rotate_component() -> None:
+    """Fence only the five-position corrected component in this disposable database."""
+    async with await psycopg.AsyncConnection.connect(POSTGRES_DSN) as db:
+        cursor = await db.execute(
+            """UPDATE eskg.frontier SET epoch=epoch+1
+               WHERE tenant=%s AND position=5 AND epoch=1
+               RETURNING domain_key""",
+            (TENANT_ID,),
+        )
+        (component,) = await cursor.fetchall()
+        cursor = await db.execute(
+            """SELECT array_agg(position ORDER BY position),
+                      count(DISTINCT anchor), bool_and(previous IS NULL OR known_at>=previous)
+               FROM (SELECT position,anchor,known_at,lag(known_at) OVER (ORDER BY position) AS previous
+                     FROM eskg.activation WHERE tenant=%s AND domain_key=%s) AS chain""",
+            (TENANT_ID, component[0]),
+        )
+        assert await cursor.fetchone() == ([1, 2, 3, 4, 5], 5, True)
+        cursor = await db.execute(
+            "SELECT count(*) FROM eskg.pending WHERE tenant=%s", (TENANT_ID,)
+        )
+        assert await cursor.fetchone() == (0,)
+
+
 @dataclass(frozen=True, slots=True)
 class _Graph:
     scenario: GatewayScenario
@@ -391,6 +415,14 @@ async def _corrections(graph: _Graph) -> None:
     await graph.denied(changed + unknown.proof[1:])
     with pytest.raises(InstanceRejected):
         await graph.store.model_context(graph.instance)
+    await _rotate_component()
+    await graph.denied(unknown.proof)
+    # A new computation is independent of the fenced predecessor.
+    assert (
+        await graph.store.knowledge(
+            await graph.store.get(graph.instance), _QUERY
+        )
+    ).status == "unknown"
     await graph.app.activate(graph.scenario, "REVOKED", graph.installation)
     await graph.denied(unknown.proof)
     await graph.denied(None)
