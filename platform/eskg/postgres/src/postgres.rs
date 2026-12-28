@@ -1,0 +1,226 @@
+//! SQLx adapter over one cancellation-bounded, domain-local transaction.
+
+use sqlx::{Connection, PgConnection, Row};
+
+use crate::binding::recording;
+use crate::{
+    Action, Admitted, Canonical, Command, Commitment, Guard, Head,
+    Publication, Refused, Stage, State, receipt,
+};
+
+/// Borrow a dedicated application connection for a single operation.
+/// This adapter never provisions storage or manages an external transaction.
+pub struct PgJournal<'a>(pub &'a mut PgConnection);
+
+impl From<sqlx::Error> for Refused {
+    fn from(_: sqlx::Error) -> Self {
+        Self
+    }
+}
+
+pub(crate) struct Operation<'a, G> {
+    pub(crate) admitted: Admitted<'a, G>,
+    pub(crate) position: i64,
+    pub(crate) digest: Commitment,
+}
+
+impl<G: Guard> Operation<'_, G> {
+    pub(crate) fn check(
+        &self,
+        stage: Stage,
+        state: Option<&State>,
+    ) -> Result<(), Refused> {
+        self.admitted.check(stage, state)
+    }
+
+    async fn lookup(
+        &self,
+        conn: &mut PgConnection,
+        envelope: &[u8],
+        head: Head,
+    ) -> Result<State, Refused> {
+        let c = self.admitted.command;
+        let tenant = c.scope.tenant.as_str();
+        let domain = c.scope.domain.as_str();
+        let actor = Canonical::digest(&c.identity()?);
+        let row=sqlx::query(
+            "SELECT j.position,j.recorded_at,j.recording,
+                    j.envelope=$5 AND j.digest=$6 AND j.business_key=$7 AS exact,
+                    p.position IS NOT NULL AS pending
+             FROM eskg.journal j LEFT JOIN eskg.pending p USING(tenant,domain_key,position)
+             WHERE j.tenant=$1 AND j.domain_key=$2 AND j.actor=$3 AND j.request_key=$4"
+        ).bind(tenant).bind(domain).bind(actor.as_slice()).bind(c.request.as_str())
+            .bind(envelope).bind(self.digest.as_slice()).bind(c.business.as_str())
+            .fetch_optional(&mut *conn).await?;
+        let previous = predecessor(conn, c).await?;
+        if let Some(row) = row {
+            let at: i64 = row.try_get("recorded_at")?;
+            if !row.try_get::<bool, _>("exact")? ||
+                row.try_get::<&[u8], _>("recording")? !=
+                    recording(self.digest, at) ||
+                row.try_get::<i64, _>("position")? != self.position ||
+                previous.is_some_and(|time| time > at)
+            {
+                return Err(Refused);
+            }
+            if row.try_get::<bool, _>("pending")? {
+                if c.expected != head {
+                    return Err(Refused);
+                }
+                let pending = State::Recorded(at);
+                self.check(Stage::Scheduled, Some(&pending))?;
+                return match self.admitted.action {
+                    Action::Read => Err(Refused),
+                    Action::Record => Ok(pending),
+                    Action::Activate(result) => {
+                        receipt::publish(conn, self, at, result).await
+                    },
+                };
+            }
+            if self.position > head.position {
+                return Err(Refused);
+            }
+            return receipt::recover(conn, self, at).await;
+        }
+        if !matches!(self.admitted.action, Action::Record) ||
+            c.expected != head
+        {
+            return Err(Refused);
+        }
+        let at = clock(conn).await?;
+        if previous.is_some_and(|time| time > at) {
+            return Err(Refused);
+        }
+        sqlx::query("INSERT INTO eskg.journal
+            (tenant,domain_key,position,actor,request_key,business_key,envelope,digest,recorded_at,recording)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)")
+            .bind(tenant).bind(domain).bind(self.position).bind(actor.as_slice())
+            .bind(c.request.as_str()).bind(c.business.as_str()).bind(envelope)
+            .bind(self.digest.as_slice()).bind(at).bind(recording(self.digest,at).as_slice()).execute(&mut *conn).await?;
+        self.check(Stage::Input, None)?;
+        sqlx::query("INSERT INTO eskg.pending VALUES ($1,$2,$3)")
+            .bind(tenant)
+            .bind(domain)
+            .bind(self.position)
+            .execute(conn)
+            .await?;
+        let pending = State::Recorded(at);
+        self.check(Stage::Scheduled, Some(&pending))?;
+        Ok(pending)
+    }
+}
+
+pub(crate) async fn clock(conn: &mut PgConnection) -> Result<i64, Refused> {
+    Ok(sqlx::query_scalar(
+        "SELECT (EXTRACT(EPOCH FROM clock_timestamp())*1000000)::bigint",
+    )
+    .fetch_one(conn)
+    .await?)
+}
+
+async fn predecessor(
+    conn: &mut PgConnection,
+    c: &Command,
+) -> Result<Option<i64>, Refused> {
+    if c.expected == Head::GENESIS {
+        return Ok(None);
+    }
+    let (prior, _) =
+        receipt::load(conn, &c.scope, c.expected.position).await?;
+    if prior.head != c.expected {
+        return Err(Refused);
+    }
+    Ok(Some(prior.known_at))
+}
+
+async fn lock(
+    conn: &mut PgConnection,
+    c: &Command,
+    create: bool,
+) -> Result<Head, Refused> {
+    let tenant = c.scope.tenant.as_str();
+    let domain = c.scope.domain.as_str();
+    let allowed:bool=sqlx::query_scalar(
+        "SELECT current_user='galadril_app' AND NOT (rolsuper OR rolbypassrls)
+            AND current_setting('fsync')='on' AND current_setting('synchronous_commit')='on'
+            AND (SELECT count(*)=7 FROM pg_class WHERE relnamespace='eskg'::regnamespace
+              AND relname IN ('frontier','journal','pending','result','posting','activation','outbox')
+              AND relrowsecurity AND relforcerowsecurity AND relpersistence='p')
+         FROM pg_roles WHERE rolname=current_user"
+    ).fetch_one(&mut *conn).await?;
+    if !allowed {
+        return Err(Refused);
+    }
+    sqlx::query("SELECT set_config('app.tenant_id',$1,true),set_config('app.eskg_domain',$2,true),
+        set_config('statement_timeout','10s',true),set_config('lock_timeout','5s',true),
+        set_config('transaction_timeout','20s',true),set_config('search_path','pg_catalog',true)")
+        .bind(tenant).bind(domain).execute(&mut *conn).await?;
+    if create && c.expected == Head::GENESIS {
+        sqlx::query(
+            "INSERT INTO eskg.frontier(tenant,domain_key) VALUES($1,$2)
+                    ON CONFLICT (tenant,domain_key) DO NOTHING",
+        )
+        .bind(tenant)
+        .bind(domain)
+        .execute(&mut *conn)
+        .await?;
+    }
+    let (position, anchor): (i64, Vec<u8>) = sqlx::query_as(
+        "SELECT position,anchor FROM eskg.frontier
+         WHERE tenant=$1 AND domain_key=$2 AND epoch=$3 FOR UPDATE",
+    )
+    .bind(tenant)
+    .bind(domain)
+    .bind(c.fence)
+    .fetch_one(&mut *conn)
+    .await?;
+    let head = Head {
+        position,
+        digest: anchor.try_into().map_err(|_| Refused)?,
+    };
+    if position == 0 && head != Head::GENESIS {
+        return Err(Refused);
+    }
+    if position > 0 {
+        let intact:bool=sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM eskg.activation a JOIN eskg.frontier f
+             USING(tenant,domain_key,position,anchor,known_at)
+             WHERE a.tenant=$1 AND a.domain_key=$2)"
+        ).bind(tenant).bind(domain).fetch_one(conn).await?;
+        if !intact {
+            return Err(Refused);
+        }
+    }
+    Ok(head)
+}
+
+impl Publication for PgJournal<'_> {
+    async fn commit(
+        &mut self,
+        admitted: Admitted<'_, impl Guard>,
+    ) -> Result<State, Refused> {
+        let command = admitted.command;
+        let action = admitted.action;
+        if self.0.is_in_transaction() {
+            return Err(Refused);
+        }
+        let envelope = command.envelope()?;
+        let operation = Operation {
+            admitted,
+            position: command
+                .expected
+                .position
+                .checked_add(1)
+                .ok_or(Refused)?,
+            digest: Canonical::digest(&envelope),
+        };
+        let mut tx = self.0.begin().await?;
+        let head =
+            lock(&mut tx, command, matches!(action, Action::Record)).await?;
+        operation.check(Stage::Locked, None)?;
+        let state = operation.lookup(&mut tx, &envelope, head).await?;
+        operation.check(Stage::Commit, Some(&state))?;
+        tx.commit().await?;
+        Ok(state)
+    }
+}

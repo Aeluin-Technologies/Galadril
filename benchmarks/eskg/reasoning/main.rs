@@ -11,6 +11,9 @@ use galadril_ontology::deduction::{
 };
 use galadril_ontology::rules::{Polarity, Program};
 
+mod corpus;
+#[cfg(test)]
+mod history;
 #[cfg(test)]
 mod tests;
 
@@ -177,7 +180,12 @@ struct Report {
     samples: BTreeMap<&'static str, Vec<Timing>>,
 }
 
-fn history(program: &Program, seed: u32, report: &mut Report) -> Result<()> {
+fn history(
+    program: &Program,
+    seed: u32,
+    report: &mut Report,
+    export: bool,
+) -> Result<()> {
     let mut trial = Trial::new(program)?;
     let population = population(program, seed)?;
     let ab = edge(program, "A", "B")?;
@@ -193,6 +201,18 @@ fn history(program: &Program, seed: u32, report: &mut Report) -> Result<()> {
         let timing = trial
             .advance(program, &facts, (seed + step) % 2 == 1)
             .with_context(|| format!("prefix {} ({operation})", step + 1))?;
+        if export {
+            let row = corpus::masks(program, &trial.model)?;
+            println!(
+                "{seed},{},{},{},{},{},{}",
+                step + 1,
+                row.edge,
+                row.opposed,
+                row.reach,
+                row.refuted,
+                row.extensions
+            );
+        }
         report.samples.entry(operation).or_default().push(timing);
         step += 1;
         report.transitions += 1;
@@ -234,18 +254,28 @@ fn history(program: &Program, seed: u32, report: &mut Report) -> Result<()> {
     Ok(())
 }
 
-fn run() -> Result<Report> {
+fn run(export: bool) -> Result<Report> {
     let program = Program::compile(PATHS)?;
     let mut report = Report::default();
     for seed in 0..HISTORIES {
-        history(&program, seed, &mut report)
+        history(&program, seed, &mut report, export)
             .with_context(|| format!("seed {seed}"))?;
     }
     Ok(report)
 }
 
 fn main() -> Result<()> {
-    let report = run()?;
+    let mut args = std::env::args_os().skip(1);
+    if let Some(flag) = args.next() {
+        ensure!(
+            flag == "--corpus" && args.next().is_none(),
+            "expected --corpus"
+        );
+        println!("seed,step,edge,opposed,reach,refuted,extensions");
+        run(true)?;
+        return Ok(());
+    }
+    let report = run(false)?;
     println!("seed,operation,reference_verify_ns,revise_ns");
     for (operation, samples) in report.samples {
         for (seed, timing) in samples.iter().enumerate() {

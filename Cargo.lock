@@ -2514,6 +2514,18 @@ dependencies = [
  "eskg_core",
  "galadril-ontology",
  "serde_json",
+ "sha2 0.10.9",
+]
+
+[[package]]
+name = "eskg_postgres"
+version = "0.1.0"
+dependencies = [
+ "eskg_core",
+ "eskg_gol",
+ "galadril-ontology",
+ "sha2 0.10.9",
+ "sqlx",
 ]
 
 [[package]]

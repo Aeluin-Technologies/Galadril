@@ -8,7 +8,10 @@ py_binary(
     testonly = True,
     srcs = ["provision.py"],
     legacy_create_init = False,
-    visibility = ["//benchmarks/eskg:__subpackages__"],
+    visibility = [
+        "//benchmarks/eskg:__subpackages__",
+        "//platform/eskg/postgres:__pkg__",
+    ],
     deps = [
         "//platform/vision/src/galadril_vision/common",
         "//platform/vision/src/galadril_vision/connectors/postgres",
@@ -22,7 +25,10 @@ rust_library(
     crate_name = "eskg_storage_fixture",
     crate_root = "fixture.rs",
     edition = "2024",
-    visibility = ["//benchmarks/eskg:__subpackages__"],
+    visibility = [
+        "//benchmarks/eskg:__subpackages__",
+        "//platform/eskg/postgres:__pkg__",
+    ],
     deps = [
         "@crates//:anyhow",
         "@crates//:serde_json",

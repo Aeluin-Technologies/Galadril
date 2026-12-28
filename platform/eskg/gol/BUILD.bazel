@@ -6,11 +6,15 @@ rust_library(
     srcs = glob(["src/**/*.rs"]),
     compile_data = ["canonical.gol"],
     crate_name = "eskg_gol",
-    visibility = ["//platform/eskg:__subpackages__"],
+    visibility = [
+        "//benchmarks/eskg/reasoning:__pkg__",
+        "//platform/eskg:__subpackages__",
+    ],
     deps = [
         "//platform/eskg/core",
         "@crates//:galadril-ontology",
         "@crates//:serde_json",
+        "@crates//:sha2",
     ],
 )
 

@@ -1,0 +1,69 @@
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
+load("//benchmarks/eskg:worker.bzl", "LINUX_IMAGE")
+load("//build:testing.bzl", "DOCKER_TEST_EXEC_PROPERTIES")
+load("//build/quality:rust.bzl", "engineering_rust_docs")
+
+rust_library(
+    name = "postgres",
+    srcs = glob(["src/**/*.rs"]),
+    crate_name = "eskg_postgres",
+    crate_root = "src/lib.rs",
+    edition = "2024",
+    visibility = ["//platform/eskg:__subpackages__"],
+    deps = [
+        "//platform/eskg/core",
+        "//platform/eskg/gol",
+        "@crates//:sha2",
+        "@crates//:sqlx",
+    ],
+)
+
+_TEST_DEPS = [
+    ":postgres",
+    "//benchmarks/eskg/storage:fixture",
+    "//platform/eskg/core",
+    "@crates//:anyhow",
+    "@crates//:serde_json",
+    "@crates//:sqlx",
+    "@crates//:tokio",
+]
+
+rust_binary(
+    name = "writer",
+    testonly = True,
+    srcs = [
+        "tests/support.rs",
+        "tests/writer.rs",
+    ],
+    compile_data = ["schema.sql"],
+    crate_root = "tests/writer.rs",
+    edition = "2024",
+    deps = _TEST_DEPS,
+)
+
+[
+    rust_test(
+        name = name + "_test",
+        size = "enormous",
+        srcs = ["tests/" + name + ".rs", "tests/support.rs"] + extra_sources,
+        compile_data = ["schema.sql"],
+        crate_root = "tests/" + name + ".rs",
+        data = ["//benchmarks/eskg/storage:provision"] + tools,
+        edition = "2024",
+        exec_properties = DOCKER_TEST_EXEC_PROPERTIES | {"test.container-image": LINUX_IMAGE},
+        tags = [
+            "integration",
+            "no-cache",
+            "no-sandbox",
+            "requires-docker",
+        ],
+        deps = _TEST_DEPS + (["//platform/eskg/gol", "@crates//:galadril-ontology"] if name == "maintenance" else []),
+    )
+    for name, extra_sources, tools in [
+        ("protocol", [], []),
+        ("maintenance", [], []),
+        ("deaths", ["tests/interrupt.rs"], [":writer"]),
+    ]
+]
+
+engineering_rust_docs(["postgres"])

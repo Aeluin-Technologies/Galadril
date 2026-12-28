@@ -4,7 +4,11 @@ load("//benchmarks/eskg:worker.bzl", "LINUX_IMAGE")
 
 rust_binary(
     name = "baseline",
+    testonly = True,
+    visibility = ["//benchmarks/eskg/comparison:__pkg__"],
     srcs = [
+        "corpus.rs",
+        "history.rs",
         "main.rs",
         "tests.rs",
     ],
@@ -21,6 +25,10 @@ rust_test(
     timeout = "long",
     crate = ":baseline",
     exec_properties = {"test.container-image": LINUX_IMAGE},
+    deps = [
+        "//platform/eskg/core",
+        "//platform/eskg/gol",
+    ],
 )
 
 py_library(
