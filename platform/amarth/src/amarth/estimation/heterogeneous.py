@@ -539,7 +539,8 @@ def _conditioning_set(
         conditioned.add(node)
     backdoor = dag.copy()
     backdoor.remove_edges_from(list(backdoor.out_edges(treatment)))
-    if not nx.is_d_separator(backdoor, {treatment}, {outcome}, conditioned):
+    separators: set[Hashable] = set(conditioned)
+    if not nx.is_d_separator(backdoor, {treatment}, {outcome}, separators):
         return None
     return tuple(sorted(conditioned))
 
