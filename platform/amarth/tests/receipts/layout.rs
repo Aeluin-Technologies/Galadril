@@ -57,6 +57,7 @@ impl Offer {
             selection.extend([control, treated]);
         }
         Ok(Layout {
+            source: SOURCE,
             archive: self.archive.as_bytes(),
             roster,
             selection,
@@ -79,6 +80,7 @@ fn occurrence(revision: [u8; 32], position: Position) -> Occurrence {
 }
 
 pub(super) struct Layout<'a> {
+    source: &'a [u8],
     archive: &'a [u8],
     roster: Vec<Occurrence>,
     selection: Vec<Occurrence>,
@@ -87,7 +89,7 @@ pub(super) struct Layout<'a> {
 impl Layout<'_> {
     pub(super) fn evidence(&self) -> Evidence<'_> {
         Evidence {
-            source: SOURCE,
+            source: self.source,
             plan: PLAN,
             archive: self.archive,
             roster: &self.roster,
@@ -108,9 +110,33 @@ pub(super) fn reference() -> Result<Layout<'static>, Error> {
     {
         return Err("unreviewed fixture".into());
     }
-    let revision = Sha256::digest(SOURCE).into();
+    parse(SOURCE, ARCHIVE)
+}
+
+pub(super) fn simulated() -> Result<(String, &'static [u8]), Error> {
+    let source = std::str::from_utf8(SOURCE)?.replacen(
+        "16\t3\t80\t0\tGoldenRain\tB1\t20\t28",
+        "16\t3\t84\t0\tGoldenRain\tB1\t21\t28",
+        1,
+    );
+    let output = include_bytes!("../fixtures/yates.synthetic.replay.json");
+    if digest(source.as_bytes()) !=
+        "d9ecaf53d3aaca7b8cbd5737ceec4be3b1f21a533061a3c104538aa53c9c8543" ||
+        digest(output) !=
+            "5b188076b6d15b7a6af6e10429a4ecb088509d883e64dd06a82c0e61422443ea"
+    {
+        return Err("unreviewed simulation".into());
+    }
+    Ok((source, output))
+}
+
+pub(super) fn parse<'a>(
+    source: &'a [u8],
+    archive: &'a [u8],
+) -> Result<Layout<'a>, Error> {
+    let revision = Sha256::digest(source).into();
     let mut map = BTreeMap::new();
-    for row in std::str::from_utf8(SOURCE)?.lines().skip(1) {
+    for row in std::str::from_utf8(source)?.lines().skip(1) {
         let fields: Vec<_> = row.split('\t').collect();
         let [r, c, _, dose, variety, block, grain, _] = fields.as_slice()
         else {
@@ -128,7 +154,7 @@ pub(super) fn reference() -> Result<Layout<'static>, Error> {
         }
     }
 
-    let report: Report = serde_json::from_slice(ARCHIVE)?;
+    let report: Report = serde_json::from_slice(archive)?;
     let contrasts = report.evidence;
     let mut roster = Vec::with_capacity(72);
     let mut selection = Vec::with_capacity(36);
@@ -154,7 +180,8 @@ pub(super) fn reference() -> Result<Layout<'static>, Error> {
         return Err("unaccounted input".into());
     }
     Ok(Layout {
-        archive: ARCHIVE,
+        source,
+        archive,
         roster,
         selection,
     })

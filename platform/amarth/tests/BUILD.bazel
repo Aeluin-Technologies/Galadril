@@ -1,5 +1,5 @@
 load("@rules_python//python:defs.bzl", "py_test")
-load("@rules_rust//rust:defs.bzl", "rust_binary")
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library")
 
 # gazelle:resolve py amarth.estimation.dowhy //platform/amarth/src/amarth
 # gazelle:resolve py amarth.estimation.heterogeneous //platform/amarth/src/amarth
@@ -7,18 +7,30 @@ load("@rules_rust//rust:defs.bzl", "rust_binary")
 rust_binary(
     name = "review_oats",
     testonly = True,
-    srcs = glob(["receipts/*.rs"]),
+    srcs = ["receipts/main.rs"],
+    crate_root = "receipts/main.rs",
+    edition = "2024",
+    deps = [":paired_fixture"],
+)
+
+rust_library(
+    name = "paired_fixture",
+    testonly = True,
+    srcs = glob(["receipts/*.rs"], exclude = ["receipts/main.rs"]),
     compile_data = [
         "fixtures/anchor-1.json",
         "fixtures/anchor-2.json",
         "fixtures/yates.oats.txt",
         "fixtures/yates.replay.json",
+        "fixtures/yates.synthetic.replay.json",
         "//platform/amarth:IDENTITY_STUDY.md",
         "//platform/amarth:PAIRED_TRIAL.md",
     ],
-    crate_root = "receipts/main.rs",
+    crate_root = "receipts/peer.rs",
     edition = "2024",
+    visibility = ["//platform/eskg/postgres:__pkg__"],
     deps = [
+        "//platform/eskg/science",
         "//platform/knowledge/receipts:study_receipts",
         "@crates//:galadril-ontology",
         "@crates//:serde",
