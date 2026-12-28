@@ -1,0 +1,17 @@
+{
+  "profile": "amarth.population.pair-control.v1",
+  "qualification": "new synthetic execution control after the one-sided large-roster result; never a holdout",
+  "base_protocol_sha256": "84741d5d1ba600a9d1be5ba885fdec09e035af50b9ad5f4c2d1b0a9a4c316985",
+  "unchanged": "LI and GOL revisions, data roles, 17-unit register, provider, tolerance, time coordinates, outcomes, no pooling",
+  "question": "pair-question",
+  "operation": "pair-run",
+  "generation": "pair-panel",
+  "roster": ["r-0", "r-1"],
+  "unresolved": [],
+  "existing": [],
+  "sampler": {"chains": 2, "burn": 32, "draws_per_chain": 64, "seed": 20261228},
+  "selection": {"family": "mep-v1", "lambda_ppm": 500000, "discount_ppm": 500000, "pair_log_potential": "ln(3)", "background": -0.5},
+  "contrast": "When separate, r-1 belongs outside the trial and the complete register implies exposure zero for r-0. The differences of arm means are empirical contrasts. Randomization is assumed, never inferred.",
+  "acceptance": "Report both assignment counts. Two-branch coverage requires both positive. No resampling, reassignment, pooling or change to the original 504-record regression if a branch is absent.",
+  "stopping": "one fixed pair of chains, repeat only for exact regression or correction of execution defects"
+}
