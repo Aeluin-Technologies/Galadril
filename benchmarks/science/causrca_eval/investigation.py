@@ -8,7 +8,11 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict
 
 from science.causrca_eval.ranking import score
-from science.causrca_eval.runner import decode_ranking, projected_changes
+from science.causrca_eval.runner import (
+    bound_response,
+    decode_ranking,
+    projected_changes,
+)
 
 # Published test partitions in the frozen coordinator, before any labels.
 BATCHES = ((2, 6), (5, 3), (8, 5))
@@ -122,6 +126,22 @@ def diagnose(prefix: bytes, response: bytes) -> Diagnosis:
         leads=leads,
         contrast=contrast,
         request=request,
+    )
+
+
+def freeze_pair(
+    batch: int, ordinal: int, prefix: bytes, left: bytes, right: bytes
+) -> Pair:
+    """Verify both independent worker bindings against this same case."""
+    digest = sha256(prefix).hexdigest()
+    baseline = bound_response(left, ordinal, False, digest)
+    expert = bound_response(right, ordinal, True, digest)
+    return Pair(
+        batch=batch,
+        ordinal=ordinal,
+        prefix_sha256=digest,
+        autonomous=diagnose(prefix, baseline),
+        expert=diagnose(prefix, expert),
     )
 
 

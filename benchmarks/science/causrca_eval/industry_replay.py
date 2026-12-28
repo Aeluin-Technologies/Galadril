@@ -2,14 +2,19 @@
 
 import json
 from dataclasses import asdict
-from hashlib import sha256
 from pathlib import Path
 from statistics import fmean
 from tempfile import TemporaryDirectory
 
 from science.causrca import Recording, recordings
 from science.causrca_eval import truth
-from science.causrca_eval.investigation import BATCHES, Grade, Pair, evaluate
+from science.causrca_eval.investigation import (
+    BATCHES,
+    Grade,
+    Pair,
+    evaluate,
+    freeze_pair,
+)
 from science.causrca_eval.runner import SYSTEMS, project_prefix
 from science.evidence import publish
 
@@ -34,20 +39,27 @@ def main() -> None:
     publish("diagnoses.jsonl", raw)
     pairs = [Pair.model_validate_json(line) for line in raw.splitlines()]
     inventory = recordings(source)
+    replies = root / "pilot/replay/batches"
     bound: list[tuple[Recording, Pair]] = []
     with TemporaryDirectory() as work:
         for system, (batch, count) in zip(SYSTEMS, BATCHES, strict=True):
             cases = [
                 c for c in inventory if c.system == system and c.split == "test"
             ]
-            for index, case in zip(range(count), cases, strict=True):
+            baseline = (replies / f"{batch}.out").read_bytes().splitlines()
+            expert = (replies / f"{batch + 9}.out").read_bytes().splitlines()
+            for index, case, left, right in zip(
+                range(count), cases, baseline, expert, strict=True
+            ):
                 pair = pairs[len(bound)]
                 prefix = Path(work) / f"{batch}-{index}.csv"
                 project_prefix(source, case, prefix)
-                if (pair.batch, pair.ordinal) != (batch, index) or sha256(
-                    prefix.read_bytes()
-                ).hexdigest() != pair.prefix_sha256:
-                    raise ValueError("case or prefix substitution")
+                if pair != freeze_pair(
+                    batch, index, prefix.read_bytes(), left, right
+                ):
+                    raise ValueError(
+                        "diagnosis or worker response substitution"
+                    )
                 bound.append((case, pair))
     if len(bound) != len(pairs) or len(bound) != 14:
         raise ValueError("incomplete or duplicated test cohort")

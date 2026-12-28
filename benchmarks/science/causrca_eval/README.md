@@ -126,7 +126,11 @@ regardless of the current ranking results.
    The anonymous prefixes end at the supplied inclusive diagnosis time.
    Batch IDs 2, 5 and 8 select the exposed test slices. Their expert
    counterparts are nine batches later. The order within each batch is
-   the source order, including upstream tie handling.
+   the source order, including upstream tie handling. The Linux worker
+   wraps each original ranking in a record with its case name, prior mode,
+   SHA-256 of the CSV prefix, and SHA-256 of the fixed-width prefix digest
+   followed by the ranking bytes. The local historical runner still prints
+   the raw ranking. Linux never falls back to the unbound format.
 2. The offline `freeze_diagnoses` action consumes only these six ranking
    files and 14 anonymous CSV prefixes. It preserves the complete rankings
    separately. Each top-three lead proposes that a disturbance began on
@@ -146,6 +150,10 @@ regardless of the current ranking results.
    and follow-up. Every effect field is constrained to null.
 4. The private grader checks the complete cohort and regenerates each
    prefix against the pinned archive before reading manipulated variables.
+   It verifies each worker record independently against the regenerated
+   prefix and reconstructs both diagnoses for exact comparison. Permuting
+   both modes together still fails. These checks cover accidental substitutions
+   in a trusted action graph. They do not authenticate a malicious worker.
    It archives `diagnoses.jsonl` with prefix and response digests,
    `grades.jsonl` with the scenario and run for each mode and cutoff, and
    `recovery.json` with group counts and reference metrics. Keep these

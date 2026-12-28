@@ -98,6 +98,7 @@ py_test(
     data = [
         ":freeze_diagnoses",
         "//benchmarks/science/pilot:diagnosis_archive",
+        "//benchmarks/science/pilot:diagnosis_rankings",
     ],
     exec_properties = {
         "test.container-image": LINUX_IMAGE,

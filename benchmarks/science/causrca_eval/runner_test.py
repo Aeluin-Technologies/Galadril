@@ -5,6 +5,7 @@ import subprocess
 import sys
 import unittest
 from contextlib import chdir, redirect_stdout
+from hashlib import sha256
 from io import BytesIO, StringIO, TextIOWrapper
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -151,6 +152,24 @@ class RunnerTest(unittest.TestCase):
         return [
             _ROW.validate_json(line) for line in output.getvalue().splitlines()
         ]
+
+    def test_worker_binding_preserves_the_original_ranking_bytes(self) -> None:
+        root = self.directory / "batches"
+        runner.project_batches(_ARCHIVE, root)
+        for batch, informed in ((0, False), (9, True)):
+            with (
+                chdir(root / str(batch)),
+                redirect_stdout(StringIO()) as output,
+            ):
+                worker.predict_cases(_Model, lambda edges: _Model(), bind=True)
+                digest = sha256(Path("case000.csv").read_bytes()).hexdigest()
+            line = output.getvalue().encode()
+            self.assertEqual(
+                runner.bound_response(line, 0, informed, digest),
+                b'["v000", "v001"]',
+            )
+            with self.assertRaises(ValueError):
+                runner.bound_response(line, 0, not informed, digest)
 
     def test_isolated_batches_match_host_scoring(self) -> None:
         """All splits travel separately with no truth or peer inputs."""

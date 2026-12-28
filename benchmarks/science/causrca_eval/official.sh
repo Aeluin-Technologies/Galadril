@@ -31,11 +31,13 @@ fetch "https://files.pythonhosted.org/packages/a6/e4/27877a17fb07a509f76a945c90d
     sed -n '41,67p' "$work/utils.py"
     sed -n '22,223p' "$work/models.py"
     cat benchmarks/science/causrca_eval/worker.py
+    bind=False
     if [[ ${1:-} == --stage ]]; then
+        bind=True
         echo 'import os'
         echo 'os.chdir(sys.argv[1])'
     fi
-    echo 'predict_cases(TimeRecency_BaselineUnsupervisedRCA, lambda edges: CausalPrioTimeRecencyRCA(nx.DiGraph(edges)))'
+    echo 'predict_cases(TimeRecency_BaselineUnsupervisedRCA, lambda edges: CausalPrioTimeRecencyRCA(nx.DiGraph(edges)), bind='"$bind"')'
 } > "$work/worker.py"
 {
     echo 'from pathlib import Path'
