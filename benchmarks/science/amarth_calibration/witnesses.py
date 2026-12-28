@@ -4,6 +4,7 @@ import json
 from collections.abc import Buffer
 from datetime import UTC, datetime, timedelta
 from importlib import import_module
+from math import sqrt
 from typing import Literal, Protocol, runtime_checkable
 
 import numpy as np
@@ -294,18 +295,22 @@ def _randomized_panel(
     if not isinstance(stats, _TwoSample):
         raise TypeError("Unavailable two-sample test")
     rng = np.random.default_rng(np.random.SeedSequence([_ROOT, stream]))
-    levels = np.repeat([request.control, request.intervention], _SIZE // 2)
+    levels = np.repeat(
+        np.array([request.control, request.intervention], dtype=np.float64),
+        _SIZE // 2,
+    )
     raw: list[float] = []
     estimates: list[float] = []
     for _ in range(_REPLICATES):
         x = rng.permutation(levels)
-        u, v = rng.standard_normal((2, _SIZE))
-        m = np.sqrt(2.0) * u if stream == 6 else x + u
+        u = rng.standard_normal(_SIZE)
+        v = rng.standard_normal(_SIZE)
+        m = sqrt(2.0) * u if stream == 6 else x + u
         y = (0.1 if stream == 8 else 1.0) * m + v
         if stream == 9:
             y -= x
-        treated = y[x == request.intervention]
-        control = y[x == request.control]
+        treated = y.compress(x == request.intervention)
+        control = y.compress(x == request.control)
         result = stats.ttest_ind(
             treated, control, equal_var=True, alternative="two-sided"
         )
