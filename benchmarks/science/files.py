@@ -6,7 +6,7 @@ import stat
 import sys
 from collections.abc import Generator
 from contextlib import contextmanager
-from io import BufferedReader
+from io import BufferedReader, BufferedWriter
 from pathlib import Path
 
 _DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
@@ -88,4 +88,15 @@ def regular_reader(
     with os.fdopen(descriptor, "rb") as stream:
         if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
             raise ValueError("Expected a regular benchmark file")
+        yield stream
+
+
+@contextmanager
+def exclusive_writer(path: Path) -> Generator[BufferedWriter]:
+    """Create one private output without following links or replacing files."""
+    name = _component(path.name)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+    with directory(path.parent, create=True) as parent:
+        descriptor = os.open(name, flags, 0o600, dir_fd=parent)
+    with os.fdopen(descriptor, "wb") as stream:
         yield stream
