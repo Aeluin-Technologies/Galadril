@@ -22,7 +22,7 @@ rust_library(
 rust_test(
     name = "atomic_test",
     size = "enormous",
-    srcs = ["tests/atomic.rs"],
+    srcs = glob(["tests/**/*.rs"]),
     compile_data = [
         "binding.sql",
         "//platform/eskg/postgres:schema.sql",
@@ -47,8 +47,10 @@ rust_test(
         "//platform/eskg/core",
         "//platform/eskg/postgres",
         "//platform/eskg/science",
+        "//platform/vision/orchestration",
         "//platform/vision/rust:vision",
         "@crates//:anyhow",
+        "@crates//:serde",
         "@crates//:serde_json",
         "@crates//:sqlx",
         "@crates//:tokio",

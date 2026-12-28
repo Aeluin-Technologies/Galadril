@@ -1,0 +1,240 @@
+//! Run the real worker against an activated study, without a broker.
+
+mod gateway;
+
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use galadril_vision::admission::PipelineCommand;
+use galadril_vision::gol::GolPublicationGate;
+use galadril_vision::publication::{Publication, PublicationCatalog};
+use galadril_vision::worker_service::{DeliveryOutcome, ScientificBinding};
+use gateway::{ADMISSION, Gateway};
+use serde_json::json;
+use vision_orchestration::wire::{Requirements, ResourceVector, RuntimeName};
+use vision_science::{RecoveryAuthority, RecoveryStep, RecoveryWorker};
+
+use super::*;
+
+#[derive(Default)]
+struct Owner {
+    deny_commit: AtomicBool,
+    deny_send: AtomicBool,
+}
+
+struct Permit<'a>(&'a Owner, Option<RecoveryStep>);
+
+impl Guard for Permit<'_> {
+    fn check(
+        &self,
+        _: Rights,
+        stage: Stage,
+        _: &Command,
+        _: Action<'_>,
+        _: Option<&State>,
+    ) -> bool {
+        match self.1 {
+            Some(RecoveryStep::Complete) if stage == Stage::Commit => {
+                !self.0.deny_commit.swap(false, Ordering::SeqCst)
+            },
+            Some(RecoveryStep::ObserveResult) => {
+                !self.0.deny_send.swap(false, Ordering::SeqCst)
+            },
+            _ => true,
+        }
+    }
+}
+
+impl Authority for Owner {
+    type Permit<'a> = Permit<'a>;
+
+    fn admit(
+        &self,
+        c: &Command,
+        _: Action<'_>,
+    ) -> Result<Permit<'_>, Refused> {
+        (c.fence == 1 && c.authority == [1; 32])
+            .then_some(Permit(self, None))
+            .ok_or(Refused)
+    }
+}
+
+impl RecoveryAuthority for Owner {
+    type RecoveryPermit<'a> = Permit<'a>;
+
+    fn admit_recovery(
+        &self,
+        _: &Command,
+        _: Head,
+        event: &PipelineCommand,
+        step: RecoveryStep,
+    ) -> Result<Permit<'_>, Refused> {
+        (event.lineage() == Some("authorized"))
+            .then_some(Permit(self, Some(step)))
+            .ok_or(Refused)
+    }
+}
+
+fn input(tenant: &str, proof: &str) -> Result<PipelineCommand> {
+    let value = json!({
+        "schema_version":1,"event_id":"51bfe5cd-5d50-4490-bb92-4ecfe01d0d83",
+        "correlation_id":"7ff83e87-5017-40f3-b3d7-048ad68c89cd",
+        "occurred_at":"2026-12-05T10:00:00Z",
+        "tenant_id":"tenant0","pipeline":"tenant0/trial/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "step":"estimate","step_type":"causal","resource_class":"causal",
+        "lineage":proof,
+        "payload":{"record":{"tenant_id":"tenant0","storage_path":"s3://lake/tenant0/raw/file","series":tenant}}
+    });
+    Ok(PipelineCommand::decode(&serde_json::to_vec(&value)?)?)
+}
+
+#[tokio::test]
+async fn recover_pending_checkpoint_and_completed_study() -> Result<()> {
+    let replay =
+        tokio::process::Command::new("platform/amarth/tests/replay_trial")
+            .kill_on_drop(true)
+            .output()
+            .await?;
+    ensure!(replay.status.success());
+    let (old, new) = paired_fixture::verified_replays(&replay.stdout)
+        .map_err(|_| Refused)?;
+    let (db, options) = start().await?;
+    let mut conn = connect(&options).await?;
+    sqlx::raw_sql(include_str!("../../../eskg/postgres/schema.sql"))
+        .execute(&mut conn)
+        .await?;
+    sqlx::raw_sql(include_str!("../binding.sql"))
+        .execute(&mut conn)
+        .await?;
+    let url = format!(
+        "postgres://galadril_app:vision_contract@{}:{}/galadril_dev",
+        db.get_host().await?,
+        options.get_port()
+    );
+    let duration = LeaseDuration::new(Duration::from_secs(2))?;
+    let ledger = PostgresExecutionLedger::connect(
+        &url,
+        NonZeroU32::new(2).ok_or(Refused)?,
+        duration,
+    )
+    .await?;
+    let event = input("oats", "authorized")?;
+    let id = event.identity().clone();
+    let pipeline = json!({"sources":[{"id":"trial","topic":"raw","schema_path":"trial.avsc"}],
+        "pipeline":[{"step":"estimate","type":"causal","input_from":["trial"],
+            "params":{"gol_transfer_symbol_key":"trial::Study"}}]});
+    let catalog =
+        PublicationCatalog::new([Publication::from_runtime_definition(
+            id.clone(),
+            &serde_json::to_vec(&pipeline)?,
+        )?])?;
+    let binding = ScientificBinding::causal(
+        id.clone(),
+        RuntimeName::try_from("estimate")?,
+        RuntimeName::try_from("approved-causal")?,
+        Requirements::try_from(ResourceVector::new(1_000, 1_024, 0, 0))?,
+    );
+    let execution = ExecutionCommand::new(
+        id,
+        event.event_id(),
+        event.correlation_id(),
+        event.step_id(),
+        0,
+    )?
+    .with_sink_scope(ADMISSION, event.payload())?;
+    let Claim::Acquired(lease) = ledger.claim_execution(&execution).await?
+    else {
+        anyhow::bail!("claim")
+    };
+    let owner = Owner::default();
+    let first = command(&old, &execution, Head::GENESIS)?;
+    let study = Study::bind(&owner, &old, &first, &execution, CACHE)?;
+    let at = study.record(connect(&options).await?).await?;
+    let pin = study
+        .activate(connect(&options).await?, &lease, &old.candidate(at))
+        .await?;
+    let gate = Gateway::default();
+    let worker = RecoveryWorker::new(
+        &study, pin, &options, &catalog, &binding, duration,
+    );
+    let recover = |input| worker.handle(input, GolPublicationGate::new(&gate));
+    ensure!(recover(input("barley", "authorized")?).await.is_err());
+    ensure!(recover(input("oats", "foreign")?).await.is_err());
+    ensure!(ledger.effect_result(&lease).await.is_err());
+
+    // Lose the first checkpoint acknowledgement. Only one contender may stage.
+    tokio::time::sleep(Duration::from_millis(2100)).await;
+    gate.fail_issue.store(true, Ordering::SeqCst);
+    let (first_try, competitor) = tokio::join!(
+        recover(input("oats", "authorized")?),
+        recover(input("oats", "authorized")?)
+    );
+    ensure!(first_try.is_err() && competitor.is_err());
+    ensure!(
+        !gate.fail_issue.load(Ordering::SeqCst),
+        "issuer was not reached: {first_try:?} {competitor:?}"
+    );
+    ensure!(gate.issued.lock().map_err(|_| Refused)?.len() == 1);
+    ensure!(ledger.claim_execution(&execution).await.is_err());
+    ledger.close().await;
+    drop(conn);
+    let options = crash_and_reopen(&db).await?;
+    let worker = RecoveryWorker::new(
+        &study, pin, &options, &catalog, &binding, duration,
+    );
+    let recover = || async {
+        Ok::<_, anyhow::Error>(
+            worker
+                .handle(
+                    input("oats", "authorized")?,
+                    GolPublicationGate::new(&gate),
+                )
+                .await?,
+        )
+    };
+    tokio::time::sleep(Duration::from_millis(2100)).await;
+    owner.deny_commit.store(true, Ordering::SeqCst);
+    ensure!(recover().await.is_err());
+    ensure!(!owner.deny_commit.load(Ordering::SeqCst));
+    tokio::time::sleep(Duration::from_millis(2100)).await;
+    owner.deny_send.store(true, Ordering::SeqCst);
+    ensure!(recover().await.is_err());
+    ensure!(!owner.deny_send.load(Ordering::SeqCst));
+    ensure!(recover().await? == DeliveryOutcome::Replayed);
+    ensure!(gate.restored.load(Ordering::SeqCst));
+    {
+        let issued = gate.issued.lock().map_err(|_| Refused)?;
+        ensure!(
+            issued.len() == 3 &&
+                issued.windows(2).all(|pair| pair.first() == pair.last())
+        );
+    }
+    let fresh = PostgresExecutionLedger::connect(
+        &format!(
+            "postgres://galadril_app:vision_contract@{}:{}/galadril_dev",
+            db.get_host().await?,
+            options.get_port()
+        ),
+        NonZeroU32::new(1).ok_or(Refused)?,
+        duration,
+    )
+    .await?;
+    ensure!(fresh.lookup_completed(&execution).await?.is_none());
+    ensure!(fresh.claim_execution(&execution).await.is_err());
+    let successor = claim(&fresh, 15).await?;
+    let second = command(&new, successor.command(), pin)?;
+    let update =
+        Study::bind(&owner, &new, &second, successor.command(), CACHE)?;
+    let at = update.record(connect(&options).await?).await?;
+    gate.restored.store(false, Ordering::SeqCst);
+    ensure!(recover().await.is_err());
+    let next = update
+        .activate(connect(&options).await?, &successor, &new.candidate(at))
+        .await?;
+    ensure!(next.position == pin.position + 1);
+    ensure!(recover().await.is_err());
+    ensure!(!gate.restored.load(Ordering::SeqCst));
+    println!(
+        "WORKER_RECOVERY contenders=2 checkpoint_calls=3 distinct_wires=1 wal_restarts=1 stale_refusals=2"
+    );
+    Ok(())
+}

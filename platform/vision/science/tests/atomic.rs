@@ -1,5 +1,7 @@
 //! Real Vision claims, PostgreSQL and GOL receipts under controlled rights.
 
+mod worker;
+
 use std::cell::Cell;
 use std::num::NonZeroU32;
 use std::time::Duration;
