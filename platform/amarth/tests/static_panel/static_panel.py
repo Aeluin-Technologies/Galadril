@@ -1,0 +1,1 @@
+"""Paired static discovery evaluation."""

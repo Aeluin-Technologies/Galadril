@@ -1,0 +1,21 @@
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
+
+py_library(
+    name = "panel",
+    testonly = True,
+    srcs = ["static_panel.py"],
+    imports = ["."],
+    deps = [
+        "//platform/amarth/src/amarth/discovery:static_provider",
+        "@pip//causal_learn",
+        "@pip//numpy",
+        "@pip//pydantic",
+    ],
+)
+
+py_test(
+    name = "test_panel",
+    srcs = ["test_panel.py"],
+    legacy_create_init = False,
+    deps = [":panel"],
+)
