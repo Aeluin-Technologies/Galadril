@@ -2,6 +2,7 @@
 
 import unittest
 from hashlib import sha256
+from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -20,11 +21,11 @@ class LedgerTest(unittest.TestCase):
                 f"{sha256(p.read_bytes()).hexdigest()}  ./{p.name}\n"
                 for p in (first, second)
             )
-            receipt = folder / "observed"
+            receipt = BytesIO()
             self.assertEqual(
                 mismatches(manifest, [first, second], evidence=receipt), []
             )
-            self.assertEqual(receipt.read_text(), manifest)
+            self.assertEqual(receipt.getvalue(), manifest.encode("ascii"))
             first.write_bytes(b"input")
             second.write_bytes(b"")
             self.assertEqual(

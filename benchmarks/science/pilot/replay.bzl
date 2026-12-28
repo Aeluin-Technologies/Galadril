@@ -142,7 +142,7 @@ def frozen_pilot():
         name = "linux_replay",
         size = "large",
         srcs = ["diagnostics.py", "ledger.py", "linux_replay.py"],
-        deps = ["@pip//pydantic"],
+        deps = ["//benchmarks/science:evidence", "@pip//pydantic"],
         imports = ["../.."],
         data = reports + smoke + [
             _RIVER + "smoke.sha256",
@@ -231,7 +231,7 @@ def upstream_controls():
         size = "large",
         srcs = ["diagnostics.py", "upstream_replay.py"],
         imports = ["../.."],
-        deps = ["@pip//pydantic"],
+        deps = ["//benchmarks/science:evidence", "@pip//pydantic"],
         data = [
             ":grade_references",
             upstream + "baseline.jsonl",
