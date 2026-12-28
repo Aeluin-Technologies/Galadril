@@ -2933,6 +2933,11 @@ async def test_causal_revision_checks_predecessor_before_writing(
         report.dossier.predecessor
         == hashlib.sha256(parent.encode()).hexdigest()
     )
+    guide = report.dossier.revision_plan
+    assert guide is not None
+    assert guide.predecessor == report.dossier.predecessor
+    assert guide.selected == "amarth.additive"
+    assert guide.probes == ()
     assert value["persisted_edges"] == "0"
     assert value["validated_effects"] == value["causal_links"] == "0"
     assert value["entity_scope_size"] == value["event_scope_size"] == "1"
