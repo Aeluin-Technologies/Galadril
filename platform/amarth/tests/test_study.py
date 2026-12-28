@@ -163,6 +163,29 @@ def test_competing_structures_and_unidentifiable_effect() -> None:
         ]
     )
     report = investigate(plan, _window(800))
+    adjusted, omitted, hidden, retired = report.dossier.proposals
+    assert adjusted.rivals == ("omitted", "hidden", "retired")
+    assert adjusted.cohort == omitted.cohort
+    assert adjusted.cohort.samples == 800
+    (verdict,) = adjusted.verdicts
+    assert verdict.identification == "identified"
+    assert verdict.estimation == "estimated"
+    assert verdict.refutation == "unassessed"
+    assert verdict.robustness == "diagnostic_only"
+    assert verdict.formal == verdict.invariance == "unassessed"
+    assert verdict.temporal == "unassessed"
+    assert adjusted.structure == "assumed"
+    assert adjusted.next_step == "independent_intervention_contrast"
+    assert hidden.next_step == "investigate_shared_causes"
+    (refused,) = hidden.verdicts
+    assert refused.identification == "abstained"
+    assert refused.estimation == "unassessed"
+    assert [report.records[i].detail for i in refused.records] == [
+        "latent_backdoor_not_excluded"
+    ]
+    assert retired.structure == "invalidated"
+    assert not retired.verdicts
+    assert Report.model_validate_json(report.model_dump_json()) == report
     (comparison,) = (r for r in report.records if r.kind == "comparison")
     assert (comparison.source, comparison.target) == ("adjusted", "omitted")
     assert comparison.status == "evaluated"
@@ -189,10 +212,53 @@ def test_competing_structures_and_unidentifiable_effect() -> None:
     )
 
 
+def test_equal_grids_preserve_distinct_authorized_sources() -> None:
+    window = _window(14)
+    first, *rest = window.observations
+    corrected = window.model_copy(
+        update={
+            "observations": (
+                first.model_copy(update={"observation_id": "replacement"}),
+                *rest,
+            )
+        }
+    )
+    plan = _plan(scales=(1, 2))
+    old = investigate(plan, window)
+    new = investigate(plan, corrected)
+    assert new.evidence == old.evidence
+    assert new.dossier.source != old.dossier.source
+    assert new.dossier.commitment != old.dossier.commitment
+    assert [p.scale for p in new.dossier.proposals] == [1, 2]
+    assert [p.cohort.samples for p in new.dossier.proposals] == [14, 7]
+    for proposal in new.dossier.proposals:
+        assert proposal.next_step == "collect_complete_cases"
+        assert proposal.verdicts[0].identification == "abstained"
+
+
+def test_dossier_cannot_be_substituted_or_promoted_on_read() -> None:
+    run = investigate(_plan(), _window(12))
+    raw = run.model_dump_json()
+    for old, new in (
+        ('"formal":"unassessed"', '"formal":"verified"'),
+        ('"identification":"abstained"', '"identification":"identified"'),
+        ('"insufficient_samples"', '"no_adjustment"'),
+        ('"control":-0.5', '"control":-1.0'),
+        (run.dossier.source, "0" * 64),
+        (run.dossier.proposals[0].cohort.positions, "1" * 64),
+    ):
+        assert old in raw
+        with pytest.raises(ValidationError):
+            Report.model_validate_json(raw.replace(old, new))
+
+
 def test_no_identification_from_discovery_or_sparse_observations() -> None:
     report = investigate(
         _plan(graphs=[], discovery_lag=2), _window(360, lagged=True)
     )
+    assert not report.dossier.proposals
+    assert report.dossier.next_step == "specify_structure"
+    assert report.dossier.context == tuple(range(len(report.records)))
     assert any(
         r.kind == "discovery"
         and r.source == "x"
@@ -849,6 +915,9 @@ def test_estimation_may_abstain_after_successful_identification() -> None:
             return identified, refused
 
     report = investigate(_plan(), _window(32), methods=(UnstableFit(),))
+    (verdict,) = report.dossier.proposals[0].verdicts
+    assert verdict.identification == "identified"
+    assert verdict.estimation == "abstained"
     assert [r.status for r in report.records if r.method == "external"] == [
         "identified",
         "abstained",

@@ -1,6 +1,7 @@
 """Tests for Vision's ESKG-to-Amarth observation bridge."""
 
 import asyncio
+import hashlib
 import json
 from collections.abc import AsyncGenerator, Iterator, Sequence
 from contextlib import asynccontextmanager
@@ -15,6 +16,7 @@ from unittest.mock import AsyncMock, Mock, patch
 import pytest
 from amarth.observations import CausalLink, ObservationWindow, WindowEvidence
 from amarth.router import AmarthRouter, AnalysisResult
+from amarth.study import Investigation, Report, investigate
 from galadril_ontology import (
     GatewayGolClient,
     GolDenied,
@@ -2691,7 +2693,18 @@ async def test_predictions_are_not_accepted_as_factual_intervention_evidence() -
 
 @pytest.mark.anyio
 @pytest.mark.usefixtures("admitted_sql_transport")
-@pytest.mark.parametrize("scope", ["ok", "different", "unsigned", "revoked"])
+@pytest.mark.parametrize(
+    "scope",
+    [
+        "ok",
+        "different",
+        "unsigned",
+        "revoked",
+        "question",
+        "legacy",
+        "duration",
+    ],
+)
 async def test_causal_revision_checks_predecessor_before_writing(
     scope: str,
 ) -> None:
@@ -2715,7 +2728,9 @@ async def test_causal_revision_checks_predecessor_before_writing(
                     if scope == "different"
                     else "entity:one",
                     "status": "success",
-                    "investigation": '{"version":1}',
+                    "investigation": '{"version":1}'
+                    if scope == "legacy"
+                    else parent,
                 },
             }
             return Mock(
@@ -2755,6 +2770,22 @@ async def test_causal_revision_checks_predecessor_before_writing(
             ],
         },
     }
+    plan = Investigation.model_validate(params["investigation"])
+    previous = plan.model_copy(
+        update={
+            "previous_run": None,
+            "control": -1.0 if scope == "question" else 0.0,
+        }
+    )
+    parent = investigate(
+        previous,
+        ObservationWindow(
+            start=datetime(2026, 1, 1, tzinfo=UTC),
+            end=datetime(2026, 1, 2, tzinfo=UTC),
+            bucket=timedelta(hours=2 if scope == "duration" else 1),
+            observations=(),
+        ),
+    ).model_dump_json()
     runner = AmarthCausalRunner(
         pg=client.pg,
         graph=_graph_scope(),
@@ -2792,6 +2823,11 @@ async def test_causal_revision_checks_predecessor_before_writing(
     assert isinstance(value, dict) and isinstance(value["investigation"], str)
     assert (
         key in value["investigation"] and "abstained" in value["investigation"]
+    )
+    report = Report.model_validate_json(value["investigation"])
+    assert (
+        report.dossier.predecessor
+        == hashlib.sha256(parent.encode()).hexdigest()
     )
     assert value["persisted_edges"] == "0"
     assert value["validated_effects"] == value["causal_links"] == "0"
