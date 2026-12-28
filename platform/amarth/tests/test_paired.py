@@ -125,6 +125,30 @@ class PairedTest(unittest.TestCase):
             with self.subTest(case=bad[:64]), self.assertRaises(ValueError):
                 study(bad)
 
+    def test_one_corrected_subplot_requires_new_evidence(self) -> None:
+        """A simulated transcription change must never inherit empirical origin."""
+        original = _DATA.read_bytes()
+        observed = b"16\t3\t80\t0\tGoldenRain\tB1\t20\t28"
+        corrected = b"16\t3\t84\t0\tGoldenRain\tB1\t21\t28"
+        self.assertEqual(original.count(observed), 1)
+        changed = original.replace(observed, corrected)
+        historical = reproduce(original)
+        self.assertEqual(historical.currency(changed), "obsolete")
+        with self.assertRaises(ValueError):
+            reproduce(changed)
+        revised = study(changed)
+        self.assertEqual(revised.source, "synthetic")
+        self.assertEqual(revised.pair_order, historical.pair_order)
+        self.assertEqual(revised.differences[1:], historical.differences[1:])
+        self.assertEqual(revised.differences[0], historical.differences[0] - 1)
+        self.assertAlmostEqual(revised.estimate, 11 - 1 / 18)
+        self.assertEqual(revised.p_value, 2 / 2**18)
+        print("SIMULATED_REVISION", revised.archive().decode())
+        self.assertEqual(
+            revised.archive(),
+            _DATA.with_name("yates.synthetic.replay.json").read_bytes(),
+        )
+
     def test_public_replay(self) -> None:
         """Bind the empirical result to frozen source bytes and preserve all evidence."""
         raw = _DATA.read_bytes()
