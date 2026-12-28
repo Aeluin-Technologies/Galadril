@@ -735,6 +735,146 @@ def test_refits_preserve_joint_uncertainty_and_factual_residuals(
             assert (left.lower, left.upper) != (right.lower, right.upper)
 
 
+@pytest.mark.parametrize(
+    ("left", "right", "given"),
+    [
+        ("xm my", "xm ym", ()),
+        ("xm my", "xm xy", ("x",)),
+        ("xm my", "mx my", None),
+    ],
+)
+def test_revision_plans_only_observable_discriminators(
+    left: str, right: str, given: tuple[str, ...] | None
+) -> None:
+    from amarth.study import plan_revision
+
+    graphs = [_graph("a", left), _graph("b", right)]
+    parent = investigate(_plan(graphs=graphs), _window(64)).model_dump_json()
+    current = _plan(graphs=graphs, previous_run="1" * 64)
+    review = plan_revision(current, 1.0, parent)
+    assert review.selected == "amarth.additive"
+    assert review.excluded == "amarth.conditional"
+    assert [r.parent_proposal for r in review.continuity] == [0, 1]
+    (probe,) = review.probes
+    assert (probe.left, probe.right) == ("a", "b")
+    if given is None:
+        assert (
+            probe.witness is None and probe.reason == "bounded_search_exhausted"
+        )
+    else:
+        assert probe.witness is not None
+        assert probe.witness.given == given
+        assert probe.witness.implied_by == "b"
+    reversed_plan = _plan(graphs=graphs[::-1], previous_run="1" * 64)
+    assert plan_revision(reversed_plan, 1.0, parent).probes == review.probes
+
+
+def test_revision_never_inherits_a_changed_design_or_an_invisible_node() -> (
+    None
+):
+    from amarth.study import plan_revision
+
+    shared = {**_graph("hidden", "ux uy"), "latent": ["u"]}
+    graphs = [_graph("chain", "xy"), shared]
+    previous = investigate(_plan(graphs=graphs), _window(64))
+    parent = previous.model_dump_json()
+    plan = _plan(graphs=graphs, previous_run="2" * 64)
+    review = plan_revision(plan, 1.0, parent)
+    assert review.probes[0].witness is None
+    _, latent = review.continuity
+    assert latent.open_check == "investigate_shared_causes"
+    assert latent.parent_proposal == 1
+    changed = plan_revision(
+        plan.model_copy(update={"block_size": 4}), 1.0, parent
+    )
+    assert all(
+        r.open_check is None and r.parent_proposal is None
+        for r in changed.continuity
+    )
+    new = _plan(
+        graphs=[_graph("chain", "xm my"), {**shared, "status": "invalidated"}],
+        previous_run="2" * 64,
+    )
+    revised = plan_revision(new, 1.0, parent)
+    assert revised.probes == ()
+    assert all(r.open_check is None for r in revised.continuity)
+    with pytest.raises(ValueError):
+        plan_revision(plan, 2.0, parent)
+    with pytest.raises(ValueError):
+        plan_revision(plan.model_copy(update={"control": -2.0}), 1.0, parent)
+
+
+def test_conditional_revision_carries_only_prior_checks_for_unchanged_scales() -> (
+    None
+):
+    from amarth.study import plan_revision
+
+    graph = _conditional_graph()
+    prior = _plan(graphs=[graph], modifier="z", scales=[1, 2])
+    document = investigate(prior, _window(64)).model_dump_json()
+    current = prior.model_copy(update={"previous_run": "a" * 64})
+    review = plan_revision(current, 1.0, document)
+    assert review.selected == "amarth.conditional"
+    assert review.excluded == "amarth.additive"
+    assert [r.parent_proposal for r in review.continuity] == [0, 1]
+    assert all(
+        r.open_check == "collect_complete_cases" for r in review.continuity
+    )
+    changed = _plan(
+        graphs=[{**graph, "assumptions": _DML_ASSUMPTIONS[:-1]}],
+        modifier="z",
+        scales=[1, 2],
+        previous_run="a" * 64,
+    )
+    assert all(
+        r.open_check is None
+        for r in plan_revision(changed, 1.0, document).continuity
+    )
+
+
+def test_new_revisions_require_a_plan_before_fitting() -> None:
+    with pytest.raises(ValueError, match="revision plan"):
+        investigate(
+            _plan(previous_run="1" * 64), _window(64), predecessor="a" * 64
+        )
+
+
+def test_replay_checks_one_exact_transition_at_a_time() -> None:
+    from amarth.study import plan_revision, replay_revision
+
+    start = investigate(_plan(), _window(32)).model_dump_json()
+    run_a, run_b = "1" * 64, "2" * 64
+    plan_b = _plan(previous_run=run_a)
+    guide = plan_revision(plan_b, 1.0, start)
+    middle = investigate(
+        plan_b, _window(40), predecessor=guide.predecessor, revision_plan=guide
+    ).model_dump_json()
+    plan_c = _plan(previous_run=run_b)
+    next_guide = plan_revision(plan_c, 1.0, middle)
+    end = investigate(
+        plan_c,
+        _window(48),
+        predecessor=next_guide.predecessor,
+        revision_plan=next_guide,
+    ).model_dump_json()
+    assert replay_revision(run_a, start, middle).dossier.revision_plan == guide
+    assert (
+        replay_revision(run_b, middle, end).dossier.revision_plan == next_guide
+    )
+    for key, raw in ((run_a, middle), (run_b, start), (run_b, middle + " ")):
+        with pytest.raises(ValueError):
+            replay_revision(key, raw, end)
+
+
+def test_incompatible_provider_is_not_called_for_a_shared_cause() -> None:
+    shared = {**_graph("hidden", "ux uy xy"), "latent": ["u"]}
+    with patch(
+        "amarth.structural.AdditiveModel.evaluate", side_effect=AssertionError
+    ):
+        report = investigate(_plan(graphs=[shared]), _window(64))
+    assert report.dossier.proposals[0].next_step == "investigate_shared_causes"
+
+
 def test_warm_study_measurements() -> None:
     """Report repeatable one-worker timings beside the structural recovery oracle."""
     window = _window(500)

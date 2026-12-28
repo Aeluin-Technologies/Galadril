@@ -67,3 +67,51 @@ the predecessor under the current authority. Earlier projections including
 conditional profile 5 remain historical records. They lack the required
 joint set and must be recomputed to start a new checked chain. Only study
 cache keys advance to generation 20.
+
+## Bounded planning on an authorized revision
+
+The initial study remains reproducible without a history service. On an
+explicit revision, Vision reads the named predecessor through GOL and
+checks the exact run, scope, method contracts and question. It prepares
+a private plan before observing any current outcome. No implicit latest
+lookup, search across principals or fallback on missing authority.
+
+* Select a compatible structural profile by estimand. A requested modifier
+  requires the conditional profile. A missing modifier excludes that profile.
+  At each graph and scale admit sample count, declared assumptions and the
+  actual graph before invoking the provider. Preserve refusals. Never switch
+  estimands after observing an estimate.
+* Match the old and new hypothesis by name and full declaration. A change
+  in structure, assumptions, activity or sampling design breaks continuity.
+  Carry forward the prior proposal index and its unfinished check only for
+  an unchanged profile. The index is meaningful only in the authenticated
+  parent document. Never copy a fitted effect or use a prior as replication.
+* For each pair of active rival DAGs, including explicit latent vertices,
+  search the common observed variables for a marginal or single-conditioner
+  d-separation entailed by exactly one graph. Enumerate smaller tests first,
+  then lexical order. This bounded set has at most 726 queries per graph
+  pair for twelve measured variables. Apply NetworkX on the full declared
+  DAG. Neither a latent vertex nor an omitted variable is measurable.
+  A separating graph implies conditional independence under causal Markov
+  and suitable sampling. The other graph need not imply dependence. A
+  future test requires independent data, a design and multiplicity control.
+  Without a witness, report exhausted scope and suggest design review.
+  Never conclude equivalence or schedule an intervention.
+* Bind the plan, its version and source document to the child dossier.
+  Recompute it on the host from the authenticated parent and requested
+  plan before signing. When reading a child, only a fresh authorized read
+  of both documents can verify the historical decision. No plan grants
+  access and prior advice never serves as input to a later decision.
+
+For an audit of A → B → C, call `replay_revision` separately on A → B
+and B → C with the authorized key of each parent and the original bytes
+of each document. The second check alone does not certify the first.
+New revisions require a plan before fitting. Legacy documents without
+a plan remain readable but cannot certify their incoming transition.
+This replay checks the planning decision, not statistical replication.
+
+Controls include marginal, conditional and observationally indistinguishable
+rivals, a screened shared latent, an invalidated candidate, changed
+assumptions, ordering, a substituted parent and recomputed false advice.
+This profile uses the scoped causal history currently read by Vision.
+It does not establish a canonical ESKG v2 transaction or grant write access.

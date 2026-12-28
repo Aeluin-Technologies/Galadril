@@ -941,7 +941,7 @@ def _analyze(
     outcome: str,
     duration: str | None,
     study: Investigation | None,
-    predecessor: str | None,
+    parent: Predecessor | None,
 ) -> AnalysisResult | Report:
     """Keep statistical links separate from claims under supplied causal hypotheses."""
     if study is None:
@@ -949,7 +949,14 @@ def _analyze(
         return AmarthRouter(strict_dag=False).analyze_observation_window(
             window, outcome, analysis_window_size=duration
         )
-    return investigate(study, window, predecessor=predecessor)
+    if parent is None:
+        return investigate(study, window, predecessor=None)
+    return investigate(
+        study,
+        window,
+        predecessor=parent.guide.predecessor,
+        revision_plan=parent.guide,
+    )
 
 
 async def _admit_predecessor(
@@ -985,7 +992,7 @@ async def _admit_predecessor(
     ):
         raise GolDenied("Invalid investigation predecessor")
     return await _owned_thread(
-        Predecessor.bind, effect, previous, plan, bucket_seconds
+        Predecessor.bind, effect, previous, plan, bucket_seconds, key
     )
 
 
@@ -1069,12 +1076,9 @@ class AmarthCausalRunner:
             "include_presence_links": effective_spec.include_presence_links,
         }
         source = effective_spec.partition_input
-        predictions = await _partition_evidence(
-            effective_spec, window_start, window_end, bucket, cache_payload
-        )
         study = effective_spec.investigation
         dependencies: tuple[GolEffect, ...] = ()
-        predecessor: str | None = None
+        parent: Predecessor | None = None
         if study is not None:
             if study.outcome_feature != effective_outcome:
                 raise CausalJobError("Mismatched investigation response")
@@ -1093,10 +1097,16 @@ class AmarthCausalRunner:
             )
             if parent is not None:
                 dependencies = (parent.read,)
-                predecessor = parent.document
                 cache_payload.update(
-                    predecessor=parent.document, parent_receipt=parent.receipt
+                    predecessor=parent.guide.predecessor,
+                    parent_receipt=parent.receipt,
+                    revision_plan=parent.guide.model_dump(mode="json"),
                 )
+        # Freeze the prospective design before either source can expose
+        # present outcomes. The parent stays pinned through commit or reuse.
+        predictions = await _partition_evidence(
+            effective_spec, window_start, window_end, bucket, cache_payload
+        )
         entity_id = _parse_entity_target(effective_spec.target)
         standalone = (
             source is not None and effective_spec.target == source.target
@@ -1171,7 +1181,7 @@ class AmarthCausalRunner:
                 effective_outcome,
                 effective_window,
                 study,
-                predecessor,
+                parent,
             )
         except (ValueError, TypeError, RuntimeError):
             outcome = await self._write_run(
@@ -1200,7 +1210,7 @@ class AmarthCausalRunner:
                 study,
                 observation_window,
                 roster,
-                predecessor,
+                parent,
             )
         elif isinstance(result, Report):
             raise GolDenied("Unexpected investigation result")
