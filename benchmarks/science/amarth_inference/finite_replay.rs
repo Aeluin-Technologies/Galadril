@@ -94,10 +94,10 @@ fn marginal(q: &Query<'_>, sample: Sample<'_>) -> Check<Option<Vec<f64>>> {
 fn report(
     out: &mut impl Write,
     key: &str,
-    result: Option<Vec<f64>>,
+    result: Option<&[f64]>,
     mass: f64,
 ) -> Check<()> {
-    match result.as_deref() {
+    match result {
         Some([zero, one]) => writeln!(out, "{key}\t{zero}\t{one}\t{mass}")?,
         Some(_) => return Err("binary outcome required".into()),
         None => writeln!(out, "{key}\tobstruction")?,
@@ -108,11 +108,16 @@ fn report(
 fn replay(
     out: &mut impl Write,
     prefix: &str,
-    q: Query<'_>,
+    q: &Query<'_>,
     c: VariableId,
     sample: Sample<'_>,
 ) -> Check<()> {
-    report(out, &format!("{prefix}:all"), marginal(&q, sample)?, 1.0)?;
+    report(
+        out,
+        &format!("{prefix}:all"),
+        marginal(q, sample)?.as_deref(),
+        1.0,
+    )?;
     // An IDC exchange can remove C from the fitted joint. Independently
     // verify its intervention distribution even in that case.
     let mut event = q.clone();
@@ -132,7 +137,7 @@ fn replay(
             ConditionalVerified::Functional(f) => Some(f.estimate(sample)?),
             ConditionalVerified::Obstruction(_) => None,
         };
-        report(out, &format!("{prefix}:{level}"), result, mass)?;
+        report(out, &format!("{prefix}:{level}"), result.as_deref(), mass)?;
     }
     Ok(())
 }
@@ -166,7 +171,7 @@ fn main() -> Check<()> {
                 replay(
                     &mut out,
                     &format!("{mask}:{base}:{level}"),
-                    q,
+                    &q,
                     c,
                     sample,
                 )?;
