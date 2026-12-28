@@ -208,3 +208,139 @@ async fn non_owner_custody_and_epoch_rotation() -> Result<()> {
     }
     Ok(())
 }
+
+// Baseline for the new contract against the only previously available read.
+fn read_current(_head: Head) -> Action<'static> {
+    Action::Read
+}
+
+#[tokio::test]
+async fn current_read_requires_the_pinned_activation_and_live_rights()
+-> Result<()> {
+    let (_container, options) = start().await?;
+    let mut conn = connect(&options).await?;
+    support::install(&mut conn).await?;
+    let host = Host::open();
+    let first = command(0)?;
+    let recorded = submit(&mut conn, &host, &first, Action::Record).await?;
+    let result = proposal(recorded.recorded_at())?;
+    let active =
+        submit(&mut conn, &host, &first, Action::Activate(&result)).await?;
+    let State::Active(ref receipt) = active else {
+        anyhow::bail!("missing publication")
+    };
+    let head = receipt.head;
+    let read = read_current(head);
+    ensure!(submit(&mut conn, &host, &first, read).await? == active);
+    for deny in [&host.deny_old, &host.deny_current, &host.deny_commit] {
+        deny.set(true);
+        ensure!(submit(&mut conn, &host, &first, read).await.is_err());
+        deny.set(false);
+    }
+    for wrong in [
+        Head::GENESIS,
+        Head {
+            position: -1,
+            ..head
+        },
+        Head {
+            position: 2,
+            ..head
+        },
+        Head {
+            digest: [0; 32],
+            ..head
+        },
+        Head {
+            digest: [7; 32],
+            ..head
+        },
+    ] {
+        ensure!(
+            submit(&mut conn, &host, &first, read_current(wrong))
+                .await
+                .is_err(),
+            "a different publication anchor was accepted"
+        );
+    }
+    sqlx::query("SET default_transaction_isolation = 'repeatable read'")
+        .execute(&mut conn)
+        .await?;
+    ensure!(submit(&mut conn, &host, &first, read).await.is_err());
+    ensure!(submit(&mut conn, &host, &first, Action::Read).await? == active);
+    sqlx::query("SET default_transaction_isolation = 'read committed'")
+        .execute(&mut conn)
+        .await?;
+    ensure!(submit(&mut conn, &host, &first, read).await? == active);
+    support::corrupt(&mut conn, &first).await?;
+    ensure!(submit(&mut conn, &host, &first, read).await.is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn recorded_successor_blocks_current_but_preserves_history() -> Result<()>
+{
+    use sqlx::Connection;
+
+    let (_container, options) = start().await?;
+    let mut conn = connect(&options).await?;
+    support::install(&mut conn).await?;
+    let host = Host::open();
+    let first = command(0)?;
+    let recorded = submit(&mut conn, &host, &first, Action::Record).await?;
+    let result = proposal(recorded.recorded_at())?;
+    let active =
+        submit(&mut conn, &host, &first, Action::Activate(&result)).await?;
+    let State::Active(ref receipt) = active else {
+        anyhow::bail!("missing publication")
+    };
+    let read = read_current(receipt.head);
+    // Neither a different tenant nor a different domain can block this head.
+    for seed in [1, 10] {
+        submit(&mut conn, &host, &command(seed)?, Action::Record).await?;
+    }
+    ensure!(submit(&mut conn, &host, &first, read).await? == active);
+
+    let mut next = first.clone();
+    next.expected = receipt.head;
+    next.request =
+        eskg_core::Key::new("next").map_err(|_| anyhow::anyhow!("request"))?;
+    next.business = next.request.clone();
+    let recorded = submit(&mut conn, &host, &next, Action::Record).await?;
+    ensure!(submit(&mut conn, &host, &first, Action::Read).await? == active);
+    ensure!(
+        submit(&mut conn, &host, &first, read).await.is_err(),
+        "a recorded successor did not invalidate the current read"
+    );
+    let result = proposal(recorded.recorded_at())?;
+    let latest =
+        submit(&mut conn, &host, &next, Action::Activate(&result)).await?;
+    let State::Active(ref second) = latest else {
+        anyhow::bail!("missing successor")
+    };
+    let current = read_current(second.head);
+    ensure!(submit(&mut conn, &host, &first, read).await.is_err());
+    ensure!(submit(&mut conn, &host, &first, current).await.is_err());
+    ensure!(submit(&mut conn, &host, &next, current).await? == latest);
+
+    // Simulate damaged custody in this disposable domain. The later journal
+    // entry alone must block the read, even across a gap in positions.
+    let mut tx = conn.begin().await?;
+    sqlx::query("SELECT set_config('app.tenant_id',$1,true),set_config('app.eskg_domain',$2,true)")
+        .bind(first.scope.tenant.as_str())
+        .bind(first.scope.domain.as_str())
+        .execute(&mut *tx).await?;
+    let damage = sqlx::query(
+        "INSERT INTO eskg.journal
+         SELECT tenant, domain_key, 4, actor, 'unpaired', 'unpaired',
+                envelope, digest, recorded_at, recording
+         FROM eskg.journal WHERE position=2",
+    )
+    .execute(&mut *tx)
+    .await?;
+    ensure!(damage.rows_affected() == 1);
+    tx.commit().await?;
+    ensure!(submit(&mut conn, &host, &next, Action::Read).await? == latest);
+    ensure!(submit(&mut conn, &host, &next, current).await.is_err());
+    Ok(())
+}
