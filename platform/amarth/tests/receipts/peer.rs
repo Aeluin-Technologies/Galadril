@@ -230,8 +230,12 @@ pub fn run() -> Result<Vec<ResultKind>, Error> {
     inspect(&study, original.evidence(), proposed.evidence())
 }
 
-fn paired(study: &Study, input: Evidence<'_>) -> Result<Dossier, Error> {
-    let checked = slots(study, input, input)?;
+fn paired(
+    study: &Study,
+    input: Evidence<'_>,
+    proposed: Evidence<'_>,
+) -> Result<Dossier, Error> {
+    let checked = slots(study, input, proposed)?;
     let triple = checked.try_into().map_err(|_| "missing approval")?;
     Ok(Dossier::checked(input, triple)?)
 }
@@ -263,13 +267,47 @@ fn trial(input: Evidence<'_>, run: &'static str) -> Result<Study, Error> {
 /// # Errors
 /// Rejects changes to either replay or any failed scientific read.
 pub fn revisions() -> Result<(Dossier, Dossier), Error> {
+    inspect_pair(None)
+}
+
+/// Verify the two fresh provider outputs against independent sealed bytes.
+///
+/// # Errors
+/// Rejects missing or extra records and any change to a reviewed archive.
+pub fn verified_replays(raw: &[u8]) -> Result<(Dossier, Dossier), Error> {
+    if raw.len() > 32768 {
+        return Err("oversized replay".into());
+    }
+    let body = raw.strip_suffix(b"\n").ok_or("missing terminator")?;
+    let mut records = body.split(|byte| *byte == b'\n');
+    let first = records.next().ok_or("missing offer")?;
+    let second = records.next().ok_or("missing simulation")?;
+    if records.next().is_some() {
+        return Err("unexpected record".into());
+    }
+    let offer: layout::Offer = serde_json::from_slice(first)?;
+    inspect_pair(Some((offer.proposed()?.evidence(), second)))
+}
+
+fn inspect_pair(
+    fresh: Option<(Evidence<'_>, &[u8])>,
+) -> Result<(Dossier, Dossier), Error> {
     let original = layout::reference()?;
     let (source, archive) = layout::simulated()?;
     let changed = layout::parse(source.as_bytes(), archive)?;
     let historical = trial(original.evidence(), "yates_1931_v1")?;
     let synthetic = trial(changed.evidence(), "simulated_1")?;
+    let (observed, simulated) =
+        fresh.unwrap_or((original.evidence(), archive));
     Ok((
-        paired(&historical, original.evidence())?,
-        paired(&synthetic, changed.evidence())?,
+        paired(&historical, original.evidence(), observed)?,
+        paired(
+            &synthetic,
+            changed.evidence(),
+            Evidence {
+                archive: simulated,
+                ..changed.evidence()
+            },
+        )?,
     ))
 }
