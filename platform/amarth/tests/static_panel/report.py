@@ -69,9 +69,9 @@ def _bootstrap(
     counts = np.asarray(
         [(2 * c.tp, 2 * c.tp + c.fp + c.fn) for c in rows], dtype=np.float64
     ).reshape(-1, 2)
-    totals = counts[ids].sum(axis=1)
-    numerator = np.take(totals, 0, axis=1)
-    denominator = np.take(totals, 1, axis=1)
+    totals = np.asarray(counts[ids].sum(axis=1), dtype=np.float64)
+    numerator = totals[:, 0]
+    denominator = totals[:, 1]
     values = np.full(len(ids), np.nan, dtype=np.float64)
     np.divide(numerator, denominator, out=values, where=denominator > 0)
     return values

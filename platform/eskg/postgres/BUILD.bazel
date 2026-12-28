@@ -1,5 +1,6 @@
 load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
 load("//benchmarks/eskg:worker.bzl", "LINUX_IMAGE")
+load("//benchmarks/science:worker.bzl", "REFERENCE_WORKER")
 load("//build:testing.bzl", "DOCKER_TEST_EXEC_PROPERTIES")
 load("//build/quality:rust.bzl", "engineering_rust_docs")
 
@@ -52,7 +53,9 @@ rust_binary(
         crate_root = "tests/" + name + ".rs",
         data = ["//benchmarks/eskg/storage:provision"] + tools,
         edition = "2024",
-        exec_properties = DOCKER_TEST_EXEC_PROPERTIES | {"test.container-image": LINUX_IMAGE},
+        exec_properties = DOCKER_TEST_EXEC_PROPERTIES | {"test.container-image": LINUX_IMAGE} | (
+            REFERENCE_WORKER if name == "science" else {}
+        ),
         tags = [
             "integration",
             "no-cache",

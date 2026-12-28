@@ -1,4 +1,5 @@
 load("@rules_python//python:defs.bzl", "py_library", "py_test")
+load("//benchmarks/science:worker.bzl", "REFERENCE_WORKER")
 
 py_library(
     name = "panel",
@@ -35,6 +36,7 @@ py_test(
         "OMP_NUM_THREADS": "1",
         "OPENBLAS_NUM_THREADS": "1",
     },
+    exec_properties = REFERENCE_WORKER,
     legacy_create_init = False,
     tags = ["manual"],
     deps = [
