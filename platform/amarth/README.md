@@ -105,9 +105,23 @@ non-supporting window records no edge statistics. Its omission of the edge
 does not establish independence. Only analyzed windows enter the denominator,
 after cadence checks, minimum-sample filtering and any window budget.
 
-The router keeps median effect and integer-truncated median lag over
-supporting windows for compatibility. These descriptive summaries may refer
-to different observations. Link-level p and q are available only for one
+The router chooses the lower median of the observed supporting lags and
+the signed statistic from the earliest supporting window at that lag.
+For example, lags 1 and 5 give lag 1 even when their signs differ. A
+historical summary with an unsupported lag or a conflicting statistic
+fails validation. Preserve the archive and recompute from authorized
+source windows. Vision uses separate cache generations 15 (discovery)
+and 16 (explicit study) to avoid reusing pre-change conclusions.
+
+The private `AmarthRouter.discover_pcmci_windows` profile retains every
+positive-lag MCI test, including self-history and nonsignificant cells.
+For each regular window of width d and lag limit L, SciPy checks the
+Tigramite BH adjustment across all d²L tests in canonical order. This
+check covers the adjustment only. Raw statistics still require a replay
+against the same authorized observations. Admission requires a full-rank
+centered design after the 2L cutoff and may exclude short panels.
+
+Link-level p and q are available only for one
 analyzed window. Even one supporting window among several leaves both fields
 absent. For temporal links `score_kind=window_support_fraction` means the
 legacy `confidence_score` equals `stability`, the fraction of analyzed windows

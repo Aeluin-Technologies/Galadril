@@ -974,7 +974,9 @@ class AmarthCausalRunner:
         )
         window_start = window_end - effective_spec.lookback
         cache_payload: dict[str, object] = {
-            "v": 13 if effective_spec.investigation is None else 14,
+            # Earlier generations could combine a lag and a statistic from
+            # different windows or accept an ambiguous inference result.
+            "v": 15 if effective_spec.investigation is None else 16,
             "embedding_space": self._embedding_profile.space_id
             if self._embedding_profile
             else None,
