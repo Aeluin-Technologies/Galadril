@@ -87,10 +87,27 @@ py_test(
     deps = [":estimation"],
 )
 
+py_library(
+    name = "grading",
+    testonly = True,
+    srcs = ["grading.py"],
+    imports = ["../.."],
+    deps = [":decisions", ":estimation", ":provider", "//benchmarks/science/metrics"],
+)
+
+py_test(
+    name = "grading_test",
+    size = "medium",
+    srcs = ["grading_test.py"],
+    env = _ENV,
+    legacy_create_init = False,
+    deps = [":estimation", ":grading", ":provider"],
+)
+
 py_test(
     name = "study",
     size = "enormous",
-    srcs = ["grading.py", "study.py"],
+    srcs = ["study.py"],
     data = [_READER],
     env = _ENV,
     exec_properties = _PRIVATE,
@@ -100,10 +117,10 @@ py_test(
         ":decisions",
         ":estimation",
         ":exchange",
+        ":grading",
         ":provider",
         "//benchmarks/eskg/capacity:resources",
         "//benchmarks/science:evidence",
-        "//benchmarks/science/metrics",
         "@pip//pydantic",
     ],
 )
