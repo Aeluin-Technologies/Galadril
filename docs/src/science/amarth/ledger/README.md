@@ -19,7 +19,16 @@ Inventory before structural changes. The base is the signed history ending at #2
 | Investigation engine, scientific owner | Stacked on foundations | Typed proposals, providers and conditional verdicts, independent verification, alternatives, history and discriminators. No release on draft evidence. |
 | ESKG integration and qualification, integration lead | Stacked on investigation engine | Real authority, consumers, journal and service exercises, scientific and performance gates. No automatic release. |
 
-The old PRs remain open pending preservation and review. For each destination compare the original head against the replacement with `git merge-base --is-ancestor`, inspect every conflicting resolution and record the new SHA. A preserved commit alone cannot show that later edits kept the behavior. Require a reviewed replacement diff, independent regression results and a matching new PR before closing a source. Recheck the live source head and stop if it moved. Never delete its branch.
+At inventory time all 30 source PRs were open. The integration lead checked each live head, reviewed conflict resolutions and ran targeted regressions before replacement. The 30 drafts were closed. A second comparison of all 30 remote branch names and SHAs against the opening inventory matched exactly. No source branch was removed or rewritten. Each signed commit in the original [map](commits.tsv) keeps its Git identity in the corresponding replacement history. Recheck with `git merge-base --is-ancestor` on the cited objects.
+
+| Branch and review owner | Draft and inspected revision | Evidence on this revision | Remaining gates |
+| --- | --- | --- | --- |
+| `amarth/scribe-scope`, retrieval and security | [#265](https://github.com/Aeluin-Technologies/Galadril/pull/265) · `5b47dda78b1cb2ba7c31b357208f2f3078cdfd3d` | [Five targets](https://app.buildbuddy.io/invocation/d2d78e38-3a5c-4a21-ac53-3136cdb62439) including profile reuse and occurrence checks. Four original runtime files retained. | Real grant and revocation boundary. Encoder qualification excluded. |
+| `amarth/scientific-foundations`, integration and independent science review | [#266](https://github.com/Aeluin-Technologies/Galadril/pull/266) · `151910d8814bcf1493558e1fd35c32e18dac3342` | [28 targets](https://app.buildbuddy.io/invocation/50e9a114-ea92-4d7f-ace0-4cc807d92fd8) and [targeted Rust checks](https://app.buildbuddy.io/invocation/d8605c63-c080-4c38-ac2f-b76fb4e38165). All 25 heads, 79 original commits and 85 historical paths accounted for. | Deployment, full calibration, population protocol and revocation. |
+| `amarth/gateway-search`, security and integration | [#267](https://github.com/Aeluin-Technologies/Galadril/pull/267) · `1ff38ec30cddcc58cb425d84200565e9464c7145` | [Three targets](https://app.buildbuddy.io/invocation/4ae8a66a-c823-4b3f-949d-d9be584b0136) including live Gateway, PostgreSQL and SpiceDB. [Rust checks](https://app.buildbuddy.io/invocation/29e5422d-e16e-40e4-a2ca-34c9153bdc27). | A denied prefix can exhaust the 1,024-row budget. Memory, vector ranking and distributed fencing remain open. |
+
+These are separate trees on the same baseline. They do not form a combined
+service qualification. Historical checks below remain part of the record.
 
 ## Adverse checks
 

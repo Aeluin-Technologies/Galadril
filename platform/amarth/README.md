@@ -142,9 +142,10 @@ columns carry equal temporal scores and stabilities, without a score-kind
 field. [Gateway](../../services/gateway/src/application/usecases/causal.rs)
 checks column alignment and exposes nullable p and q separately for
 [GOL analytics](../../services/gateway/src/application/usecases/gol/host/sources/analytics.rs).
-Keep the authorized Amarth report for window-level audit. The legacy Vision
-cache revision advances to 13 to exclude earlier pooled or imputed summaries
-and runs that could have published graph edges.
+Keep the authorized Amarth report for window-level audit. Do not reuse
+historical Vision summaries with pooled statistics or imputed values.
+The current Vision router still uses the consensus projection. It does
+not invoke the private full-family replay for each published summary.
 The independent [window qualification](../vision/execution_adapter/qualification/pcmci_windows.py)
 uses only the adjusted value.
 
