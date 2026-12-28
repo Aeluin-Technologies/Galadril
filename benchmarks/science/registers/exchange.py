@@ -20,7 +20,7 @@ _MAX_HEADER = 512
 _MAX_BATCH = 240
 
 
-def _prefix(score: Score) -> bytes:
+def prefix_for(score: Score) -> bytes:
     """Preserve the bits of the fitted score across the scalar transport."""
     bits = int.from_bytes(struct.pack(">d", score.probability), "big")
     return f"{score.pin}\t{score.model}\t{bits}\t{score.seed}".encode("ascii")
@@ -71,7 +71,7 @@ def decode(scores: tuple[Score, ...], wire: bytes) -> tuple[Evidence, ...]:
         line = source.readline(_MAX_HEADER + 1)
         if len(line) > _MAX_HEADER or not line.endswith(b"\n"):
             raise ValueError("Missing or oversized header")
-        prefix = _prefix(score) + b"\t"
+        prefix = prefix_for(score) + b"\t"
         if not line.startswith(prefix):
             raise ValueError("Foreign prediction")
         revision, draws, size, conditional = line[len(prefix) : -1].split(b"\t")
@@ -104,9 +104,17 @@ def decode(scores: tuple[Score, ...], wire: bytes) -> tuple[Evidence, ...]:
 def transfer(scores: tuple[Score, ...]) -> Batch:
     """Invoke only the pinned synthetic peer in a fresh private directory."""
     _roster(scores)
-    request = b"".join(_prefix(score) + b"\n" for score in scores)
-    binary = Path.cwd() / "platform/amarth/tests/population/exchange"
+    request = b"".join(prefix_for(score) + b"\n" for score in scores)
     started = perf_counter_ns()
+    wire = invoke(request, len(scores))
+    return Batch(decode(scores, wire), wire, perf_counter_ns() - started)
+
+
+def invoke(request: bytes, count: int) -> bytes:
+    """Run the pinned peer. The caller must parse the entire framed result."""
+    if not 1 <= count <= _MAX_BATCH or len(request) > 448 * count:
+        raise ValueError("Invalid reader request")
+    binary = Path.cwd() / "platform/amarth/tests/population/exchange"
     with TemporaryDirectory() as working:
         subprocess.run(
             [
@@ -122,5 +130,4 @@ def transfer(scores: tuple[Score, ...]) -> Batch:
             check=True,
         )
         with regular_reader(Path(working) / "bookings.bin") as reader:
-            wire = reader.read((_MAX_BLOCK + _MAX_HEADER) * len(scores) + 1)
-    return Batch(decode(scores, wire), wire, perf_counter_ns() - started)
+            return reader.read((_MAX_BLOCK + 1024) * count + 1)
