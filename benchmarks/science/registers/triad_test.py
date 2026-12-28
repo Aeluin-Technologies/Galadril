@@ -8,11 +8,39 @@ from science.registers.cohorts import SUBJECTS
 from science.registers.flat import train_flat
 from science.registers.provider import train
 from science.registers.sensitivity import conditional
-from science.registers.triad_reader import decode, link, requests
+from science.registers.triad_metrics import fidelity, support
+from science.registers.triad_reader import Evidence, decode, link, requests
 from science.registers.triads import booking_panel, identity
 
 
 class TriadTest(unittest.TestCase):
+    def test_exact_marginals_cannot_establish_joint_fidelity(self) -> None:
+        # Half all-together, half all-apart has different joint support
+        # from a uniform law on 000, 001, 010 and 011.
+        joint = Evidence(
+            "r",
+            "digest",
+            "04" * 64,
+            (0.5, 0.5, 0.5),
+            (0.25, 0.25, 0.25, 0.25, 0.0),
+        )
+        report = fidelity([joint])
+        self.assertEqual(report["frequency_max"], [0.0, 0.0, 0.0])
+        self.assertEqual(report["joint_tv_mean"], 0.75)
+
+    def test_sign_changes_and_support_are_counted_per_occurrence(self) -> None:
+        sequences = ("002" * 42 + "00",) * (SUBJECTS // 2) + (
+            "200" * 42 + "20",
+        ) * (SUBJECTS // 2)
+        fitted = conditional(
+            sequences, tuple(float(i) for i in range(SUBJECTS))
+        )
+        report = support([fitted])
+        self.assertEqual(report["sign_changes"], 1)
+        self.assertEqual(report["missing"], 43)
+        self.assertEqual(report["positive"], 42)
+        self.assertEqual(report["negative"], 43)
+
     def test_extra_record_has_one_identity_per_booking(self) -> None:
         states = sorted(
             identity(z, token) for z in range(2) for token in range(3)
