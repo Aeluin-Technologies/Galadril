@@ -10,9 +10,11 @@ from typing import Protocol, runtime_checkable
 
 from science.amarth_inference.audit.panel import (
     Key,
+    Observer,
     Record,
     cases,
     decode,
+    measure,
     provider,
 )
 from science.evidence import publish
@@ -77,6 +79,10 @@ def check_projection(
         raise ValueError("lossy graph transformation")
 
 
+class _MissingIsolate(Exception):
+    """Only raised for an actual search KeyError after verified vertex loss."""
+
+
 def _y0(retained: bool) -> Decision:
     """Use y0's own search. Probe the two graph transforms independently."""
     dsl, constructor, api = provider(retain_vertices=retained)
@@ -103,11 +109,14 @@ def _y0(retained: bool) -> Decision:
                 incoming, _Mixed
             ):
                 raise TypeError("missing intervention graph")
-            lost = set(incoming.directed.nodes()) != set(nodes)
-            if retained or not lost:
-                arcs = [p for p in directed if p[1] != x]
-                bows = [p for p in bidirected if x not in p]
-                check_projection(incoming, nodes, arcs, bows)
+            arcs = [p for p in directed if p[1] != x]
+            bows = [p for p in bidirected if x not in p]
+            # The wheel explicitly inserts only x. Edge endpoints are
+            # reintroduced by the constructor, leaving other isolates absent.
+            expected = set(nodes) if retained else {x}.union(*arcs, *bows)
+            check_projection(incoming, tuple(expected), arcs, bows)
+            lost = expected != set(nodes)
+            if not lost:
                 check_projection(
                     incoming.remove_out_edges(z),
                     nodes,
@@ -124,7 +133,7 @@ def _y0(retained: bool) -> Decision:
                 raise ValueError(
                     "unexpected provider failure without vertex loss"
                 ) from None
-            raise
+            raise _MissingIsolate from None
         if lost:
             raise ValueError(
                 "provider answered a query after a vertex disappeared"
@@ -155,33 +164,33 @@ def summarize(
     return positive, negative, len(rows) - positive - negative - errors, errors
 
 
-def run(raw: str, mode: str) -> None:
-    """Keep ordered decisions, including failures, for the entire frozen domain."""
-    batches = panels(raw)
-    if mode not in {"ananke", "y0_vertices", "y0_loss"}:
-        raise ValueError("unregistered reference")
-    started = perf_counter_ns()
+def _compare(
+    batches: Sequence[dict[Key, Record]], mode: str, observe: Observer
+) -> None:
     reference = _ananke if mode == "ananke" else _y0(mode == "y0_vertices")
-    ledger = [
-        "trial\tmask\tx\ty\tconditional\tnative\treference\tsearch_ns\tcheck_ns\tadapter_ns"
-    ]
     failed = False
     for trial, native in enumerate(batches):
         missing: list[tuple[Key, str]] = []
+        lost = 0
         rows: dict[bool, list[tuple[bool, bool | None]]] = {False: []}
         if mode != "ananke":
             rows[True] = []
         for key in cases():
-            mask, x, y, conditional = key
+            conditional = key[3]
             if conditional not in rows:
                 continue
-            decision, search, check = native[key]
+            decision = native[key][0]
             start = perf_counter_ns()
             try:
                 reply = reference(key)
                 if type(reply) is not bool:
                     raise TypeError("invalid answer")
                 observed = str(int(reply))
+            except _MissingIsolate:
+                reply = None
+                observed = "KeyError"
+                missing.append((key, observed))
+                lost += 1
             except (
                 KeyError,
                 ValueError,
@@ -193,9 +202,7 @@ def run(raw: str, mode: str) -> None:
                 missing.append((key, observed))
             elapsed = perf_counter_ns() - start
             rows[conditional].append((decision, reply))
-            ledger.append(
-                f"{trial}\t{mask}\t{x}\t{y}\t{int(conditional)}\t{int(decision)}\t{observed}\t{search}\t{check}\t{elapsed}"
-            )
+            observe(trial, key, native[key], observed, elapsed)
         for conditional, values in rows.items():
             yes, no, conflicts, errors = summarize(values)
             print(
@@ -210,19 +217,61 @@ def run(raw: str, mode: str) -> None:
             failed |= len(values) != 384 or conflicts != 0
         if mode == "y0_loss":
             digest = sha256(repr(missing).encode()).hexdigest()
-            print("historical_failures", len(missing), digest)
-            failed |= len(missing) != 88 or digest != _FAILED
+            print(
+                "historical_failures",
+                len(missing),
+                digest,
+                "verified_losses",
+                lost,
+            )
+            failed |= len(missing) != 88 or digest != _FAILED or lost != 88
         else:
             failed |= bool(missing)
-    publish("decisions.tsv", ("\n".join(ledger) + "\n").encode("ascii"))
-    print(
-        "comparison_ns",
-        perf_counter_ns() - started,
-        "maxrss_kib",
-        getrusage(RUSAGE_SELF).ru_maxrss,
-    )
     if failed:
         raise ValueError("incomplete or conflicting provider comparison")
+
+
+def run(raw: str, mode: str) -> None:
+    """Keep the original provider failure even after recording its decisions."""
+    batches = panels(raw)
+    if mode not in {"ananke", "y0_vertices", "y0_loss", "y0_official"}:
+        raise ValueError("unregistered reference")
+    total = 6 * (384 if mode == "ananke" else 768)
+    ledger = [
+        "trial\tmask\tx\ty\tconditional\tnative\treference\tsearch_ns\tcheck_ns\tadapter_ns"
+    ]
+
+    def observe(
+        trial: int, key: Key, native: Record, observed: str, elapsed: int
+    ) -> None:
+        mask, x, y, conditional = key
+        decision, search, check = native
+        ledger.append(
+            f"{trial}\t{mask}\t{x}\t{y}\t{int(conditional)}\t{int(decision)}\t{observed}\t{search}\t{check}\t{elapsed}"
+        )
+
+    started = perf_counter_ns()
+    try:
+        if mode == "y0_official":
+            # Retain the original direct calls and strict qualification exit.
+            measure(raw, observe)
+        else:
+            _compare(batches, mode, observe)
+        if len(ledger) != total + 1:
+            raise ValueError("incomplete decision ledger")
+    finally:
+        name = (
+            "decisions.tsv"
+            if len(ledger) == total + 1
+            else "partial-decisions.tsv"
+        )
+        publish(name, ("\n".join(ledger) + "\n").encode("ascii"))
+        print(
+            "comparison_ns",
+            perf_counter_ns() - started,
+            "maxrss_kib",
+            getrusage(RUSAGE_SELF).ru_maxrss,
+        )
 
 
 if __name__ == "__main__":

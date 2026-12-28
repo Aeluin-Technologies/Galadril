@@ -1,7 +1,7 @@
 """Isolated decision-only differential. No graph input from outside the fixture."""
 
 import sys
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from hashlib import sha256
 from importlib import import_module
 from importlib.metadata import distribution
@@ -14,6 +14,7 @@ from typing import Protocol, runtime_checkable
 # Share this ordered protocol with the CPython 3.11 Ananke environment.
 Key = tuple[int, int, int, bool]
 Record = tuple[bool, int, int]
+Observer = Callable[[int, Key, Record, str, int], None]
 
 
 def cases() -> Iterator[Key]:
@@ -115,7 +116,7 @@ def provider(
     return dsl, graphs.NxMixedGraph, api
 
 
-def measure(raw: str) -> None:
+def measure(raw: str, observe: Observer | None = None) -> None:
     """Compare native replayed outcomes and symbolic existence. Fail on any delta."""
     lines = raw.splitlines()
     if len(lines) != 6 * 768:
@@ -144,7 +145,8 @@ def measure(raw: str) -> None:
             treatment = {nodes[a]}
             outcome = {nodes[y]}
             event = {nodes[3 - a - y]} if conditional else None
-            setup += perf_counter_ns() - start
+            prepared = perf_counter_ns() - start
+            setup += prepared
             start = perf_counter_ns()
             try:
                 result = api.identify_outcomes(graph, treatment, outcome, event)
@@ -154,12 +156,28 @@ def measure(raw: str) -> None:
                 TypeError,
                 NotImplementedError,
             ) as error:
+                if observe is not None:
+                    observe(
+                        trial,
+                        key,
+                        native[key],
+                        type(error).__name__,
+                        prepared + perf_counter_ns() - start,
+                    )
                 failures.append((key, type(error).__name__))
                 failed_keys.add(key)
                 continue
             timings[conditional].append(perf_counter_ns() - start)
             if result is not None and not isinstance(result, dsl.Expression):
                 raise TypeError("unsupported y0 result")
+            if observe is not None:
+                observe(
+                    trial,
+                    key,
+                    native[key],
+                    str(int(result is not None)),
+                    prepared + timings[conditional][-1],
+                )
             if (result is not None) != native[key][0]:
                 print("disagreement", key, native[key][0])
                 positives += 1
