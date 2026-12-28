@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import json
 from hashlib import sha256
+from operator import not_
 from typing import TYPE_CHECKING, Annotated, Literal
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 from amarth.estimation.adjustment import replay_adjustment
+from amarth.inquiry import FollowUp, RevisionPlan
 
 if TYPE_CHECKING:
     from amarth.experiment import (
@@ -22,15 +24,6 @@ if TYPE_CHECKING:
 
 type Digest = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
 type Offset = Annotated[int, Field(ge=0, lt=512)]
-type FollowUp = Literal[
-    "review_invalidation",
-    "collect_complete_cases",
-    "investigate_shared_causes",
-    "justify_assumptions",
-    "check_treatment_support",
-    "independent_intervention_contrast",
-    "review_method_requirements",
-]
 
 
 class _Frozen(BaseModel):
@@ -80,6 +73,7 @@ class Basis(_Frozen):
     start: AwareDatetime
     end: AwareDatetime
     predecessor: Digest | None
+    revision_plan: RevisionPlan | None = Field(default=None, exclude_if=not_)
 
 
 class Dossier(Basis):
@@ -386,6 +380,12 @@ def assemble(
         {method.name for method in run.methods}
     ) != len(run.methods):
         raise ValueError("Ambiguous providers")
+    if basis.revision_plan is not None and (
+        basis.revision_plan.predecessor != basis.predecessor
+        or len(run.methods) != 2
+        or basis.revision_plan.selected != run.methods[1].name
+    ):
+        raise ValueError("Foreign revision plan")
     # Keep offsets in source order. Each scope consumes its own rows once.
     by_scope: dict[tuple[int, str], list[tuple[int, Record]]] = {}
     context: list[int] = []
@@ -421,6 +421,7 @@ def assemble(
         end=basis.end,
         source=basis.source,
         predecessor=basis.predecessor,
+        revision_plan=basis.revision_plan,
         question=question_key(run.plan, run.bucket_seconds),
         context=tuple(context),
         proposals=proposals,

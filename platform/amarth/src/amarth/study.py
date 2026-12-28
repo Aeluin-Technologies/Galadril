@@ -9,7 +9,14 @@ import pandas as pd
 
 from amarth.causal.alignment import aligned, grid
 from amarth.causal.search import SEARCH, association, discover, object_search
-from amarth.dossier import Basis, Cohort, assemble, assess_method, source_digest
+from amarth.dossier import (
+    Basis,
+    Cohort,
+    assemble,
+    assess_method,
+    question_key,
+    source_digest,
+)
 from amarth.experiment import (
     Investigation,
     Method,
@@ -19,10 +26,11 @@ from amarth.experiment import (
     ScientificMethod,
     Scope,
 )
+from amarth.inquiry import RevisionPlan, propose
 from amarth.observations import ObservationWindow
 from amarth.structural import AdditiveModel, ConditionalEffect
 
-__all__ = ["Investigation", "Report", "investigate"]
+__all__ = ["Investigation", "Report", "investigate", "plan_revision"]
 
 
 def _comparison_refusal(
@@ -194,23 +202,22 @@ def _evaluate(
             continue
         for method in methods:
             contract = method.contract
+            refusal: str | None = None
             if len(frame) < contract.minimum_samples:
+                refusal = "insufficient_samples"
+            elif not set(contract.assumptions).issubset(graph.assumptions):
+                refusal = "missing_assumptions"
+            elif contract.identification == "dowhy.backdoor":
+                admission = graph.adjustment_graph(plan.treatment, plan.outcome)
+                if isinstance(admission, str):
+                    refusal = admission
+            if refusal is not None:
                 findings.append(
                     candidate.record(
                         contract,
                         "identification",
                         "abstained",
-                        "insufficient_samples",
-                    )
-                )
-                continue
-            if not set(contract.assumptions).issubset(graph.assumptions):
-                findings.append(
-                    candidate.record(
-                        contract,
-                        "identification",
-                        "abstained",
-                        "missing_assumptions",
+                        refusal,
                     )
                 )
                 continue
@@ -242,12 +249,36 @@ def method_identity(plan: Investigation) -> tuple[Method, ...]:
     return (SEARCH, *(engine.contract for engine in configured_methods(plan)))
 
 
+def plan_revision(
+    plan: Investigation, bucket_seconds: float, raw: str
+) -> RevisionPlan:
+    """Prepare the explicit successor of a caller-authenticated study document."""
+    encoded = raw.encode()
+    if plan.previous_run is None or len(encoded) > 1_048_576:
+        raise ValueError("Expected bounded study predecessor")
+    parent = Report.model_validate_json(encoded, strict=True)
+    if parent.dossier.question != question_key(
+        plan, bucket_seconds
+    ) or parent.methods != method_identity(parent.plan):
+        raise ValueError("Incompatible predecessor")
+    _, selected = method_identity(plan)
+    excluded = (
+        ConditionalEffect.contract
+        if plan.modifier is None
+        else AdditiveModel.contract
+    )
+    return propose(
+        plan, parent, sha256(encoded).hexdigest(), selected.name, excluded.name
+    )
+
+
 def investigate(
     plan: Investigation,
     window: ObservationWindow,
     *,
     methods: tuple[ScientificMethod, ...] | None = None,
     predecessor: str | None = None,
+    revision_plan: RevisionPlan | None = None,
 ) -> Report:
     """Run bounded discovery and test only explicitly hypothesized mechanisms."""
     engines = configured_methods(plan) if methods is None else methods
@@ -259,6 +290,7 @@ def investigate(
         start=window.start,
         end=window.end,
         predecessor=predecessor,
+        revision_plan=revision_plan,
     )
     records: list[Record] = []
     selection: list[Cohort] = []
