@@ -19,6 +19,15 @@
   - [Optimization Studio](studio/optimization.md)
   - [Decision Learning](studio/decision-learning.md)
 
+- [Amarth scientific investigations](science/amarth/README.md)
+  - [Research and reproducibility](science/amarth/references.md)
+  - [Discovery and environments](science/amarth/discovery.md)
+  - [Latent structure and measurement](science/amarth/latent.md)
+  - [Identification](science/amarth/identification.md)
+  - [Estimation](science/amarth/estimation.md)
+  - [Qualification](science/amarth/qualification.md)
+  - [Historical evidence](science/amarth/ledger/README.md)
+
 - [Operations](operations/telemetry.md)
   - [Observability Contracts](operations/observability_contracts.md)
   - [Intake delivery in Grafana](operations/intake_dashboard.md)

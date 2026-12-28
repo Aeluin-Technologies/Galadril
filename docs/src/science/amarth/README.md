@@ -2,6 +2,8 @@
 
 This is a design and acceptance record. No release, automatic action or general causal discovery capability follows from this record. The baseline is Galadril `886ab416301d8df50052e2cd7efde1efd8bb221f`. Historical controls and unsatisfied gates survive every consolidation. See the [reconciliation ledger](ledger/README.md).
 
+The [research register](references.md) connects published results to the assumptions Amarth must check, independent challenges and replay evidence. It distinguishes a proposed use from a measured capability.
+
 ## Scientific object
 
 Let a case be the immutable ordered family of revisions of a question. A revision carries an ordered collection of proposals
