@@ -8,9 +8,21 @@ from hashlib import sha256
 from math import isfinite
 from pathlib import Path
 from resource import RUSAGE_CHILDREN, getrusage
+from tempfile import TemporaryDirectory
 from time import perf_counter_ns
+from unittest.mock import patch
 
 from science.amarth_inference.finite import Expected, panel
+from science.evidence import publish
+
+
+def _archive(tables: bytes, observed: bytes, expected: list[Expected]) -> None:
+    publish("finite-input.bin", tables)
+    publish("finite-observed.tsv", observed)
+    publish(
+        "finite-exact.tsv",
+        "".join(entry.record() for entry in expected).encode("ascii"),
+    )
 
 
 def compare(expected: Expected, row: str) -> float:
@@ -39,6 +51,16 @@ def compare(expected: Expected, row: str) -> float:
 
 class FiniteTest(unittest.TestCase):
     """Treat failures, missing keys and changed decisions as regressions."""
+
+    def test_reject_redirected_evidence_before_overwriting(self) -> None:
+        """An environment override cannot redirect the evidence or replace an archive."""
+        with TemporaryDirectory() as work:
+            target = Path(work) / "finite-input.bin"
+            target.write_bytes(b"earlier trial")
+            with patch.dict(os.environ, {"TEST_UNDECLARED_OUTPUTS_DIR": work}):
+                with self.assertRaises(ValueError):
+                    _archive(b"replacement", b"", [])
+            self.assertEqual(target.read_bytes(), b"earlier trial")
 
     def test_strict_verdicts(self) -> None:
         """Neither an exception nor malformed evidence can prove a verdict."""
@@ -79,12 +101,7 @@ class FiniteTest(unittest.TestCase):
             check=False,
         )
         stopped = perf_counter_ns()
-        outputs = Path(os.environ["TEST_UNDECLARED_OUTPUTS_DIR"])
-        (outputs / "finite-input.bin").write_bytes(tables)
-        (outputs / "finite-observed.tsv").write_bytes(replay.stdout)
-        (outputs / "finite-exact.tsv").write_text(
-            "".join(entry.record() for entry in expected), encoding="ascii"
-        )
+        _archive(tables, replay.stdout, expected)
         print(
             "inputs_sha256",
             sha256(tables).hexdigest(),
