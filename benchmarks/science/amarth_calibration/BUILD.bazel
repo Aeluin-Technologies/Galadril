@@ -86,10 +86,25 @@ py_test(
         "//benchmarks/eskg/capacity:resources",
         "//benchmarks/science:evidence",
         "//platform/amarth/src/amarth",
+        "//platform/amarth/src/amarth/planning",
         "@pip//numpy",
         "@pip//pydantic",
         "@pip//scipy",  # keep: marginal test loaded via its public protocol
         "@pip//statsmodels",  # keep: conditional test loaded via its public protocol
+    ],
+)
+
+py_test(
+    name = "power_test",
+    size = "small",
+    srcs = ["power_test.py"],
+    env = _ENV,
+    exec_properties = REFERENCE_WORKER,
+    tags = ["manual", "benchmark"],
+    deps = [
+        "//benchmarks/science:evidence",
+        "//platform/amarth/src/amarth/planning:power",
+        "@pip//statsmodels",  # keep: loaded via the public power analysis protocol
     ],
 )
 

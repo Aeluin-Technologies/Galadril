@@ -778,6 +778,195 @@ def test_revision_plans_only_observable_discriminators(
     assert plan_revision(reversed_plan, 1.0, parent).probes == review.probes
 
 
+def _transition(plan: Investigation) -> tuple[str, str, str]:
+    from amarth.study import plan_revision
+
+    parent = investigate(plan, _window(64)).model_dump_json()
+    key = "a" * 64
+    design = plan.model_copy(update={"previous_run": key})
+    guide = plan_revision(design, 1.0, parent)
+    child = investigate(
+        design,
+        _window(64, seed=35),
+        predecessor=guide.predecessor,
+        revision_plan=guide,
+    )
+    return key, parent, child.model_dump_json()
+
+
+def test_review_requests_a_contrast_without_choosing_a_graph() -> None:
+    from amarth.study import review_follow_up
+
+    graphs = [
+        _graph("chain", "xm my"),
+        _graph("fork", "mx my"),
+        _graph("reverse", "ym mx"),
+        {**_graph("retired", "mx my"), "status": "invalidated"},
+    ]
+    key, parent, child = _transition(_plan(graphs=graphs))
+    review = review_follow_up(key, parent, child)
+    assert review.report.model_dump_json() == child
+    assert len(review.report.dossier.proposals) == 4
+    assert any(r.status == "abstained" for r in review.report.records)
+    assert len(review.requests) == 2
+    assert {(r.no_path, r.path_possible) for r in review.requests} == {
+        ("fork", "chain"),
+        ("reverse", "chain"),
+    }
+    for request in review.requests:
+        assert request.design == "independent_randomized_mean_contrast"
+        assert (request.treatment, request.outcome) == ("x", "y")
+        assert (request.control, request.intervention) == (-0.5, 0.5)
+        assert request.requires_review
+    reverse = review_follow_up(*_transition(_plan(graphs=graphs[::-1])))
+    assert reverse.requests == review.requests
+    with pytest.raises(ValueError):
+        review_follow_up("b" * 64, parent, child)
+    with pytest.raises(ValueError):
+        review_follow_up(key, parent + " ", child)
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        _graph("star", "xm xy"),
+        _graph("collider", "xm ym"),
+        _graph("same_path", "xm my"),
+        _graph("missing_response", "mx mz"),
+        _graph("disjoint", "zy"),
+    ],
+)
+def test_review_respects_existing_probes_and_missing_nodes(
+    other: dict[str, object],
+) -> None:
+    from amarth.study import review_follow_up
+
+    plan = _plan(graphs=[_graph("chain", "xm my"), other])
+    assert not review_follow_up(*_transition(plan)).requests
+
+
+def test_review_respects_hidden_routes_and_the_scalar_profile() -> None:
+    from amarth.study import review_follow_up
+
+    graphs = [
+        {**_graph("mediated", "xu uy"), "latent": ["u"]},
+        {**_graph("confounded", "ux uy"), "latent": ["u"]},
+    ]
+    plan = _plan(graphs=graphs)
+    (request,) = review_follow_up(*_transition(plan)).requests
+    assert request.path_possible == "mediated"
+    assert request.no_path == "confounded"
+    assert "u" not in (request.treatment, request.outcome)
+    variants = [
+        _plan(graphs=graphs, modifier="z"),
+        _plan(graphs=graphs, scales=[1, 2]),
+        _plan(
+            graphs=graphs,
+            variables=[
+                {"name": n, "feature": f"sensor.{n}", "lag": int(n == "x")}
+                for n in "xy"
+            ],
+        ),
+    ]
+    for variant in variants:
+        assert not review_follow_up(*_transition(variant)).requests
+
+
+@pytest.mark.parametrize(
+    ("delta", "variance", "per_arm"),
+    [(1.0, 2.0, 33), (0.1, 1.01, 1587)],
+)
+def test_one_budget_for_all_reviewed_rivals(
+    delta: float, variance: float, per_arm: int
+) -> None:
+    from hashlib import sha256
+
+    from amarth.planning import Basis, review_budget
+
+    graphs = [
+        _graph("chain", "xm my"),
+        _graph("fork", "mx my"),
+        _graph("reverse", "ym mx"),
+    ]
+    key, parent, child = _transition(_plan(graphs=graphs))
+    total = per_arm * 2
+    cost = total * 3 + 17
+    basis = Basis(
+        profile="fixed_balanced_gaussian_v1",
+        parent_run=key,
+        parent_sha256=sha256(parent.encode()).hexdigest(),
+        child_sha256=sha256(child.encode()).hexdigest(),
+        protocol_sha256="b" * 64,
+        minimum_difference=delta,
+        variance_upper_bound=variance,
+        fixed_cost=17,
+        unit_cost=3,
+        accounting_unit="credit",
+        available=cost,
+        capacity=total,
+    )
+    result = review_budget(key, parent, child, basis, basis.digest())
+    assert result.follow_up.report.model_dump_json() == child
+    assert len(result.follow_up.requests) == 2
+    quote = result.quote
+    assert quote is not None
+    assert quote.design.per_arm == per_arm
+    assert quote.design.previous_power < 0.8 <= quote.design.power
+    assert quote.required == total and quote.cost == cost
+    assert quote.shortfall == quote.missing_units == 0
+    assert result.basis == basis and quote.requires_review
+    tighter = basis.model_copy(
+        update={"available": cost - 1, "capacity": total - 1}
+    )
+    deficit = review_budget(key, parent, child, tighter, tighter.digest()).quote
+    assert deficit is not None
+    assert deficit.missing_units == deficit.shortfall == 1
+    assert deficit.design == quote.design
+    for shortage, funds in ((7, 0), (0, 3)):
+        limited = basis.model_copy(
+            update={"capacity": total - shortage, "available": cost - funds}
+        )
+        partial = review_budget(
+            key, parent, child, limited, limited.digest()
+        ).quote
+        assert partial is not None
+        assert (partial.missing_units, partial.shortfall) == (shortage, funds)
+        assert partial.design == quote.design
+    with pytest.raises(ValueError):
+        review_budget(key, parent, child, tighter, basis.digest())
+    with pytest.raises(ValueError, match="Oversized study"):
+        review_budget(key, parent, "é" * 524289, basis, basis.digest())
+    for name in ("parent_sha256", "child_sha256", "parent_run"):
+        foreign = basis.model_copy(update={name: "c" * 64})
+        with pytest.raises(ValueError):
+            review_budget(key, parent, child, foreign, foreign.digest())
+    for invalid in (0.0, -1.0, float("inf"), float("nan")):
+        wrong = basis.model_copy(update={"minimum_difference": invalid})
+        with pytest.raises(ValueError):
+            review_budget(key, parent, child, wrong, wrong.digest())
+        with pytest.raises(ValidationError):
+            review_budget(key, parent, child, wrong, basis.digest())
+    for huge in (15.0, 100.0):
+        extreme = basis.model_copy(update={"minimum_difference": huge})
+        with pytest.raises(ValueError, match="Unsupported"):
+            review_budget(key, parent, child, extreme, extreme.digest())
+    excessive_cost = basis.model_copy(update={"unit_cost": 2**63 - 1})
+    with pytest.raises(ValueError, match="accounting range"):
+        review_budget(
+            key, parent, child, excessive_cost, excessive_cost.digest()
+        )
+    other = _plan(graphs=[graphs[0], _graph("collider", "xm ym")])
+    _, old, new = _transition(other)
+    observed = basis.model_copy(
+        update={
+            "parent_sha256": sha256(old.encode()).hexdigest(),
+            "child_sha256": sha256(new.encode()).hexdigest(),
+        }
+    )
+    skipped = review_budget(key, old, new, observed, observed.digest())
+    assert not skipped.follow_up.requests and skipped.quote is None
+
+
 def test_renaming_does_not_choose_the_next_observation() -> None:
     """Keep the same three physical pairs under every relabeling of x, m and y."""
     from amarth.study import plan_revision

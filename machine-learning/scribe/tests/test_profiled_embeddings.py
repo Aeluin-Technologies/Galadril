@@ -313,6 +313,22 @@ async def test_api_graph_requires_a_profile_and_never_reuses_previous_evidence(
         dimension=1024,
         metric="cosine",
     )
+    # A valid profile must not let clients select a private graph cache.
+    for field in ("scope", "private_graph_scope"):
+        forged = await client.post(
+            "/documents/rank",
+            json={
+                **request,
+                "embedding_profile": profile.model_dump(mode="json"),
+                field: {
+                    "tenant": "foreign",
+                    "permission_revision": "a" * 32,
+                    "evidence_revision": "b" * 32,
+                },
+            },
+        )
+        assert forged.status_code == 422
+        assert not native_calls
     for _ in range(2):
         result = await client.post(
             "/documents/rank",

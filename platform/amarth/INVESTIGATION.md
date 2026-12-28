@@ -138,3 +138,89 @@ same four inputs changed which physical pair it proposed. An exploratory
 prior-correlation control also lost power when the signal moved. Older
 plans remain historical records. They cannot certify a v2 transition.
 No observed correlations rank the v2 proposals.
+
+## Private follow-up after observational search
+
+Replay the authorized parent and child before considering an additional
+measurement. Return the complete child with its original probes, every
+rival, refusal and assumption intact. Do not change the signed v2 format.
+This optional read-only review has no persistence or action authority.
+
+For each active pair with reason `bounded_search_exhausted`, ask whether precisely
+one graph excludes every directed path from treatment X to response Y.
+Require both nodes measured in both graphs. Include hidden vertices when
+checking reachability. Require scales equal to (1,), all declared lags zero
+and no modifier. Skip other profiles.
+Keep existing observational probes and all eligible pairs without ranking.
+
+Under a modular acyclic SCM with stable background distribution and no
+omitted causal route from X to Y, no path
+implies equal response laws under perfect assignment to either level of X.
+A path permits a difference but does not require one. Ask for independently
+randomized, protocol-matched records at the two declared levels with
+complete response ascertainment, provenance and an audited environment.
+Require compliance, no interference, nonselective sampling and a fresh,
+predeclared analysis with error control. Request a test of the mean
+contrast only. Equal means cannot establish equal laws. A credible mean difference
+challenges the no-path model **and its assumptions**. A null result need
+not settle anything. Never act, infer power, select a winner or assert
+equivalence from search exhaustion. Missing design, scope or authority
+requires further review before acquisition or reuse.
+
+An exact regression uses independent centered Gaussian disturbances.
+In a chain, X has variance 1, M = X + U and Y = M + V with unit noise
+variances. In a fork, M has variance 2, X = M/2 + W with noise variance
+1/2, and Y = M + V. Both induce the covariance rows (1,1,1), (1,2,2)
+and (1,2,3) on (X,M,Y). For a unit change in X the response mean shifts
+by one or zero respectively. Independently test exact path cancellation
+using M = X + U and Y = M - X + V. A directed path can coexist with
+an invariant response law. These fixtures test logic, not discovery power.
+
+## Private budget for one follow-up measurement
+
+The proposed analysis is one two-sided test of the same mean difference
+across a replayed set of graph rivals. Preserve every request and the complete
+review. A single measured contrast may challenge several assumptions at
+once. Never pay for it once per graph, extend this error rate to another
+test or suggest that observing the mean identifies the graph.
+
+Before seeing new outcomes, an authorized reviewer must bind the exact parent
+run and both report byte digests to an independently registered design and
+price schedule. Require an authenticated digest of the complete planning
+input from outside the payload. This module cannot establish signature,
+independence, approval, budget availability or revocation status. Its caller
+must verify those conditions and recheck all grants on reuse. A change to
+either report, the registered assumptions, costs or limits requires a new
+review. Bind the independent environment, population, outcome units,
+follow-up horizon and intervention protocol in the approved design digest.
+A single child descriptor fixes all measured endpoints and levels. Refuse
+pooling across descriptors. No acquisition, persistence, release or intervention follows.
+
+The sole profile assumes a fresh fixed-size balanced randomization to the
+declared levels, independent Gaussian observations with equal positive
+within-arm variance, full ascertainment, compliance, no interference and
+stable mechanisms. Register a positive minimum meaningful absolute mean
+difference d and a conservative variance bound v in the matching units.
+Do not estimate either from these reports. Exclude adaptive looks,
+reused subjects, clustering, other contrasts and outcome-dependent stopping.
+For d = 0 or an unbounded variance no finite budget is promised. A null
+mean result can leave both explanations viable through path cancellation.
+
+Use the existing pinned [statsmodels independent groups t-test](https://www.statsmodels.org/stable/generated/statsmodels.stats.power.TTestIndPower.power.html).
+At standardized effect d / sqrt(v), alpha .05, power .80 and allocation
+ratio one, require the smallest integer n per arm within the supported
+numerical profile for which power(n − 1) < .80 ≤ power(n). Require at
+least three per arm so the lower neighbor can also be evaluated. Decline
+unsupported roots, nonfinite values and failed boundary checks. Report
+the required total 2n and cost F + 2nc, with fixed overhead F and positive
+per-unit price c expressed in the same integer accounting units. Check both
+the total capacity and the budget without shrinking the study. Power refers to a true absolute effect at least
+d and variance at most v. Rejecting zero establishes neither practical
+importance nor a unique graph. A capacity or price deficit is a planning
+result distinct from an unsupported mathematical design. No request yields no numeric quote.
+
+Validate the two registered regression cases (33 and 1,587 per arm)
+against the prior benchmark and the public power function. Test one-unit
+deficits, repeated contrasts, substitutions and ineligible requests.
+Retain existing observations, signed revision formats and all abstentions.
+This read-only projection is experimental and unavailable to Vision.

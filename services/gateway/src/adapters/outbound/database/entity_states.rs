@@ -9,8 +9,7 @@ use crate::adapters::outbound::database::connection::Database;
 use crate::application::ports::entity_state_store::{
     EntityStateRow, EntityStateStore,
 };
-
-const HARD_LIMIT: i64 = 50;
+use crate::application::ports::search_store::{clamp_limit, scan_limit};
 
 pub struct PgEntityStateStore {
     database: Database,
@@ -20,13 +19,6 @@ impl PgEntityStateStore {
     /// Creates the PostgreSQL entity-state adapter.
     pub fn new(database: Database) -> Self {
         Self { database }
-    }
-
-    /// Bounds SQL result counts to the stable public search contract.
-    fn clamp_limit(limit: usize) -> i64 {
-        i64::try_from(limit)
-            .unwrap_or(i64::MAX)
-            .clamp(1, HARD_LIMIT)
     }
 
     /// Trims and validates free-text state searches.
@@ -63,7 +55,8 @@ impl EntityStateStore for PgEntityStateStore {
         query: &str,
         limit: usize,
     ) -> Result<Vec<EntityStateRow>> {
-        self.search_by_name_page(tenant_id, query, limit, 0).await
+        self.search_by_name_page(tenant_id, query, clamp_limit(limit), 0)
+            .await
     }
 
     async fn search_by_name_page(
@@ -74,7 +67,7 @@ impl EntityStateStore for PgEntityStateStore {
         offset: u32,
     ) -> Result<Vec<EntityStateRow>> {
         let q = Self::normalize_query(query)?;
-        let lim = Self::clamp_limit(limit);
+        let lim = scan_limit(limit)?;
 
         let mut tx = self.database.tenant(tenant_id).await?;
         let rows = sqlx::query(
@@ -111,7 +104,7 @@ impl EntityStateStore for PgEntityStateStore {
         entity_id: &str,
         limit: usize,
     ) -> Result<Vec<EntityStateRow>> {
-        self.latest_states_page(tenant_id, entity_id, limit, 0)
+        self.latest_states_page(tenant_id, entity_id, clamp_limit(limit), 0)
             .await
     }
 
@@ -122,7 +115,7 @@ impl EntityStateStore for PgEntityStateStore {
         limit: usize,
         offset: u32,
     ) -> Result<Vec<EntityStateRow>> {
-        let lim = Self::clamp_limit(limit);
+        let lim = scan_limit(limit)?;
 
         let mut tx = self.database.tenant(tenant_id).await?;
 
@@ -310,10 +303,13 @@ mod tests {
     }
 
     #[test]
-    fn clamp_limit_enforces_hard_bound() {
-        assert_eq!(PgEntityStateStore::clamp_limit(0), 1);
-        assert_eq!(PgEntityStateStore::clamp_limit(1), 1);
-        assert_eq!(PgEntityStateStore::clamp_limit(999), 50);
+    fn clamp_limit_enforces_hard_bound() -> Result<()> {
+        assert_eq!(clamp_limit(0), 1);
+        assert_eq!(clamp_limit(1), 1);
+        assert_eq!(clamp_limit(999), 50);
+        assert_eq!(scan_limit(999)?, 999);
+        assert_eq!(scan_limit(usize::MAX)?, 1025);
+        Ok(())
     }
 
     #[test]
