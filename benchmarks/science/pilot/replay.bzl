@@ -1,6 +1,6 @@
 """Run each frozen method on only its own declared inputs in a networkless VM."""
 
-load("@rules_python//python:defs.bzl", "py_test")
+load("@rules_python//python:defs.bzl", "py_binary", "py_test")
 load("//benchmarks/eskg:worker.bzl", "LINUX_IMAGE")
 
 _ROLES = ["discovery", "expert", "autonomous", "river", "forecast"]
@@ -123,6 +123,94 @@ def frozen_pilot():
             _RIVER + "smoke.sha256",
             "results/SHA256SUMS",
         ] + ["results/" + role + ".json" for role in _ROLES],
+        exec_properties = {
+            "test.container-image": LINUX_IMAGE,
+            "test.network": "off",
+            "test.workload-isolation-type": "firecracker",
+        },
+        tags = ["manual", "benchmark"],
+    )
+
+def upstream_controls():
+    """Give each official comparator only one anonymous partition and prior."""
+    upstream = "//benchmarks/science/causrca_eval:"
+    worker = "replay/upstream/worker.py"
+    grader = "replay/upstream/official.py"
+    published = "replay/upstream/published.csv"
+    _stage(
+        "reference_sources",
+        [upstream + "worker.py"],
+        [worker, grader, published],
+        upstream + "official.sh",
+        "bash @tool --stage @root/upstream",
+        public = True,
+    )
+    py_binary(
+        name = "official_worker",
+        srcs = [worker],
+        main = worker,
+        tags = ["manual"],
+        testonly = True,
+        deps = ["@pip//networkx", "@pip//pandas"],
+    )
+    py_binary(
+        name = "official_grader",
+        srcs = [grader],
+        main = grader,
+        tags = ["manual"],
+        testonly = True,
+        deps = [upstream + "causrca_eval", "@pip//numpy", "@pip//pandas", "@pip//networkx"],
+    )
+
+    # Nine partitions in source order per mode. Training, validation and
+    # test are separate even for the methods that fit no parameters.
+    batches = []
+    replies = []
+    counts = [13, 6, 6, 33, 5, 3, 26, 3, 5]
+    for i, count in enumerate(counts + counts):
+        directory = "replay/batches/%s/" % i
+        cases = [directory + "case%s.csv" % ("00" + str(j))[-3:] for j in range(count)]
+        if i >= len(counts):
+            cases.append(directory + "edges.csv")
+        batches.extend(cases)
+        response = "replay/batches/%s.out" % i
+        replies.append(response)
+        _stage(
+            "official_prediction_%s" % i,
+            cases,
+            [response],
+            ":official_worker",
+            """test ! -e @root/machine.zip
+            test ! -e @root/upstream/published.csv
+            test ! -e @root/upstream/official.py
+            @tool @root/batches/%s > $@
+            """ % i,
+        )
+    _stage(
+        "official_partitions",
+        ["replay/machine.zip"],
+        batches,
+        upstream + "project",
+        "@tool @root/machine.zip @root/batches",
+    )
+    reports = ["baseline.jsonl", "gcastle-coolant.json", "gcastle-probe.json"]
+    _stage(
+        "grade_references",
+        replies + [published, "replay/machine.zip", "replay/discovery.json"],
+        ["replay/" + name for name in reports],
+        ":official_grader",
+        "@tool @root",
+    )
+    py_test(
+        name = "upstream_replay",
+        size = "large",
+        srcs = ["upstream_replay.py"],
+        data = [
+            ":grade_references",
+            upstream + "baseline.jsonl",
+            "results/gcastle-coolant.json",
+            "results/gcastle-probe.json",
+        ],
         exec_properties = {
             "test.container-image": LINUX_IMAGE,
             "test.network": "off",

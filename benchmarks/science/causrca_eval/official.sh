@@ -8,6 +8,10 @@ work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 fetch() {
     curl -fsS --max-time 60 --max-filesize 1000000 --proto '=https' "$1" -o "$work/$2"
+    if command -v sha256sum >/dev/null; then
+        (cd "$work" && printf '%s  %s\n' "$3" "$2" | sha256sum -c - >&2)
+        return
+    fi
     (cd "$work" && printf '%s  %s\n' "$3" "$2" | shasum -a 256 -c - >&2)
 }
 fetch "$raw/src/causrca/rca_models/common.py" common.py 4df22cdc7f320b31814cc2165fbced6c9852bbd9a24059efdc870f2d266f2867
@@ -27,6 +31,10 @@ fetch "https://files.pythonhosted.org/packages/a6/e4/27877a17fb07a509f76a945c90d
     sed -n '41,67p' "$work/utils.py"
     sed -n '22,223p' "$work/models.py"
     cat benchmarks/science/causrca_eval/worker.py
+    if [[ ${1:-} == --stage ]]; then
+        echo 'import os'
+        echo 'os.chdir(sys.argv[1])'
+    fi
     echo 'predict_cases(TimeRecency_BaselineUnsupervisedRCA, lambda edges: CausalPrioTimeRecencyRCA(nx.DiGraph(edges)))'
 } > "$work/worker.py"
 {
@@ -36,8 +44,17 @@ fetch "https://files.pythonhosted.org/packages/a6/e4/27877a17fb07a509f76a945c90d
     echo
     sed -n '214,$p' "$work/helpers.py"
     echo
-    echo 'sys.path.insert(0, str(Path.cwd() / "benchmarks"))'
-    echo 'from science.causrca_eval.runner import run'
-    echo 'run(get_in_k_counters, calculate_mapk, lambda a,b: MetricsDAG(np.array(a),np.array(b)).metrics, Path(__file__).parent)'
+    if [[ ${1:-} == --stage ]]; then
+        echo 'from science.causrca_eval.runner import grade_linux'
+        echo 'grade_linux(get_in_k_counters, calculate_mapk, lambda a,b: MetricsDAG(np.array(a),np.array(b)).metrics)'
+    else
+        echo 'sys.path.insert(0, str(Path.cwd() / "benchmarks"))'
+        echo 'from science.causrca_eval.runner import run'
+        echo 'run(get_in_k_counters, calculate_mapk, lambda a,b: MetricsDAG(np.array(a),np.array(b)).metrics, Path(__file__).parent)'
+    fi
 } > "$work/official.py"
+if [[ ${1:-} == --stage ]]; then
+    cp "$work"/{official.py,worker.py,published.csv} "$2/"
+    exit 0
+fi
 uv run --no-cache --no-sync python -I "$work/official.py" "$@"

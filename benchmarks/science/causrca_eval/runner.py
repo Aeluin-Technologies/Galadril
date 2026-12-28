@@ -55,26 +55,32 @@ def _decode(line: bytes) -> tuple[str, ...]:
     return tuple(_CHANNEL[wire] for wire in ranking)
 
 
+def _project(
+    source: Path, cases: list[Recording], root: Path, expert: bool
+) -> None:
+    for i, case in enumerate(cases):
+        _events(source, case, root / f"case{i:03}.csv")
+    if expert:
+        with (root / "edges.csv").open(
+            "w", encoding="utf-8", newline=""
+        ) as stream:
+            writer = csv.writer(stream)
+            for edge in expert_edges(source, "full"):
+                writer.writerow(
+                    (
+                        _WIRE[edge.source],
+                        _WIRE[edge.target],
+                    )
+                )
+
+
 def _predict(
     source: Path, cases: list[Recording], worker: Path, expert: bool
 ) -> list[tuple[str, ...]]:
     with TemporaryDirectory() as work:
         root = Path(work).resolve()
         (root / "worker.py").write_bytes(worker.read_bytes())
-        for i, case in enumerate(cases):
-            _events(source, case, root / f"case{i:03}.csv")
-        if expert:
-            with (root / "edges.csv").open(
-                "w", encoding="utf-8", newline=""
-            ) as stream:
-                writer = csv.writer(stream)
-                for edge in expert_edges(source, "full"):
-                    writer.writerow(
-                        (
-                            _WIRE[edge.source],
-                            _WIRE[edge.target],
-                        )
-                    )
+        _project(source, cases, root, expert)
         prefix = [
             "/usr/bin/sandbox-exec",
             "-D",
@@ -210,24 +216,86 @@ def run(
             raise ValueError("Graph exceeds size limit")
         _discovery(source, _Prediction.model_validate_json(body), graph)
         return
-    published = directory / "published.csv"
+
+    def predict(
+        _batch: int, subset: list[Recording], expert: bool
+    ) -> list[tuple[str, ...]]:
+        return _predict(source, subset, directory / "worker.py", expert)
+
+    _compare(source, directory / "published.csv", counters, mapk, predict)
+
+
+_SYSTEMS = ("coolant", "hydraulics", "probe")
+_PARTITIONS = ("train", "validation", "test")
+_MODES = ("autonomous", "expert")
+
+
+def project_batches(source: Path, directory: Path) -> None:
+    """Stage only anonymous incident prefixes and each permitted prior."""
+    inventory = recordings(source)
+    batch = 0
+    for mode in _MODES:
+        for system in _SYSTEMS:
+            for partition in _PARTITIONS:
+                cases = [
+                    row
+                    for row in inventory
+                    if row.system == system and row.split == partition
+                ]
+                root = directory / str(batch)
+                root.mkdir(parents=True, exist_ok=True)
+                _project(source, cases, root, mode == "expert")
+                batch += 1
+
+
+def grade_batches(
+    source: Path,
+    published: Path,
+    directory: Path,
+    counters: _Counters,
+    mapk: _Map,
+) -> None:
+    """Read each model action's output in the frozen source order."""
+
+    def read_batch(
+        batch: int, subset: list[Recording], _expert: bool
+    ) -> list[tuple[str, ...]]:
+        with (directory / f"{batch}.out").open("rb") as stream:
+            body = stream.read(1_048_577)
+        if len(body) > 1_048_576:
+            raise ValueError("Oversized reference output")
+        lines = body.splitlines()
+        if len(lines) != len(subset):
+            raise ValueError("Invalid reference output")
+        return [_decode(line) for line in lines]
+
+    _compare(source, published, counters, mapk, read_batch)
+
+
+def _compare(
+    source: Path,
+    published: Path,
+    counters: _Counters,
+    mapk: _Map,
+    predict: Callable[[int, list[Recording], bool], list[tuple[str, ...]]],
+) -> None:
+    batch = 0
     inventory = recordings(source)
     with published.open(encoding="utf-8") as source_csv:
         baseline = {row["model"]: row for row in csv.DictReader(source_csv)}
-    for mode in ("autonomous", "expert"):
+    for mode in _MODES:
         model = (
             "TimeRecency_BaselineUnsupervisedRCA"
             if mode == "autonomous"
             else "CausalPrioTimeRecencyRCA"
         )
-        for system in ("coolant", "hydraulics", "probe"):
+        for system in _SYSTEMS:
             cases = [item for item in inventory if item.system == system]
             frozen: dict[Recording, tuple[str, ...]] = {}
-            for partition in ("train", "validation", "test"):
+            for partition in _PARTITIONS:
                 subset = [case for case in cases if case.split == partition]
-                ranked = _predict(
-                    source, subset, directory / "worker.py", mode == "expert"
-                )
+                ranked = predict(batch, subset, mode == "expert")
+                batch += 1
                 frozen.update(zip(subset, ranked, strict=True))
             for split in ("all", "test"):
                 records = [
@@ -259,3 +327,42 @@ def run(
                         allow_nan=False,
                     )
                 )
+
+
+class _LaggedEdge(BaseModel):
+    source: str
+    target: str
+    lag: int
+
+
+class _Panel(BaseModel):
+    key: str
+    channels: tuple[str, ...]
+    edges: tuple[_LaggedEdge, ...]
+
+
+def grade_linux(counters: _Counters, mapk: _Map, graph: _Graph) -> None:
+    """Compare independently projected rankings and lag-collapsed panels."""
+    from contextlib import redirect_stdout
+
+    root = Path(sys.argv[1])
+    source = root / "machine.zip"
+    published = root / "upstream/published.csv"
+    with (root / "baseline.jsonl").open("x", encoding="utf-8") as output:
+        with redirect_stdout(output):
+            grade_batches(source, published, root / "batches", counters, mapk)
+    body = (root / "discovery.json").read_bytes()
+    panels = TypeAdapter(tuple[_Panel, ...]).validate_json(body, strict=True)
+    if tuple(panel.key for panel in panels) != _SYSTEMS:
+        raise ValueError("Unexpected industrial discovery panels")
+    for panel in panels:
+        if panel.key == "hydraulics":
+            # The frozen induced graph has no reference positives.
+            continue
+        result = _Prediction(
+            channels=panel.channels,
+            edges=tuple((edge.source, edge.target) for edge in panel.edges),
+        )
+        path = root / f"gcastle-{panel.key}.json"
+        with path.open("x", encoding="utf-8") as report, redirect_stdout(report):
+            _discovery(source, result, graph)
