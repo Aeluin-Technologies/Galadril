@@ -1,5 +1,8 @@
 # Consumer contracts for ESKG
 
+The [v2 integration](../eskg-v2.md) describes the implemented observation
+profile and the limits of its authority and recovery guarantees.
+
 This document defines candidate handoffs for review after qualification.
 It establishes no network endpoint, deployed ontology, claim of calibration
 or right to install or publish. Consumers remain independent owners of

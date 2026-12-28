@@ -172,7 +172,14 @@ Values, documents and assertions stay outside the graph.
 The model receives ranked references
 tagged `gol_association`. A suggestion cannot commit a change.
 
-The optional `pluginContext.facts` input adds `current_facts()` to this run
+For a reviewed ESKG conclusion, `pluginContext.facts.deduction` is true.
+One selected name must exactly match a release-approved `model_questions`
+entry on this root. The same revision, definition and explicit consent
+are required. The provider receives only the revision and named status.
+The host disables the neighborhood tools and rechecks the authorized answer
+on generation access. See [the transfer boundary](../../docs/src/architecture/eskg-v2.md#controlled-model-transfer).
+
+For scalar values the optional `pluginContext.facts` input adds `current_facts()` to this run
 only. A user must review the displayed values and send `consent: true`,
 `selectedFields` (1 to 16 distinct names), `expectedRevision` and
 `expectedDigest` (the displayed GOL definition SHA-256). The request carries

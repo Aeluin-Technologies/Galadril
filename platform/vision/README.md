@@ -230,3 +230,36 @@ does not inject conclusions into inference or causal pipelines.
 The transport tests in `//platform/vision/tests/knowledge:test_knowledge`
 use the production client and an in-memory HTTP transport. Live authorization,
 storage and proof verification require the Gateway integration suite.
+
+### Reviewed inference captures
+
+An authorized host can also use `Capture.review` and `certify_capture`.
+First load the complete committed inference and its original publication
+through the source owner. Pin the source, model revision, quality and time
+evidence in the producer's durable store. Use the inference event UUID as
+the GOL request ID. Review the exact projection and target with a separate
+decision. The private comparison digest covers the entire result and
+approved command. Preserve the digest with that decision.
+
+```python
+from galadril_vision.knowledge import Capture, certify_capture
+
+capture = Capture.review(await resolve_authorized_result(), reviewed_commit)
+answer = await certify_capture(
+    client, capture, resolve_authorized_result, proposal,
+    output_key=approved_output_key,
+    approved=reviewed_commit,
+    query=question,
+)
+```
+
+The host supplies the resolver independently of the plugin. It must load
+the original durable result and reauthorize the pipeline, source and
+transfer on every call. Reject a missing, superseded or unverifiable event.
+The helper compares the approved pin before writing, after the commit and
+before returning a conclusion. A broker message, cached callback or digest
+alone cannot authorize this transfer. If revocation races with the commit,
+withhold the answer and reconcile the separately committed observation.
+The host owns withdrawal of previously approved disclosures. The helper
+does not create a subscription or automatically convert predictions into
+facts.
