@@ -1,5 +1,9 @@
 # Paired provider evaluations and private study admission
 
+The [investigation results](investigations.md) include graph-specific
+proposals, industrial diagnosis and matched river forecasts. They retain
+the failed historical controls and the actual common support.
+
 All recorded tests ran on BuildBuddy with test result caching disabled.
 [Artifact digests](artifacts.tsv) bind the child invocation, source commit,
 Git tree, target, file size and SHA-256. The parent runner starts from
