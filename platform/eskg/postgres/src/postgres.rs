@@ -25,6 +25,26 @@ pub(crate) struct Operation<'a, G> {
 }
 
 impl<G: Guard> Operation<'_, G> {
+    async fn resolve(
+        &self,
+        conn: &mut PgConnection,
+        envelope: &[u8],
+        effect: Option<&impl PgEffect>,
+        additional: Option<&Admitted<'_, impl Guard>>,
+    ) -> Result<State, Refused> {
+        let (command, action) = self.admitted.operation();
+        let head =
+            lock(conn, command, matches!(action, Action::Record)).await?;
+        self.check(Stage::Locked, None)?;
+        if let Some(permit) = additional {
+            permit.check(Stage::Locked, None)?;
+        }
+        if let Action::ReadCurrent(pinned) = action {
+            self.require_current(conn, head, pinned).await?;
+        }
+        self.lookup(conn, envelope, head, effect).await
+    }
+
     pub(crate) fn check(
         &self,
         stage: Stage,
@@ -269,13 +289,12 @@ impl Publication for PgJournal<'_> {
     }
 }
 
-pub(crate) async fn commit(
+pub(crate) async fn commit<G: Guard>(
     conn: &mut PgConnection,
-    admitted: Admitted<'_, impl Guard>,
+    admitted: Admitted<'_, G>,
     effect: Option<&impl PgEffect>,
 ) -> Result<State, Refused> {
     let command = admitted.command;
-    let action = admitted.action;
     if conn.is_in_transaction() {
         return Err(Refused);
     }
@@ -287,13 +306,9 @@ pub(crate) async fn commit(
     };
     let mut tx = conn.begin().await?;
     let decision = async {
-        let head =
-            lock(&mut tx, command, matches!(action, Action::Record)).await?;
-        operation.check(Stage::Locked, None)?;
-        if let Action::ReadCurrent(pinned) = action {
-            operation.require_current(&mut tx, head, pinned).await?;
-        }
-        let state = operation.lookup(&mut tx, &envelope, head, effect).await?;
+        let state = operation
+            .resolve(&mut tx, &envelope, effect, None::<&Admitted<'_, G>>)
+            .await?;
         operation.check(Stage::Commit, Some(&state))?;
         Ok::<_, Refused>(state)
     }
@@ -309,5 +324,79 @@ pub(crate) async fn commit(
             tx.rollback().await?;
             Err(reason)
         },
+    }
+}
+
+impl<E: PgEffect> crate::PgCoupled<'_, E> {
+    /// Resume one already committed local effect. The trusted owner must
+    /// authorize the exact callback separately from the journal read.
+    /// Both guards live through commit. The callback may only use this
+    /// connection for bounded SQL against the participant's locked rows.
+    /// It must not issue transport requests or touch the journal or session.
+    ///
+    /// # Errors
+    /// Refuses historical, pending, inconsistent or unauthorized effects.
+    /// No intermediate result escapes on refusal or uncertain commit.
+    pub async fn resume<T>(
+        &mut self,
+        owner: &impl crate::Authority,
+        command: &Command,
+        pinned: Head,
+        permit: &impl Guard,
+        local: impl AsyncFnOnce(&mut PgConnection) -> Result<T, Refused>,
+    ) -> Result<T, Refused> {
+        if self.0.is_in_transaction() {
+            return Err(Refused);
+        }
+        command.validate()?;
+        let action = Action::ReadCurrent(pinned);
+        let guard = owner.admit(command, action)?;
+        let envelope = command.envelope()?;
+        let op = Operation {
+            admitted: Admitted {
+                command,
+                action,
+                guard: &guard,
+            },
+            position: command
+                .expected
+                .position
+                .checked_add(1)
+                .ok_or(Refused)?,
+            digest: Canonical::digest(&envelope),
+        };
+        let extra = Admitted {
+            command,
+            action,
+            guard: permit,
+        };
+        let mut tx = self.0.begin().await?;
+        let decision = async {
+            let state = op
+                .resolve(&mut tx, &envelope, Some(self.1), Some(&extra))
+                .await?;
+            let State::Active(receipt) = &state else {
+                return Err(Refused);
+            };
+            if receipt.head != pinned {
+                return Err(Refused);
+            }
+            let output = local(&mut tx).await?;
+            self.1.verify(&mut tx, pinned).await?;
+            extra.check(Stage::Commit, Some(&state))?;
+            op.check(Stage::Commit, Some(&state))?;
+            Ok(output)
+        }
+        .await;
+        match decision {
+            Ok(output) => {
+                tx.commit().await?;
+                Ok(output)
+            },
+            Err(reason) => {
+                tx.rollback().await?;
+                Err(reason)
+            },
+        }
     }
 }
