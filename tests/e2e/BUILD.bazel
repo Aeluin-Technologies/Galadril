@@ -1448,6 +1448,7 @@ pipeline_e2e_test(
         "//platform/vision/src/galadril_vision/knowledge",
         "//tests/e2e/fixtures/paths:host",
         "@pip//httpx",
+        "@pip//psycopg",
     ],
 )
 

@@ -8,11 +8,13 @@ from dataclasses import dataclass
 from uuid import uuid4
 
 import httpx
+import psycopg
 import pytest
 from assertions import eventually
 from authentication import browser_cookie_snapshot
 from browser import run_browser_suite
 from clients import (
+    POSTGRES_DSN,
     TENANT_ID,
     UPLOADER_ID,
     GraphQLOperationError,
@@ -68,6 +70,30 @@ def _edge(start: str, end: str, *, refuted: bool = False) -> Observation:
     return Observation(
         predicate="Edge", arguments=(start, end), refuted=refuted
     )
+
+
+async def _check_journal() -> None:
+    """Require one durable publication per cut and a private reverse index."""
+    async with await psycopg.AsyncConnection.connect(POSTGRES_DSN) as db:
+        await db.execute("SET TRANSACTION READ ONLY")
+        cursor = await db.execute(
+            """
+            SELECT count(*), count(DISTINCT j.domain_key),
+                   max(j.position), bool_and(a.known_at >= r.proof_recorded_at),
+                   bool_and(r.proof_recorded_at >= j.recorded_at),
+                   bool_and(EXISTS (
+                     SELECT FROM eskg.posting p WHERE p.tenant=j.tenant
+                     AND p.domain_key=j.domain_key AND p.position=j.position))
+            FROM eskg.journal j JOIN eskg.activation a USING (tenant,domain_key,position)
+            JOIN eskg.result r USING (tenant,domain_key,position)
+            WHERE j.tenant=%s
+            """,
+            (TENANT_ID,),
+        )
+        assert await cursor.fetchone() == (1, 1, 1, True, True, True)
+        await db.execute("SET LOCAL ROLE galadril_app")
+        cursor = await db.execute("SELECT count(*) FROM eskg.journal")
+        assert await cursor.fetchone() == (0,)
 
 
 @dataclass(frozen=True, slots=True)
@@ -218,6 +244,7 @@ async def _corrections(graph: _Graph) -> None:
     negative = _edge("A", "C", refuted=True)
     _, initial = await graph.replace((*primary, *alternate))
     assert initial.status == "supported"
+    await _check_journal()
     _, retained = await graph.replace(primary, initial)
     assert retained.status == "supported"
     row, both = await graph.replace((*primary, negative), retained)
