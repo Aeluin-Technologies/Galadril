@@ -1,0 +1,35 @@
+{
+  "profile": "linear-dml-randomized-v1",
+  "historical_base": "1e8be4cc9bab263c6fadd825b4a062bbc4a1e3fa",
+  "master": 735190,
+  "family": 12,
+  "samples": 2000,
+  "score_samples": 4096,
+  "surfaces": ["null", "linear"],
+  "replicates": {"replay": 100, "calibration": 2000},
+  "split": {"replay": 1, "calibration": 2},
+  "purposes": {"design": 0, "evaluation": 1, "bootstrap": 2},
+  "versions": {
+    "dowhy": "0.14",
+    "econml": "0.17.0",
+    "lightgbm": "4.7.0",
+    "networkx": "3.7",
+    "numpy": "2.5.4",
+    "pandas": "3.1.0",
+    "scikit-learn": "1.9.1"
+  },
+  "fit": {
+    "folds": 2,
+    "random_state": 0,
+    "n_estimators": 32,
+    "max_depth": 3,
+    "num_leaves": 7,
+    "min_child_samples": 40,
+    "learning_rate": 0.05,
+    "n_jobs": 1
+  },
+  "alpha": 0.05,
+  "comparison_absolute_tolerance": 1e-10,
+  "rmse_ratio": 1.05,
+  "bootstrap_draws": 10000
+}
