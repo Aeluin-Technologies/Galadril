@@ -4,7 +4,13 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, FiniteFloat, TypeAdapter, ValidationError
+from pydantic import (
+    BaseModel,
+    FiniteFloat,
+    JsonValue,
+    TypeAdapter,
+    ValidationError,
+)
 
 
 class _Topology(BaseModel):
@@ -104,3 +110,45 @@ def var_scores(replay: Path) -> tuple[float, ...]:
             raise ValueError("Score belongs to another VAR result")
         scores.append(result.scores["AUROC"])
     return tuple(scores)
+
+
+def control_changes(expected: Path, actual: Path) -> None:
+    """Compare only public scalar metrics in historical report order."""
+    keys = (
+        ("runs", "abstentions", "published_match")
+        + tuple(f"{name}@{k}" for k in (1, 3, 5) for name in ("Prec", "MAP"))
+        if expected.name == "baseline.jsonl"
+        else (
+            "fdr",
+            "tpr",
+            "fpr",
+            "shd",
+            "nnz",
+            "precision",
+            "recall",
+            "F1",
+            "gscore",
+        )
+    )
+    adapter = TypeAdapter(dict[str, JsonValue])
+    pairs = zip(
+        expected.read_bytes().splitlines(),
+        actual.read_bytes().splitlines(),
+        strict=True,
+    )
+    for index, (old, new) in enumerate(pairs):
+        try:
+            before = adapter.validate_json(old)
+            after = adapter.validate_json(new)
+        except ValidationError:
+            raise ValueError("Invalid control report") from None
+        for key in keys:
+            left, right = before.get(key), after.get(key)
+            if left == right:
+                continue
+            if any(
+                value is not None and not isinstance(value, (int, float))
+                for value in (left, right)
+            ):
+                raise ValueError("Invalid control metric")
+            print(f"{expected.name}[{index}] {key} {left} -> {right}")
