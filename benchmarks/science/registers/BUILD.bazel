@@ -1,8 +1,27 @@
-load("@rules_python//python:defs.bzl", "py_test")
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
+
+py_library(
+    name = "decisions",
+    testonly = True,
+    srcs = ["decisions.py"],
+    imports = ["../.."],
+)
+
+py_library(
+    name = "provider",
+    testonly = True,
+    srcs = ["cohorts.py", "provider.py"],
+    imports = ["../.."],
+    deps = [
+        "@pip//pydantic",
+        "@pip//scikit_learn",  # keep: narrow runtime protocol
+    ],
+)
 
 py_test(
     name = "contract_test",
     size = "small",
     srcs = ["contract_test.py"],
     legacy_create_init = False,
+    deps = [":decisions", ":provider"],
 )

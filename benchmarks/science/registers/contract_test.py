@@ -1,11 +1,28 @@
 """Falsification checks for a two-record conditional decision."""
 
 import unittest
+from itertools import product
 
+from science.registers.cohorts import Comparison
 from science.registers.decisions import choice, contrast, loss, validate_order
+from science.registers.provider import train
 
 
 class RegisterTest(unittest.TestCase):
+    def test_scoring_is_row_local_under_the_frozen_training_artifact(
+        self,
+    ) -> None:
+        model = train()
+        rows = tuple(
+            Comparison(f"{i:064x}", (0, 0, 0), pattern)
+            for i, pattern in enumerate(product((0, 1), repeat=3))
+        )
+        scores = model.predict(rows)
+        self.assertEqual(model.predict(rows[::-1]), scores[::-1])
+        self.assertEqual(len({s.model for s in scores}), 1)
+        self.assertEqual(len({s.pin for s in scores}), len(rows))
+        self.assertTrue(all(0 < s.probability < 1 for s in scores))
+
     def test_exact_ties_are_never_silently_assigned(self) -> None:
         self.assertIsNone(choice(0.5))
         self.assertEqual(choice(0.49), 0)
