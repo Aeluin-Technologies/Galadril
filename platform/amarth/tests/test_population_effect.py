@@ -37,7 +37,7 @@ class PopulationEffectTest(unittest.TestCase):
             # fields, logs and trailing messages must not reach the consumer.
             match = re.fullmatch(
                 rb'{"assignment":"(linked|separate)","ate":'
-                rb'(-?0\.[0-9]+(?:[eE][+-]?[0-9]+)?)}\n',
+                rb"(-?0\.[0-9]+(?:[eE][+-]?[0-9]+)?)}\n",
                 process.stdout,
             )
             if match is None:
