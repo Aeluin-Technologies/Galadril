@@ -23,6 +23,14 @@ http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "ht
 
 http_file = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_file")
 
+# Same Linux uv executable as the project lock, for isolated, wheel-only
+# comparison environments that are incompatible with the estimator stack.
+http_file(
+    name = "amarth_reference_uv",
+    sha256 = "22759b8895e1103578de6fb4cd27e94b4399d021023378d29f01333717751fba",
+    urls = ["https://files.pythonhosted.org/packages/5c/43/0688ff5142934238f2812e348f4a24e09b57d48bfb38dd8f850325a0d9de/uv-0.13.6-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl"],
+)
+
 # Manual Vision functional fixture. All three profiles load this exact SigLIP2 export.
 _SIGLIP2 = "https://huggingface.co/onnx-community/siglip2-base-patch16-384-ONNX/resolve/99f5d40afb5331b81eecee4bb02c360fbb9cdf8a/"
 

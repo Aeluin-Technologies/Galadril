@@ -1,5 +1,10 @@
 load("@rules_python//python:defs.bzl", "py_library", "py_test")
 load("@rules_rust//rust:defs.bzl", "rust_binary")
+load(":audit/references.bzl", "PY313", "environment", "reference_test")
+
+environment("y0", PY313)
+
+reference_test("y0_official", "y0", PY313)
 
 genrule(
     name = "native_reports",
