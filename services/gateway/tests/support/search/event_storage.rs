@@ -76,6 +76,13 @@ async fn evidence_filters_use_canonical_events_and_keep_tenants_separate()
     let store = PgSearchStore::new(database.clone());
 
     for kind in [None, Some("mail")] {
+        anyhow::ensure!(
+            store
+                .search_events("tenant_a", kind, Some("custodyneedle"), 1)
+                .await?
+                .is_empty(),
+            "Private source metadata influenced event membership"
+        );
         let hits = store
             .search_events("tenant_a", kind, Some("z9qr"), 1)
             .await?;
@@ -98,6 +105,14 @@ async fn evidence_filters_use_canonical_events_and_keep_tenants_separate()
     ] {
         let first =
             store.search_events("tenant_a", event_type, text, 1).await?;
+        let public = first.first().context("missing public title")?;
+        assert_eq!(
+            public.properties.get("source_metadata"),
+            Some(&serde_json::json!({
+                "title": "Examens", "originator": "alice@example.org",
+                "participants": ["Bob@Example.org"], "correlation_id": "thread"
+            }))
+        );
         let second = store
             .search_events_page("tenant_a", event_type, text, 1, 1)
             .await?;

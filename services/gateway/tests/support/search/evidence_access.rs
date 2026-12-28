@@ -46,6 +46,8 @@ impl EmbeddingProfiles for Chronology {
 struct RevokingReader {
     authority: AuthService,
     withdraw: AtomicBool,
+    insert_on_last: AtomicBool,
+    database: Database,
 }
 
 #[async_trait::async_trait]
@@ -96,6 +98,21 @@ impl Authorization for RevokingReader {
         if granted &&
             kind == "event" &&
             id == "last" &&
+            self.insert_on_last.swap(false, Ordering::AcqRel)
+        {
+            let mut tx = self.database.tenant(tenant).await?;
+            sqlx::query(
+                "INSERT INTO eskg_events VALUES
+                 ($1,'inserted','boundary',to_timestamp(15),'{}')",
+            )
+            .bind(tenant)
+            .execute(&mut *tx)
+            .await?;
+            tx.commit().await?;
+        }
+        if granted &&
+            kind == "event" &&
+            id == "last" &&
             self.withdraw.swap(false, Ordering::AcqRel)
         {
             self.delete_relationship(
@@ -109,6 +126,56 @@ impl Authorization for RevokingReader {
         }
         Ok(granted)
     }
+}
+
+/// A denied insertion after hit 32 must never shift an authorized row into
+/// the suffix of the same search. Probe both sides of the old adapter cap.
+async fn stable_selection(
+    search: &SearchService,
+    reader: &RevokingReader,
+) -> Result<()> {
+    let tenant = "tenant0";
+    let mut tx = reader.database.tenant(tenant).await?;
+    sqlx::query(
+        "INSERT INTO eskg_events VALUES
+         ($1,'first','boundary',to_timestamp(10),'{}'),
+         ($1,'last','boundary',to_timestamp(11),'{}')",
+    )
+    .bind(tenant)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    for (start, end) in [(1_i32, 31_i32), (32, 65)] {
+        let mut tx = reader.database.tenant(tenant).await?;
+        sqlx::query(
+            "INSERT INTO eskg_events SELECT $1,'private-'||i,'boundary',
+             to_timestamp(12),'{}' FROM generate_series($2,$3) AS i",
+        )
+        .bind(tenant)
+        .bind(start)
+        .bind(end)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        reader.insert_on_last.store(start == 1, Ordering::Release);
+        let rows = search
+            .search_events_explicit(
+                tenant,
+                "alice",
+                &QueryContext::default(),
+                Some("boundary"),
+                None,
+                2,
+            )
+            .await?;
+        ensure!(!reader.insert_on_last.load(Ordering::Acquire));
+        ensure!(
+            matches!(rows.as_slice(), [a, b]
+                if a.event_id == "last" && b.event_id == "first"),
+            "A private insertion displaced an authorized hit"
+        );
+    }
+    Ok(())
 }
 
 fn request(after: Option<&str>) -> EvidenceRequest<'_> {
@@ -307,6 +374,8 @@ async fn evidence_obeys_live_spicedb_and_cedar_in_ten_tenants() -> Result<()> {
             Arc::new(PgUploads(database.clone())),
         ),
         withdraw: AtomicBool::new(false),
+        insert_on_last: AtomicBool::new(false),
+        database: database.clone(),
     });
     let search = SearchService::new(
         Arc::new(PgEntityStateStore::new(database.clone())),
@@ -317,6 +386,7 @@ async fn evidence_obeys_live_spicedb_and_cedar_in_ten_tenants() -> Result<()> {
     for index in 0..10 {
         provision(&database, &reader, &format!("tenant{index}")).await?;
     }
+    stable_selection(&search, &reader).await?;
     for index in 0..10 {
         exercise(&database, &search, &reader, &format!("tenant{index}"))
             .await?;
