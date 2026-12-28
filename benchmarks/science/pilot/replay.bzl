@@ -66,6 +66,26 @@ def _river_windows():
                 )
     return windows + summaries
 
+def _grade_var(index):
+    source = "replay/frozen/var-%s.json" % index
+    output = "replay/score-%s.json" % index
+    _stage(
+        "grade_var_%s" % index,
+        [source, "replay/product.zip", "replay/model/config/benchmark.yaml", _SCORER],
+        [output],
+        _RIVER + "cohort",
+        """private=$$(mktemp -d)
+        trap 'rm -rf "$$private"' EXIT
+        mkdir "$$private/tools" "$$private/config"
+        cp @root/product.zip "$$private/"
+        cp @root/model/tools/scoring_tools.py "$$private/tools/"
+        cp @root/model/config/benchmark.yaml "$$private/config/"
+        @tool grade "$$private" %s < $(location %s) > $@
+        """ % (index, source),
+    )
+    return output
+
+
 def _coordinate(role, action, inputs, output):
     river = role in ("river", "forecast")
     archive = "replay/product.zip" if river else "replay/machine.zip"
@@ -93,7 +113,7 @@ def frozen_pilot():
     _release("rivers", "replay/product.zip")
     _release("causrca", "replay/machine.zip")
     smoke = _river_windows()
-    reports = []
+    reports = [_grade_var(i) for i in range(1, 5)]
     for role in _ROLES:
         request = "replay/" + role + ".in"
         reply = "replay/" + role + ".out"

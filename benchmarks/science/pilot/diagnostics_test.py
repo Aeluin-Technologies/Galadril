@@ -2,14 +2,32 @@
 
 import unittest
 from contextlib import redirect_stdout
+from hashlib import sha256
 from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from science.pilot.diagnostics import describe
+from science.pilot.diagnostics import describe, var_scores
 
 
 class DiagnosticsTest(unittest.TestCase):
+    def test_var_scores_require_frozen_matrices(self) -> None:
+        with TemporaryDirectory() as work:
+            folder = Path(work)
+            frozen = folder / "frozen"
+            frozen.mkdir()
+            for index in range(1, 5):
+                (frozen / f"var-{index}.json").write_bytes(b"matrix")
+                (folder / f"score-{index}.json").write_text(
+                    '{"prediction_sha256":"'
+                    + sha256(b"matrix").hexdigest()
+                    + '","scores":{"AUROC":0.25}}'
+                )
+            self.assertEqual(var_scores(folder), (0.25,) * 4)
+            (frozen / "var-2.json").write_bytes(b"swapped")
+            with self.assertRaises(ValueError):
+                var_scores(folder)
+
     def test_only_aggregate_results_and_integrity_evidence_escape(self) -> None:
         with TemporaryDirectory() as work:
             folder = Path(work)

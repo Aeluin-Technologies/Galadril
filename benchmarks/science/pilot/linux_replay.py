@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 from shutil import copyfile
 
-from science.pilot.diagnostics import describe
+from science.pilot.diagnostics import describe, var_scores
 from science.pilot.ledger import mismatches
 
 
@@ -35,6 +35,10 @@ def verify(package: Path, evidence: Path) -> None:
     print(
         f"Compared {len(streams)} streams and {len(smoke)} river artifacts"
     )
+    aucs = var_scores(replay)
+    print(f"VAR AUROC in frozen order {aucs}")
+    if aucs != (0.25, 0.75, 0.375, 0.75):
+        changes.append("VAR AUROC")
     if changes:
         describe(expected, replay)
         raise ValueError(f"Historical replay differs in {sorted(changes)}")
