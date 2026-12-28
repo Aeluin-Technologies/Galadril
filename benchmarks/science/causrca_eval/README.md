@@ -97,3 +97,67 @@ only. Never use these reference-informed channel choices for discovery.
 printf '%s\n' '{"channels":["x5","x4","x11","x10"],"edges":[["x5","x4"],["x10","x11"]]}' |
   bash benchmarks/science/causrca_eval/official.sh "$ARCHIVE" --graph
 ```
+
+## Retrospective industrial diagnosis
+
+Run the following explicit targets on the BuildBuddy remote runner. Keep
+the pilot's pinned Zenodo archive, reviewed upstream tools and network
+boundaries. Only the acquisition actions require external access.
+
+```sh
+bazel test --config=ci --config=ci-test --nocache_test_results \
+  --spawn_strategy=remote --strategy=Genrule=remote --noremote_local_fallback \
+  //benchmarks/science/causrca_eval:investigation_test \
+  //benchmarks/science/causrca_eval:industry_replay
+```
+
+This is a regression on three exposed scenarios. Coolant 35 contributes six
+runs, hydraulics 20 three, and probe 7 five. Each is a hardware-in-the-loop
+fault simulation. The 170 real normal recordings do not supply treated
+controls. No parameters or channel choices are fitted. The independent
+historical Amarth residual controls remain at zero rankings in 14 cases
+each. Nine prefixes lacked required inputs. The other five failed rank or
+scale checks. Keep the two upstream discrepancies above and the
+[historical gates](../../../docs/src/science/amarth/qualification.md)
+regardless of the current ranking results.
+
+1. The existing official workers freeze autonomous recency and expert
+   priority in separate actions. The second method has extra information.
+   The anonymous prefixes end at the supplied inclusive diagnosis time.
+   Batch IDs 2, 5 and 8 select the exposed test slices. Their expert
+   counterparts are nine batches later. The order within each batch is
+   the source order, including upstream tie handling.
+2. The offline `freeze_diagnoses` action consumes only these six ranking
+   files and 14 anonymous CSV prefixes. It preserves the complete rankings
+   separately. Each top-three lead proposes that a disturbance began on
+   that channel. Record the first departure from its first observed value.
+   A missing channel, a channel with no observed change, two tied updates
+   and a measured difference in publication times are separate outcomes.
+   Neither a difference from the initial state nor the OPC UA clock
+   identifies an anomaly or physical ordering. No silent rank correction,
+   averaging or causal probability is applied.
+3. Contrast the first two leads against an upstream common command and a
+   telemetry fault. Obtain synchronized command logs, independent physical
+   measurements and a matched normal cycle. A common earlier command would
+   challenge both initiating-channel explanations. A log-only deviation
+   would challenge a physical disturbance. These are prospective tests.
+   No such observations are imputed. Estimating a repair effect on recurrence
+   would require a defined repair, comparison strategy, assignment model
+   and follow-up. Every effect field is constrained to null.
+4. The private grader checks the complete cohort and regenerates each
+   prefix against the pinned archive before reading manipulated variables.
+   It archives `diagnoses.jsonl` with prefix and response digests,
+   `grades.jsonl` with the scenario and run for each mode and cutoff, and
+   `recovery.json` with group counts and reference metrics. Keep these
+   artifacts private. Top-k counts any true cause among the first k.
+   All-hit requires the entire true set within k. Report both alongside
+   the distinct official metrics above. Abstentions miss both recovery
+   criteria. Only official MAP omits them.
+
+Success of the test means that the regression was scored. The descriptive
+Top-1 and Top-3 thresholds require 9 and 12 hits out of 14 respectively
+per method. They confer no holdout qualification, including when met.
+One scenario per subsystem cannot separate subsystem, noise and scenario
+effects. The diagnosis horizon is supplied, so detection latency and false
+alarms per hour remain unmeasured. No ESKG persistence, intervention,
+production authorization or Vision integration is exercised.
