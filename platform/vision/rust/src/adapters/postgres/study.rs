@@ -67,12 +67,18 @@ impl<'a> StudyExecution<'a> {
                  SELECT FROM pg_catalog.pg_class WHERE oid = e.tableoid
                    AND relpersistence='p' AND relrowsecurity AND relforcerowsecurity
                    AND pg_catalog.row_security_active(oid)
+                   AND EXISTS (
+                       SELECT FROM pg_catalog.pg_policy
+                       WHERE polrelid=e.tableoid AND polname='study_execution_scope'
+                         AND NOT polpermissive AND polcmd='*'
+                   )
              ) AND CASE WHEN $10::bytea IS NULL THEN
                  NOT sink_effect_committed AND effect_marker_xid IS NULL
                  AND effect_result IS NULL AND study_anchor IS NULL
-                 AND NOT retry_pending AND result IS NULL
+                 AND study_domain IS NULL
              ELSE
                  sink_effect_committed AND effect_marker_xid IS NOT NULL
+                 AND study_domain=current_setting('app.eskg_domain')
                  AND study_anchor=$10 AND effect_result=jsonb_build_object(
                      'status','success','cache_key',encode($11,'hex'))
              END
@@ -80,6 +86,7 @@ impl<'a> StudyExecution<'a> {
              WHERE idempotency_key=$1 AND tenant_id=$2 AND publication_revision=$3
                AND command_id=$4 AND correlation_id=$5 AND pipeline=$6 AND step=$7
                AND sink_admission_sha256=$8 AND sink_payload_sha256=$9
+               AND status='running' AND NOT retry_pending AND result IS NULL
                AND prepared_result_wire IS NULL
              FOR UPDATE",
         )
@@ -165,8 +172,10 @@ impl<'a> StudyExecution<'a> {
             return Err(LedgerError::LeaseLost);
         }
         let updated = sqlx::query(
-            "UPDATE public.pipeline_executions SET study_anchor=$3
+            "UPDATE public.pipeline_executions
+             SET study_anchor=$3, study_domain=current_setting('app.eskg_domain')
              WHERE idempotency_key=$1 AND tenant_id=$2 AND study_anchor IS NULL
+               AND study_domain IS NULL
                AND effect_marker_xid=pg_catalog.pg_current_xact_id()",
         )
         .bind(c.idempotency_key())
