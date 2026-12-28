@@ -12,20 +12,12 @@ from pydantic import TypeAdapter
 from science.evidence import create, publish
 from science.registers.checks import Panel, Plan, budget, design, grade
 from science.registers.cohorts import ENVIRONMENTS, SUBJECTS
-from science.registers.collection import collect
+from science.registers.collection import TRIAD_STREAMS, collect
 from science.registers.cover import Unverified
 from science.registers.grading import responses_for
 from science.registers.provider import Provider, train
 from science.registers.triad_reader import requests
 from science.registers.triads import PROFILES, booking_panel
-
-# Only complete byte-for-byte replays of the original evidence are admitted.
-_STREAMS = {
-    "stable": "9eb786ae9ff484040b5461ae643c53f4b7b3fdb19b694cfd37eee20844552737",
-    "direct_damage": "155a10506e2f254d8652d76981fc36d55b57b941bfbe66e1b1fedbf6190916a1",
-    "bridge_damage": "19fbc430d88482b31a87a20965a150b84ac14591a70d538f56c1186ff2bb2a2a",
-}
-
 
 # Ordered 32-byte booking pins and big-endian binary64 factual responses
 # extracted from the three original trial files at 626a4043.
@@ -51,7 +43,7 @@ def _inputs(profile: str, provider: Provider) -> list[Panel]:
     roster = tuple(row for frame in frames for row in frame.rows)
     items = requests(roster, provider)
     states, digest = collect(profile, items, roster, {})
-    if digest != _STREAMS[profile]:
+    if digest != TRIAD_STREAMS[profile]:
         raise ValueError("Not the registered stream")
     panels: list[Panel] = []
     readouts = sha256()

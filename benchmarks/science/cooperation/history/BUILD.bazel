@@ -1,0 +1,21 @@
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_test")
+
+rust_binary(
+    name = "audit",
+    testonly = True,
+    srcs = glob(["*.rs"]),
+    crate_root = "main.rs",
+    edition = "2024",
+    visibility = ["//benchmarks/science/cooperation:__pkg__"],
+    deps = [
+        "//platform/eskg/core",
+        "@crates//:sha2",
+    ],
+)
+
+rust_test(
+    name = "audit_test",
+    size = "small",
+    crate = ":audit",
+    visibility = ["//benchmarks/science/cooperation:__pkg__"],
+)

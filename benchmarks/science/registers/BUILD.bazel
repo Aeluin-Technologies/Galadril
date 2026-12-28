@@ -22,6 +22,7 @@ py_library(
     testonly = True,
     srcs = ["decisions.py"],
     imports = ["../.."],
+    visibility = ["//benchmarks/science/cooperation:__pkg__"],
 )
 
 py_library(
@@ -29,6 +30,7 @@ py_library(
     testonly = True,
     srcs = ["cohorts.py", "provider.py"],
     imports = ["../.."],
+    visibility = ["//benchmarks/science/cooperation:__pkg__"],
     deps = [
         "@pip//pydantic",
         "@pip//scikit_learn",  # keep: narrow runtime protocol
@@ -68,6 +70,7 @@ py_library(
     testonly = True,
     srcs = ["estimation.py"],
     imports = ["../.."],
+    visibility = ["//benchmarks/science/cooperation:__pkg__"],
     deps = [
         ":decisions",
         "//platform/amarth/src/amarth",
@@ -109,6 +112,7 @@ py_library(
     testonly = True,
     srcs = ["flat.py", "triads.py"],
     imports = ["../.."],
+    visibility = ["//benchmarks/science/cooperation:__pkg__"],
     deps = [":provider", "@pip//pydantic", "@pip//scikit_learn"],
 )
 
@@ -117,6 +121,7 @@ py_library(
     testonly = True,
     srcs = ["sensitivity.py", "triad_reader.py"],
     imports = ["../.."],
+    visibility = ["//benchmarks/science/cooperation:__pkg__"],
     deps = [":decisions", ":estimation", ":exchange", ":provider", ":triads"],
 )
 
@@ -240,6 +245,44 @@ py_test(
         ":provider",
         "//benchmarks/eskg/capacity:resources",
         "//benchmarks/science:evidence",
+        "@pip//pydantic",
+    ],
+)
+
+py_library(
+    name = "support",
+    testonly = True,
+    srcs = ["support.py"],
+    imports = ["../.."],
+)
+
+py_test(
+    name = "support_test",
+    size = "small",
+    srcs = ["support_test.py"],
+    legacy_create_init = False,
+    deps = [":support"],
+)
+
+py_test(
+    name = "support_study",
+    size = "enormous",
+    srcs = ["support_study.py"],
+    data = [_READER],
+    env = _ENV,
+    exec_properties = _PRIVATE,
+    legacy_create_init = False,
+    tags = ["manual", "benchmark"],
+    deps = [
+        ":collection",
+        ":collective",
+        ":decisions",
+        ":provider",
+        ":support",
+        ":triads",
+        "//benchmarks/eskg/capacity:resources",
+        "//benchmarks/science:evidence",
+        "//benchmarks/science/metrics",
         "@pip//pydantic",
     ],
 )

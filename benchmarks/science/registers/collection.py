@@ -14,6 +14,14 @@ from science.registers.triads import Booking
 _BATCH = SUBJECTS * 5
 
 
+# Only complete byte-for-byte replays of the original evidence are admitted.
+TRIAD_STREAMS = {
+    "stable": "9eb786ae9ff484040b5461ae643c53f4b7b3fdb19b694cfd37eee20844552737",
+    "direct_damage": "155a10506e2f254d8652d76981fc36d55b57b941bfbe66e1b1fedbf6190916a1",
+    "bridge_damage": "19fbc430d88482b31a87a20965a150b84ac14591a70d538f56c1186ff2bb2a2a",
+}
+
+
 def collect(
     profile: str,
     items: tuple[Request, ...],

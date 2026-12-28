@@ -8,7 +8,14 @@ and independent prefix custody. No cross-component recursion, missing
 partition, uncontrolled effect or negation by absence is supported.
 
 1. Admit one complete cut. Only explicitly mapped assertions and relations
-   enter the program. Observations provide evidence. Hypotheses stay out.
+   enter the program. Observations provide evidence. A hypothesis cannot
+   serve as a logical premise, even indirectly through an intermediate
+   report or one alternative in a seeded cycle. The adapter checks every
+   premise path from mapped claims before solving or verifying a replay.
+   A separately justified decision can retain a candidate as a competitor,
+   contest or control. Those dependencies still affect explanations and
+   revocation. The host must authenticate the roles and independent evidence.
+   Replacing a premise label alone cannot establish independence.
    Group by signed atom, retaining every occurrence and proof. When all
    referenced objects are journaled at a single point, call
    [check_history](src/maintenance/state.rs) against that published position.

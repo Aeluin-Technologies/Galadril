@@ -1,0 +1,26 @@
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
+
+py_library(
+    name = "panel",
+    testonly = True,
+    srcs = ["panel.py"],
+    imports = ["../.."],
+    visibility = ["//benchmarks/science:__subpackages__"],
+)
+
+py_library(
+    name = "generator",
+    testonly = True,
+    srcs = ["generator.py", "grading.py"],
+    imports = ["../.."],
+    visibility = ["//benchmarks/science:__subpackages__"],
+    deps = [":panel"],
+)
+
+py_test(
+    name = "generator_test",
+    size = "small",
+    srcs = ["generator_test.py"],
+    legacy_create_init = False,
+    deps = [":generator"],
+)

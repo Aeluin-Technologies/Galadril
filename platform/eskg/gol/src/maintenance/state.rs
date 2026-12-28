@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use eskg_core::{
-    Dependency, Error, Journal, Justification, Key, Kind, Provenance, Ref,
-    TimeFilter,
+    Dependency, DependencyRole, Error, Journal, Justification, Key, Kind,
+    Provenance, Ref, TimeFilter,
 };
 use galadril_ontology::certification::{self, Pin};
 use galadril_ontology::deduction::{
@@ -128,23 +128,52 @@ impl Cut {
         Ok(())
     }
 
-    fn validate(
-        &mut self,
-        program: &Program,
-    ) -> Result<(Provenance, Snapshot), Error> {
-        self.check_size()?;
-        let covered: BTreeSet<_> =
-            self.proofs.iter().map(Justification::output).collect();
+    /// A structural witness can explain a hypothesis. A signed GOL input
+    /// must keep candidates outside every logical support path, including
+    /// alternative derivations of intermediate assertions.
+    fn check_claims(&self) -> Result<(), Error> {
+        let mut premises: BTreeMap<&Ref, Vec<&Ref>> = BTreeMap::new();
+        for proof in &self.proofs {
+            let inputs = premises.entry(proof.output()).or_default();
+            inputs.extend(
+                proof
+                    .inputs()
+                    .iter()
+                    .filter(|input| input.role() == DependencyRole::Premise)
+                    .map(Dependency::reference),
+            );
+        }
         for reference in self.claims.keys() {
             if reference.tenant() != self.tenant.as_str() {
                 return Err(Error::Scope);
             }
             if !matches!(reference.kind(), Kind::Assertion | Kind::Relation) ||
-                !covered.contains(reference)
+                !premises.contains_key(reference)
             {
                 return Err(Error::InvalidLineage);
             }
         }
+
+        // Consume each output once across roots and cycles. Provenance
+        // separately checks grounding and keeps all non-premise influences.
+        let mut pending: Vec<_> = self.claims.keys().collect();
+        while let Some(reference) = pending.pop() {
+            if reference.kind() == Kind::Hypothesis {
+                return Err(Error::InvalidLineage);
+            }
+            if let Some(inputs) = premises.remove(reference) {
+                pending.extend(inputs);
+            }
+        }
+        Ok(())
+    }
+
+    fn validate(
+        &mut self,
+        program: &Program,
+    ) -> Result<(Provenance, Snapshot), Error> {
+        self.check_size()?;
+        self.check_claims()?;
         self.proofs.sort_unstable_by(|a, b| a.id().cmp(b.id()));
         let index =
             Provenance::new(self.tenant.as_str(), self.proofs.clone(), LIMIT)?;
