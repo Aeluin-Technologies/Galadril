@@ -114,7 +114,10 @@ def _multivariate(history: History) -> tuple[Panel, Lags | None]:
     if not isinstance(library, _Library):
         raise ImportError("Missing statsmodels VAR")
     data = np.asarray(history.values, dtype=np.float64)
-    if any(np.any(np.ptp(data[i : i + 125], axis=0) == 0) for i in range(3)):
+    if any(
+        np.count_nonzero(np.ptp(data[i : i + 125], axis=0)) != 3
+        for i in range(3)
+    ):
         return unavailable, None
     fitted = library.VAR(data).fit(maxlags=3, trend="c")
     if np.linalg.matrix_rank(fitted.endog_lagged) != 10:
@@ -197,7 +200,7 @@ def _shift(old: History, new: History, j: int) -> bool | None:
 
 
 def revision(reference: Series, shift: Series) -> Review:
-    """Review transfer once, before the first flood prediction is graded."""
+    """Reconstruct the initial transfer review from pre-forecast data only."""
     if datetime.fromisoformat(reference.timestamps[0]) != datetime(
         2023, 9, 9
     ) or datetime.fromisoformat(shift.timestamps[0]) != datetime(2024, 9, 9):

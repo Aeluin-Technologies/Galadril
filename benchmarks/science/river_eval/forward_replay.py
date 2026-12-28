@@ -20,7 +20,7 @@ def _lag_deltas(
         for a, b in zip(first, second, strict=True)
         if a.coefs is not None and b.coefs is not None
     ]
-    changes = []
+    changes: list[dict[str, int | float | None]] = []
     for lag in range(3):
         for response in range(3):
             for predictor in range(3):
