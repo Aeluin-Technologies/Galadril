@@ -12,6 +12,7 @@ from pydantic import (
     Field,
     FiniteFloat,
     TypeAdapter,
+    field_validator,
     model_validator,
 )
 
@@ -74,6 +75,21 @@ class Unit(_Contract):
     cluster: Name
     parent: FiniteFloat
     target: FiniteFloat
+
+    @field_validator("parent", "target", mode="before")
+    @classmethod
+    def require_binary64(cls, value: object) -> float:
+        """Reject a lossy measurement before hashing the numerical matrix."""
+        if type(value) is float:
+            return value
+        if type(value) is int:
+            try:
+                converted = float(value)
+            except OverflowError as error:
+                raise ValueError("Outside binary64 range") from error
+            if converted == value:
+                return converted
+        raise ValueError("Expected an exact binary64 measurement")
 
 
 class Cohort(_Contract):
