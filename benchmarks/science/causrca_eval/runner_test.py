@@ -187,6 +187,36 @@ class RunnerTest(unittest.TestCase):
                 lambda a, p, k: 1.0,
             )
 
+    def test_projection_refuses_linked_partition_and_existing_output(self) -> None:
+        root = self.directory / "batches"
+        root.mkdir()
+        partition = root / "0"
+        partition.symlink_to(self.directory, target_is_directory=True)
+        with self.assertRaises(ValueError):
+            runner.project_batches(_ARCHIVE, root)
+        self.assertFalse((self.directory / "case000.csv").exists())
+
+        partition.unlink()
+        partition.mkdir()
+        case = partition / "case000.csv"
+        case.write_bytes(b"reserved")
+        with self.assertRaises(FileExistsError):
+            runner.project_batches(_ARCHIVE, root)
+        self.assertEqual(case.read_bytes(), b"reserved")
+
+    def test_grading_refuses_linked_predictions(self) -> None:
+        answer = self.directory / "answer"
+        answer.write_bytes(b'["v000"]\n')
+        (self.directory / "0.out").symlink_to(answer)
+        with self.assertRaises(ValueError):
+            runner.grade_batches(
+                _ARCHIVE,
+                self.directory / "published.csv",
+                self.directory,
+                lambda a, p: {},
+                lambda a, p, k: 1.0,
+            )
+
     def test_scoped_projection(self) -> None:
         """Check model isolation, inclusive cutoff, score and denominator."""
         rows = self._ranking()

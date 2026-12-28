@@ -15,6 +15,10 @@ _METHOD = [
 ]
 _ROOT = "$(RULEDIR)/replay"
 
+# Keep the launcher absolute so it can locate its runfiles after changing cwd.
+_IN_REPLAY = 'tool="$$PWD/@tool"; cd "@root"; "$$tool"'
+
+
 def _stage(name, srcs, outs, tool, command, public = False):
     native.genrule(
         name = name,
@@ -46,7 +50,7 @@ def _release(dataset, archive):
     )
 
 def _river_windows():
-    _stage("river_sources", [], _METHOD + [_SCORER], ":fetch_model", "@tool @root/model", public = True)
+    _stage("river_sources", [], _METHOD + [_SCORER], ":fetch_model", _IN_REPLAY, public = True)
     windows = []
     summaries = []
     for i in range(5):
@@ -212,7 +216,7 @@ def upstream_controls():
         ["replay/machine.zip"],
         batches,
         upstream + "project",
-        "@tool @root/machine.zip @root/batches",
+        _IN_REPLAY,
     )
     reports = ["baseline.jsonl", "gcastle-coolant.json", "gcastle-probe.json"]
     _stage(
@@ -220,7 +224,7 @@ def upstream_controls():
         replies + [published, "replay/machine.zip", "replay/discovery.json"],
         ["replay/" + name for name in reports],
         ":official_grader",
-        "@tool @root",
+        _IN_REPLAY,
     )
     py_test(
         name = "upstream_replay",
