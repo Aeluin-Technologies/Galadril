@@ -3,7 +3,7 @@
 import csv
 import hashlib
 import re
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from decimal import Decimal
 from io import BytesIO, TextIOWrapper
@@ -128,9 +128,16 @@ def seconds(text: str) -> Decimal:
 
 
 def changes(
-    stream: BytesIO, cut: Decimal | None = None
+    stream: BytesIO,
+    cut: Decimal | None = None,
+    *,
+    wire_names: Mapping[str, str] | None = None,
 ) -> Iterator[Observation]:
-    """Preserve sparse updates in publication order, including simultaneous events."""
+    """Preserve all ties and validate decoded names against the same schema.
+
+    With a wire vocabulary, every input name must be an explicit member.
+    Raw names cannot pass through an anonymous projection.
+    """
     with TextIOWrapper(stream, encoding="utf-8", newline="") as text:
         rows = csv.reader(text, strict=True)
         if next(rows, None) != ["time_s", "node", "value", "type"]:
@@ -142,6 +149,8 @@ def changes(
                 raise ValueError("Out-of-order update")
             if cut is not None and instant > cut:
                 return
+            if wire_names is not None:
+                node = wire_names.get(node, "")
             yield Observation(index, timestamp, _event(node, value, kind))
             previous = instant
 

@@ -4,8 +4,9 @@ import csv
 import json
 import subprocess
 import sys
-from collections.abc import Callable, Sequence
-from io import TextIOWrapper
+from collections.abc import Callable, Iterator, Sequence
+from decimal import Decimal
+from io import BytesIO, TextIOWrapper
 from math import isclose, isfinite
 from pathlib import Path
 from statistics import fmean
@@ -20,6 +21,7 @@ from science.causrca import (
     recordings,
 )
 from science.causrca.channels import CHANNELS
+from science.causrca.reader import changes
 from science.causrca_eval import expert_edges, score, truth
 from science.files import exclusive_writer, regular_reader
 
@@ -34,7 +36,8 @@ type _Map = Callable[[list[list[str]], list[list[str]], int], float]
 type _Graph = Callable[[list[list[int]], list[list[int]]], dict[str, float]]
 
 
-def _events(source: Path, case: Recording, path: Path) -> None:
+def project_prefix(source: Path, case: Recording, path: Path) -> None:
+    """Write the anonymous inclusive prefix in the official worker format."""
     with (
         exclusive_writer(path) as raw,
         TextIOWrapper(raw, encoding="utf-8", newline="") as stream,
@@ -53,7 +56,20 @@ def _events(source: Path, case: Recording, path: Path) -> None:
             )
 
 
-def _decode(line: bytes) -> tuple[str, ...]:
+def projected_changes(
+    prefix: bytes,
+) -> Iterator[tuple[Decimal, str, str | Decimal]]:
+    """Read typed updates from a worker prefix through the source validator."""
+    names = {wire: _NAMES[key] for wire, key in _CHANNEL.items()}
+    for row in changes(BytesIO(prefix), wire_names=names):
+        ((key, cell),) = ((k, v) for k, v in row.values if v)
+        kind = CHANNELS[_NAMES[key]]
+        value = Decimal(cell) if kind in {"Continuous", "Counter"} else cell
+        yield Decimal(row.timestamp), key, value
+
+
+def decode_ranking(line: bytes) -> tuple[str, ...]:
+    """Translate a full worker ranking, rejecting duplicates and unknowns."""
     ranking = _RANK.validate_json(line)
     if len(set(ranking)) != len(ranking) or not _CHANNEL.keys() >= set(ranking):
         raise ValueError("Invalid reference ranking")
@@ -64,7 +80,7 @@ def _project(
     source: Path, cases: list[Recording], root: Path, expert: bool
 ) -> None:
     for i, case in enumerate(cases):
-        _events(source, case, root / f"case{i:03}.csv")
+        project_prefix(source, case, root / f"case{i:03}.csv")
     if expert:
         with (
             exclusive_writer(root / "edges.csv") as raw,
@@ -121,7 +137,7 @@ def _predict(
             check=True,
             timeout=60,
         )
-        rankings = [_decode(line) for line in result.stdout.splitlines()]
+        rankings = [decode_ranking(line) for line in result.stdout.splitlines()]
         if len(rankings) != len(cases):
             raise ValueError("Invalid reference output")
         return rankings
@@ -231,7 +247,7 @@ def run(
     _compare(source, directory / "published.csv", counters, mapk, predict)
 
 
-_SYSTEMS = ("coolant", "hydraulics", "probe")
+SYSTEMS = ("coolant", "hydraulics", "probe")
 _PARTITIONS = ("train", "validation", "test")
 _MODES = ("autonomous", "expert")
 
@@ -241,7 +257,7 @@ def project_batches(source: Path, directory: Path) -> None:
     inventory = recordings(source)
     batch = 0
     for mode in _MODES:
-        for system in _SYSTEMS:
+        for system in SYSTEMS:
             for partition in _PARTITIONS:
                 cases = [
                     row
@@ -272,7 +288,7 @@ def grade_batches(
         lines = body.splitlines()
         if len(lines) != len(subset):
             raise ValueError("Invalid reference output")
-        return [_decode(line) for line in lines]
+        return [decode_ranking(line) for line in lines]
 
     _compare(source, published, counters, mapk, read_batch)
 
@@ -297,7 +313,7 @@ def _compare(
             if mode == "autonomous"
             else "CausalPrioTimeRecencyRCA"
         )
-        for system in _SYSTEMS:
+        for system in SYSTEMS:
             cases = [item for item in inventory if item.system == system]
             frozen: dict[Recording, tuple[str, ...]] = {}
             for partition in _PARTITIONS:
@@ -364,9 +380,9 @@ def grade_linux(counters: _Counters, mapk: _Map, graph: _Graph) -> None:
     with regular_reader(Path("discovery.json")) as stream:
         body = stream.read()
     panels = TypeAdapter(tuple[_Panel, ...]).validate_json(body, strict=True)
-    if tuple(panel.key for panel in panels) != _SYSTEMS:
+    if tuple(panel.key for panel in panels) != SYSTEMS:
         raise ValueError("Unexpected industrial discovery panels")
-    for system, panel in zip(_SYSTEMS, panels, strict=True):
+    for system, panel in zip(SYSTEMS, panels, strict=True):
         if system == "hydraulics":
             # The frozen induced graph has no reference positives.
             continue

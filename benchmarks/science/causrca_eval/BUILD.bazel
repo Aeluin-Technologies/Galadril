@@ -53,7 +53,7 @@ py_library(
     name = "investigation",
     testonly = True,
     srcs = ["investigation.py"],
-    deps = [":causrca_eval", "//benchmarks/science/causrca", "@pip//pydantic"],
+    deps = [":causrca_eval", "@pip//pydantic"],
 )
 
 py_test(
