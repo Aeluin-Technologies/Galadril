@@ -110,7 +110,7 @@ pub(super) fn inspect_cut(
         kinds: &["IdentityHypothesis"],
     };
     inspect(
-        study,
+        &study,
         original,
         Evidence {
             archive: raw,

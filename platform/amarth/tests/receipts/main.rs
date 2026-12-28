@@ -128,7 +128,7 @@ fn review(
 }
 
 fn inspect(
-    study: Study,
+    study: &Study,
     admitted: Evidence<'_>,
     proposed: Evidence<'_>,
 ) -> Result<Vec<ResultKind>, Error> {
@@ -176,7 +176,7 @@ fn inspect(
         .kinds
         .iter()
         .map(|kind| {
-            review(&study, kind, &view, &gate, admitted, &roots, proposed)
+            review(study, kind, &view, &gate, admitted, &roots, proposed)
         })
         .collect()
 }
@@ -205,7 +205,7 @@ fn run() -> Result<Vec<ResultKind>, Error> {
         control: [3; 32],
         kinds: &["Mechanism", "Identification", "Estimate"],
     };
-    inspect(study, original.evidence(), proposed.evidence())
+    inspect(&study, original.evidence(), proposed.evidence())
 }
 
 fn main() -> ExitCode {
