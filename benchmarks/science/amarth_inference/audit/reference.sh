@@ -10,11 +10,13 @@ python="$TEST_TMPDIR/env/bin/python"
 site=$("$python" -I -B -c 'import sysconfig; print(sysconfig.get_path("purelib"))')
 tar xzf "$2" -C "$site"
 "$python" --version
-"$3" > "$TEST_TMPDIR/decisions"
 audit=benchmarks/science/amarth_inference/audit
 echo "380698607fe1d6a24110ec37ad33ebefa02ade9dd662d76172ea818f6a2109dd  $audit/references.json" | sha256sum -c -
 unset PYTHONPATH PYTHONHOME
+export PYTHONPATH="$PWD/benchmarks"
 case "$1" in
+    ananke_orders|y0_orders)
+        exec "$python" -B -P -s -u -m science.amarth_inference.audit.orders "$1" "$3" ;;
     y0_vertices)
         # A separate, disposable source experiment. The official target
         # always checks the wheel's original graph module independently.
@@ -24,5 +26,5 @@ case "$1" in
     ananke|y0_loss|y0_official) ;;
     *) exit 2 ;;
 esac
-export PYTHONPATH="$PWD/benchmarks"
+"$3" > "$TEST_TMPDIR/decisions"
 exec "$python" -B -P -s -u -m science.amarth_inference.audit.differential "$1" < "$TEST_TMPDIR/decisions"
