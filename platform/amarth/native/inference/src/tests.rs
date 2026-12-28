@@ -536,3 +536,59 @@ fn mixed_district_pools_jointly_without_conditioning_on_responses() -> Check {
     }
     Ok(())
 }
+
+#[test]
+fn same_coordinates_cannot_replay_across_graph_or_projection_revisions()
+-> Check {
+    let [x, c, y] = ids()?;
+    let study = x.study();
+    let scope = study.scope();
+    let g = graph(Family::Admg, &[x, c, y], Vec::new())?;
+    let mut target = question(&g, x, y);
+    // Keep the law fixed across projection changes to isolate the study pin.
+    target.law = Revision::new(scope, 4, 1)?;
+    let marginal = identify(&target)?;
+    let q = ConditionalQuery {
+        target,
+        observed: BTreeMap::from([(c, 1)]),
+    };
+    let conditional = identify_conditional(&q)?;
+    for (projection, graph_revision) in [(1, 2), (2, 1)] {
+        let revised = Study::new(
+            study.revision(),
+            Revision::new(scope, 2, projection)?,
+        )?;
+        let a = VariableId::new(revised, x.key())?;
+        let z = VariableId::new(revised, c.key())?;
+        let b = VariableId::new(revised, y.key())?;
+        let candidate = CandidateGraph::new(
+            revised,
+            Revision::new(scope, 3, graph_revision)?,
+            Family::Admg,
+            [a, z, b]
+                .into_iter()
+                .map(|v| Variable::new(v, Domain::Binary, Role::Observed))
+                .collect::<Result<_, _>>()?,
+            Vec::new(),
+            Limits::default(),
+        )?
+        .validate()?;
+        let mut next = question(&candidate, a, b);
+        next.law = q.target.law;
+        assert!(matches!(verify(&next, &marginal), Err(Error::InvalidProof)));
+        let changed = ConditionalQuery {
+            target: next,
+            observed: BTreeMap::from([(z, 1)]),
+        };
+        assert!(matches!(
+            verify_conditional(&changed, &conditional),
+            Err(Error::InvalidProof)
+        ));
+        let fresh = identify_conditional(&changed)?;
+        assert!(matches!(
+            verify_conditional(&changed, &fresh)?,
+            ConditionalVerified::Functional(_)
+        ));
+    }
+    Ok(())
+}
