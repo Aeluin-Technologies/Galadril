@@ -182,10 +182,16 @@ Shared latent causes, missing assumptions, unsupported contrasts, sparse
 data or singular mechanisms lead to abstention. A private exogenous latent
 disturbance can be absorbed into the noise of its sole child. The checks
 cannot establish causal sufficiency, adequate overlap in every stratum,
-exchangeability across objects or stability across scales. Comparisons
-require identical sets of complete buckets. Disjoint intervals flag
-a disagreement for review. Check cohort composition and missing data
-before interpreting the difference.
+exchangeability across objects or stability across scales. In search v2 a
+numerical comparison requires one total per graph from the same supported
+method and estimand on identical ordered complete buckets. An estimated
+total requires a preceding identification decision for that contrast in
+the same method response. Each provider sees a separate numerical copy.
+An unbound extension or ambiguous pair yields a comparison abstention.
+Disjoint marginal intervals flag a descriptive difference for review.
+They supply no joint test of the contrast and cannot refute a graph.
+Check cohort composition and missing data before interpreting the result.
+Matching row counts alone cannot authenticate a provider's actual fit.
 
 ## Reuse in plugins
 
