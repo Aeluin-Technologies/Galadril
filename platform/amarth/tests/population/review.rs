@@ -19,12 +19,19 @@ use li_storage::postcard_adapter::serialize;
 use crate::support::population::PopulationOwner;
 use crate::support::{Test, consume_population};
 
+fn plan(owner: &PopulationOwner) -> Test<String> {
+    let variable = match owner.reviewed.manifest.operation.key() {
+        "run" => "AMARTH_REGISTER_PLAN",
+        "pair-run" => "AMARTH_PAIR_PLAN",
+        _ => return Err("unreviewed protocol".into()),
+    };
+    Ok(std::env::var(variable)?)
+}
+
 fn cut(owner: &PopulationOwner) -> Test<Cut<'_>> {
     Ok(Cut {
-        protocol: *blake3::Hash::from_hex(std::env::var(
-            "AMARTH_REGISTER_PLAN",
-        )?)?
-        .as_bytes(),
+        // Decode the SHA-256 pin verified by the test launcher as 32 bytes.
+        protocol: *blake3::Hash::from_hex(plan(owner)?)?.as_bytes(),
         question: &owner.reviewed.manifest.question,
         valid_at: 1,
         known_at: CommitVersion::new(1),
@@ -52,7 +59,10 @@ fn receive(
 ) -> Result<Hypotheses, Unavailable> {
     let sealed = Archive::seal(view).map_err(|_| Unavailable)?;
     let mut bytes = serialize(&view).map_err(|_| Unavailable)?;
-    assert!(bytes.len() > BLOCK_BYTES);
+    assert_eq!(
+        bytes.len() > BLOCK_BYTES,
+        owner.reviewed.manifest.observations.len() == 504
+    );
     if corrupt {
         *bytes.last_mut().ok_or(Unavailable)? ^= 1;
     }
@@ -176,7 +186,22 @@ fn scientific_refusals_keep_mass_but_an_interruption_withholds_everything()
 
 #[test]
 fn condition_on_every_draw_without_feeding_effects_back() -> Test {
-    let owner = PopulationOwner::independent()?;
+    let linked = exercise(PopulationOwner::independent()?)?;
+    assert_eq!(linked, 0, "change to the original 504-record regression");
+    Ok(())
+}
+
+#[test]
+fn both_assignments_are_observed_in_the_independent_pair_control() -> Test {
+    let linked = exercise(crate::support::pair::independent()?)?;
+    assert!(
+        (1..128).contains(&linked),
+        "two-branch sensitivity unobserved"
+    );
+    Ok(())
+}
+
+fn exercise(owner: PopulationOwner) -> Test<usize> {
     let store = journal(&owner)?;
     let approved = cut(&owner)?;
     let mut provider = provider::Trial::default();
@@ -220,11 +245,10 @@ fn condition_on_every_draw_without_feeding_effects_back() -> Test {
     println!(
         "Amarth records={} protocol_sha256={} revision_blake3={} draws=128 linked={linked} separate={} calls={calls} both={} pooled=false",
         replay.manifest.observations.len(),
-        std::env::var("AMARTH_REGISTER_PLAN")?,
+        plan(&owner)?,
         blake3::Hash::from(approved.expected_digest),
         128 - linked,
         calls == 2
     );
-    assert_eq!(linked, 0, "change to the original 504-record regression");
-    Ok(())
+    Ok(linked)
 }

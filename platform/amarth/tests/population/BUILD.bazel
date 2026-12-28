@@ -8,6 +8,7 @@ genrule(
     name = "compile_reader",
     testonly = True,
     srcs = [
+        "pair.rs",
         "provider.rs",
         "review.rs",
         "//platform/amarth/adapters/population:consumer",
@@ -15,7 +16,7 @@ genrule(
         "@amarth_population_gol//file",
     ],
     outs = ["exchange"],
-    cmd = "bash $(location compile.sh) $(location @amarth_population_li//file) $(location @amarth_population_gol//file) $(location //platform/amarth/adapters/population:consumer) $(location review.rs) $(location provider.rs) $@",
+    cmd = "bash $(location compile.sh) $(location @amarth_population_li//file) $(location @amarth_population_gol//file) $(location //platform/amarth/adapters/population:consumer) $(location review.rs) $(location provider.rs) $(location pair.rs) $@",
     executable = True,
     exec_properties = {
         "EstimatedCPU": "6000m",
@@ -39,8 +40,11 @@ sh_test(
         "$(rootpath //platform/amarth/tests:population_effect)",
         "$(rootpath protocol.json)",
         "84741d5d1ba600a9d1be5ba885fdec09e035af50b9ad5f4c2d1b0a9a4c316985",
+        "$(rootpath pair.json)",
+        "aedbc15c8226cdca3f204066b318a36204f39b633303686161937144fe0cd706",
     ],
     data = [
+        "pair.json",
         "protocol.json",
         ":compile_reader",
         "//platform/amarth/tests:population_effect",
