@@ -51,7 +51,7 @@ fn cut(owner: &PopulationOwner) -> Test<Cut<'_>> {
     })
 }
 
-fn journal(
+pub(crate) fn journal(
     owner: &PopulationOwner,
 ) -> Test<Journal<MemoryKvBackend, &PopulationOwner>> {
     let scope = owner.reviewed.manifest.generation.scope().clone();

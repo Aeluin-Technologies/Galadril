@@ -24,6 +24,8 @@ cp "$3" "$tests/amarth/consumer.rs"
 cp "$4" "$tests/amarth/mod.rs"
 cp "$5" "$tests/amarth/provider.rs"
 cp "$6" "$tests/support/pair.rs"
+cp "$7" "$tests/support/register.rs"
+printf '\npub(crate) mod register;\n' >> "$tests/support/mod.rs"
 printf '\npub(crate) mod pair;\n' >> "$tests/support/mod.rs"
 printf '\nmod amarth;\n' >> "$tests/exchange.rs"
 
@@ -39,4 +41,4 @@ for file in "$CARGO_TARGET_DIR"/debug/deps/exchange-*; do
     fi
 done
 [[ ${#artifacts[@]} == 1 ]]
-install -m 755 "${artifacts[0]}" "$7"
+install -m 755 "${artifacts[0]}" "$8"
