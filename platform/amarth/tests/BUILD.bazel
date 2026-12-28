@@ -67,7 +67,7 @@ rust_library(
     ],
     crate_root = "receipts/peer.rs",
     edition = "2024",
-    visibility = ["//platform/eskg/postgres:__pkg__"],
+    visibility = ["//platform/eskg/postgres:__pkg__", "//platform/vision/science:__pkg__"],
     deps = [
         "//platform/eskg/science",
         "//platform/knowledge/receipts:study_receipts",
