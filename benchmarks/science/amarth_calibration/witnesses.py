@@ -16,7 +16,9 @@ from amarth.study import (
     replay_revision,
 )
 from eskg.capacity.resources import sample
+from pydantic import BaseModel
 
+from science.amarth_calibration.scoring import binomial_interval
 from science.evidence import create, publish
 
 type Rival = Literal["collider", "star", "fork"]
@@ -128,10 +130,10 @@ class _Marginal(Protocol):
     def pvalue(self) -> object: ...
 
 
-@runtime_checkable
-class _Conditional(Protocol):
-    @property
-    def pvalues(self) -> object: ...
+class _Conditional(BaseModel):
+    """Read the dynamic statsmodels wrapper before validating its coefficient axis."""
+
+    pvalues: object
 
 
 def _test(witness: Separation, x: Vector, m: Vector, y: Vector) -> float:
@@ -157,9 +159,9 @@ def _test(witness: Separation, x: Vector, m: Vector, y: Vector) -> float:
         model = regression.OLS(y, np.column_stack((np.ones(_SIZE), x, m)))
         if not isinstance(model, _Model):
             raise TypeError("Unavailable regression")
-        conditional = model.fit()
-        if not isinstance(conditional, _Conditional):
-            raise TypeError("Unavailable conditional probabilities")
+        conditional = _Conditional.model_validate(
+            model.fit(), from_attributes=True
+        )
         values = conditional.pvalues
         if isinstance(values, Buffer) and memoryview(values).format == "d":
             probabilities = np.asarray(memoryview(values), dtype=np.float64)
@@ -174,7 +176,9 @@ def _test(witness: Separation, x: Vector, m: Vector, y: Vector) -> float:
     raise ValueError("Unexpected implication or invalid probability")
 
 
-def _panel(witness: Separation, slope: float | None, stream: int) -> bytes:
+def _panel(
+    witness: Separation, slope: float | None, stream: int
+) -> tuple[bytes, int]:
     rng = np.random.default_rng(np.random.SeedSequence([_ROOT, stream]))
     raw: list[float] = []
     for _ in range(_REPLICATES):
@@ -189,6 +193,7 @@ def _panel(witness: Separation, slope: float | None, stream: int) -> bytes:
             m = x + em
             y = x + ey
         raw.append(_test(witness, x, m, y))
+    count = sum(p < _ALPHA for p in raw)
     row = {
         "rival": witness.implied_by,
         "truth": witness.implied_by if slope is None else "chain",
@@ -198,10 +203,13 @@ def _panel(witness: Separation, slope: float | None, stream: int) -> bytes:
         "n": _SIZE,
         "replicates": _REPLICATES,
         "alpha": _ALPHA,
-        "rejections": sum(p < _ALPHA for p in raw),
+        "rejections": count,
+        "ci95": binomial_interval(count, _REPLICATES, "exact"),
     }
     print(json.dumps(row))
-    return json.dumps({**row, "raw_p": raw}, allow_nan=False).encode() + b"\n"
+    return json.dumps(
+        {**row, "raw_p": raw}, allow_nan=False
+    ).encode() + b"\n", count
 
 
 def _run() -> None:
@@ -209,6 +217,7 @@ def _run() -> None:
     candidates = (_freeze("collider"), _freeze("star"))
     if _freeze("fork") is not None:
         raise ValueError("Unexpected witness for equivalent structures")
+    counts: list[int] = []
     with create("pvalues.jsonl") as stream:
         for i, (decision, expected) in enumerate(
             zip(candidates, ("collider", "star"), strict=True)
@@ -216,7 +225,13 @@ def _run() -> None:
             if decision is None or decision.implied_by != expected:
                 raise ValueError("Missing or reversed witness")
             for j, slope in enumerate((None, 0.1, 0.6)):
-                stream.write(_panel(decision, slope, 3 * i + j))
+                record, count = _panel(decision, slope, 3 * i + j)
+                stream.write(record)
+                counts.append(count)
+    # Archive all cells even on drift. This checks replay only. Statistical
+    # power and model promotion require separate assessments.
+    if counts != [46, 196, 1000, 47, 209, 1000]:
+        raise ValueError("Frozen cohort regression differs")
 
 
 if __name__ == "__main__":

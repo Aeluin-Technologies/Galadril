@@ -3,7 +3,7 @@
 Run `//benchmarks/science/amarth_calibration:witnesses` on BuildBuddy with
 manual benchmark targets enabled and test-result caching disabled. Preserve
 the worker record, the three exact parent and child pairs and the six rows
-of raw p-values. This synthetic test uses local fixture keys within the
+of raw p-values and exact 95% binomial intervals. This synthetic test uses local fixture keys within the
 remote test. It exercises no GOL authorization or production publication.
 
 The common candidate is X → M → Y. Each pair gets two Gaussian study windows
