@@ -33,8 +33,10 @@ copy_to_directory(
         "Dockerfile",
         "ldconfig-retry.sh",
         ":database_initialization",
+        "//platform/eskg/postgres:schema.sql",
     ],
-    root_paths = ["database"],
+    root_paths = ["database", "platform/eskg/postgres"],
+    replace_prefixes = {"schema.sql": "docker-entrypoint-initdb.d/005-eskg-v2.sql"},
 )
 
 bool_flag(
@@ -136,6 +138,7 @@ expand_template(
 filegroup(
     name = "pipeline_e2e_initialization",
     srcs = [
+        "//platform/eskg/postgres:schema.sql",
         "docker-entrypoint-initdb.d/003-install-extensions.sh",
         "docker-entrypoint-initdb.d/004-create-galadril-app.sh",
     ],

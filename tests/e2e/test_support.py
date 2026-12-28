@@ -4242,6 +4242,7 @@ def test_configuration_archive_contains_required_runfiles() -> None:
         "application/spicedb/schema.zed",
         "database/003-install-extensions.sh",
         "database/004-create-galadril-app.sh",
+        "database/005-eskg-v2.sql",
         "database/010-init-spicedb.sh",
         "database/020-init-galadril-roles.sh",
     } <= names
