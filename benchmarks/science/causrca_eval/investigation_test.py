@@ -198,6 +198,20 @@ class CheckPlanTest(unittest.TestCase):
                 c for c in alternatives if not any(d < c for d in alternatives)
             }
             self.assertEqual(set(map(frozenset, plan.rivals)), minimal)
+            broad = plan_check(
+                _ALARMS + b"0,v010,True,Alarm\n", edges, include_redundant=True
+            )
+            self.assertEqual(broad.checks, plan.checks)
+            universe = {key for key, _ in edges}
+            self.assertEqual(
+                broad.rivals,
+                tuple(
+                    subset
+                    for subset in subsets
+                    if universe.issuperset(subset)
+                    and all(set(subset).intersection(group) for group in groups)
+                ),
+            )
             gains = {key: sum(key in c for c in minimal) for key in channels}
             best = min(max(n, len(minimal) - n) for n in gains.values())
             self.assertEqual(
@@ -237,6 +251,31 @@ class CheckPlanTest(unittest.TestCase):
         self.assertEqual(result["unique_correct"], 1)
         self.assertEqual(result["unique_wrong"], 1)
         self.assertEqual(result["empty"], 1)
+
+    def test_sensitivity_retains_redundant_faults_and_the_same_inspection(
+        self,
+    ) -> None:
+        graph = (("x0", "x4"), ("x1", "x4"), ("x2", "x6"))
+        primary = plan_check(_ALARMS, graph)
+        broad = plan_check(_ALARMS, graph, include_redundant=True)
+        self.assertEqual(primary.rivals, (("x0", "x2"), ("x1", "x2")))
+        self.assertEqual(
+            broad.rivals,
+            (("x0", "x2"), ("x1", "x2"), ("x0", "x1", "x2")),
+        )
+        self.assertEqual(primary.checks, broad.checks)
+        answer = ("x0", "x1", "x2")
+        self.assertFalse(assess(primary, answer, "x0").exact)
+        retained = assess(broad, answer, "x0")
+        self.assertTrue(retained.exact)
+        self.assertEqual(retained.false_rivals, 1)
+
+    def test_sensitivity_does_not_spend_an_unused_check(self) -> None:
+        graph = (("x0", "x4"), ("x0", "x6"), ("x1", "x4"), ("x3", "x10"))
+        broad = plan_check(_ALARMS, graph, include_redundant=True)
+        self.assertEqual(broad.rivals, (("x0",), ("x0", "x1")))
+        self.assertEqual(broad.checks, ())
+        self.assertEqual(broad.status, "unresolved")
 
 
 if __name__ == "__main__":

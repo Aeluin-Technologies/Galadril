@@ -109,13 +109,14 @@ genrule(
     name = "freeze_checks",
     testonly = True,
     srcs = ["//benchmarks/science/pilot:diagnosis_panels"],
-    outs = ["checks.jsonl"],
+    outs = ["checks.jsonl", "sensitivity.jsonl"],
     cmd = """
         set -eu
         tool="$$PWD/$(location :blind_checks)"
-        output="$$PWD/$@"
+        output="$$PWD/$(RULEDIR)"
         cd "$(BINDIR)/benchmarks/science/pilot/replay/batches"
-        "$$tool" > "$$output"
+        "$$tool" > "$$output/checks.jsonl"
+        "$$tool" --sensitivity > "$$output/sensitivity.jsonl"
     """,
     exec_properties = {
         "container-image": LINUX_IMAGE,

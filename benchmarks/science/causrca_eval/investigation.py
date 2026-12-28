@@ -16,6 +16,7 @@ from science.causrca_eval.checks import (
     alarm_parents,
     minimal_covers,
     minimax_checks,
+    parent_supersets,
 )
 from science.causrca_eval.ranking import score
 from science.causrca_eval.runner import (
@@ -179,7 +180,9 @@ def evaluate(
     )
 
 
-def plan_check(prefix: bytes, edges: Graph) -> CheckPlan:
+def plan_check(
+    prefix: bytes, edges: Graph, *, include_redundant: bool = False
+) -> CheckPlan:
     """Plan a graph-conditional inspection before observing the fault labels."""
     digest = sha256(prefix).hexdigest()
     graph = sha256(json.dumps(sorted(edges)).encode()).hexdigest()
@@ -200,6 +203,11 @@ def plan_check(prefix: bytes, edges: Graph) -> CheckPlan:
             status = "single_cover"
         else:
             status = "check_available"
+    checks = minimax_checks(rivals)
+    if include_redundant:
+        rivals = parent_supersets(parents, rivals)
+        if len(rivals) > 1 and not checks:
+            status = "unresolved"
     return CheckPlan(
         prefix_sha256=digest,
         graph_sha256=graph,
@@ -207,5 +215,5 @@ def plan_check(prefix: bytes, edges: Graph) -> CheckPlan:
         self_loops=sum(a == b for a, b in edges),
         status=status,
         rivals=rivals,
-        checks=minimax_checks(rivals),
+        checks=checks,
     )

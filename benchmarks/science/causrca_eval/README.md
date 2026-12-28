@@ -260,3 +260,26 @@ cases supplied one empty family and eight singletons with two wrong. No
 policy increased uniquely correct outcomes. The supplied diagnosis horizon,
 three exposed scenarios and simulated answers preclude a field performance
 claim or an estimate of inspection reliability.
+
+### Exploratory sensitivity to minimality
+
+After recording the primary failures in `06ce074b84a6d7471c71b7c83381c3965cd1ac4a`,
+we tested one alternative assumption on the same exposed cases. A manipulated
+channel may be redundant for explaining the alarm pattern. Keep every cover
+of at most three distinct non-alarm direct parents of active alarms. Every
+finite cover contains a minimal one. Generate supersets within that parent
+universe, then deduplicate. A channel associated only with an inactive alarm
+cannot enter the set. No ground truth expands the graph.
+
+The same networkless action freezes the second profile in
+`sensitivity.jsonl`. Replay exactly the original inspections, including
+the decision to skip a check. Minimax continues to refer to the primary
+profile. The broader profile can remain unresolved even before requesting
+an inspection. Verify every plan and the equality of inspection choices
+before opening the manipulated sets. Keep `sensitivity_grades.jsonl` and
+`sensitivity_summary.json` private alongside the original results. The
+number of possible sets can rise to the sum of the first three positive
+binomial coefficients for the candidate count. The profile keeps the
+same inspection budget while increasing enumeration and storage costs.
+No automatic diagnosis follows, even with one surviving set. Independent
+support for the hypothesis family remains necessary.

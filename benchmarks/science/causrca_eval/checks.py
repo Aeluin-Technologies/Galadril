@@ -20,7 +20,7 @@ _MAX_FAULTS = 3
 
 
 class CheckPlan(BaseModel):
-    """Conditional fault sets and all tied minimax checks for one input cut."""
+    """Conditional fault sets with checks frozen under the minimal model."""
 
     model_config = ConfigDict(frozen=True, strict=True, extra="forbid")
     prefix_sha256: str
@@ -34,6 +34,7 @@ class CheckPlan(BaseModel):
         "beyond_budget",
         "single_cover",
         "check_available",
+        "unresolved",
     ]
     rivals: Rivals = ()
     checks: tuple[str, ...] = ()
@@ -100,3 +101,19 @@ def minimax_checks(rivals: Rivals) -> tuple[str, ...]:
     return tuple(
         sorted(key for key, gain in gains.items() if gain == best and gain)
     )
+
+
+def parent_supersets(parents: tuple[set[str], ...], minimal: Rivals) -> Rivals:
+    """Expand only within active parents, preserving the original size cap.
+
+    Every finite cover contains an inclusion-minimal cover. Distinct minimal
+    seeds can yield the same superset, which must count only once.
+    """
+    candidates = set[str]().union(*parents)
+    covers = set(minimal)
+    for seed in minimal:
+        remaining = sorted(candidates.difference(seed))
+        for size in range(1, _MAX_FAULTS - len(seed) + 1):
+            for extra in combinations(remaining, size):
+                covers.add(tuple(sorted((*seed, *extra))))
+    return tuple(sorted(covers, key=lambda group: (len(group), group)))

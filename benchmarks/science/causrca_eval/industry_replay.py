@@ -1,6 +1,7 @@
 """Private grader for the already exposed causRCA timed diagnosis cases."""
 
 import json
+from dataclasses import dataclass, field
 from pathlib import Path
 from statistics import fmean
 from tempfile import TemporaryDirectory
@@ -33,6 +34,65 @@ def _summary(grades: list[Grade]) -> dict[str, int | float | None]:
     }
 
 
+@dataclass(slots=True)
+class _InspectionResults:
+    groups: dict[str, list[Assessment]] = field(default_factory=dict)
+    ledger: list[str] = field(default_factory=list)
+
+    def record(
+        self,
+        case: Recording,
+        pair: Pair,
+        plan: CheckPlan,
+        actual: tuple[str, ...],
+    ) -> None:
+        for method, inspection in (
+            ("none", None),
+            ("expert_first", next(iter(pair.expert.ranking), None)),
+            ("minimax", next(iter(plan.checks), None)),
+        ):
+            assessment = assess(plan, actual, inspection)
+            for cohort in ("all", case.system):
+                self.groups.setdefault(f"{method}/{cohort}", []).append(
+                    assessment
+                )
+            self.ledger.append(
+                json.dumps(
+                    dict(
+                        prefix_sha256=pair.prefix_sha256,
+                        system=case.system,
+                        scenario=case.scenario,
+                        run=case.run,
+                        status=plan.status,
+                        method=method,
+                        inspection=inspection,
+                        exact=assessment.exact,
+                        channel_recall=assessment.channel_recall,
+                        worst_remaining=assessment.worst_remaining,
+                        false_rivals=assessment.false_rivals,
+                    )
+                )
+            )
+
+    def save(self, stem: str) -> None:
+        publish(
+            f"{stem}_grades.jsonl", ("\n".join(self.ledger) + "\n").encode()
+        )
+        results = {
+            key: summarize(values) for key, values in self.groups.items()
+        }
+        for key, result in results.items():
+            print(
+                "simulated perfect membership",
+                stem,
+                key,
+                json.dumps(result, sort_keys=True),
+            )
+        publish(
+            f"{stem}_summary.json", json.dumps(results, sort_keys=True).encode()
+        )
+
+
 def main() -> None:
     """Bind all frozen prefixes to test runs before accessing fault labels."""
     root = Path("benchmarks/science")
@@ -43,6 +103,9 @@ def main() -> None:
     check_bytes = (root / "causrca_eval/checks.jsonl").read_bytes()
     publish("checks.jsonl", check_bytes)
     plans = check_bytes.splitlines()
+    alternative_bytes = (root / "causrca_eval/sensitivity.jsonl").read_bytes()
+    publish("sensitivity.jsonl", alternative_bytes)
+    alternatives = alternative_bytes.splitlines()
     graph = tuple((e.source, e.target) for e in expert_edges(source, "full"))
     print(
         "expert graph rows",
@@ -54,8 +117,8 @@ def main() -> None:
     )
     inventory = recordings(source)
     replies = root / "pilot/replay/batches"
-    bound: list[tuple[Recording, Pair, CheckPlan]] = []
-    if len(plans) != 14 or len(pairs) != 14:
+    bound: list[tuple[Recording, Pair, CheckPlan, CheckPlan]] = []
+    if len(plans) != 14 or len(pairs) != 14 or len(alternatives) != 14:
         raise ValueError("unexpected number of frozen cases")
     with TemporaryDirectory() as work:
         for system, (batch, count) in zip(SYSTEMS, BATCHES, strict=True):
@@ -74,45 +137,31 @@ def main() -> None:
                 plan = plan_check(body, graph)
                 if plans[len(bound)] != plan.model_dump_json().encode():
                     raise ValueError("inspection plan substitution")
+                expanded = plan_check(body, graph, include_redundant=True)
+                if (
+                    expanded.checks != plan.checks
+                    or alternatives[len(bound)]
+                    != expanded.model_dump_json().encode()
+                ):
+                    raise ValueError(
+                        "sensitivity plan or inspection substitution"
+                    )
                 if pair != freeze_pair(batch, index, body, left, right):
                     raise ValueError(
                         "diagnosis or worker response substitution"
                     )
-                bound.append((case, pair, plan))
+                bound.append((case, pair, plan, expanded))
     if len(bound) != len(pairs) or len(bound) != 14:
         raise ValueError("incomplete or duplicated test cohort")
 
     groups: dict[str, list[Grade]] = {}
     ledger: list[str] = []
-    checks: dict[str, list[Assessment]] = {}
-    check_ledger: list[str] = []
-    for case, pair, plan in bound:
+    primary = _InspectionResults()
+    sensitivity = _InspectionResults()
+    for case, pair, plan, expanded in bound:
         actual = truth(source, case.selection)
-        for method, inspection in (
-            ("none", None),
-            ("expert_first", next(iter(pair.expert.ranking), None)),
-            ("minimax", next(iter(plan.checks), None)),
-        ):
-            assessment = assess(plan, actual, inspection)
-            for cohort in ("all", case.system):
-                checks.setdefault(f"{method}/{cohort}", []).append(assessment)
-            check_ledger.append(
-                json.dumps(
-                    dict(
-                        prefix_sha256=pair.prefix_sha256,
-                        system=case.system,
-                        scenario=case.scenario,
-                        run=case.run,
-                        status=plan.status,
-                        method=method,
-                        inspection=inspection,
-                        exact=assessment.exact,
-                        channel_recall=assessment.channel_recall,
-                        worst_remaining=assessment.worst_remaining,
-                        false_rivals=assessment.false_rivals,
-                    )
-                )
-            )
+        primary.record(case, pair, plan, actual)
+        sensitivity.record(case, pair, expanded, actual)
         for mode, diagnosis in (
             ("autonomous", pair.autonomous),
             ("expert", pair.expert),
@@ -137,15 +186,8 @@ def main() -> None:
                         )
                     )
                 )
-    publish("check_grades.jsonl", ("\n".join(check_ledger) + "\n").encode())
-    results = {key: summarize(values) for key, values in checks.items()}
-    for key, result in results.items():
-        print(
-            "simulated perfect membership",
-            key,
-            json.dumps(result, sort_keys=True),
-        )
-    publish("check_summary.json", json.dumps(results, sort_keys=True).encode())
+    primary.save("check")
+    sensitivity.save("sensitivity")
     publish("grades.jsonl", ("\n".join(ledger) + "\n").encode())
     summary = {key: _summary(values) for key, values in groups.items()}
     for mode in ("autonomous", "expert"):
