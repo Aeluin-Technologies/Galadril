@@ -18,6 +18,8 @@ _COLUMNS = {
     "graph": "text",
     "kind": "text",
     "status": "text",
+    "method": "text",
+    "detail": "text",
     "run": "text",
     "samples": "integer",
     "value": "decimal",
@@ -104,6 +106,14 @@ def _check_proposals(parsed: dict[str, object]) -> None:
     for offset in require_sequence(dossier["context"], "search"):
         claim(offset, "")
     proposals = require_sequence(dossier["proposals"], "proposals")
+    _, raw_provider = require_sequence(parsed["methods"], "providers")
+    provider = require_mapping(raw_provider, "structural provider")
+    assert provider["identification"] == "dowhy.backdoor"
+    assert (provider["name"], provider["version"]) == (
+        ("amarth.conditional", "6")
+        if plan.get("modifier")
+        else ("amarth.additive", "2")
+    )
     for graph, raw in zip(graphs, proposals, strict=True):
         proposal = require_mapping(raw, "proposal")
         name = graph["name"]
@@ -118,18 +128,34 @@ def _check_proposals(parsed: dict[str, object]) -> None:
             assert claim(offset, name)["kind"] == "hypothesis"
         (raw_verdict,) = require_sequence(proposal["verdicts"], "verdicts")
         verdict = require_mapping(raw_verdict, "method verdict")
+        assert verdict["method"] == provider["name"]
         assert verdict["formal"] == verdict["refutation"] == "unassessed"
+        refused = name in ("hidden", "shared")
         assert verdict["identification"] == (
-            "abstained" if name == "hidden" else "identified"
+            "abstained" if refused else "identified"
         )
         assert verdict["estimation"] == (
-            "unassessed" if name == "hidden" else "estimated"
+            "unassessed" if refused else "estimated"
         )
+        decisions: list[object] = []
         for offset in require_sequence(verdict["records"], "provider evidence"):
             row = claim(offset, name)
             assert row["method"] == verdict["method"]
-            if name == "hidden":
-                assert row["detail"] == "missing_assumptions"
+            if row["kind"] == "identification":
+                assert row["status"] == verdict["identification"]
+                decisions.append(row["detail"])
+            if refused:
+                assert row["status"] == "abstained"
+                assert row["value"] is None
+        # Z is the common cause in one study and only the moderator in the
+        # randomized panel. The conditional receipt must include it either way.
+        if name == "hidden":
+            assert decisions == ["missing_assumptions"]
+        elif name == "shared":
+            assert decisions == ["latent_backdoor_not_excluded"]
+            assert proposal["next_step"] == "investigate_shared_causes"
+        else:
+            assert decisions == ["dowhy_backdoor:[z]"]
     assert claimed == set(range(len(records)))
 
 
@@ -163,7 +189,7 @@ async def project_study(
     for row, raw in zip(rows, records, strict=True):
         expected = require_mapping(raw, "signed record")
         assert row["run"] == run
-        for field in ("graph", "kind", "status"):
+        for field in ("graph", "kind", "status", "method", "detail"):
             assert row[field] == expected[field]
         assert row["samples"] == str(expected["samples"])
         for field in ("value", "lower", "upper"):
