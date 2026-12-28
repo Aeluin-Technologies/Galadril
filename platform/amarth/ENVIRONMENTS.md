@@ -15,6 +15,12 @@ the projection. Treat a repeated subject or jointly sampled group as one
 cluster. This profile refuses multiple rows from the same cluster. It cannot
 discover undisclosed grouping or resolve aliases from the numerical values.
 
+Parent and outcome measurements are finite IEEE 754 binary64 values. The
+adapter accepts integer inputs only when conversion is exact. Decimal
+fractions supplied as floating-point JSON numbers already have binary64
+semantics at decoding. The host must preserve the original measurement
+precision and units in its projection and decline incompatible sources.
+
 Each context must carry an assignment record and an explicit exogeneity
 declaration. A new source or time window alone is insufficient. Refuse an
 unknown assignment, a regime inferred from these data or a policy responding
