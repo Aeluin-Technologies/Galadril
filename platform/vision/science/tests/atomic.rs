@@ -8,13 +8,13 @@ use anyhow::{Result, ensure};
 use eskg_core::Key;
 use eskg_postgres::*;
 use eskg_science::Dossier;
-use eskg_storage_fixture::{connect, start, tenant};
-use galadril_vision::StagingAdmission;
+use eskg_storage_fixture::{connect, crash_and_reopen, start, tenant};
 use galadril_vision::ledger::{
     Claim, ExecutionCommand, ExecutionLease, ExecutionLedger, LeaseDuration,
 };
 use galadril_vision::ledger_postgres::PostgresExecutionLedger;
 use galadril_vision::publication::PublicationId;
+use galadril_vision::{StagingAdmission, StudyExecution};
 use uuid::Uuid;
 use vision_science::{Study, activation_request};
 
@@ -141,6 +141,14 @@ async fn marker(
 
 #[tokio::test]
 async fn activation_and_execution_share_one_decision() -> Result<()> {
+    let replay =
+        tokio::process::Command::new("platform/amarth/tests/replay_trial")
+            .kill_on_drop(true)
+            .output()
+            .await?;
+    ensure!(replay.status.success());
+    let (old, new) = paired_fixture::verified_replays(&replay.stdout)
+        .map_err(|_| Refused)?;
     let (db, options) = start().await?;
     let mut conn = connect(&options).await?;
     sqlx::raw_sql(include_str!("../../../eskg/postgres/schema.sql"))
@@ -160,7 +168,14 @@ async fn activation_and_execution_share_one_decision() -> Result<()> {
         LeaseDuration::new(Duration::from_secs(60))?,
     )
     .await?;
-    let (old, new) = paired_fixture::revisions().map_err(|_| Refused)?;
+    let retired = claim(&ledger, 1).await?;
+    let mut tx = tenant(&mut conn, "tenant0").await?;
+    let expired = sqlx::query(
+        "UPDATE public.pipeline_executions SET lease_expires_at = clock_timestamp()
+            WHERE idempotency_key=$1",
+    ).bind(retired.command().idempotency_key()).execute(&mut *tx).await?;
+    ensure!(expired.rows_affected() == 1);
+    tx.commit().await?;
     let lease = claim(&ledger, 1).await?;
     let other = claim(&ledger, 3).await?;
     let first = command(&old, lease.command(), Head::GENESIS)?;
@@ -175,6 +190,13 @@ async fn activation_and_execution_share_one_decision() -> Result<()> {
     );
     let at = study.record(connect(&options).await?).await?;
     let candidate = old.candidate(at);
+    ensure!(
+        study
+            .activate(connect(&options).await?, &retired, &candidate)
+            .await
+            .is_err()
+    );
+    marker(&mut conn, &lease, None).await?;
     ensure!(
         study
             .activate(connect(&options).await?, &other, &candidate)
@@ -241,25 +263,47 @@ async fn activation_and_execution_share_one_decision() -> Result<()> {
     sqlx::query("SELECT set_config('app.eskg_domain','oats',true)")
         .execute(&mut *tx)
         .await?;
-    let damage = sqlx::query(
-        "UPDATE public.pipeline_executions SET study_anchor=$2 WHERE idempotency_key=$1",
-    ).bind(other.command().idempotency_key()).bind(head.digest.as_slice())
-        .execute(&mut *tx).await?;
-    ensure!(damage.rows_affected() == 1);
+    let scope = StudyExecution::new(other.command(), CACHE)?;
+    ensure!(scope.verify(&mut tx, &head.digest).await.is_err());
+    scope.verify(&mut tx, &next.digest).await?;
     tx.commit().await?;
-    ensure!(ledger.effect_result(&other).await.is_err());
-    ensure!(
-        update
-            .current(connect(&options).await?, next)
+    for sql in [
+        "UPDATE public.pipeline_executions SET study_anchor=sha256(study_anchor) WHERE idempotency_key=$1",
+        "UPDATE public.pipeline_executions SET study_domain=NULL,study_anchor=NULL WHERE idempotency_key=$1",
+        "DELETE FROM public.pipeline_executions WHERE idempotency_key=$1",
+    ] {
+        let mut tx = tenant(&mut conn, "tenant0").await?;
+        sqlx::query("SELECT set_config('app.eskg_domain','oats',true)")
+            .execute(&mut *tx)
+            .await?;
+        let failure = sqlx::query(sql)
+            .bind(other.command().idempotency_key())
+            .execute(&mut *tx)
             .await
-            .is_err()
-    );
+            .err()
+            .ok_or(Refused)?;
+        let error = failure.as_database_error().ok_or(Refused)?;
+        ensure!(error.code().as_deref() == Some("23514"));
+        tx.rollback().await?;
+    }
+    ensure!(ledger.effect_result(&other).await.is_err());
+    ledger.close().await;
+    drop(conn);
+    let options = crash_and_reopen(&db).await?;
+    let mut conn = connect(&options).await?;
+    marker(&mut conn, &lease, Some(head)).await?;
+    marker(&mut conn, &other, Some(next)).await?;
+    ensure!(study.current(connect(&options).await?, head).await.is_err());
+    let reopened = update.current(connect(&options).await?, next).await?;
+    ensure!(reopened.head == next && reopened.result == new.candidate(at));
     ensure!(
         update
             .activate(connect(&options).await?, &other, &new.candidate(at))
             .await
             .is_err()
     );
-    ledger.close().await;
+    println!(
+        "COUPLED_STUDY revisions=2 expired_leases=1 rollbacks=3 denied_rewrites=3 wal_restarts=1"
+    );
     Ok(())
 }
