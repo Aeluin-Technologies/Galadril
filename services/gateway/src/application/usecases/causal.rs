@@ -783,10 +783,40 @@ mod tests {
     #[tokio::test]
     async fn study_input_rechecks_reader_and_receipt_without_recursive_release()
     -> Result<()> {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct InputCheck(AtomicUsize);
+        #[async_trait::async_trait]
+        impl CausalRelease for InputCheck {
+            fn authenticate_input(
+                &self,
+                _: &str,
+                _: &CausalEnvelope,
+            ) -> Result<()> {
+                ensure!(
+                    self.0.fetch_add(1, Ordering::SeqCst) == 0,
+                    "Invalidated receipt"
+                );
+                Ok(())
+            }
+
+            async fn authorize(
+                &self,
+                _: &str,
+                _: &str,
+                _: &QueryContext,
+                _: &CausalEnvelope,
+                _: &[&str],
+            ) -> Result<()> {
+                anyhow::bail!("Unexpected recursive release")
+            }
+        }
+
+        let verifier = Arc::new(InputCheck(AtomicUsize::new(0)));
         let service = CausalService::with_release(
             Arc::new(Runs),
             Arc::new(Access),
-            Arc::new(Release),
+            verifier.clone(),
         );
         let context = QueryContext::default();
         let digest = format!("{:x}", Sha256::digest("evt_private"));
@@ -810,6 +840,20 @@ mod tests {
                 allowed
             );
         }
+        assert_eq!(verifier.0.load(Ordering::SeqCst), 1);
+        assert!(
+            service
+                .check_study_input(
+                    "tenant_a",
+                    "study_reader",
+                    &context,
+                    "entity_a",
+                    &pin
+                )
+                .await
+                .is_err()
+        );
+        assert_eq!(verifier.0.load(Ordering::SeqCst), 2);
         Ok(())
     }
 
