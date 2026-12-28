@@ -6,11 +6,13 @@ from pathlib import Path
 
 from amarth.trials.paired import study
 from amarth.trials.transfer import present
+from eskg.capacity.resources import emit, sample
 
 
 def main() -> None:
     """Emit two bounded records. Neither record chooses the trusted manifest."""
     data = Path(__file__).with_name("fixtures")
+    emit("worker", sample())
     raw = (data / "yates.oats.txt").read_bytes()
     protocol = (data.parents[1] / "PAIRED_TRIAL.md").read_bytes()
     archive = (data / "yates.replay.json").read_bytes()

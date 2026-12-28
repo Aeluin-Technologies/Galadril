@@ -7,6 +7,7 @@ from dataclasses import asdict
 from importlib.metadata import version
 from pathlib import Path
 
+from eskg.capacity.resources import emit, sample
 from report import summarize
 from static_panel import METHODS, Trial, evaluate
 
@@ -14,6 +15,7 @@ from static_panel import METHODS, Trial, evaluate
 def main() -> None:
     """Archive each trial before checking replay integrity across the panel."""
     output = Path(os.environ["TEST_UNDECLARED_OUTPUTS_DIR"])
+    emit("worker", sample())
     clean = True
     with (
         (output / "trials.jsonl").open("w", encoding="utf-8") as archive,

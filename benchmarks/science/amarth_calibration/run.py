@@ -10,6 +10,7 @@ from resource import RUSAGE_SELF, getrusage
 from statistics import median
 
 import numpy as np
+from eskg.capacity.resources import emit, sample
 
 from science.amarth_calibration.experiment import (
     DIGEST,
@@ -70,6 +71,7 @@ def _median_bias(cells: list[Summary], *, slope: bool) -> float | None:
 
 def _run(phase: str, output: Path) -> None:
     design = load()
+    emit("worker", sample())
     count = design.replicates[phase]
     (output / "protocol.json").write_bytes(MANIFEST.read_bytes())
     report: dict[str, object] = {"protocol_sha256": DIGEST, "phase": phase}
