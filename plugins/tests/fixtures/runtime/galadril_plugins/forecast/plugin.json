@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "id": "forecast",
+  "version": "1.0.0",
+  "capabilities": [],
+  "bindings": {},
+  "ontologies": [
+    {
+      "id": "forecast.core",
+      "name": "core",
+      "version": "1.0.0",
+      "files": [
+        "core.gol"
+      ],
+      "requires_plugins": {}
+    }
+  ],
+  "requires": {
+    "survey": "1.0.0"
+  }
+}
