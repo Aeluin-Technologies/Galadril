@@ -105,3 +105,29 @@ Reuse platform/amarth/adapters/population/consumer.rs and tests/static_panel whe
 The pinned tests/population fixture and trials/population_effect.py use a fixed register and synthetic
 pair score. Require a reviewed new input adapter and actual score provenance. Never reuse their answers.
 Verify fresh transfer grants and independent proof formats for refusals and graphs before persistence.
+
+## Ambiguity and shift controls
+
+Keep the faithful Gaussian controls distinct from the following stress families.
+Use the [private follow-up profile](../../../../platform/amarth/INVESTIGATION.md)
+as a regression for admissible requests. Never count that fixture as holdout evidence.
+
+* [Olko et al., ICML 2025](https://proceedings.mlr.press/v267/olko25a.html)
+  study penalized likelihood in neural discovery. Their limits do not quantify
+  PC or FCI here. Cross exact and near cancellation with sample size. Score
+  adjacency F1, compelled orientations, whole-class recovery, false unique
+  conclusions and unresolved contrasts separately. Break out unfaithful cases
+  as assumption stress. Do not supply the true cancellation flag to a method.
+* [Castri et al., 2024](https://doi.org/10.1002/aisy.202400181)
+  motivate a separate mixed time-series arm. Preserve source, assignment
+  mechanism, targets, timing, duration, adherence and context. Compare to
+  passive observation at matched cost on untouched environments. Withhold
+  or corrupt intervention metadata as a refusal test. Do not pool time windows
+  as randomized assignments. CAnDOIT remains a candidate for evaluation.
+* [Barboza et al., 2026, preprint](https://arxiv.org/abs/2609.25340)
+  motivate distinct generators for exogenous shift, hidden common-cause
+  shift, intermediate mechanism change and target change. Include matched
+  observable shifts with rival origins and unchanged-law controls. Record false
+  attribution and unsafe historical reuse alongside detection delay. Require
+  independent context or a justified experiment before attributing a shift.
+  A distribution alarm alone leaves the mechanism unresolved.
