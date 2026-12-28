@@ -5,7 +5,13 @@ from dataclasses import dataclass
 
 from amarth.inquiry import RevisionPlan
 from amarth.observations import ObservationWindow
-from amarth.study import Investigation, Report, method_identity, plan_revision
+from amarth.study import (
+    Investigation,
+    Report,
+    method_identity,
+    plan_revision,
+    replay_revision,
+)
 from galadril_ontology import GolDenied, GolEffect
 from galadril_vision.common.exceptions import GaladrilVisionError
 
@@ -19,6 +25,7 @@ class Predecessor:
     """Keep the original read for reauthorization alongside the document digest."""
 
     read: GolEffect
+    run: str
     raw: str
     guide: RevisionPlan
     receipt: str
@@ -30,9 +37,10 @@ class Predecessor:
         raw: str,
         plan: Investigation,
         bucket_seconds: float,
+        run: str,
     ) -> "Predecessor":
         """Check the same question after GOL admission, before any cache lookup."""
-        if not read.receipt:
+        if not read.receipt or run != plan.previous_run:
             raise GolDenied("Invalid investigation predecessor")
         try:
             guide = plan_revision(plan, bucket_seconds, raw)
@@ -40,6 +48,7 @@ class Predecessor:
             raise GolDenied("Invalid investigation predecessor") from None
         return cls(
             read=read,
+            run=run,
             raw=raw,
             guide=guide,
             receipt=hashlib.sha256(read.receipt.encode()).hexdigest(),
@@ -59,14 +68,14 @@ def study_summary(
     if len(encoded) > 1_048_576:
         raise CausalJobError("Investigation exceeds evidence budget")
     try:
-        checked = Report.model_validate_json(encoded, strict=True)
-        expected = (
-            plan_revision(plan, window.bucket.total_seconds(), parent.raw)
+        checked = (
+            replay_revision(parent.run, parent.raw, document)
             if parent is not None
-            else None
+            else Report.model_validate_json(encoded, strict=True)
         )
     except ValueError:
         raise GolDenied("Invalid investigation result") from None
+    expected = parent.guide if parent else None
     if (
         checked.plan != plan
         or checked.methods != method_identity(plan)
