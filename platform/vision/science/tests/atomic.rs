@@ -9,6 +9,7 @@ use eskg_core::Key;
 use eskg_postgres::*;
 use eskg_science::Dossier;
 use eskg_storage_fixture::{connect, start, tenant};
+use galadril_vision::StagingAdmission;
 use galadril_vision::ledger::{
     Claim, ExecutionCommand, ExecutionLease, ExecutionLedger, LeaseDuration,
 };
@@ -21,6 +22,7 @@ const CACHE: [u8; 32] = [9; 32];
 
 struct Host {
     deny: Cell<Option<Stage>>,
+    refused: Cell<Option<Stage>>,
 }
 
 impl Authority for Host {
@@ -46,7 +48,11 @@ impl Guard for &Host {
         _: Action<'_>,
         _: Option<&State>,
     ) -> bool {
-        self.deny.get() != Some(stage)
+        if self.deny.get() == Some(stage) {
+            self.refused.set(Some(stage));
+            return false;
+        }
+        true
     }
 }
 
@@ -112,6 +118,9 @@ async fn marker(
     expected: Option<Head>,
 ) -> Result<()> {
     let mut tx = tenant(conn, "tenant0").await?;
+    sqlx::query("SELECT set_config('app.eskg_domain','oats',true)")
+        .execute(&mut *tx)
+        .await?;
     let intact: bool = sqlx::query_scalar(
         "SELECT status='running' AND sink_effect_committed = ($2::bytea IS NOT NULL)
            AND (effect_marker_xid IS NOT NULL) = sink_effect_committed
@@ -157,6 +166,7 @@ async fn activation_and_execution_share_one_decision() -> Result<()> {
     let first = command(&old, lease.command(), Head::GENESIS)?;
     let host = Host {
         deny: Cell::new(None),
+        refused: Cell::new(None),
     };
     let study = Study::bind(&host, &old, &first, lease.command(), CACHE)?;
     ensure!(Study::bind(&host, &old, &first, other.command(), CACHE).is_err());
@@ -179,6 +189,7 @@ async fn activation_and_execution_share_one_decision() -> Result<()> {
                 .await
                 .is_err()
         );
+        ensure!(host.refused.take() == Some(stage));
         host.deny.set(None);
         marker(&mut conn, &lease, None).await?;
         ensure!(study.record(connect(&options).await?).await? == at);
@@ -188,6 +199,12 @@ async fn activation_and_execution_share_one_decision() -> Result<()> {
         .activate(connect(&options).await?, &lease, &candidate)
         .await?;
     marker(&mut conn, &lease, Some(head)).await?;
+    ensure!(ledger.effect_result(&lease).await.is_err());
+    ensure!(ledger.prepared_completion(
+        &lease, &StagingAdmission::parse("approved")?,
+    ).await.is_err());
+    ensure!(ledger.claim_execution(lease.command()).await.is_err());
+    ensure!(ledger.effect_result(&other).await?.is_none());
     ensure!(
         study
             .activate(connect(&options).await?, &lease, &candidate)
@@ -214,9 +231,23 @@ async fn activation_and_execution_share_one_decision() -> Result<()> {
     );
 
     let mut tx = tenant(&mut conn, "tenant0").await?;
-    sqlx::query("UPDATE public.pipeline_executions SET study_anchor=NULL WHERE idempotency_key=$1")
-        .bind(other.command().idempotency_key()).execute(&mut *tx).await?;
+    sqlx::query("SELECT set_config('app.eskg_domain','foreign',true)")
+        .execute(&mut *tx)
+        .await?;
+    let rows: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM public.pipeline_executions WHERE idempotency_key=$1",
+    ).bind(other.command().idempotency_key()).fetch_one(&mut *tx).await?;
+    ensure!(rows == 0);
+    sqlx::query("SELECT set_config('app.eskg_domain','oats',true)")
+        .execute(&mut *tx)
+        .await?;
+    let damage = sqlx::query(
+        "UPDATE public.pipeline_executions SET study_anchor=$2 WHERE idempotency_key=$1",
+    ).bind(other.command().idempotency_key()).bind(head.digest.as_slice())
+        .execute(&mut *tx).await?;
+    ensure!(damage.rows_affected() == 1);
     tx.commit().await?;
+    ensure!(ledger.effect_result(&other).await.is_err());
     ensure!(
         update
             .current(connect(&options).await?, next)
