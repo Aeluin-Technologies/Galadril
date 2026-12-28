@@ -13,6 +13,8 @@ py_library(
     imports = ["../.."],
     visibility = [
         "//benchmarks/science/amarth_calibration:__pkg__",
+        "//benchmarks/science/cooperation:__pkg__",
+        "//benchmarks/science/investigation_cost:__pkg__",
         "//benchmarks/science/registers:__pkg__",
         "//platform/amarth/tests:__subpackages__",
     ],
