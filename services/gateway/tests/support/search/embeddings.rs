@@ -158,7 +158,7 @@ async fn incompatible_space_or_modality_never_starts_inference() -> Result<()>
 {
     let search = SearchService::new(
         Arc::new(MemoryStates),
-        Arc::new(MemorySearch),
+        Arc::new(MemorySearch::default()),
         Arc::new(MemoryEmbedding),
         TestAuthorization::new(AuthorizationDecision::Allow),
     );

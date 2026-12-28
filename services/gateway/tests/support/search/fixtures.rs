@@ -16,6 +16,7 @@ use crate::domain::profiled_embedding::ProfiledEmbedding;
 
 enum SearchGrants {
     EntityOnlyAuthorization,
+    PublicEvents,
     HideEvent(&'static str),
     WithdrawProfile(std::sync::atomic::AtomicBool),
     OncePerEvent(std::sync::atomic::AtomicBool),
@@ -70,6 +71,9 @@ impl Authorization for SearchGrants {
                     !seen.load(std::sync::atomic::Ordering::Acquire)
             },
             Self::EntityOnlyAuthorization => resource_type != "event",
+            Self::PublicEvents => {
+                resource_type != "event" || resource_id.starts_with("public-")
+            },
             Self::HideEvent(id) => {
                 resource_type != "event" || resource_id != *id
             },
@@ -135,7 +139,10 @@ impl EntityStateStore for MemoryStates {
     }
 }
 
-struct MemorySearch;
+#[derive(Default)]
+struct MemorySearch {
+    hidden: usize,
+}
 
 impl MemorySearch {
     async fn fetch_evidence(
@@ -278,11 +285,38 @@ impl SearchStore for MemorySearch {
     async fn search_events(
         &self,
         tenant_id: &str,
+        event_type: Option<&str>,
+        text: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<EventRow>> {
+        self.search_events_page(tenant_id, event_type, text, limit, 0)
+            .await
+    }
+
+    async fn search_events_page(
+        &self,
+        tenant_id: &str,
+        event_type: Option<&str>,
         _: Option<&str>,
-        _: Option<&str>,
-        _: usize,
+        limit: usize,
+        offset: u32,
     ) -> Result<Vec<EventRow>> {
         ensure!(tenant_id == "tenant_a");
+        if event_type == Some("projection") {
+            return Ok((0..self.hidden)
+                .map(|index| format!("private-{index}"))
+                .chain(["public-a".to_owned(), "public-b".to_owned()])
+                .skip(usize::try_from(offset)?)
+                .take(limit)
+                .map(|event_id| EventRow {
+                    event_id,
+                    event_type: "projection".to_owned(),
+                    event_time_ms: 2,
+                    properties: serde_json::json!({"gol_receipt": "private"}),
+                })
+                .collect());
+        }
+        ensure!(offset == 0);
         Ok(vec![EventRow {
             event_id: "event-1".to_owned(),
             event_type: "changed".to_owned(),
@@ -377,7 +411,7 @@ fn with_auth(authorization: Arc<dyn Authorization>) -> SearchService {
         std::sync::LazyLock::new(|| Arc::new(MemoryEmbedding));
     let search = SearchService::new(
         Arc::new(MemoryStates),
-        Arc::new(MemorySearch),
+        Arc::new(MemorySearch::default()),
         Arc::new(MemoryEmbedding),
         authorization,
     );
