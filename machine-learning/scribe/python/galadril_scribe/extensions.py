@@ -15,6 +15,7 @@ from galadril_pipeline.capabilities import (
     CapabilityKind,
     CapabilityTarget,
 )
+from galadril_plugin_sdk.scribe import MediatedToolset as MediatedToolset
 from opentelemetry import trace
 from opentelemetry.trace import StatusCode
 from pydantic_ai import RunContext
@@ -35,12 +36,6 @@ from structlog.stdlib import get_logger
 from galadril_scribe.dependencies import Dependencies
 from galadril_scribe.errors import ToolFailure, UnavailableToolResult
 from galadril_scribe.workflows import WorkflowToolset
-
-
-class MediatedToolset(FunctionToolset[Dependencies]):
-    """Registered adapters exchange authority through Gateway before MCP calls."""
-
-    replayable_names: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

@@ -14,3 +14,6 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/galadril_plugin_sdk"]
+
+[project.optional-dependencies]
+scribe = ["httpx>=0.28.1", "pydantic-ai-slim==2.62.0"]

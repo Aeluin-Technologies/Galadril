@@ -2061,12 +2061,21 @@ dependencies = [
     { name = "pydantic" },
 ]
 
+[package.optional-dependencies]
+scribe = [
+    { name = "httpx" },
+    { name = "pydantic-ai-slim" },
+]
+
 [package.metadata]
 requires-dist = [
     { name = "galadril-pipeline", editable = "platform/pipeline" },
+    { name = "httpx", marker = "extra == 'scribe'", specifier = ">=0.28.1" },
     { name = "jsonschema", specifier = ">=4.26.0" },
     { name = "pydantic", specifier = ">=2.13.4" },
+    { name = "pydantic-ai-slim", marker = "extra == 'scribe'", specifier = "==2.62.0" },
 ]
+provides-extras = ["scribe"]
 
 [[package]]
 name = "galadril-plugin-utils"
@@ -2133,7 +2142,7 @@ dependencies = [
     { name = "galadril-ontology" },
     { name = "galadril-pipeline" },
     { name = "galadril-plugin-runtime" },
-    { name = "galadril-plugin-sdk" },
+    { name = "galadril-plugin-sdk", extra = ["scribe"] },
     { name = "google-re2" },
     { name = "httpx" },
     { name = "matplotlib" },
@@ -2166,7 +2175,7 @@ requires-dist = [
     { name = "galadril-ontology", editable = "platform/ontology" },
     { name = "galadril-pipeline", editable = "platform/pipeline" },
     { name = "galadril-plugin-runtime", editable = "platform/plugin_runtime" },
-    { name = "galadril-plugin-sdk", editable = "platform/plugin_sdk" },
+    { name = "galadril-plugin-sdk", extras = ["scribe"], editable = "platform/plugin_sdk" },
     { name = "google-re2", specifier = "==1.1.20251105" },
     { name = "httpx", specifier = ">=0.28,<1" },
     { name = "matplotlib", specifier = ">=3.11,<4" },

@@ -272,3 +272,11 @@ Starting with SDK 0.2, import factory arguments and source declarations from
 the host. The configuration library remains a transitive wheel dependency.
 Obtain tenant and revision identity from the host-provided `PluginScope`.
 Never infer authorization from a command or a source declaration.
+
+## Registered workflow tools
+
+Install the `scribe` extra for `galadril_plugin_sdk.scribe`. It supplies task
+and result contracts, toolset declarations and a structural interface to the
+host task graph. Scribe owns scheduling, accounting, checkpoints and execution.
+Ordering a task does not release its output. Supply explicit input IDs to share
+reviewed artifacts. Keep delegated credentials out of prompts and tool schemas.
