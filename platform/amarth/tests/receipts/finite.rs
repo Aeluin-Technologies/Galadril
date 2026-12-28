@@ -8,7 +8,7 @@ use galadril_ontology::knowledge::{Partition, ResultKind};
 use sha2::{Digest, Sha256};
 use study_receipts::{Evidence, Occurrence};
 
-use super::{Error, Study, inspect};
+use super::{Error, ReadRefusal, Study, inspect};
 
 const PLAN: &[u8] = include_bytes!("../fixtures/finite-v1.md");
 const TABLES: usize = 2048;
@@ -142,8 +142,9 @@ pub fn review_finite(mut reader: impl Read) -> Result<(), Error> {
         selection: &selection,
         ..admitted
     };
-    if inspect(&study, admitted, altered).is_ok() {
-        return Err("reordered selection accepted".into());
+    match inspect(&study, admitted, altered) {
+        Err(reason) if reason.is::<ReadRefusal>() => Ok(()),
+        Err(reason) => Err(reason),
+        Ok(_) => Err("reordered selection accepted".into()),
     }
-    Ok(())
 }
