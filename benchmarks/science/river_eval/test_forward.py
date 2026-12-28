@@ -5,6 +5,7 @@ from datetime import datetime, timedelta
 from random import Random
 
 from science.river_eval import Series
+from science.river_eval.grading import paired_scores
 from science.river_eval.forward import histories, predict, revision, verified
 
 
@@ -60,6 +61,41 @@ class ForwardTest(unittest.TestCase):
         for bad in (replies[:1], replies[::-1], replies * 2, (replies[0],) * 2):
             with self.assertRaises(ValueError):
                 verified(requests, bad)
+
+    def test_pairing(self) -> None:
+        """A missing future value excludes that horizon only, in both years."""
+        old = _series()
+        current = _series(2024)
+        values = list(current.values)
+        values[133] = (None, 0.5, 0.25)
+        new = Series(timestamps=current.timestamps, values=tuple(values))
+        first = tuple(map(predict, histories(old)))
+        second = tuple(map(predict, histories(new)))
+        pair = paired_scores(old, new, first, second, 0, 2)
+        self.assertEqual(pair.paired, 1)
+        self.assertEqual(pair.old.missing_targets, 0)
+        self.assertEqual(pair.new.missing_targets, 1)
+        self.assertEqual(pair.old.available, (2, 2, 2))
+        self.assertEqual(pair.old.metrics, pair.new.metrics)
+        self.assertEqual(paired_scores(old, new, first, second, 0, 1).paired, 2)
+        with self.assertRaises(ValueError):
+            paired_scores(old, new, first, second, 0, 0)
+        with self.assertRaises(ValueError):
+            paired_scores(old, new, first, second[:-1], 0, 1)
+
+    def test_no_rank(self) -> None:
+        """Singular histories retain persistence and no invented VAR or AR."""
+        source = _series()
+        flat = Series(
+            timestamps=source.timestamps, values=((3.0, 1.0, 2.0),) * 138
+        )
+        rows = tuple(map(predict, histories(flat)))
+        self.assertIsNone(rows[0].coefs)
+        self.assertEqual(rows[0].ar, (None,) * 3)
+        score = paired_scores(flat, flat, rows, rows, 2, 4)
+        self.assertEqual(score.paired, 0)
+        self.assertEqual(score.old.available, (2, 0, 0))
+        self.assertIsNone(score.old.metrics)
 
     def test_revision(self) -> None:
         """A later level shift cannot be backdated into the first review."""
