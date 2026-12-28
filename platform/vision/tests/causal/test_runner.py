@@ -650,12 +650,17 @@ async def test_causal_observation_uses_signed_values_only(
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("authorized_read", [False, True])
+@pytest.mark.parametrize("target", ["entity:one", "other"])
 async def test_causal_cache_denial_performs_no_unauthorized_database_io(
     authorized_read: bool,
+    target: str,
 ) -> None:
     """Checks that denial precedes the respective cache read or write."""
     client = _Client()
     runner = _causal_runner(client)
+    spec = build_slice_spec_from_step_params(
+        {"target": target, "k_min": 0, "k_max": 0}
+    )
     if authorized_read:
         with (
             patch(
@@ -664,7 +669,7 @@ async def test_causal_cache_denial_performs_no_unauthorized_database_io(
             ),
             pytest.raises(GolDenied),
         ):
-            await runner.run()
+            await runner.run(spec=spec)
     else:
         with (
             pytest.raises(GolDenied),
@@ -673,10 +678,11 @@ async def test_causal_cache_denial_performs_no_unauthorized_database_io(
                 return_value=None,
             ),
         ):
-            await runner.run()
+            await runner.run(spec=spec)
 
-    assert client.connection.statements == 2 * int(authorized_read)
-    if authorized_read:
+    collected = authorized_read and target == "entity:one"
+    assert client.connection.statements == 2 * int(collected)
+    if collected:
         assert "FROM entity_states" in client.connection.calls[0][0]
         assert "SELECT result_summary" in client.connection.calls[1][0]
     assert all(
@@ -740,6 +746,82 @@ def admitted_sql_transport() -> Iterator[None]:
         ),
     ):
         yield
+
+
+@pytest.mark.anyio
+@pytest.mark.usefixtures("admitted_sql_transport")
+@pytest.mark.parametrize("invalid", [float("nan"), float("inf"), -float("inf")])
+async def test_nonfinite_edge_cannot_replay_a_null_property(
+    invalid: float,
+) -> None:
+    """A malformed weight must fail before reading or writing a cache row."""
+    client = _Client()
+    analysis = _ObservationCapture()
+    at = datetime(2026, 6, 1, 12, tzinfo=UTC)
+    edge: dict[str, JsonValue] = {"timestamp": at.isoformat(), "weight": None}
+    runner = _causal_runner(client, k_max=2)
+    with (
+        patch.object(
+            runner,
+            "_graph_window",
+            return_value=(
+                ("one", "two"),
+                ("event",),
+                ((at, "Trial", {"confidence": 0.9}, "one", "event"),),
+                (),
+                (),
+                (("one", "two", "TRIGGERS", edge),),
+            ),
+        ),
+        patch(
+            "galadril_vision.causal.runner.AmarthRouter", return_value=analysis
+        ),
+    ):
+        assert (await runner.run(at=at))["status"] == "success"
+        count = client.connection.statements
+        edge["weight"] = invalid
+        with pytest.raises(GolDenied, match="Causal relationship unavailable"):
+            await runner.run(at=at)
+        assert client.connection.statements == count
+        assert len(analysis.windows) == 1
+
+
+@pytest.mark.anyio
+@pytest.mark.usefixtures("admitted_sql_transport")
+async def test_relationship_replay_preserves_multiplicity_without_row_order() -> (
+    None
+):
+    """AGE does not promise a common enumeration order across reads."""
+    client = _Client()
+    at = datetime(2026, 6, 1, 12, tzinfo=UTC)
+    analysis = _ObservationCapture()
+    edge = ("one", "two", "TRIGGERS", {"timestamp": at.isoformat()})
+    other = ("two", "one", "TRIGGERS", {"timestamp": at.isoformat()})
+    runner = _causal_runner(client, k_max=2)
+    keys: list[object] = []
+    for edges in ((edge, other), (other, edge), (other, edge, edge)):
+        with (
+            patch.object(
+                runner,
+                "_graph_window",
+                return_value=(
+                    ("one", "two"),
+                    ("event",),
+                    ((at, "Trial", {"confidence": 0.9}, "one", "event"),),
+                    (),
+                    (),
+                    edges,
+                ),
+            ),
+            patch(
+                "galadril_vision.causal.runner.AmarthRouter",
+                return_value=analysis,
+            ),
+        ):
+            keys.append((await runner.run(at=at))["cache_key"])
+    first, reversed_order, duplicate = keys
+    assert first == reversed_order
+    assert first != duplicate
 
 
 @pytest.mark.anyio
