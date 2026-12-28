@@ -40,15 +40,15 @@ build:ci --announce_rc
 # Enable BuildBuddy automatically whenever --config=ci is used.
 common:ci --lockfile_mode=error
 build:ci --config=remote
+build:ci --spawn_strategy=remote
+build:ci --strategy=TestRunner=remote
+build:ci --noremote_local_fallback
 build:ci --build_metadata=ROLE=CI
 build:ci --bes_results_url=https://app.buildbuddy.io/invocation/
 build:ci --bes_backend=grpcs://remote.buildbuddy.io
 
 # Use the release compiler settings without varying test inputs by Git commit.
 build:ci-test --nostamp
-# Tests run on the x86_64 host, where Licorne can fetch Cargo dependencies locally.
-build:ci-test --strategy_regexp=Native\ source\ compiling\ 99571d2924f2a53bea10c78b09edab238535ff10\.tar\.gz\ to\ a\ whl=local
-# Image publishing also builds ARM64 wheels, which require native remote execution.
 build:ci-push --extra_execution_platforms=//build:rbe_network_linux_x86_64,//build:rbe_network_linux_arm64
 
 # Tests.
@@ -67,13 +67,14 @@ test:ci-validation --test_tag_filters=integration,-benchmark
 test:ci-validation --nocache_test_results
 test:ci-benchmark --nocache_test_results
 
-# Only matters for tests that actually execute locally.
-test:ci --local_test_jobs=HOST_CPUS*0.75
-
-# Bazel currently cannot execute the final CoverageReport aggregation remotely.
+# Collect each language's coverage inside the remote test with its runfiles.
+# The final remote merger consumes the declared LCOV outputs.
+coverage:ci --noexperimental_split_coverage_postprocessing
+coverage:ci --experimental_fetch_all_coverage_outputs
+coverage:ci --strategy=CoverageReport=remote
+coverage:ci --remote_download_regex=.*(coverage_report.dat|coverage.dat)$
 # Nuxt resolves staged frontend dependencies through their Bazel output paths.
 coverage:ci --remote_download_regex=.*front/.*node_modules/.*
-coverage:ci --strategy=CoverageReport=local
 
 # Release.
 build:release --compilation_mode=opt

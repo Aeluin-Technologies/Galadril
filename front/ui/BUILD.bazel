@@ -103,10 +103,7 @@ js_test(
     copy_data_to_bin = False,
     data = [":verification_sources"],
     entry_point = "tests/build.ts",
-    tags = [
-        "local",
-        "no-sandbox",
-    ],
+    tags = ["no-sandbox"],
 )
 
 js_test(

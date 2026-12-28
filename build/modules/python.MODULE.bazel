@@ -15,6 +15,7 @@ single_version_override(
     patches = [
         "//build/patches:uv-hub-project-namespace.patch",
         "//build/patches:uv-abi3t-wheel-constraint.patch",
+        "//build/patches:uv-native-wheel-network.patch",
     ],
     patch_strip = 1,
 )
@@ -142,6 +143,8 @@ uv.override_package(
     env = {
         "AR": "/usr/bin/ar",
         "MATURIN_NO_INSTALL_RUST": "1",
+        # Only the native wheel action may download the locked Cargo dependencies.
+        "RULES_PY_SDIST_NETWORK": "external",
         "PATH": "$(EXECROOT)/$(RUST_WHEEL_BIN_DIR):/bin:/usr/bin:/usr/local/bin",
         "RUSTC": "$(EXECROOT)/$(RUST_WHEEL_RUSTC)",
         "RUSTFLAGS": "-C linker=/usr/bin/gcc",

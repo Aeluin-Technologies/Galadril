@@ -37,6 +37,41 @@ class SupervisorCoverageDirectoryTest(unittest.TestCase):
                 os.path.samestat(os.fstat(directory), output.stat())
             )
 
+    def test_opens_only_the_derived_remote_coverage_output(self) -> None:
+        output = (
+            self.coverage_root.parent / _TEST_PATH / "launcher_test/_coverage"
+        )
+        output.mkdir(parents=True)
+        with open_bazel_test_coverage_directory(
+            str(output), self.runfiles, _TEST_TARGET
+        ) as directory:
+            self.assertTrue(
+                os.path.samestat(os.fstat(directory), output.stat())
+            )
+
+        for wrong in (
+            output.parent,
+            output.parent.parent / "other_test/_coverage",
+            output / "../_coverage",
+        ):
+            with self.assertRaisesRegex(ValueError, "test output"):
+                with open_bazel_test_coverage_directory(
+                    str(wrong), self.runfiles, _TEST_TARGET
+                ):
+                    self.fail("Opened an unbound remote output")
+
+    def test_rejects_a_symbolic_remote_output(self) -> None:
+        output = (
+            self.coverage_root.parent / _TEST_PATH / "launcher_test/_coverage"
+        )
+        output.parent.mkdir(parents=True)
+        output.symlink_to(self.root, target_is_directory=True)
+        with self.assertRaises(OSError):
+            with open_bazel_test_coverage_directory(
+                str(output), self.runfiles, _TEST_TARGET
+            ):
+                self.fail("Followed a symbolic remote output")
+
     def test_rejects_an_existing_directory_outside_this_test(self) -> None:
         wrong = self.coverage_root / _TEST_PATH / "other_test/test"
         wrong.mkdir(parents=True)
