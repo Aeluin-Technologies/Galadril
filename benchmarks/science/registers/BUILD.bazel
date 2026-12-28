@@ -60,3 +60,27 @@ py_test(
     tags = ["manual", "integration"],
     deps = [":exchange", ":provider"],
 )
+
+py_library(
+    name = "estimation",
+    testonly = True,
+    srcs = ["estimation.py"],
+    imports = ["../.."],
+    deps = [
+        ":decisions",
+        "//platform/amarth/src/amarth",
+        "@pip//dowhy",
+        "@pip//networkx",
+        "@pip//pandas",
+        "@pip//pydantic",
+    ],
+)
+
+py_test(
+    name = "estimation_test",
+    size = "medium",
+    srcs = ["estimation_test.py"],
+    env = _ENV,
+    legacy_create_init = False,
+    deps = [":estimation"],
+)
