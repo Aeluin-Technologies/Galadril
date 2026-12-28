@@ -1,0 +1,8 @@
+# This boundary is compiled in the pinned LI workspace, against its own
+# types and codec. No alternate decoder or production dependency is needed.
+filegroup(
+    name = "consumer",
+    testonly = True,
+    srcs = ["consumer.rs"],
+    visibility = ["//platform/amarth/tests/population:__pkg__"],
+)
