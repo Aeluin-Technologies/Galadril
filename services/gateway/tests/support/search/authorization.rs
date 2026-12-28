@@ -294,7 +294,7 @@ async fn evidence_rechecks_discarded_inputs_and_selectors_before_release()
                 });
             let search = SearchService::new(
                 Arc::new(MemoryStates),
-                Arc::new(MemorySearch),
+                Arc::new(MemorySearch::default()),
                 Arc::new(MemoryEmbedding),
                 Arc::new(SearchGrants::RevokeOnRank {
                     final_event_check: false.into(),
@@ -347,7 +347,7 @@ async fn evidence_withdrawn_profile_stops_transfer_after_scan() -> Result<()> {
     });
     let search = SearchService::new(
         Arc::new(MemoryStates),
-        Arc::new(MemorySearch),
+        Arc::new(MemorySearch::default()),
         Arc::new(MemoryEmbedding),
         Arc::new(SearchGrants::WithdrawProfile(false.into())),
     );
@@ -389,7 +389,7 @@ async fn evidence_scan_revocation_stops_chronology_and_transfer() -> Result<()>
         });
         let search = SearchService::new(
             Arc::new(MemoryStates),
-            Arc::new(MemorySearch),
+            Arc::new(MemorySearch::default()),
             Arc::new(MemoryEmbedding),
             Arc::new(SearchGrants::OncePerEvent(false.into())),
         );

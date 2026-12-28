@@ -18,6 +18,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+planning = ["statsmodels==0.15.0"]
 regimes = ["ortools==9.15.6755"]
 
 [build-system]

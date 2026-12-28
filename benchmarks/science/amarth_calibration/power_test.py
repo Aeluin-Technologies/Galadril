@@ -2,8 +2,10 @@
 
 import json
 from importlib import import_module
-from math import ceil, isfinite, sqrt
+from math import sqrt
 from typing import Protocol, runtime_checkable
+
+from amarth.planning.power import independent_groups
 
 from science.evidence import publish
 
@@ -21,17 +23,6 @@ class _IndependentTest(Protocol):
         effect_size: float,
         nobs1: int,
         alpha: float,
-        ratio: float,
-        alternative: str,
-    ) -> object: ...
-
-    def solve_power(
-        self,
-        *,
-        effect_size: float,
-        nobs1: None,
-        alpha: float,
-        power: float,
         ratio: float,
         alternative: str,
     ) -> object: ...
@@ -55,20 +46,15 @@ def _cell(
             raise ValueError("Invalid power")
         return float(value)
 
-    root = test.solve_power(
-        effect_size=effect,
-        nobs1=None,
-        alpha=alpha,
-        power=target,
-        ratio=1.0,
-        alternative="two-sided",
-    )
-    if not isinstance(root, float) or not isfinite(root) or root <= 2:
-        raise ValueError("Invalid group size")
-    n = ceil(root)
+    plan = independent_groups(delta, variance)
+    n = plan.per_arm
     previous, attained = power(n - 1), power(n)
-    if not previous < target <= attained:
-        raise ValueError("Unverified integer power boundary")
+    if not (
+        previous == plan.previous_power < target <= attained == plan.power
+        and plan.alpha == alpha
+        and plan.target == target
+    ):
+        raise ValueError("Planning boundary differs from direct power")
     return {
         "delta": delta,
         "within_arm_variance": variance,

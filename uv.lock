@@ -245,6 +245,9 @@ dependencies = [
 ]
 
 [package.optional-dependencies]
+planning = [
+    { name = "statsmodels" },
+]
 regimes = [
     { name = "ortools" },
 ]
@@ -266,10 +269,11 @@ requires-dist = [
     { name = "ortools", marker = "extra == 'regimes'", specifier = "==9.15.6755" },
     { name = "pandas", specifier = ">=2" },
     { name = "pydantic", specifier = ">=2.13" },
+    { name = "statsmodels", marker = "extra == 'planning'", specifier = "==0.15.0" },
     { name = "structlog", specifier = ">=24.1.0" },
     { name = "tigramite", specifier = ">=5.2" },
 ]
-provides-extras = ["regimes"]
+provides-extras = ["planning", "regimes"]
 
 [package.metadata.requires-dev]
 dev = [

@@ -1,0 +1,36 @@
+load("@rules_python//python:defs.bzl", "py_library")
+
+py_library(
+    name = "proposal",
+    srcs = ["proposal.py"],
+    imports = ["../.."],
+    deps = [
+        "//platform/amarth/src/amarth",
+        "@pip//pydantic",
+    ],
+)
+
+py_library(
+    name = "power",
+    srcs = ["power.py"],
+    imports = ["../.."],
+    visibility = ["//benchmarks/science/amarth_calibration:__pkg__"],
+    deps = [
+        ":proposal",
+        "@pip//statsmodels",  # keep: optional public protocol loaded on demand
+    ],
+)
+
+py_library(
+    name = "planning",
+    srcs = ["__init__.py"],
+    imports = ["../.."],
+    visibility = [
+        "//benchmarks/science/amarth_calibration:__pkg__",
+        "//platform/amarth/tests:__pkg__",
+    ],
+    deps = [
+        ":power",
+        ":proposal",
+    ],
+)
