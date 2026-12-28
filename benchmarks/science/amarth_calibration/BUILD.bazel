@@ -79,3 +79,16 @@ py_test(
         "@pip//numpy",
     ],
 )
+
+py_test(
+    name = "evidence_test",
+    size = "medium",
+    srcs = ["evidence_test.py"],
+    env = _ENV,
+    deps = [
+        ":experiment",
+        ":scoring",
+        "@pip//econml",  # keep: targeted injection at the provider boundary
+        "@pip//numpy",
+    ],
+)
