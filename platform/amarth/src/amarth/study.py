@@ -311,6 +311,8 @@ def investigate(
     revision_plan: RevisionPlan | None = None,
 ) -> Report:
     """Run bounded discovery and test only explicitly hypothesized mechanisms."""
+    if revision_plan is not None and revision_plan.version != 2:
+        raise ValueError("Historical revision plan cannot issue a new study")
     if (plan.previous_run is None) != (
         revision_plan is None
     ) or predecessor != (revision_plan.predecessor if revision_plan else None):

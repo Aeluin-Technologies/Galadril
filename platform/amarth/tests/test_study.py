@@ -801,6 +801,13 @@ def test_renaming_does_not_choose_the_next_observation() -> None:
         raw = investigate(design, _window(64)).model_dump_json()
         child = design.model_copy(update={"previous_run": "a" * 64})
         guide = plan_revision(child, 1.0, raw)
+        with pytest.raises(ValueError, match="Historical revision plan"):
+            investigate(
+                child,
+                _window(64),
+                predecessor=guide.predecessor,
+                revision_plan=guide.model_copy(update={"version": 1}),
+            )
         (probe,) = guide.probes
         assert guide.version == 2 and probe.witness is None
         assert probe.reason == "unranked_alternatives"
