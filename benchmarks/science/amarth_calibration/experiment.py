@@ -10,9 +10,9 @@ from typing import Protocol, runtime_checkable
 
 import numpy as np
 import pandas as pd
+from amarth.estimation.heterogeneous import UnsupportedTreatmentContrast
 from pydantic import BaseModel, ConfigDict
 
-from amarth.estimation.heterogeneous import UnsupportedTreatmentContrast
 from science.amarth_calibration.providers import Prediction, adapter, direct
 from science.amarth_calibration.scoring import Attempt, grade
 
@@ -71,7 +71,10 @@ def load() -> ProtocolV1:
     design = ProtocolV1.model_validate_json(raw)
     for name, version in design.versions.items():
         package = import_module("sklearn" if name == "scikit-learn" else name)
-        if not isinstance(package, _Versioned) or package.__version__ != version:
+        if (
+            not isinstance(package, _Versioned)
+            or package.__version__ != version
+        ):
             raise ValueError(f"Unregistered version of {name}")
     return design
 
@@ -162,7 +165,7 @@ def run_trial(
     )
     digest = sha256(frame.to_numpy(dtype="<f8").tobytes())
     digest.update(test.astype("<f8").tobytes())
-    held_out = [float(v) for v in test]
+    held_out = [float(test.item(i)) for i in range(test.size)]
     prepared = perf_counter_ns()
     first = index % 2 == 0
     if first:

@@ -5,9 +5,18 @@ from unittest.mock import patch
 
 import numpy as np
 
-from science.amarth_calibration.experiment import MANIFEST, ProtocolV1, run_trial
+from science.amarth_calibration.experiment import (
+    MANIFEST,
+    ProtocolV1,
+    run_trial,
+)
 from science.amarth_calibration.providers import Matrix, Prediction
-from science.amarth_calibration.scoring import Attempt, Estimate, grade, summarize
+from science.amarth_calibration.scoring import (
+    Attempt,
+    Estimate,
+    grade,
+    summarize,
+)
 
 
 class _PartialInference:
@@ -35,7 +44,9 @@ class _PartialInference:
     def conf_int_mean(self, *, alpha: float) -> tuple[float, float]:
         return 0.2, 1.8
 
-    def effect_interval(self, X: Matrix, **kwargs: object) -> tuple[float, float]:
+    def effect_interval(
+        self, X: Matrix, **kwargs: object
+    ) -> tuple[float, float]:
         if self.fail == "low" and X.item() < 0:
             raise RuntimeError
         return 0.3, 1.7
@@ -55,8 +66,13 @@ class EvidenceTest(unittest.TestCase):
         ):
             with (
                 self.subTest(fail=fail),
-                patch("econml.dml.LinearDML", return_value=_PartialInference(fail)),
-                patch("science.amarth_calibration.experiment.adapter", return_value=prediction),
+                patch(
+                    "econml.dml.LinearDML", return_value=_PartialInference(fail)
+                ),
+                patch(
+                    "science.amarth_calibration.experiment.adapter",
+                    return_value=prediction,
+                ),
             ):
                 trial = run_trial(design, "replay", "linear", 0)
                 if trial.official.score is None:
@@ -66,7 +82,9 @@ class EvidenceTest(unittest.TestCase):
                 self.assertEqual(result.mean, 1.0)
                 self.assertEqual(result.interval, (0.2, 1.8))
                 self.assertEqual(result.high, (0.3, 1.7))
-                self.assertEqual(result.low, None if fail == "low" else (0.3, 1.7))
+                self.assertEqual(
+                    result.low, None if fail == "low" else (0.3, 1.7)
+                )
                 self.assertEqual(result.p, 0.04 if fail == "low" else None)
                 self.assertEqual(trial.p_availability_changed, fail != "low")
                 self.assertEqual(trial.maximum_delta, 0.0)
@@ -74,15 +92,22 @@ class EvidenceTest(unittest.TestCase):
     def test_missing_adapter_point_is_unexplained(self) -> None:
         design = ProtocolV1.model_validate_json(MANIFEST.read_bytes())
         with (
-            patch("econml.dml.LinearDML", return_value=_PartialInference("none")),
-            patch("science.amarth_calibration.experiment.adapter", return_value=None),
+            patch(
+                "econml.dml.LinearDML", return_value=_PartialInference("none")
+            ),
+            patch(
+                "science.amarth_calibration.experiment.adapter",
+                return_value=None,
+            ),
         ):
             trial = run_trial(design, "replay", "null", 0)
         self.assertIsNone(trial.amarth.refusal)
         self.assertEqual(trial.amarth.error, "missing_estimate")
         self.assertTrue(trial.p_availability_changed)
 
-    def test_identical_but_wrong_results_fail_statistical_criteria(self) -> None:
+    def test_identical_but_wrong_results_fail_statistical_criteria(
+        self,
+    ) -> None:
         from science.amarth_calibration.verdict import panel, threshold
 
         estimate = Estimate(mean=1.0, slope=0.0, p=0.01, interval=(0.5, 1.5))
@@ -94,7 +119,9 @@ class EvidenceTest(unittest.TestCase):
         self.assertEqual(decision["null_rejection"], "fail")
         self.assertEqual(decision["coverage"], "fail")
         self.assertEqual(decision["coverage_at_minus_half"], "unavailable")
-        self.assertEqual(panel("replay", "null", cell)["coverage"], "descriptive")
+        self.assertEqual(
+            panel("replay", "null", cell)["coverage"], "descriptive"
+        )
         self.assertEqual(threshold("calibration", 0.0, 0.0), "pass")
         self.assertEqual(threshold("calibration", 0.01, 0.0), "fail")
         self.assertEqual(threshold("calibration", 0.11, 0.10), "fail")

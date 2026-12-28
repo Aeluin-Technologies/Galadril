@@ -13,7 +13,9 @@ from science.amarth_calibration.scoring import (
 
 
 class CalibrationTest(unittest.TestCase):
-    def test_population_truth_cannot_replace_observed_modifier_average(self) -> None:
+    def test_population_truth_cannot_replace_observed_modifier_average(
+        self,
+    ) -> None:
         """A shifted mean changes the target even with the true slope."""
         result = Estimate(
             mean=1.5,
@@ -40,9 +42,13 @@ class CalibrationTest(unittest.TestCase):
         self.assertFalse(score.high_covered)
         self.assertFalse(score.rejected)
 
-    def test_missing_coverage_and_failures_keep_distinct_denominators(self) -> None:
+    def test_missing_coverage_and_failures_keep_distinct_denominators(
+        self,
+    ) -> None:
         result = Estimate(mean=0.0, slope=0.0, p=None)
-        score = grade(result, [1.0, 3.0], x=[0.0, 0.5], center=0.25, linear=False)
+        score = grade(
+            result, [1.0, 3.0], x=[0.0, 0.5], center=0.25, linear=False
+        )
         self.assertAlmostEqual(score.pehe, sqrt(5))
         summary = summarize(
             [
@@ -62,13 +68,17 @@ class CalibrationTest(unittest.TestCase):
 
     def test_standardized_bias_uses_sample_error_spread(self) -> None:
         values = losses([0.0, 2.0])
+        if values.rmse is None or values.standardized_bias is None:
+            self.fail("A non-degenerate error sample must have both metrics")
         self.assertAlmostEqual(values.rmse, sqrt(2))
         self.assertAlmostEqual(values.standardized_bias, 1 / sqrt(2))
         self.assertEqual(losses([0.0, 0.0]).standardized_bias, 0)
         self.assertIsNone(losses([1.0, 1.0]).standardized_bias)
         self.assertIsNone(losses([]).rmse)
 
-    def test_invalid_predictions_and_ambiguous_attempts_fail_closed(self) -> None:
+    def test_invalid_predictions_and_ambiguous_attempts_fail_closed(
+        self,
+    ) -> None:
         with self.assertRaises(ValueError):
             Attempt(ns=1, refusal="no_support", error="crash")
         with self.assertRaises(ValueError):
@@ -77,7 +87,10 @@ class CalibrationTest(unittest.TestCase):
             Estimate(mean=1.0, slope=0.0, p=None, interval=(2.0, 1.0))
         result = Estimate(mean=0.0, slope=1.0, p=None)
         for predictions in ([], [0.0, 0.1], [float("nan")]):
-            with self.subTest(predictions=predictions), self.assertRaises(ValueError):
+            with (
+                self.subTest(predictions=predictions),
+                self.assertRaises(ValueError),
+            ):
                 grade(result, predictions, x=[0.1], center=0.1, linear=True)
 
 

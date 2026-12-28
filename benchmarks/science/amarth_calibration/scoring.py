@@ -139,7 +139,9 @@ class _Interval(Protocol):
 
 @runtime_checkable
 class _Binomial(Protocol):
-    def proportion_ci(self, *, method: str, confidence_level: float) -> object: ...
+    def proportion_ci(
+        self, *, method: str, confidence_level: float
+    ) -> object: ...
 
 
 @runtime_checkable
@@ -172,7 +174,9 @@ def _rate(values: Sequence[bool | None]) -> Rate:
     interval = test.proportion_ci(method="wilson", confidence_level=0.95)
     if not isinstance(interval, _Interval):
         raise TypeError("Unavailable Wilson interval")
-    return Rate(n, events, events / n, (float(interval.low), float(interval.high)))
+    return Rate(
+        n, events, events / n, (float(interval.low), float(interval.high))
+    )
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -220,5 +224,7 @@ def summarize(attempts: list[Attempt]) -> Summary:
         extraction_ns=sum(
             a.extraction_ns for a in attempts if a.extraction_ns is not None
         ),
-        inference_failures=sum(bool(s.estimate.inference_errors) for s in scores),
+        inference_failures=sum(
+            bool(s.estimate.inference_errors) for s in scores
+        ),
     )

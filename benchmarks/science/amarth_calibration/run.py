@@ -20,7 +20,12 @@ from science.amarth_calibration.experiment import (
     run_trial,
 )
 from science.amarth_calibration.scoring import Summary, summarize
-from science.amarth_calibration.verdict import Decision, overall, panel, threshold
+from science.amarth_calibration.verdict import (
+    Decision,
+    overall,
+    panel,
+    threshold,
+)
 
 
 def _paired(
@@ -32,7 +37,9 @@ def _paired(
         left, right = trial.amarth.score, trial.official.score
         if left is None or right is None:
             return None
-        errors.append((left.mean_error, right.mean_error, left.pehe, right.pehe))
+        errors.append(
+            (left.mean_error, right.mean_error, left.pehe, right.pehe)
+        )
     rng = design.rng(phase, surface, 0, "bootstrap")
     squared = np.square(np.asarray(errors, dtype=np.float64))
     differences: list[tuple[float, float]] = []
@@ -41,9 +48,14 @@ def _paired(
         rows = rng.integers(len(errors), size=(size, len(errors)))
         rmse = np.sqrt(squared[rows].mean(axis=1))
         pairs = rmse[:, ::2] - design.rmse_ratio * rmse[:, 1::2]
-        differences.extend((float(a), float(b)) for a, b in pairs)
-    mean, pehe = np.quantile(np.asarray(differences), 0.95, axis=0)
-    return {"mean": float(mean), "pehe": float(pehe)}
+        differences.extend(
+            (float(pairs.item(i, 0)), float(pairs.item(i, 1)))
+            for i in range(size)
+        )
+    bounds = np.asarray(
+        np.quantile(np.asarray(differences), 0.95, axis=0), dtype=np.float64
+    )
+    return {"mean": float(bounds.item(0)), "pehe": float(bounds.item(1))}
 
 
 def _median_bias(cells: list[Summary], *, slope: bool) -> float | None:
@@ -83,10 +95,14 @@ def _run(phase: str, output: Path) -> None:
         deltas = [
             t.maximum_delta for t in trials if t.maximum_delta is not None
         ]
-        mismatches = sum(v > design.comparison_absolute_tolerance for v in deltas)
+        mismatches = sum(
+            v > design.comparison_absolute_tolerance for v in deltas
+        )
         changed = sum(t.p_availability_changed for t in trials)
         discordant |= len(deltas) != count or mismatches > 0 or changed > 0
-        extraction_errors += amarth.inference_failures + direct.inference_failures
+        extraction_errors += (
+            amarth.inference_failures + direct.inference_failures
+        )
         for path_name, cell in (("amarth", amarth), ("official", direct)):
             for key, verdict in panel(phase, surface, cell).items():
                 criteria[f"{surface}.{path_name}.{key}"] = verdict
@@ -117,8 +133,10 @@ def _run(phase: str, output: Path) -> None:
         for target, bias in targets.items():
             decision = threshold(phase, bias, 0.10)
             # On a complete panel None means nonzero bias at zero variance.
-            if phase == "calibration" and bias is None and all(
-                cell.accepted == count for cell in cells[path_name]
+            if (
+                phase == "calibration"
+                and bias is None
+                and all(cell.accepted == count for cell in cells[path_name])
             ):
                 decision = "fail"
             criteria[f"{path_name}.median_bias.{target}"] = decision

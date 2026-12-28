@@ -69,7 +69,9 @@ def _bootstrap(
     counts = np.asarray(
         [(2 * c.tp, 2 * c.tp + c.fp + c.fn) for c in rows], dtype=np.float64
     ).reshape(-1, 2)
-    numerator, denominator = counts[ids].sum(axis=1).T
+    totals = counts[ids].sum(axis=1)
+    numerator = np.take(totals, 0, axis=1)
+    denominator = np.take(totals, 1, axis=1)
     values = np.full(len(ids), np.nan, dtype=np.float64)
     np.divide(numerator, denominator, out=values, where=denominator > 0)
     return values
@@ -78,8 +80,8 @@ def _bootstrap(
 def _interval(values: NDArray[np.float64]) -> Interval:
     if not np.isfinite(values).all():
         return None
-    low, high = np.percentile(values, (2.5, 97.5))
-    return float(low), float(high)
+    bounds = np.asarray(np.percentile(values, (2.5, 97.5)), dtype=np.float64)
+    return float(bounds.item(0)), float(bounds.item(1))
 
 
 def _clean(row: Trial, scorable: bool) -> bool:

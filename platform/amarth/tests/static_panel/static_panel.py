@@ -111,7 +111,11 @@ def _sample(case: int, seed: np.random.SeedSequence) -> Data:
     data = np.random.default_rng(seed).standard_normal(
         (2048, 5 if case == 4 else 4)
     )
-    x, y, z, w = data[:, :4].T
+    # Keep writable views. Later equations use the updated parent values.
+    x = data[:, 0]
+    y = data[:, 1]
+    z = data[:, 2]
+    w = data[:, 3]
     if case == 3:
         y += 0.8 * x
         z += 0.8 * y
@@ -353,7 +357,8 @@ def evaluate(case: int, split: int, repetition: int) -> tuple[Trial, ...]:
             score = measure(method, expected, adapter.matrix)
             size = score.skeleton.tp + score.skeleton.fp
             control = _counts(
-                _adjacent(expected), {PAIRS[int(k)] for k in order[:size]}
+                _adjacent(expected),
+                {PAIRS[int(order.item(k))] for k in range(size)},
             )
         trials.append(
             Trial(

@@ -4,14 +4,14 @@ from collections.abc import Buffer, Callable, Hashable
 from dataclasses import dataclass
 from importlib import import_module
 from time import perf_counter_ns
-from typing import Protocol, runtime_checkable
+from typing import Protocol, TypeIs, runtime_checkable
 
 import lightgbm as lgb
 import networkx as nx
 import numpy as np
 import pandas as pd
-
 from amarth import EmbeddingConfounderEstimator
+
 from science.amarth_calibration.scoring import Bounds, Estimate
 
 type Matrix = np.ndarray[tuple[int, ...], np.dtype[np.float64]]
@@ -29,9 +29,7 @@ class Prediction:
 
 def adapter(frame: pd.DataFrame, x: list[float]) -> Prediction | None:
     """Use only the public scalar result, including its optional p-value."""
-    dag: nx.DiGraph[Hashable] = nx.DiGraph(
-        [("T", "Y"), ("X", "Y"), ("W", "Y")]
-    )
+    dag: nx.DiGraph[Hashable] = nx.DiGraph([("T", "Y"), ("X", "Y"), ("W", "Y")])
     estimator = EmbeddingConfounderEstimator(
         discrete_treatment=True, refutation_simulations=0, n_jobs=1
     )
@@ -119,7 +117,7 @@ def _vector(raw: object, size: int) -> Matrix:
         values = np.array([raw], dtype=np.float64)
     else:
         raise ValueError("Unexpected provider dtype")
-    shapes = {(size,), (size, 1)}
+    shapes: set[tuple[int, ...]] = {(size,), (size, 1)}
     if size == 1:
         shapes.add(())
     if values.shape not in shapes or not np.isfinite(values).all():
@@ -127,16 +125,18 @@ def _vector(raw: object, size: int) -> Matrix:
     return values.ravel()
 
 
+def _sequence(raw: object) -> TypeIs[tuple[object, ...] | list[object]]:
+    return isinstance(raw, (tuple, list))
+
+
 def _interval(raw: object) -> Bounds:
-    match raw:
-        case (lower, upper):
-            lo = float(_vector(lower, 1).item())
-            hi = float(_vector(upper, 1).item())
-            if lo > hi:
-                raise ValueError("Reversed confidence interval")
-            return lo, hi
-        case _:
-            raise ValueError("Expected two interval bounds")
+    if not _sequence(raw) or len(raw) != 2:
+        raise ValueError("Expected two interval bounds")
+    lo = float(_vector(raw[0], 1).item())
+    hi = float(_vector(raw[1], 1).item())
+    if lo > hi:
+        raise ValueError("Reversed confidence interval")
+    return lo, hi
 
 
 def _optional[T](
@@ -187,12 +187,22 @@ def direct(frame: pd.DataFrame, x: list[float]) -> Prediction:
     if not isinstance(package, _Factory):
         raise TypeError("Expected EconML LinearDML")
     regressor = lgb.LGBMRegressor(
-        n_estimators=32, max_depth=3, num_leaves=7, min_child_samples=40,
-        learning_rate=0.05, n_jobs=1, verbose=-1,
+        n_estimators=32,
+        max_depth=3,
+        num_leaves=7,
+        min_child_samples=40,
+        learning_rate=0.05,
+        n_jobs=1,
+        verbose=-1,
     )
     classifier = lgb.LGBMClassifier(
-        n_estimators=32, max_depth=3, num_leaves=7, min_child_samples=40,
-        learning_rate=0.05, n_jobs=1, verbose=-1,
+        n_estimators=32,
+        max_depth=3,
+        num_leaves=7,
+        min_child_samples=40,
+        learning_rate=0.05,
+        n_jobs=1,
+        verbose=-1,
     )
     model = package.LinearDML(
         model_y=regressor,
@@ -216,16 +226,18 @@ def direct(frame: pd.DataFrame, x: list[float]) -> Prediction:
     observed = _vector(model.effect(train, T0=0, T1=1), len(frame))
     held_out = _vector(model.effect(test, T0=0, T1=1), len(x))
     points = np.array([[-0.5], [0.5]], dtype=np.float64)
-    low, high = _vector(model.effect(points, T0=0, T1=1), 2)
+    levels = _vector(model.effect(points, T0=0, T1=1), 2)
     errors: list[str] = []
-    inference = _optional(errors, "population", lambda: _population(model, train))
+    inference = _optional(
+        errors, "population", lambda: _population(model, train)
+    )
     p = interval = None
     if inference is not None:
         p = _optional(errors, "p", lambda: _p_value(inference))
         interval = _optional(errors, "mean", lambda: _mean_interval(inference))
     estimate = Estimate(
         mean=float(observed.mean()),
-        slope=float(high - low),
+        slope=float(levels.item(1) - levels.item(0)),
         p=p,
         interval=interval,
         low=_optional(errors, "low", lambda: _point_interval(model, -0.5)),
@@ -234,7 +246,7 @@ def direct(frame: pd.DataFrame, x: list[float]) -> Prediction:
     )
     return Prediction(
         estimate=estimate,
-        effects=[float(v) for v in held_out],
+        effects=[float(held_out.item(i)) for i in range(held_out.size)],
         call_ns=fitted - start,
         extraction_ns=perf_counter_ns() - fitted,
     )

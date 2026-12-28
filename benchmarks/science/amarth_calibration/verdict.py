@@ -40,11 +40,17 @@ def panel(phase: str, surface: str, summary: Summary) -> dict[str, Decision]:
         "points": "pass" if summary.accepted == n else "incomplete",
         "p_values": "pass" if summary.rejection.n == n else "incomplete",
         "coverage": _wilson(summary.coverage, n, coverage),
-        "coverage_at_minus_half": _wilson(summary.coverage_at_minus_half, n, coverage),
-        "coverage_at_plus_half": _wilson(summary.coverage_at_plus_half, n, coverage),
+        "coverage_at_minus_half": _wilson(
+            summary.coverage_at_minus_half, n, coverage
+        ),
+        "coverage_at_plus_half": _wilson(
+            summary.coverage_at_plus_half, n, coverage
+        ),
     }
     if surface == "null":
-        decisions["null_rejection"] = _wilson(summary.rejection, n, (0.03, 0.07))
+        decisions["null_rejection"] = _wilson(
+            summary.rejection, n, (0.03, 0.07)
+        )
     if phase == "replay":
         return {key: "descriptive" for key in decisions}
     return decisions
