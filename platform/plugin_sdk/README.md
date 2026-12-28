@@ -264,3 +264,11 @@ Recovery and incremental correction are mutually exclusive. They require the
 same tuple and generation and a fresh authorization decision. Never silently
 retry without the requested evidence. See [the Vision host](../vision/README.md#approved-observations-and-certified-knowledge)
 for worker output.
+
+## Python pipeline contracts
+
+Starting with SDK 0.2, import factory arguments and source declarations from
+`galadril_plugin_sdk.pipeline`. The SDK exposes the same validated types used by
+the host. The configuration library remains a transitive wheel dependency.
+Obtain tenant and revision identity from the host-provided `PluginScope`.
+Never infer authorization from a command or a source declaration.
