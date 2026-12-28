@@ -400,9 +400,10 @@ async def test_relationship_observation_uses_the_bounded_window(
 
 @pytest.mark.anyio
 @pytest.mark.usefixtures("admitted_sql_transport")
-async def test_simulation_is_preserved_without_certifying_counterfactuals() -> (
-    None
-):
+@pytest.mark.parametrize("substitution", ["none", "plan", "document", "window"])
+async def test_simulation_is_preserved_without_certifying_counterfactuals(
+    substitution: str,
+) -> None:
     """Run an explicit additive study through the public Vision coordinator."""
     client = _Client()
     runner = _causal_runner(client, k_max=2)
@@ -446,20 +447,48 @@ async def test_simulation_is_preserved_without_certifying_counterfactuals() -> (
             (start + timedelta(seconds=i), "State", values, "one", str(i))
         )
     window = (("one",), tuple(row[4] for row in rows), tuple(rows), (), (), ())
+
+    def produce(
+        plan: Investigation,
+        inputs: ObservationWindow,
+        *,
+        predecessor: str | None,
+    ) -> Report:
+        if substitution == "plan":
+            plan = plan.model_copy(update={"control": -0.75})
+        if substitution == "window":
+            inputs = inputs.model_copy(
+                update={"start": inputs.start - timedelta(seconds=1)}
+            )
+        report = investigate(plan, inputs, predecessor=predecessor)
+        if substitution == "document":
+            return report.model_copy(update={"evidence": "f" * 64})
+        return report
+
     with (
+        patch("galadril_vision.causal.runner.investigate", new=produce),
         patch.object(runner, "_graph_window", return_value=window),
         patch(
             "galadril_vision.causal.runner._make_cache_key",
             new=_cache_revision,
         ),
     ):
-        result = await runner.run(
+        job = runner.run(
             spec=spec,
             at=start + timedelta(minutes=30),
             target_outcome="State.y",
         )
+        if substitution != "none":
+            with pytest.raises(GolDenied):
+                await job
+            assert not any(
+                "INSERT INTO causal_runs" in query
+                for query, _ in client.connection.calls
+            )
+            return
+        result = await job
     assert result["status"] == "success"
-    assert result["cache_key"] == "revision-16"
+    assert result["cache_key"] == "revision-18"
     (stored,) = (
         args[-1]
         for query, args in client.connection.calls
@@ -1458,7 +1487,7 @@ async def test_legacy_router_uses_distinct_cache_revision() -> None:
     ):
         result = await _causal_runner(client).run()
     assert result["reason"] == "empty_slice"
-    assert result["cache_key"] == "revision-17"
+    assert result["cache_key"] == "revision-19"
 
 
 @pytest.mark.anyio

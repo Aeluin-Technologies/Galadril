@@ -662,6 +662,23 @@ def test_independent_units_are_paired_within_one_record() -> None:
     assert any(
         r.samples == 127 and r.status == "abstained" for r in limited.records
     )
+    trimmed = samples[-1].model_copy(
+        update={
+            "scalar_values": {
+                k: v
+                for k, v in samples[-1].scalar_values.items()
+                if k != "x_u3"
+            }
+        }
+    )
+    incomplete = investigate(
+        _plan(independent_units=keys, max_samples=127, **options),
+        grouped.model_copy(update={"observations": (*samples[:-1], trimmed)}),
+    )
+    initial = limited.dossier.proposals[0].cohort
+    revised = incomplete.dossier.proposals[0].cohort
+    assert initial.samples == revised.samples == 127
+    assert initial.positions != revised.positions
     for invalid in (
         {"independent_units": ["u", "u"]},
         {"independent_units": keys, "discovery_lag": 1},
@@ -751,6 +768,27 @@ def test_matching_totals_retain_descriptive_direction_and_version() -> None:
     (owner,) = (m for m in report.methods if m.name == comparison.method)
     assert owner.version == "2"
     assert "comparison" in owner.capabilities
+
+
+@pytest.mark.parametrize(
+    "change", [{"lag": 1}, {"samples": 1}, {"source": "z"}, {"value": None}]
+)
+def test_reassembly_rejects_a_foreign_total_before_recomputing_digest(
+    change: dict[str, object],
+) -> None:
+    from amarth.dossier import assemble
+
+    report = investigate(_plan(), _window(32), methods=(_ExternalTotal(),))
+    records = tuple(
+        record.model_copy(update=change) if record.kind == "total" else record
+        for record in report.records
+    )
+    with pytest.raises(ValueError):
+        assemble(
+            report.model_copy(update={"records": records}),
+            report.dossier,
+            tuple(p.cohort for p in report.dossier.proposals),
+        )
 
 
 class _ExternalTotal:
