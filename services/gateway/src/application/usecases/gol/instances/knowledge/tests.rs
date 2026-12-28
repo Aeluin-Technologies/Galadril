@@ -522,12 +522,29 @@ fn occurrence_custody_and_retraction_survive_the_gol_bridge() -> Result<()> {
             claims: BTreeMap::new(),
             proofs: Vec::new(),
         };
-        super::projection::occurrences(&mut cut, row, &input.program)?;
+        let origin = crate::application::ports::instances::Origin {
+            writer: "actual-author".into(),
+            request: "immutable-command".into(),
+        };
+        super::projection::occurrences(
+            &mut cut,
+            row,
+            &input.program,
+            &origin,
+        )?;
         Ok(cut)
     };
     let initial = cut(&row(1, CHAIN))?;
     assert_eq!(initial.claims.len(), 2);
     assert_eq!(initial.proofs.len(), 4);
+    let source = initial.proofs.first().context("missing support")?;
+    assert_eq!(source.activity().key(), "immutable-command");
+    assert!(
+        source
+            .inputs()
+            .iter()
+            .any(|d| d.reference().key() == "actual-author")
+    );
     let active = super::projection::checked(State::rebuild(
         &input.program,
         initial.clone(),

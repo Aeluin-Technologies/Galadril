@@ -84,9 +84,26 @@ pub struct Projection<'a> {
     pub state: &'a eskg_gol::maintenance::State,
 }
 
+/// Authenticated attribution kept in the ledger, outside the mutable body.
+/// In project workspaces the writer can differ from the stable namespace
+/// owner.
+pub struct Origin {
+    pub writer: String,
+    pub request: String,
+}
+
 /// Transactional store. Reads return internal candidates for fresh admission.
 #[async_trait::async_trait]
 pub trait InstanceStore: Send + Sync {
+    /// Resolve the writer and request of this exact, previously admitted row.
+    async fn origin(
+        &self,
+        _scope: &InstanceScope,
+        _row: &Instance,
+    ) -> Result<Origin> {
+        anyhow::bail!("Origin unavailable")
+    }
+
     /// Confirm the exact certified cut under live historical and present
     /// rights. No adapter may substitute a missing proof with an empty
     /// result.

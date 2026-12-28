@@ -132,6 +132,18 @@ impl Guard for &Permit<'_> {
     }
 }
 
+// Erase the concrete GAT permit inside its lifetime. Only this bounded
+// transaction future crosses the async InstanceStore boundary.
+fn admitted<'a>(
+    store: &'a mut PgJournal<'a>,
+    authority: &'a Maintenance<'a, Permit<'a>>,
+    command: &'a Command,
+    action: Action<'a>,
+) -> std::pin::Pin<Box<dyn Future<Output = Result<State, Refused>> + Send + 'a>>
+{
+    Box::pin(transact(store, authority, command, action))
+}
+
 struct Write<'a> {
     projection: Projection<'a>,
     access: &'a dyn CommitGuard,
@@ -155,7 +167,7 @@ impl Write<'_> {
         let authority =
             Maintenance::new(&permit, self.projection.state, &self.intent);
         Ok(
-            transact(&mut PgJournal(conn), &authority, &self.command, action)
+            admitted(&mut PgJournal(conn), &authority, &self.command, action)
                 .await?,
         )
     }
@@ -169,7 +181,11 @@ impl Write<'_> {
         let active = match self.apply(conn, action).await? {
             State::Active(receipt) => receipt,
             State::Recorded(_) => {
-                let produced=sqlx::query_scalar("SELECT (EXTRACT(EPOCH FROM clock_timestamp())*1000000)::bigint").fetch_one(&mut *conn).await?;
+                let produced = sqlx::query_scalar(
+                    "SELECT (EXTRACT(EPOCH FROM clock_timestamp())*1000000)::bigint",
+                )
+                .fetch_one(&mut *conn)
+                .await?;
                 let candidate = Candidate::from_maintenance(
                     &self.command,
                     self.projection.state,

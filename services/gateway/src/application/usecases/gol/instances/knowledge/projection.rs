@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use super::custody::{Receipt, hash};
 use super::live::Live;
 use super::solve::{self, Admission, Gate};
-use crate::application::ports::instances::{CommitGuard, Projection};
+use crate::application::ports::instances::{CommitGuard, Origin, Projection};
 
 type Digest = [u8; 32];
 
@@ -52,6 +52,7 @@ pub(super) fn occurrences(
     cut: &mut Cut,
     row: &Instance,
     program: &galadril_ontology::rules::Program,
+    origin: &Origin,
 ) -> Result<()> {
     let revision = row.revision.to_string();
     let issuer = URL_SAFE_NO_PAD.encode(cut.pin.collection());
@@ -59,7 +60,7 @@ pub(super) fn occurrences(
         checked(Ref::new(&row.tenant_id, &issuer, kind, key, &revision))
     };
     let source = reference(Kind::Source, &row.instance_id)?;
-    let agent = reference(Kind::Agent, &row.actor_id)?;
+    let agent = reference(Kind::Agent, &origin.writer)?;
     for (index, atom) in solve::inputs(row, program)?.into_iter().enumerate() {
         let key = index.to_string();
         let observation = reference(Kind::Observation, &key)?;
@@ -67,7 +68,7 @@ pub(super) fn occurrences(
         cut.proofs.push(checked(Justification::new(
             reference(Kind::Evidence, &format!("capture/{key}"))?,
             observation.clone(),
-            reference(Kind::Activity, "instance")?,
+            reference(Kind::Activity, &origin.request)?,
             vec![
                 checked(Dependency::new(
                     DependencyRole::Source,
@@ -94,7 +95,7 @@ pub(super) fn occurrences(
 }
 
 impl Session<'_> {
-    fn cut(&self, row: &Instance, position: u64) -> Result<Cut> {
+    async fn cut(&self, row: &Instance, position: u64) -> Result<Cut> {
         let mut cut = Cut {
             tenant: checked(Key::new(&row.tenant_id))?,
             domain: checked(Key::new(&self.domain))?,
@@ -111,7 +112,8 @@ impl Session<'_> {
             claims: BTreeMap::new(),
             proofs: Vec::new(),
         };
-        occurrences(&mut cut, row, &self.input.program)?;
+        let origin = self.live.store.origin(self.live.scope, row).await?;
+        occurrences(&mut cut, row, &self.input.program, &origin)?;
         Ok(cut)
     }
 
@@ -140,7 +142,7 @@ impl Session<'_> {
         position: u64,
         seal: &Checkpoint,
     ) -> Result<State> {
-        let cut = self.cut(row, position)?;
+        let cut = self.cut(row, position).await?;
         let state = checked(State::recover(
             &self.input.program,
             cut,
@@ -210,14 +212,14 @@ pub(super) async fn publish(
             .prior(prior, u64::try_from(earlier.len())?, seal)
             .await?;
         let delta = checked(
-            old.advance(&input.program, session.cut(current, position)?),
+            old.advance(&input.program, session.cut(current, position).await?),
         )?;
         (delta.next, seal.anchor)
     } else {
         (
             checked(State::rebuild(
                 &input.program,
-                session.cut(current, position)?,
+                session.cut(current, position).await?,
             ))?,
             [0; 32],
         )
