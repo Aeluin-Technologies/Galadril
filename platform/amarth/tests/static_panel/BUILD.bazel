@@ -20,7 +20,10 @@ py_test(
     name = "test_panel",
     srcs = ["test_panel.py"],
     legacy_create_init = False,
-    deps = [":panel"],
+    deps = [
+        ":panel",
+        "//platform/amarth/src/amarth/discovery:static_provider",
+    ],
 )
 
 py_test(
