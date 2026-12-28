@@ -91,6 +91,7 @@ assumption is inferred from observational data.
 |---|---|---|---|
 | Finite identification | Exact rationals against bounded Rust identification | One aggregate Identification receipt after the numerical gate | Private test artifacts |
 | Paired trial | DoWhy and exact conditional randomization | Mechanism, Identification and Estimate for each revision | Private PostgreSQL journal |
+| [Identity sensitivity](../../../../../platform/amarth/tests/population/README.md) | Joint LI draws and conditional DoWhy contrasts on a synthetic register | Incoming restricted IdentityHypothesis at Read and Release only | Reopened in-memory LI journal |
 | Hydrology and industrial pilot | Frozen upstream controls and historical files | Separate GOL package and observer tests | Test artifacts |
 | Static discovery and LinearDML | Direct library and synthetic truth comparisons | None in the timed comparison | Test artifacts |
 
