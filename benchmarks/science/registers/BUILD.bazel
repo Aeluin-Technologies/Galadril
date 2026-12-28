@@ -141,6 +141,29 @@ py_test(
 )
 
 py_test(
+    name = "triad_study",
+    size = "enormous",
+    srcs = ["triad_study.py"],
+    data = [_READER],
+    env = _ENV,
+    exec_properties = _PRIVATE,
+    legacy_create_init = False,
+    tags = ["manual", "benchmark"],
+    deps = [
+        ":collective",
+        ":decisions",
+        ":estimation",
+        ":grading",
+        ":provider",
+        ":triad_metrics",
+        ":triads",
+        "//benchmarks/eskg/capacity:resources",
+        "//benchmarks/science:evidence",
+        "@pip//pydantic",
+    ],
+)
+
+py_test(
     name = "study",
     size = "enormous",
     srcs = ["study.py"],
