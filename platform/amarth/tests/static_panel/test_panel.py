@@ -5,7 +5,6 @@ from dataclasses import replace
 from unittest.mock import patch
 
 from amarth.discovery.constraint import StaticDesign
-
 from report import summarize
 from static_panel import Counts, evaluate, measure, truth
 
