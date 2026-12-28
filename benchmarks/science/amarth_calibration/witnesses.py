@@ -71,7 +71,9 @@ def _history(day: int) -> ObservationWindow:
     rng = np.random.default_rng(day)
     observations: list[Observation] = []
     for i in range(64):
-        x, em, ey = (float(v) for v in rng.standard_normal(3))
+        x = rng.standard_normal()
+        em = rng.standard_normal()
+        ey = rng.standard_normal()
         m = x + em
         observations.append(
             Observation(
@@ -182,7 +184,9 @@ def _panel(
     rng = np.random.default_rng(np.random.SeedSequence([_ROOT, stream]))
     raw: list[float] = []
     for _ in range(_REPLICATES):
-        x, em, ey = rng.standard_normal((3, _SIZE))
+        x = rng.standard_normal(_SIZE)
+        em = rng.standard_normal(_SIZE)
+        ey = rng.standard_normal(_SIZE)
         if slope is not None:
             m = x + em
             y = slope * m + ey
