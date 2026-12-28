@@ -37,5 +37,8 @@ py_test(
     },
     legacy_create_init = False,
     tags = ["manual"],
-    deps = [":panel"],
+    deps = [
+        ":panel",
+        "//benchmarks/eskg/capacity:resources",
+    ],
 )

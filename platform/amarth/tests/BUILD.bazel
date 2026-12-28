@@ -15,7 +15,10 @@ py_binary(
     ],
     legacy_create_init = False,
     visibility = ["//platform/eskg/postgres:__pkg__"],
-    deps = ["//platform/amarth/src/amarth/trials"],
+    deps = [
+        "//benchmarks/eskg/capacity:resources",
+        "//platform/amarth/src/amarth/trials",
+    ],
 )
 
 rust_binary(
