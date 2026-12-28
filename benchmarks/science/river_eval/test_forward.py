@@ -5,8 +5,8 @@ from datetime import datetime, timedelta
 from random import Random
 
 from science.river_eval import Series
-from science.river_eval.grading import paired_scores
 from science.river_eval.forward import histories, predict, revision, verified
+from science.river_eval.grading import paired_scores
 
 
 def _series(year: int = 2023) -> Series:
