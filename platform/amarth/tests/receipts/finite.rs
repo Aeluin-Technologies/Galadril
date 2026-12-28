@@ -28,8 +28,11 @@ fn field(
 }
 
 fn roster(tables: &[u8]) -> Result<Vec<Occurrence>, Error> {
-    tables
-        .chunks_exact(WIDTH)
+    let (rows, remainder) = tables.as_chunks::<WIDTH>();
+    if rows.len() != TABLES || !remainder.is_empty() {
+        return Err("incomplete finite roster".into());
+    }
+    rows.iter()
         .enumerate()
         .map(|(index, table)| {
             Ok(Sha256::new()
