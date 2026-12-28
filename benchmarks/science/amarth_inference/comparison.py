@@ -3,9 +3,8 @@
 from importlib import import_module
 from itertools import product
 from math import isfinite
-from pathlib import Path
 from time import perf_counter_ns
-from typing import Annotated, Protocol, runtime_checkable
+from typing import Annotated, BinaryIO, Protocol, runtime_checkable
 
 import networkx as nx
 import numpy as np
@@ -26,10 +25,9 @@ class Fixture(BaseModel):
     estimate: Annotated[float, Field(ge=-1, le=1)] | None
 
 
-def load(path: Path) -> list[Fixture]:
+def load(stream: BinaryIO) -> list[Fixture]:
     """Read bounded, validated native output and keep every refusal."""
-    with path.open("rb") as stream:
-        raw = stream.read(4097)
+    raw = stream.read(4097)
     if len(raw) > 4096:
         raise ValueError("oversized comparison report")
     cases: list[Fixture] = []
