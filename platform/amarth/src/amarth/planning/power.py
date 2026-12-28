@@ -65,7 +65,7 @@ def independent_groups(delta: float, variance: float) -> Boundary:
             alternative="two-sided",
         )
         if not isinstance(value, float) or not 0 <= value <= 1:
-            raise ValueError("Invalid power")
+            raise ValueError("Unsupported numerical power result")
         return float(value)
 
     if power(2) >= target:

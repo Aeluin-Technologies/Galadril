@@ -922,8 +922,20 @@ def test_one_budget_for_all_reviewed_rivals(
     assert deficit is not None
     assert deficit.missing_units == deficit.shortfall == 1
     assert deficit.design == quote.design
+    for shortage, funds in ((7, 0), (0, 3)):
+        limited = basis.model_copy(
+            update={"capacity": total - shortage, "available": cost - funds}
+        )
+        partial = review_budget(
+            key, parent, child, limited, limited.digest()
+        ).quote
+        assert partial is not None
+        assert (partial.missing_units, partial.shortfall) == (shortage, funds)
+        assert partial.design == quote.design
     with pytest.raises(ValueError):
         review_budget(key, parent, child, tighter, basis.digest())
+    with pytest.raises(ValueError, match="Oversized study"):
+        review_budget(key, parent, "é" * 524289, basis, basis.digest())
     for name in ("parent_sha256", "child_sha256", "parent_run"):
         foreign = basis.model_copy(update={name: "c" * 64})
         with pytest.raises(ValueError):
@@ -932,9 +944,17 @@ def test_one_budget_for_all_reviewed_rivals(
         wrong = basis.model_copy(update={"minimum_difference": invalid})
         with pytest.raises(ValueError):
             review_budget(key, parent, child, wrong, wrong.digest())
-    extreme = basis.model_copy(update={"minimum_difference": 100.0})
-    with pytest.raises(ValueError, match="Unsupported"):
-        review_budget(key, parent, child, extreme, extreme.digest())
+        with pytest.raises(ValidationError):
+            review_budget(key, parent, child, wrong, basis.digest())
+    for huge in (15.0, 100.0):
+        extreme = basis.model_copy(update={"minimum_difference": huge})
+        with pytest.raises(ValueError, match="Unsupported"):
+            review_budget(key, parent, child, extreme, extreme.digest())
+    excessive_cost = basis.model_copy(update={"unit_cost": 2**63 - 1})
+    with pytest.raises(ValueError, match="accounting range"):
+        review_budget(
+            key, parent, child, excessive_cost, excessive_cost.digest()
+        )
     other = _plan(graphs=[graphs[0], _graph("collider", "xm ym")])
     _, old, new = _transition(other)
     observed = basis.model_copy(

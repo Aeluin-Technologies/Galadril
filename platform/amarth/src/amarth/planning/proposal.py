@@ -90,7 +90,10 @@ class Review:
 def _fingerprint(document: str) -> str:
     if len(document) > 1_048_576:
         raise ValueError("Oversized study document")
-    return sha256(document.encode()).hexdigest()
+    encoded = document.encode()
+    if len(encoded) > 1_048_576:
+        raise ValueError("Oversized study document")
+    return sha256(encoded).hexdigest()
 
 
 def propose_budget(
