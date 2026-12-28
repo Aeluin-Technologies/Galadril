@@ -48,10 +48,8 @@ async fn race(
             gate.commit().await
         };
         let current = Action::ReadCurrent(correction.expected);
-        let (released, attempt) = tokio::join!(
-            release,
-            submit(reader, host, original, current)
-        );
+        let (released, attempt) =
+            tokio::join!(release, submit(reader, host, original, current));
         released?;
         ensure!(attempt.is_err(), "served a superseded head");
         Ok::<(), anyhow::Error>(())

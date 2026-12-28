@@ -254,15 +254,30 @@ impl Publication for PgJournal<'_> {
             digest: Canonical::digest(&envelope),
         };
         let mut tx = self.0.begin().await?;
-        let head =
-            lock(&mut tx, command, matches!(action, Action::Record)).await?;
-        operation.check(Stage::Locked, None)?;
-        if let Action::ReadCurrent(pinned) = action {
-            operation.require_current(&mut tx, head, pinned).await?;
+        let decision = async {
+            let head =
+                lock(&mut tx, command, matches!(action, Action::Record))
+                    .await?;
+            operation.check(Stage::Locked, None)?;
+            if let Action::ReadCurrent(pinned) = action {
+                operation.require_current(&mut tx, head, pinned).await?;
+            }
+            let state = operation.lookup(&mut tx, &envelope, head).await?;
+            operation.check(Stage::Commit, Some(&state))?;
+            Ok::<_, Refused>(state)
         }
-        let state = operation.lookup(&mut tx, &envelope, head).await?;
-        operation.check(Stage::Commit, Some(&state))?;
-        tx.commit().await?;
-        Ok(state)
+        .await;
+        // SQLx queues rollback on drop. A rejected operation on an idle
+        // session would otherwise keep the domain locked for other readers.
+        match decision {
+            Ok(state) => {
+                tx.commit().await?;
+                Ok(state)
+            },
+            Err(reason) => {
+                tx.rollback().await?;
+                Err(reason)
+            },
+        }
     }
 }
