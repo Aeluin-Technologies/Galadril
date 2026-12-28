@@ -42,10 +42,10 @@ impl<G: Guard> Operation<'_, G> {
         locked: Head,
         pinned: Head,
     ) -> Result<(), Refused> {
-        if pinned != locked
-            || pinned.position != self.position
-            || pinned.position <= 0
-            || pinned.digest == [0; 32]
+        if pinned != locked ||
+            pinned.position != self.position ||
+            pinned.position <= 0 ||
+            pinned.digest == [0; 32]
         {
             return Err(Refused);
         }
@@ -95,11 +95,11 @@ impl<G: Guard> Operation<'_, G> {
         let previous = predecessor(conn, c).await?;
         if let Some(row) = row {
             let at: i64 = row.try_get("recorded_at")?;
-            if !row.try_get::<bool, _>("exact")?
-                || row.try_get::<&[u8], _>("recording")?
-                    != recording(self.digest, at)
-                || row.try_get::<i64, _>("position")? != self.position
-                || previous.is_some_and(|time| time > at)
+            if !row.try_get::<bool, _>("exact")? ||
+                row.try_get::<&[u8], _>("recording")? !=
+                    recording(self.digest, at) ||
+                row.try_get::<i64, _>("position")? != self.position ||
+                previous.is_some_and(|time| time > at)
             {
                 return Err(Refused);
             }
@@ -141,8 +141,8 @@ impl<G: Guard> Operation<'_, G> {
             }
             return receipt::recover(conn, self, at).await;
         }
-        if !matches!(self.admitted.action, Action::Record)
-            || c.expected != head
+        if !matches!(self.admitted.action, Action::Record) ||
+            c.expected != head
         {
             return Err(Refused);
         }

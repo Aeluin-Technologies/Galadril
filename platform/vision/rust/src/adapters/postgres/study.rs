@@ -112,10 +112,10 @@ impl<'a> StudyExecution<'a> {
     }
 
     fn check(&self, lease: &ExecutionLease) -> Result<(), LedgerError> {
-        if lease.sink_effect_was_committed()
-            || self.command.attempt() != lease.command().attempt()
-            || StudyExecution::new(lease.command(), self.cache)?.request()
-                != self.request()
+        if lease.sink_effect_was_committed() ||
+            self.command.attempt() != lease.command().attempt() ||
+            StudyExecution::new(lease.command(), self.cache)?.request() !=
+                self.request()
         {
             return Err(LedgerError::LeaseLost);
         }

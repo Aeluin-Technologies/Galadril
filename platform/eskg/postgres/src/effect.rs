@@ -1,4 +1,5 @@
-//! Co-commit a trusted local effect without surrendering transaction ownership.
+//! Co-commit a trusted local effect without surrendering transaction
+//! ownership.
 
 use sqlx::PgConnection;
 
