@@ -5,6 +5,7 @@ from pathlib import Path
 from random import Random
 from statistics import mean, median
 from time import perf_counter
+from unittest.mock import patch
 
 import pytest
 from amarth.observations import Observation, ObservationWindow
@@ -118,6 +119,39 @@ def test_identify_propagate_and_replay() -> None:
     assert contributions == pytest.approx(latest["y"] - baseline)
 
 
+def test_identification_reports_the_selected_backdoor_set() -> None:
+    """Z causes X but creates no backdoor path in the X to M contrast."""
+    plan = _plan(outcome="m", graphs=[_graph("instrument", "zx xm")])
+    report = investigate(plan, _window(160))
+    restored = Report.model_validate_json(report.model_dump_json())
+    (row,) = [r for r in restored.records if r.kind == "identification"]
+    assert row.status == "identified"
+    assert row.detail == "dowhy_backdoor:[]"
+    assert any(
+        m.name == row.method and m.version == "2" for m in restored.methods
+    )
+
+    confounded = investigate(_plan(), _window(160))
+    (adjusted,) = [r for r in confounded.records if r.kind == "identification"]
+    assert adjusted.detail == "dowhy_backdoor:[z]"
+
+
+@pytest.mark.parametrize(
+    "invalid", [None, (), ("missing",), ("x",), ("y",), ("z", "m"), ("z", "z")]
+)
+def test_inconsistent_adjustment_withholds_downstream_results(
+    invalid: tuple[str, ...] | None,
+) -> None:
+    """Corrupt only the receipt after a real fit on a confounded study."""
+    with patch("amarth.estimation.dowhy._adjustment", return_value=invalid):
+        report = investigate(_plan(), _window(160))
+    (row,) = [r for r in report.records if r.method == "amarth.additive"]
+    assert row.kind == "identification"
+    assert row.status == "abstained"
+    assert row.detail == "unverified_backdoor_adjustment"
+    assert row.value is None
+
+
 def test_competing_structures_and_unidentifiable_effect() -> None:
     plan = _plan(
         graphs=[
@@ -165,9 +199,93 @@ def test_no_identification_from_discovery_or_sparse_observations() -> None:
     )
 
 
+_DML_ASSUMPTIONS = [
+    "causal_sufficiency",
+    "independent_errors",
+    "independent_sampling_units",
+    "pre_treatment_modifier",
+    "linear_effect_modification",
+    "overlap",
+]
+
+
+def _conditional_graph() -> dict[str, object]:
+    return {**_graph("adjusted", "zx zy xy"), "assumptions": _DML_ASSUMPTIONS}
+
+
+@pytest.mark.parametrize("missing", _DML_ASSUMPTIONS[2:])
+def test_conditional_effect_requires_a_declared_sampling_design(
+    missing: str,
+) -> None:
+    """Block size one alone makes no assertion about independent assignment."""
+    graph = _conditional_graph()
+    graph["assumptions"] = [
+        name for name in _DML_ASSUMPTIONS if name != missing
+    ]
+    report = investigate(
+        _plan(graphs=[graph], modifier="z"), _window(160, interaction=True)
+    )
+    (decision,) = [
+        row for row in report.records if row.kind == "identification"
+    ]
+    assert (decision.status, decision.detail) == (
+        "abstained",
+        "missing_assumptions",
+    )
+    assert not any(
+        row.kind in ("total", "heterogeneity") for row in report.records
+    )
+
+
+@pytest.mark.parametrize("singleton", [False, True])
+def test_conditional_effect_checks_support_within_replicated_levels(
+    singleton: bool,
+) -> None:
+    """A nonlinear deterministic assignment survives a linear rank check."""
+    window = _window(160)
+    samples: list[Observation] = []
+    for i, row in enumerate(window.observations):
+        z = 2.5 if singleton and i == 0 else float(i % 5 - 2)
+        x = z**2 - 2
+        samples.append(
+            row.model_copy(
+                update={
+                    "scalar_values": {"z": z, "x": x, "y": (2 + 3 * z) * x + z}
+                }
+            )
+        )
+    report = investigate(
+        _plan(graphs=[_conditional_graph()], modifier="z"),
+        window.model_copy(update={"observations": tuple(samples)}),
+    )
+    (decision,) = [
+        row for row in report.records if row.kind == "identification"
+    ]
+    assert (decision.status, decision.detail) == (
+        "abstained",
+        "outside_modifier_support",
+    )
+    assert not any(
+        row.kind in ("total", "heterogeneity") for row in report.records
+    )
+
+
+def test_cross_fit_rejects_replayed_observation_at_a_later_tick() -> None:
+    """A later timestamp does not make an already admitted record independent."""
+    plan = _plan(graphs=[_conditional_graph()], modifier="z")
+    window = _window(160, interaction=True)
+    rows = window.observations
+    replay = rows[0].model_copy(update={"observed_at": rows[-1].observed_at})
+    with pytest.raises(ValueError, match="sampling record"):
+        investigate(
+            plan,
+            window.model_copy(update={"observations": (*rows[:-1], replay)}),
+        )
+
+
 def test_effect_modification_uses_cross_fitting() -> None:
     report = investigate(
-        _plan(graphs=[_graph("adjusted", "zx zy xy")], modifier="z"),
+        _plan(graphs=[_conditional_graph()], modifier="z"),
         _window(1800, interaction=True),
     )
     assert _value(report, "heterogeneity") == pytest.approx(3, abs=0.65)
@@ -373,7 +491,7 @@ def test_independent_units_are_paired_within_one_record() -> None:
     )
     keys = [f"u{i}" for i in range(5)]
     options = dict(
-        graphs=[_graph("adjusted", "zx zy xy")],
+        graphs=[_conditional_graph()],
         variables=[{"name": n, "feature": f"sensor.{n}"} for n in "zxy"],
         modifier="z",
     )
@@ -383,6 +501,11 @@ def test_independent_units_are_paired_within_one_record() -> None:
     report = investigate(plan, grouped)
     assert report.records == baseline.records
     assert _value(report, "heterogeneity") == _value(baseline, "heterogeneity")
+    with pytest.raises(ValueError, match="sampling record"):
+        investigate(
+            plan,
+            grouped.model_copy(update={"observations": (*samples, samples[0])}),
+        )
     limited = investigate(
         _plan(independent_units=keys, max_samples=127, **options), grouped
     )
@@ -607,6 +730,10 @@ def test_refutation_reports_permuted_contrast_separately() -> None:
 def test_ineligible_design_retains_reason_without_numeric_effect(
     options: dict[str, object], reason: str
 ) -> None:
+    if "modifier" in options:
+        graph = _graph("adjusted", "zx zy xm xy my")
+        graph["assumptions"] = _DML_ASSUMPTIONS
+        options = {**options, "graphs": [graph]}
     report = investigate(_plan(**options), _window(160))
     (finding,) = (r for r in report.records if r.kind == "identification")
     assert finding.status == "abstained" and finding.detail == reason

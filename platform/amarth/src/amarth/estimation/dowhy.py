@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Buffer, Hashable, Iterable, Mapping
+from collections.abc import Buffer, Hashable, Mapping
 from dataclasses import dataclass
 from math import isfinite
-from typing import Protocol, TypeIs, runtime_checkable
+from typing import Literal, Protocol, TypedDict, TypeIs, runtime_checkable
 
 import networkx as nx
 import numpy as np
@@ -35,9 +35,31 @@ class _Model(Protocol):
         *,
         method_name: str,
         num_simulations: int,
-        random_state: int,
+        random_state: np.random.RandomState,
         n_jobs: int,
     ) -> object: ...
+
+
+@runtime_checkable
+class _Adjustment(Protocol):
+    def get_adjustment_set(self) -> object: ...
+
+
+def _names(value: object) -> TypeIs[list[object] | tuple[object, ...]]:
+    return isinstance(value, (list, tuple))
+
+
+def _adjustment(estimand: object) -> tuple[str, ...] | None:
+    """Preserve the selected backdoor set, including an explicit empty set."""
+    if not isinstance(estimand, _Adjustment):
+        return None
+    raw = estimand.get_adjustment_set()
+    if not _names(raw):
+        return None
+    names = tuple(
+        item for item in raw if isinstance(item, str) and item.strip()
+    )
+    return names if len(set(names)) == len(raw) else None
 
 
 @runtime_checkable
@@ -73,7 +95,16 @@ class _ConfidenceInterval(Protocol):
 @runtime_checkable
 class _Refutation(Protocol):
     @property
+    def estimated_effect(self) -> object: ...
+
+    @property
     def new_effect(self) -> object: ...
+
+    @property
+    def refutation_type(self) -> object: ...
+
+    @property
+    def refutation_result(self) -> object: ...
 
 
 @runtime_checkable
@@ -87,13 +118,104 @@ class _IndexedBounds(Protocol):
     def __getitem__(self, index: int, /) -> object: ...
 
 
-class _DirectedCycleFinder(Protocol):
-    def __call__[Node: Hashable](
-        self, graph: nx.DiGraph[Node], /
-    ) -> Iterable[tuple[Node, Node]]: ...
-
-
 logger = get_logger(__name__)
+
+
+class _RefutationOptions(TypedDict):
+    random_state: np.random.RandomState
+    n_jobs: int
+
+
+def refutation_options() -> _RefutationOptions:
+    """Give each DoWhy 0.14 refutation an independent replayable stream.
+
+    Subset refits pass the state straight to pandas, where an integer seed
+    would restart each draw. Both refuters share the state across joblib
+    tasks, so dispatch serially to avoid cloning it in worker processes.
+    """
+    return {"random_state": np.random.RandomState(0), "n_jobs": 1}
+
+
+type RefutationStatus = Literal[
+    "not_run", "indeterminate", "rejected", "not_rejected"
+]
+type RefutationMethod = Literal["random_common_cause", "data_subset_refuter"]
+_REFUTATION_LABELS: dict[RefutationMethod, str] = {
+    "random_common_cause": "Refute: Add a random common cause",
+    "data_subset_refuter": "Refute: Use a subset of data",
+}
+
+
+def _is_refutation_test(value: object) -> TypeIs[dict[object, object]]:
+    return isinstance(value, dict)
+
+
+def _refutation_scalar(value: object) -> float | None:
+    """DoWhy's two stability tests report scalar means and probabilities."""
+    if isinstance(value, bool) or not isinstance(value, (float, int)):
+        return None
+    try:
+        number = float(value)
+    except OverflowError:
+        return None
+    return number if isfinite(number) else None
+
+
+@dataclass(frozen=True, slots=True)
+class RefutationEvidence:
+    """DoWhy 0.14 stability decision, separate from estimation significance.
+
+    Both configured refuters compare the original estimate to refits. Their
+    automatic test uses a normal approximation below 100 simulations and a
+    bootstrap test otherwise. With few refits the estimated spread is
+    unstable and these results serve only as an exploratory sensitivity
+    check. Non-rejection does not establish causality.
+    """
+
+    method: RefutationMethod
+    status: RefutationStatus = "not_run"
+    p_value: float | None = None
+
+    @property
+    def passed(self) -> bool:
+        """Expose the legacy flag only for an interpretable non-rejection."""
+        return self.status == "not_rejected"
+
+    @classmethod
+    def from_dowhy(
+        cls,
+        result: object,
+        *,
+        method: RefutationMethod,
+        ate: float,
+        simulations: int,
+    ) -> RefutationEvidence:
+        """Check the method, tested effect and native decision at alpha 0.05."""
+        unknown = cls(method, "indeterminate")
+        # A single normal-reference draw necessarily has zero variance.
+        if simulations < 2 or not isinstance(result, _Refutation):
+            return unknown
+        test = result.refutation_result
+        if (
+            not isinstance(result.refutation_type, str)
+            or result.refutation_type != _REFUTATION_LABELS[method]
+            or _refutation_scalar(result.estimated_effect) != ate
+            or _refutation_scalar(result.new_effect) is None
+            or not _is_refutation_test(test)
+        ):
+            return unknown
+        probability = _refutation_scalar(test.get("p_value"))
+        rejected = test.get("is_statistically_significant")
+        if (
+            probability is None
+            or not 0 <= probability <= 1
+            or not isinstance(rejected, (bool, np.bool_))
+            or rejected != (probability <= _SIGNIFICANCE_LEVEL)
+        ):
+            return unknown
+        return cls(
+            method, "rejected" if rejected else "not_rejected", probability
+        )
 
 
 @dataclass
@@ -112,13 +234,15 @@ class CausalEstimateResult:
     stderr: float | None
     ci_lower: float | None
     ci_upper: float | None
+    refutation: RefutationEvidence | None = None
+    adjustment: tuple[str, ...] | None = None
 
 
 class DowhyEstimator:
     """Estimates the causal effect of a treatment on an outcome using DoWhy.
 
-    Acts as a bridge: sanitizes the discovered NetworkX DAG, initializes DoWhy,
-    identifies the estimand, estimates the effect, and refutes the model.
+    Checks a copy of the supplied graph before asking DoWhy to identify,
+    estimate and refute the effect. Graph revisions require separate review.
     """
 
     __slots__ = (
@@ -139,12 +263,13 @@ class DowhyEstimator:
         """Initializes the DoWhy bridge.
 
         Args:
-            strict_dag: If True, aggressively prunes uncertain edges to ensure
-                        the graph is a DAG before passing it to DoWhy.
+            strict_dag: Also reject edges marked with a direction conflict.
+                Both modes reject cycles without removing any edge.
             refutation_simulations: Bounded random-confounder refits; zero disables.
             confidence_interval_simulations: Bounded bootstrap refits; zero
                 disables confidence intervals to prevent implicit expensive work.
-            n_jobs: Worker limit for DoWhy refutation.
+            n_jobs: Positive worker budget retained for compatibility.
+                Refutation uses one worker even when this limit is higher.
 
         Raises:
             ValueError: If a resource bound is invalid.
@@ -183,8 +308,12 @@ class DowhyEstimator:
             A causal estimate when the graph and observations support one.
             Statistical significance requires a valid reported probability
             below 0.05 or an explicit boolean result.
+
+        Raises:
+            ValueError: The supplied graph contains a cycle, or strict mode
+                encounters an edge marked with a direction conflict.
         """
-        clean_dag = self._sanitize_graph(dag)
+        clean_dag = self._checked_copy(dag)
 
         if (
             treatment not in clean_dag
@@ -195,8 +324,8 @@ class DowhyEstimator:
             return None
 
         edge_status = (
-            _edge_status(dag.edges[treatment, outcome])
-            if dag.has_edge(treatment, outcome)
+            _edge_status(clean_dag.edges[treatment, outcome])
+            if clean_dag.has_edge(treatment, outcome)
             else "indirect"
         )
         model = _causal_model(df, treatment, outcome, clean_dag)
@@ -219,19 +348,21 @@ class DowhyEstimator:
         if ate is None:
             raise ValueError("DoWhy returned a non-finite or non-scalar effect")
 
-        refutation_passed = False
+        refutation = RefutationEvidence("random_common_cause")
         if self.refutation_simulations > 0:
             refute = model.refute_estimate(
                 identified_estimand,
                 estimate,
-                method_name="random_common_cause",
+                method_name=refutation.method,
                 num_simulations=self.refutation_simulations,
-                random_state=0,
-                n_jobs=self.n_jobs,
+                **refutation_options(),
             )
-            if not isinstance(refute, _Refutation):
-                raise TypeError("DoWhy did not return a refutation result")
-            refutation_passed = _number(refute.new_effect) is not None
+            refutation = RefutationEvidence.from_dowhy(
+                refute,
+                method=refutation.method,
+                ate=ate,
+                simulations=self.refutation_simulations,
+            )
 
         p_value, significant = _significance(estimate)
         stderr = (
@@ -250,7 +381,13 @@ class DowhyEstimator:
             ate=ate,
             edge_status=edge_status,
             is_significant=significant,
-            refutation_passed=refutation_passed,
+            refutation_passed=refutation.passed,
+            refutation=refutation,
+            adjustment=(
+                _adjustment(identified_estimand)
+                if method_name.startswith("backdoor.")
+                else None
+            ),
             method_name=method_name,
             summary=str(estimate),
             p_value=p_value,
@@ -259,29 +396,21 @@ class DowhyEstimator:
             ci_upper=ci_upper,
         )
 
-    def _sanitize_graph[Node: Hashable](
+    def _checked_copy[Node: Hashable](
         self, dag: nx.DiGraph[Node]
     ) -> nx.DiGraph[Node]:
-        """Removes cycles and uncertain edges to satisfy DoWhy requirements."""
-        clean_dag = dag.copy()
-
-        if self.strict_dag:
-            edges_to_remove = [
-                (u, v)
-                for u, v, d in clean_dag.edges(data=True)
-                if d.get("status") == "conflict_dir"
-            ]
-            clean_dag.remove_edges_from(edges_to_remove)
-
-        while not nx.is_directed_acyclic_graph(clean_dag):
-            try:
-                source, target = _weakest_cycle_edge(clean_dag)
-                clean_dag.remove_edge(source, target)
-                logger.debug("cycle_broken", removed_edge=(source, target))
-            except nx.NetworkXNoCycle:
-                break
-
-        return clean_dag
+        """Validate the entire graph before identification or path selection."""
+        candidate = dag.copy()
+        if not nx.is_directed_acyclic_graph(candidate):
+            raise ValueError("DoWhy estimation requires a graph without cycles")
+        if self.strict_dag and any(
+            data.get("status") == "conflict_dir"
+            for _, _, data in candidate.edges(data=True)
+        ):
+            raise ValueError(
+                "DoWhy estimation requires resolved edge directions"
+            )
+        return candidate
 
 
 def _causal_model(
@@ -382,18 +511,3 @@ def _confidence_interval(
 def _edge_status(attributes: Mapping[str, object]) -> str:
     status = attributes.get("status")
     return status if isinstance(status, str) else "unknown"
-
-
-def _edge_weight(attributes: Mapping[str, object]) -> float:
-    weight = _number(attributes.get("weight", 1.0))
-    if weight is None:
-        raise ValueError("causal graph edge weight must be a finite scalar")
-    return abs(weight)
-
-
-def _weakest_cycle_edge[Node: Hashable](
-    graph: nx.DiGraph[Node], find_cycle: _DirectedCycleFinder = nx.find_cycle
-) -> tuple[Node, Node]:
-    return min(
-        find_cycle(graph), key=lambda edge: _edge_weight(graph.edges[edge])
-    )

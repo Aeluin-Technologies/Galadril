@@ -135,7 +135,7 @@ def assert_expected_relations(results: AnalysisResult) -> None:
         link = link_index[(expected.source, expected.target)]
         assert link.time_lag_seconds == expected.lag_days * SECONDS_PER_DAY
         assert link.confidence_score >= 0.60
-        assert link.supports_counterfactual is True
+        assert link.supports_counterfactual is False
 
 
 def run_intelligence_pipeline() -> None:
@@ -159,7 +159,7 @@ def run_intelligence_pipeline() -> None:
     assert inferred["window_size"] == "200D"
     assert metadata["is_temporal"] is True
     assert metadata["used_embeddings"] is True
-    assert metadata["counterfactual_ready"] is True
+    assert metadata["counterfactual_ready"] is False
     assert_expected_relations(results)
 
     effects = results["causal_effects"]

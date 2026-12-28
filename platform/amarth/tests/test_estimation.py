@@ -13,8 +13,15 @@ import networkx as nx
 import numpy as np
 import pandas as pd
 import pytest
-from amarth.estimation.dowhy import DowhyEstimator
-from amarth.estimation.heterogeneous import EmbeddingConfounderEstimator
+from amarth.estimation.dowhy import DowhyEstimator, RefutationEvidence
+from amarth.estimation.heterogeneous import (
+    EmbeddingConfounderEstimator,
+    HeterogeneousEstimateResult,
+)
+from amarth.experiment import Investigation, Scope
+from amarth.structural import ConditionalEffect
+
+_ESTIMAND = SimpleNamespace(get_backdoor_variables=list[str])
 
 
 def _causal_model(
@@ -28,12 +35,24 @@ def _causal_model(
     return Mock(
         identify_effect=identify
         if identify is not None
-        else Mock(return_value="estimand"),
+        else Mock(return_value=_ESTIMAND),
         estimate_effect=Mock(return_value=estimate),
         refute_estimate=refute
         if refute is not None
         else Mock(return_value=SimpleNamespace(new_effect=new_effect)),
     )
+
+
+def _fresh_refutation_state(
+    options: Mapping[str, object],
+) -> np.random.RandomState:
+    """Check that the refuter receives its own unconsumed NumPy stream."""
+    value = options["random_state"]
+    assert isinstance(value, np.random.RandomState)
+    np.testing.assert_equal(
+        value.get_state(), np.random.RandomState(0).get_state()
+    )
+    return value
 
 
 class _DowhyBudget(TypedDict, total=False):
@@ -74,7 +93,17 @@ def test_dowhy_estimates_direct_effect_with_statistics(
         get_confidence_intervals=get_confidence_intervals,
         test_stat_significance=lambda: True,
     )
-    refute = Mock(return_value=SimpleNamespace(new_effect=2.4))
+    refute = Mock(
+        return_value=SimpleNamespace(
+            estimated_effect=2.5,
+            new_effect=2.4,
+            refutation_type="Refute: Add a random common cause",
+            refutation_result={
+                "p_value": np.float64(0.6),
+                "is_statistically_significant": np.bool_(False),
+            },
+        )
+    )
     model = _causal_model(estimate, refute=refute)
     with patch("amarth.estimation.dowhy.CausalModel", return_value=model):
         result = DowhyEstimator(
@@ -86,15 +115,19 @@ def test_dowhy_estimates_direct_effect_with_statistics(
     assert result.edge_status == "confirmed"
     assert result.is_significant is True
     assert result.refutation_passed is True
+    assert result.refutation is not None
+    assert result.refutation.status == "not_rejected"
+    assert result.refutation.p_value == pytest.approx(0.6)
     assert result.p_value == pytest.approx(0.01)
     assert result.stderr == pytest.approx(0.2)
     assert (result.ci_lower, result.ci_upper) == pytest.approx((2.1, 2.9))
+    state = _fresh_refutation_state(refute.call_args.kwargs)
     refute.assert_called_once_with(
-        "estimand",
+        _ESTIMAND,
         estimate,
         method_name="random_common_cause",
         num_simulations=5,
-        random_state=0,
+        random_state=state,
         n_jobs=1,
     )
     get_confidence_intervals.assert_called_once_with(
@@ -217,37 +250,68 @@ def test_dowhy_returns_none_without_path_or_identification(
         )
 
 
-def test_dowhy_sanitizes_conflicts_and_weakest_cycle_edge() -> None:
-    """Produces a DAG by pruning conflicts and the weakest cyclic edge."""
-    dag: nx.DiGraph[Hashable] = nx.DiGraph()
-    dag.add_edge(
-        "conflict",
-        "other",
-        status="conflict_dir",
-        weight=5.0,
-    )
-    dag.add_edge("a", "b", weight=0.8)
-    dag.add_edge("b", "c", weight=0.1)
-    dag.add_edge("c", "a", weight=0.6)
+@pytest.mark.parametrize("strict", [False, True])
+@pytest.mark.parametrize("status", ["confirmed", "conflict_dir"])
+def test_dowhy_refuses_cycles_before_selecting_edges(
+    strict: bool, status: str, scalar_frame: pd.DataFrame
+) -> None:
+    """A low weight or disputed direction cannot authorize a graph revision."""
+    graph: nx.DiGraph[Hashable] = nx.DiGraph()
+    graph.add_edge("treatment", "outcome", weight=0.8)
+    graph.add_edge("outcome", "mediator", weight=0.6)
+    graph.add_edge("mediator", "treatment", weight=0.1, status=status)
+    original = graph.copy()
+    with (
+        patch("amarth.estimation.dowhy.CausalModel") as model,
+        pytest.raises(ValueError, match="cycle"),
+    ):
+        DowhyEstimator(strict_dag=strict).estimate_effect(
+            scalar_frame, graph, "treatment", "outcome"
+        )
+    model.assert_not_called()
+    assert dict(graph.edges) == dict(original.edges)
 
-    frame = pd.DataFrame({name: [1.0, 2.0] for name in dag})
-    model = _causal_model(SimpleNamespace(value=1.0))
-    captured_graphs: list[nx.DiGraph[Hashable]] = []
+
+def test_dowhy_strict_mode_refuses_unresolved_direction(
+    scalar_frame: pd.DataFrame,
+) -> None:
+    """An acyclic graph can still contain a disputed adjustment edge."""
+    graph: nx.DiGraph[Hashable] = nx.DiGraph()
+    graph.add_edge("treatment", "outcome")
+    graph.add_edge("mediator", "outcome", status="conflict_dir")
+    with (
+        patch("amarth.estimation.dowhy.CausalModel") as model,
+        pytest.raises(ValueError, match="direction"),
+    ):
+        DowhyEstimator().estimate_effect(
+            scalar_frame, graph, "treatment", "outcome"
+        )
+    model.assert_not_called()
+    assert graph.has_edge("mediator", "outcome")
+
+
+def test_permissive_dowhy_keeps_complete_acyclic_input(
+    scalar_frame: pd.DataFrame,
+) -> None:
+    """An explicit permissive call retains the caller's disputed orientation."""
+    graph: nx.DiGraph[Hashable] = nx.DiGraph()
+    graph.add_edge("treatment", "outcome")
+    graph.add_edge("mediator", "outcome", status="conflict_dir")
+    supplied: list[nx.DiGraph[Hashable]] = []
 
     def record_model(*, graph: nx.DiGraph[Hashable], **_kwargs: object) -> Mock:
-        captured_graphs.append(graph)
-        return model
+        supplied.append(graph)
+        return _causal_model(SimpleNamespace(value=1.0))
 
     with patch("amarth.estimation.dowhy.CausalModel", side_effect=record_model):
-        result = DowhyEstimator(refutation_simulations=0).estimate_effect(
-            frame, dag, "a", "b"
-        )
+        result = DowhyEstimator(
+            strict_dag=False, refutation_simulations=0
+        ).estimate_effect(scalar_frame, graph, "treatment", "outcome")
 
     assert result is not None
-    [clean] = captured_graphs
-    assert not clean.has_edge("conflict", "other")
-    assert not clean.has_edge("b", "c")
-    assert nx.is_directed_acyclic_graph(clean)
+    [candidate] = supplied
+    assert candidate is not graph
+    assert dict(candidate.edges) == dict(graph.edges)
 
 
 @pytest.mark.parametrize(
@@ -271,7 +335,7 @@ def test_dowhy_estimator_rejects_invalid_computation_budgets(
 
 @pytest.fixture
 def embedding_frame() -> pd.DataFrame:
-    """Provides embedding-valued confounders and scalar outcomes."""
+    """Provide vector and scalar columns for separate preparation and fitting tests."""
     return pd.DataFrame(
         {
             "embedding": [
@@ -287,6 +351,345 @@ def embedding_frame() -> pd.DataFrame:
     )
 
 
+def _fit_scalar(
+    estimator: EmbeddingConfounderEstimator,
+    frame: pd.DataFrame,
+) -> HeterogeneousEstimateResult | None:
+    """Supply a scalar modifier under a declared backdoor hypothesis."""
+    graph: nx.DiGraph[Hashable] = nx.DiGraph(
+        [("prior", "treatment"), ("prior", "outcome"), ("treatment", "outcome")]
+    )
+    return estimator.estimate_effect(
+        frame.loc[:, ["prior", "treatment", "outcome"]],
+        "treatment",
+        "outcome",
+        dag=graph,
+        pre_treatment_modifier="prior",
+    )
+
+
+@pytest.mark.parametrize(
+    "edges",
+    [
+        None,
+        (("embedding", "outcome"),),
+        (("embedding", "treatment"),),
+        (("treatment", "outcome"),),
+        (("treatment", "embedding"), ("embedding", "outcome")),
+        (
+            ("embedding", "outcome"),
+            ("outcome", "treatment"),
+            ("treatment", "outcome"),
+        ),
+        (
+            ("embedding", "outcome"),
+            ("treatment", "outcome"),
+            ("hidden", "treatment"),
+        ),
+        (("embedding", "outcome"), ("treatment", "outcome")),
+        (
+            ("embedding", "outcome"),
+            ("embedding", "treatment"),
+            ("treatment", "outcome"),
+        ),
+    ],
+    ids=[
+        "no-hypothesis",
+        "missing-treatment",
+        "missing-outcome",
+        "missing-modifier",
+        "post-treatment",
+        "cyclic",
+        "unobserved-parent",
+        "vector-as-modifier",
+        "vector-as-adjustment",
+    ],
+)
+def test_dml_rejects_unjustified_vector_roles_before_identification(
+    embedding_frame: pd.DataFrame, edges: tuple[tuple[str, str], ...] | None
+) -> None:
+    """A vector cannot supply a missing DAG or silently replace its nodes."""
+    graph: nx.DiGraph[Hashable] | None = (
+        None if edges is None else nx.DiGraph(edges)
+    )
+    unavailable = _causal_model(
+        None, identify=Mock(side_effect=ValueError("not admitted"))
+    )
+    with (
+        patch(
+            "amarth.estimation.heterogeneous.CausalModel",
+            return_value=unavailable,
+        ) as provider,
+        pytest.raises(ValueError),
+    ):
+        EmbeddingConfounderEstimator().estimate_effect(
+            embedding_frame, "treatment", "outcome", "embedding", graph
+        )
+    provider.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "edges",
+    [
+        None,
+        "xy",
+        "zy",
+        "zx",
+        "xy xz zy",
+        "xm mz zy",
+        "xy yz zy",
+        "xy zy ux",
+        "xy zw",
+        "zx zy",
+    ],
+)
+def test_scalar_modifier_requires_complete_pre_treatment_dag(
+    edges: str | None,
+) -> None:
+    """Reject missing roles, hidden parents, cycles, descendants and missing paths."""
+    frame = pd.DataFrame(
+        np.random.default_rng(42).normal(size=(16, 5)), columns=list("xyzmw")
+    )
+    dag: nx.DiGraph[Hashable] | None = None
+    if edges is not None:
+        dag = nx.DiGraph([(edge[0], edge[1]) for edge in edges.split()])
+        frame = frame.loc[:, [name for name in frame if name in dag]]
+    with (
+        patch("amarth.estimation.heterogeneous.CausalModel") as provider,
+        pytest.raises(ValueError, match="DML"),
+    ):
+        EmbeddingConfounderEstimator().estimate_effect(
+            frame, "x", "y", dag=dag, pre_treatment_modifier="z"
+        )
+    provider.assert_not_called()
+
+
+def test_pre_treatment_declaration_does_not_make_a_vector_scalar(
+    embedding_frame: pd.DataFrame,
+) -> None:
+    """A graph naming the original vector cannot authorize its projection."""
+    graph: nx.DiGraph[Hashable] = nx.DiGraph(
+        [
+            ("embedding", "treatment"),
+            ("embedding", "outcome"),
+            ("treatment", "outcome"),
+        ]
+    )
+    with (
+        patch("amarth.estimation.heterogeneous.CausalModel") as provider,
+        pytest.raises(ValueError, match="scalar"),
+    ):
+        EmbeddingConfounderEstimator().estimate_effect(
+            embedding_frame.loc[:, list(graph)],
+            "treatment",
+            "outcome",
+            dag=graph,
+            pre_treatment_modifier="embedding",
+        )
+    provider.assert_not_called()
+
+
+@pytest.mark.parametrize("adjustment", [[], ["m"], ["unknown"]])
+def test_conditional_effect_checks_the_joint_conditioning_set(
+    adjustment: list[str],
+) -> None:
+    """Conditioning on z opens x <- a -> z <- b -> y without extra adjustment."""
+    edges = "ax az bz by zy xm my"
+    dag: nx.DiGraph[Hashable] = nx.DiGraph(
+        [(e[0], e[1]) for e in edges.split()]
+    )
+    frame = pd.DataFrame(
+        np.random.default_rng(42).normal(size=(16, 6)), columns=list("xyzmab")
+    )
+    fit = Mock()
+    model = Mock(
+        identify_effect=Mock(
+            return_value=SimpleNamespace(
+                get_backdoor_variables=lambda: adjustment
+            )
+        ),
+        estimate_effect=fit,
+    )
+    with patch(
+        "amarth.estimation.heterogeneous.CausalModel", return_value=model
+    ):
+        result = EmbeddingConfounderEstimator().estimate_effect(
+            frame, "x", "y", dag=dag, pre_treatment_modifier="z"
+        )
+    assert result is None
+    fit.assert_not_called()
+
+
+@pytest.mark.parametrize("confounded", [False, True])
+def test_conditional_effect_preserves_declared_modifier_and_graph(
+    confounded: bool,
+) -> None:
+    """Changing effect heterogeneity alone must not create a common cause."""
+    edges = [("x", "y"), ("z", "y"), ("w", "y"), ("x", "m"), ("m", "y")]
+    if confounded:
+        edges.append(("z", "x"))
+    plan = Investigation.model_validate(
+        {
+            "version": 1,
+            "variables": [
+                {"name": n, "feature": f"sensor.{n}"} for n in "xzymw"
+            ],
+            "treatment": "x",
+            "outcome": "y",
+            "modifier": "z",
+            "control": -0.5,
+            "intervention": 0.5,
+            "graphs": [
+                {
+                    "name": "conditional",
+                    "edges": [{"source": u, "target": v} for u, v in edges],
+                    "assumptions": ["causal_sufficiency", "independent_errors"],
+                }
+            ],
+        }
+    )
+    frame = pd.DataFrame(
+        np.random.default_rng(42).normal(size=(160, 5)), columns=list("xzymw")
+    )
+    original = frame.copy()
+    scope = Scope(plan, 1, frame, plan.graphs[0])
+
+    def inspect_model(
+        *,
+        data: pd.DataFrame,
+        graph: nx.DiGraph[Hashable] | None,
+        effect_modifiers: list[str],
+        common_causes: list[Hashable] | None = None,
+        **_kwargs: object,
+    ) -> Mock:
+        assert graph is not None
+        assert set(graph.edges) == set(edges)
+        assert effect_modifiers == ["z"]
+        assert common_causes is None
+        pd.testing.assert_series_equal(data["z"], original["z"])
+        return _causal_model(
+            None, identify=Mock(side_effect=ValueError("no adjustment"))
+        )
+
+    with patch(
+        "amarth.estimation.heterogeneous.CausalModel", side_effect=inspect_model
+    ) as provider:
+        (finding,) = ConditionalEffect().evaluate(scope)
+    provider.assert_called_once()
+    assert finding.status == "abstained"
+    pd.testing.assert_frame_equal(frame, original)
+
+
+@pytest.mark.parametrize("subset", [True, False])
+@pytest.mark.parametrize(
+    ("probability", "significant", "status"),
+    [
+        (0.05, True, "rejected"),
+        (0.01, np.bool_(True), "rejected"),
+        (0.05, False, "indeterminate"),
+        (0.6, True, "indeterminate"),
+        (None, False, "indeterminate"),
+        (float("nan"), False, "indeterminate"),
+        (float("inf"), False, "indeterminate"),
+        (1.2, False, "indeterminate"),
+        (True, False, "indeterminate"),
+        (0.8, None, "indeterminate"),
+        (0.8, 0, "indeterminate"),
+    ],
+)
+def test_refit_effect_alone_cannot_validate_either_estimator(
+    embedding_frame: pd.DataFrame,
+    subset: bool,
+    probability: object,
+    significant: object,
+    status: str,
+) -> None:
+    """A rejected or malformed refutation must not override estimation evidence."""
+    label = (
+        "Refute: Use a subset of data"
+        if subset
+        else "Refute: Add a random common cause"
+    )
+    refutation = SimpleNamespace(
+        estimated_effect=2.0,
+        new_effect=1.9,
+        refutation_type=label,
+        refutation_result={
+            "p_value": probability,
+            "is_statistically_significant": significant,
+        },
+    )
+    wrapper = SimpleNamespace(
+        effect=Mock(return_value=np.array([1.0, 2.0, 3.0])),
+        estimator=SimpleNamespace(
+            ate_inference=Mock(
+                return_value=SimpleNamespace(
+                    pvalue=Mock(return_value=np.array([0.03]))
+                )
+            )
+        ),
+    )
+    estimate = SimpleNamespace(value=2.0, p_value=0.03, estimator=wrapper)
+    model = _causal_model(estimate, refute=Mock(return_value=refutation))
+    if subset:
+        with patch(
+            "amarth.estimation.heterogeneous.CausalModel", return_value=model
+        ):
+            result = _fit_scalar(
+                EmbeddingConfounderEstimator(), embedding_frame
+            )
+    else:
+        dag: nx.DiGraph[Hashable] = nx.DiGraph([("treatment", "outcome")])
+        with patch("amarth.estimation.dowhy.CausalModel", return_value=model):
+            result = DowhyEstimator().estimate_effect(
+                embedding_frame, dag, "treatment", "outcome"
+            )
+    assert result is not None
+    assert result.p_value == pytest.approx(0.03)
+    assert not result.refutation_passed
+    assert result.refutation is not None
+    assert result.refutation.status == status
+    expected = probability if status == "rejected" else None
+    assert result.refutation.p_value == expected
+
+
+@pytest.mark.parametrize(
+    ("field", "invalid"),
+    [
+        ("new_effect", float("inf")),
+        ("new_effect", None),
+        ("new_effect", True),
+        ("new_effect", [1.9]),
+        ("estimated_effect", 17.0),
+        ("refutation_result", None),
+        ("refutation_type", "Refute: Add a random common cause"),
+    ],
+)
+def test_non_rejection_requires_matching_finite_evidence(
+    field: str, invalid: object
+) -> None:
+    """A valid-looking decision cannot certify another method or estimand."""
+    fields: dict[str, object] = {
+        "estimated_effect": 2.0,
+        "new_effect": 1.9,
+        "refutation_type": "Refute: Use a subset of data",
+        "refutation_result": {
+            "p_value": 0.8,
+            "is_statistically_significant": False,
+        },
+    }
+    fields[field] = invalid
+    evidence = RefutationEvidence.from_dowhy(
+        SimpleNamespace(**fields),
+        method="data_subset_refuter",
+        ate=2.0,
+        simulations=5,
+    )
+    assert evidence.status == "indeterminate"
+    assert evidence.p_value is None
+    assert not evidence.passed
+
+
 @pytest.mark.parametrize(
     ("raw_p_value", "expected_p_value"),
     [
@@ -299,52 +702,70 @@ def embedding_frame() -> pd.DataFrame:
     ids=["ordinary", "absent", "nonfinite", "below-zero", "above-one"],
 )
 @pytest.mark.parametrize(
-    "edges",
+    "extra_edges",
     [
         (
             ("prior", "treatment"),
             ("treatment", "mediator"),
             ("mediator", "outcome"),
         ),
-        (("prior", "outcome"),),
+        (("mediator", "outcome"),),
         (("prior", "treatment"),),
-        None,
+        (),
     ],
-    ids=["complete-graph", "missing-treatment", "missing-outcome", "no-graph"],
+    ids=["mediated", "other-outcome-parent", "dual-role", "modifier-only"],
 )
-def test_heterogeneous_estimator_unpacks_embeddings_and_estimates_cates(
+def test_heterogeneous_estimator_preserves_scalar_roles_and_estimates_cates(
     embedding_frame: pd.DataFrame,
     raw_p_value: tuple[float, ...],
     expected_p_value: float | None,
-    edges: tuple[tuple[str, str], ...] | None,
+    extra_edges: tuple[tuple[str, str], ...],
 ) -> None:
-    """Fits DML using embedding dimensions and graph-derived confounders."""
-    dag: nx.DiGraph[Hashable] | None = (
-        None if edges is None else nx.DiGraph(edges)
+    """The declared scalar stays the only modifier even if it is also a parent of X."""
+    dag: nx.DiGraph[Hashable] = nx.DiGraph(
+        [("treatment", "outcome"), ("prior", "outcome"), *extra_edges]
     )
+    frame = embedding_frame.loc[:, list(dag)]
     inference = SimpleNamespace(pvalue=Mock(return_value=np.array(raw_p_value)))
     econml_wrapper = SimpleNamespace(
         effect=Mock(return_value=np.array([1.0, 2.0, 3.0])),
         estimator=SimpleNamespace(ate_inference=Mock(return_value=inference)),
     )
     estimate = SimpleNamespace(estimator=econml_wrapper)
-    refute = Mock(return_value=SimpleNamespace(new_effect=1.9))
+    refute = Mock(
+        return_value=SimpleNamespace(
+            estimated_effect=2.0,
+            new_effect=1.9,
+            refutation_type="Refute: Use a subset of data",
+            refutation_result={
+                "p_value": 0.3,
+                "is_statistically_significant": False,
+            },
+        )
+    )
     model = _causal_model(estimate, refute=refute)
-    received_causes: set[Hashable] = set()
     received_method_params: dict[str, object] = {}
 
     def record_model(
-        *, common_causes: list[Hashable], **_kwargs: object
+        *,
+        graph: nx.DiGraph[Hashable],
+        effect_modifiers: list[str],
+        **kwargs: object,
     ) -> Mock:
-        received_causes.update(common_causes)
+        assert graph is not dag
+        assert set(graph.edges) == set(dag.edges)
+        assert effect_modifiers == ["prior"]
+        assert "common_causes" not in kwargs
         return model
 
     def record_estimate(
         _estimand: object,
         *,
         method_params: Mapping[str, object],
+        effect_modifiers: list[str],
         **_kwargs: object,
     ) -> object:
+        assert effect_modifiers == ["prior"]
         received_method_params.update(method_params)
         return estimate
 
@@ -352,12 +773,12 @@ def test_heterogeneous_estimator_unpacks_embeddings_and_estimates_cates(
     with patch(
         "amarth.estimation.heterogeneous.CausalModel", side_effect=record_model
     ):
-        result = EmbeddingConfounderEstimator().estimate_effect(
-            embedding_frame,
+        result = EmbeddingConfounderEstimator(n_jobs=4).estimate_effect(
+            frame,
             "treatment",
             "outcome",
-            "embedding",
-            dag,
+            dag=dag,
+            pre_treatment_modifier="prior",
         )
 
     assert result is not None
@@ -368,17 +789,19 @@ def test_heterogeneous_estimator_unpacks_embeddings_and_estimates_cates(
     else:
         assert result.p_value == pytest.approx(expected_p_value)
     assert result.refutation_passed is True
-    expected_causes: set[Hashable] = {"embedding_0", "embedding_1"}
-    if edges is not None:
-        expected_causes.add("prior")
-    assert received_causes == expected_causes
+    assert result.refutation is not None
+    assert result.refutation.method == "data_subset_refuter"
+    assert result.refutation.status == "not_rejected"
+    assert result.refutation.p_value == pytest.approx(0.3)
     assert received_method_params["fit_params"] == {"inference": "auto"}
+    state = _fresh_refutation_state(refute.call_args.kwargs)
     refute.assert_called_once_with(
-        "estimand",
+        _ESTIMAND,
         estimate,
         method_name="data_subset_refuter",
         subset_fraction=0.8,
         num_simulations=5,
+        random_state=state,
         n_jobs=1,
     )
 
@@ -401,9 +824,7 @@ def test_heterogeneous_estimator_handles_unidentifiable_and_missing_p_value(
             new=Mock(error=record_error),
         ),
     ):
-        result = EmbeddingConfounderEstimator().estimate_effect(
-            embedding_frame, "treatment", "outcome", "embedding"
-        )
+        result = _fit_scalar(EmbeddingConfounderEstimator(), embedding_frame)
     assert result is None
     record_error.assert_called_once_with(
         "unidentifiable_effect", error_type="ValueError"
@@ -426,9 +847,10 @@ def test_heterogeneous_estimator_handles_unidentifiable_and_missing_p_value(
             new=Mock(warning=record_warning),
         ),
     ):
-        result = EmbeddingConfounderEstimator(
-            discrete_treatment=True
-        ).estimate_effect(embedding_frame, "treatment", "outcome", "embedding")
+        result = _fit_scalar(
+            EmbeddingConfounderEstimator(discrete_treatment=True),
+            embedding_frame,
+        )
     assert result is not None
     assert result.p_value is None
     assert result.refutation_passed is False
@@ -455,7 +877,7 @@ def _fit_for_contract(
     initialization: list[_NuisanceInitialization] = []
     fitted = SimpleNamespace(
         estimator=SimpleNamespace(
-            effect=Mock(return_value=np.array([1.0])),
+            effect=Mock(return_value=np.ones(len(frame))),
             estimator=SimpleNamespace(
                 ate_inference=Mock(
                     return_value=SimpleNamespace(
@@ -486,9 +908,7 @@ def _fit_for_contract(
     with patch(
         "amarth.estimation.heterogeneous.CausalModel", side_effect=record_model
     ):
-        result = estimator.estimate_effect(
-            frame, "treatment", "outcome", "embedding"
-        )
+        result = _fit_scalar(estimator, frame)
 
     assert result is not None
     [(processed, features)] = datasets
@@ -514,7 +934,7 @@ def test_nuisance_models_scale_with_sample_count(
 ) -> None:
     """Constrains LightGBM complexity across supported dataset sizes."""
     frame = pd.DataFrame(
-        {"embedding": [(0.0,)] * samples, "treatment": 0.0, "outcome": 1.0}
+        {"prior": np.arange(samples), "treatment": 0.0, "outcome": 1.0}
     )
     _, _, options = _fit_for_contract(
         EmbeddingConfounderEstimator(
@@ -551,7 +971,7 @@ def test_continuous_treatment_uses_regression_nuisance_model(
 def test_embedding_boundary_rejects_invalid_vectors(
     embeddings: list[object],
 ) -> None:
-    """Rejects invalid numeric confounders before invoking a causal learner."""
+    """Reject invalid vector input during descriptive preparation."""
     frame = pd.DataFrame(
         {
             "embedding": embeddings,
@@ -565,9 +985,7 @@ def test_embedding_boundary_rejects_invalid_vectors(
             ValueError, match="non-empty, finite vectors of equal width"
         ),
     ):
-        EmbeddingConfounderEstimator().estimate_effect(
-            frame, "treatment", "outcome", "embedding"
-        )
+        EmbeddingConfounderEstimator().prepare_embeddings(frame, "embedding")
 
     model.assert_not_called()
 
@@ -603,12 +1021,45 @@ def test_heterogeneous_estimator_rejects_invalid_effect_results(
         ),
         pytest.raises(TypeError, match=message),
     ):
-        EmbeddingConfounderEstimator(refutation_simulations=0).estimate_effect(
-            embedding_frame, "treatment", "outcome", "embedding"
+        _fit_scalar(
+            EmbeddingConfounderEstimator(refutation_simulations=0),
+            embedding_frame,
         )
 
 
-def test_heterogeneous_estimator_fits_the_pinned_econml_backend() -> None:
+@pytest.mark.parametrize(
+    "effects",
+    [
+        [],
+        [1.0],
+        [1.0, float("nan"), 2.0],
+        [1.0, 2.0, float("inf")],
+        [[1.0, 2.0, 3.0]],
+    ],
+)
+def test_effect_output_requires_one_finite_scalar_per_observation(
+    embedding_frame: pd.DataFrame, effects: object
+) -> None:
+    estimate = SimpleNamespace(
+        estimator=SimpleNamespace(effect=Mock(return_value=np.asarray(effects)))
+    )
+    with (
+        patch(
+            "amarth.estimation.heterogeneous.CausalModel",
+            return_value=_causal_model(estimate),
+        ),
+        pytest.raises(ValueError, match="one finite effect"),
+    ):
+        _fit_scalar(
+            EmbeddingConfounderEstimator(refutation_simulations=0),
+            embedding_frame,
+        )
+
+
+@pytest.mark.parametrize("simulations", [0, 3])
+def test_heterogeneous_estimator_fits_the_pinned_econml_backend(
+    simulations: int,
+) -> None:
     """Exercises the real DML backend on a reproducible continuous treatment."""
     generator = np.random.default_rng(108)
     confounder = generator.normal(size=512)
@@ -618,20 +1069,51 @@ def test_heterogeneous_estimator_fits_the_pinned_econml_backend() -> None:
     )
     frame = pd.DataFrame(
         {
-            "embedding": list(np.column_stack((confounder,))),
+            "prior": confounder,
             "treatment": treatment,
             "outcome": outcome,
         }
     )
 
-    result = EmbeddingConfounderEstimator(
-        refutation_simulations=0
-    ).estimate_effect(frame, "treatment", "outcome", "embedding")
+    sample = pd.DataFrame.sample
+    subsets: list[pd.Index[int]] = []
+
+    def capture(
+        data: pd.DataFrame, *, frac: float, random_state: np.random.RandomState
+    ) -> pd.DataFrame:
+        before = np.random.get_state()
+        subset = sample(data, frac=frac, random_state=random_state)
+        np.testing.assert_equal(np.random.get_state(), before)
+        subsets.append(subset.index)
+        return subset
+
+    with patch.object(pd.DataFrame, "sample", new=capture):
+        result = _fit_scalar(
+            EmbeddingConfounderEstimator(refutation_simulations=simulations),
+            frame,
+        )
+
+    expected = np.random.RandomState(0)
+    assert len(subsets) == simulations
+    for indices in subsets:
+        replay = frame.sample(frac=0.8, random_state=expected)
+        assert indices.equals(replay.index)
+    if simulations:
+        assert not subsets[0].sort_values().equals(subsets[1].sort_values())
 
     assert result is not None
     assert result.ate == pytest.approx(1.5, abs=0.3)
     assert result.p_value is not None
     assert result.p_value < 0.05
+    assert result.refutation is not None
+    assert result.refutation.method == "data_subset_refuter"
+    if simulations:
+        probability = result.refutation.p_value
+        assert probability is not None
+        assert result.refutation_passed == (probability > 0.05)
+    else:
+        assert result.refutation.status == "not_run"
+        assert not result.refutation_passed
 
 
 def test_embedding_boundary_rejects_an_existing_feature_column(
@@ -645,9 +1127,7 @@ def test_embedding_boundary_rejects_an_existing_feature_column(
             ValueError, match="embedding features overlap existing columns"
         ),
     ):
-        EmbeddingConfounderEstimator().estimate_effect(
-            frame, "treatment", "outcome", "embedding"
-        )
+        EmbeddingConfounderEstimator().prepare_embeddings(frame, "embedding")
 
     model.assert_not_called()
 
@@ -674,7 +1154,7 @@ def test_embedding_boundary_rejects_invalid_projection(
     ):
         EmbeddingConfounderEstimator(
             max_embedding_components=1
-        ).estimate_effect(embedding_frame, "treatment", "outcome", "embedding")
+        ).prepare_embeddings(embedding_frame, "embedding")
 
     model.assert_not_called()
 
@@ -684,8 +1164,8 @@ def test_unpack_embeddings_preserves_index_and_removes_vector_column(
 ) -> None:
     """Expands vectors into stable scalar features without changing row identity."""
     frame = embedding_frame.set_axis([10, 20, 30])
-    unpacked, names, _ = _fit_for_contract(
-        EmbeddingConfounderEstimator(refutation_simulations=0), frame
+    unpacked, names = EmbeddingConfounderEstimator().prepare_embeddings(
+        frame, "embedding"
     )
 
     assert names == ["embedding_0", "embedding_1"]
@@ -697,7 +1177,7 @@ def test_unpack_embeddings_preserves_index_and_removes_vector_column(
 
 
 def test_unpack_embeddings_caps_high_dimensional_vectors() -> None:
-    """Bounds DML dimensionality before cross-fitting nuisance models."""
+    """Bound descriptive dimensionality independently of causal admission."""
     generator = np.random.default_rng(7)
     matrix = generator.normal(size=(40, 32))
     frame = pd.DataFrame(
@@ -708,12 +1188,9 @@ def test_unpack_embeddings_caps_high_dimensional_vectors() -> None:
         }
     )
 
-    unpacked, names, _ = _fit_for_contract(
-        EmbeddingConfounderEstimator(
-            max_embedding_components=8, refutation_simulations=0
-        ),
-        frame,
-    )
+    unpacked, names = EmbeddingConfounderEstimator(
+        max_embedding_components=8
+    ).prepare_embeddings(frame, "embedding")
 
     assert len(names) == 8
     assert unpacked[names].shape == (40, 8)
