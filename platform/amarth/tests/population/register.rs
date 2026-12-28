@@ -137,6 +137,42 @@ fn batch(input: &str) -> Test<Vec<u8>> {
 }
 
 #[test]
+fn three_record_transfer_requires_a_closed_single_profile() -> Test {
+    let half = 0.5_f64.to_bits();
+    let unit = format!(
+        "T1\t{}\t{}\t{half}\t1673\t{half}\t{half}\t{}\t{}\t{}",
+        "a".repeat(64),
+        "b".repeat(64),
+        "c".repeat(64),
+        "d".repeat(64),
+        "e".repeat(64)
+    );
+    let pair = format!("{}\t{}\t{half}\t674", "1".repeat(64), "2".repeat(64));
+    let next = unit
+        .replace(&"a".repeat(64), &"f".repeat(64))
+        .replace(&"c".repeat(64), &"3".repeat(64))
+        .replace(&"d".repeat(64), &"4".repeat(64))
+        .replace(&"e".repeat(64), &"5".repeat(64));
+    let second = next.replace("\t1673\t", "\t1674\t");
+    assert!(batch(&format!("{unit}\n{pair}\n")).is_err());
+    assert!(batch(&format!("{unit}\n{next}\n")).is_err());
+    assert!(
+        batch(&format!("{unit}\n{second}\n"))?.starts_with(unit.as_bytes())
+    );
+    let foreign = second.replace(&"b".repeat(64), &"6".repeat(64));
+    assert!(batch(&format!("{unit}\n{foreign}\n")).is_err());
+    for bad in [
+        unit.replace("T1", "T2"),
+        unit.replace(&"c".repeat(64), &"d".repeat(64)),
+        unit.replace(&half.to_string(), "0"),
+        format!("{unit}\tunexpected"),
+    ] {
+        assert!(batch(&format!("{bad}\n")).is_err());
+    }
+    Ok(())
+}
+
+#[test]
 fn booking_transfer() -> Test {
     if std::env::var_os("AMARTH_REGISTER_BATCH").is_some() {
         let mut input = String::new();
