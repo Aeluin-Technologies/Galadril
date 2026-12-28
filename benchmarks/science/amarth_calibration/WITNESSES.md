@@ -79,3 +79,19 @@ No pooled test or automatic promotion. The last stream tests sensitivity
 to an omitted mechanism. Nonrejection cannot vindicate the fork even at
 the population null. This design does not estimate CAnDOIT performance,
 establish real-world feasibility, or compare the full Galadril stack.
+
+## Retrospective sample size calculation
+
+After observing the rejection rates in 185b1f2a, use the separate
+`//benchmarks/science/amarth_calibration:power_test` diagnostic.
+Only the two prespecified nonzero effects have a finite sample-size
+question. Use the generating laws, never sample estimates. Under
+assignment the two chain responses have within-arm variances 2 and
+1.01, respectively. Their standardized contrasts are 1/√2 and 0.1/√1.01.
+Use [statsmodels TTestIndPower](https://www.statsmodels.org/stable/generated/statsmodels.stats.power.TTestIndPower.power.html)
+for equal-sized independent Gaussian groups at two-sided size 0.05.
+Report power at 64 per arm, and bracket 80% by consecutive integer
+group sizes. Zero mean change leaves only nominal rejection under
+these laws, even with unlimited samples. This is a sensitivity
+calculation, without a new holdout, external authorization, operational
+cost model, or a recommendation to obtain these sample sizes.
