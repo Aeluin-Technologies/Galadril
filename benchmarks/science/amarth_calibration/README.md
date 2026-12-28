@@ -1,5 +1,12 @@
 # LinearDML randomized regression protocol v1
 
+The original targets `replay` and `calibration` retain the historical
+point-only measurement contract. The [prospective supplement](INTERVALS.md)
+adds `interval_replay` and `interval_calibration` on separate draws. Only
+these targets request both pointwise intervals and grade all six bounds.
+For the original adapter revision and results see the
+[evidence register](../../../docs/src/science/amarth/evidence/README.md).
+
 Freeze [the manifest](protocol.json) before any outcome is inspected. Run on
 BuildBuddy Linux with a clean signed tree, test-result caching disabled and one
 thread per math library. Record the invocation, exact commit, worker CPU and
@@ -105,8 +112,8 @@ Each entry in `calibration.criteria` applies the rules above. Replay results
 are descriptive. For calibration, an in-band rate with a Wilson interval
 extending outside the band is inconclusive. An out-of-band rate fails.
 A missing interval series is unavailable and a partial panel is incomplete.
-Only a complete passing set can yield a positive verdict. The current Amarth
-adapter lacks interval outputs, so full calibration cannot pass. A green
+Only a complete passing set can yield a positive verdict. The v1 measurement
+contract lacks interval outputs, so full calibration cannot pass. A green
 Bazel result alone establishes no scientific approval.
 
 Timing records separate input copy, public provider call, subsequent extraction

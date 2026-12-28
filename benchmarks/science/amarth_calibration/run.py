@@ -13,6 +13,8 @@ from eskg.capacity.resources import sample
 from science.amarth_calibration.experiment import (
     DIGEST,
     MANIFEST,
+    SUPPLEMENT,
+    SUPPLEMENT_DIGEST,
     ProtocolV1,
     Trial,
     load,
@@ -68,15 +70,23 @@ def _median_bias(cells: list[Summary], *, slope: bool) -> float | None:
     return median(biases)
 
 
-def _run(phase: str) -> None:
-    design = load()
+def _run(phase: str, *, intervals: bool) -> None:
+    design = load(intervals=intervals)
     publish(
         "worker.json",
         json.dumps(sample(), sort_keys=True, allow_nan=False).encode("ascii"),
     )
     count = design.replicates[phase]
     publish("protocol.json", MANIFEST.read_bytes())
-    report: dict[str, object] = {"protocol_sha256": DIGEST, "phase": phase}
+    report: dict[str, object] = {
+        "protocol_sha256": DIGEST,
+        "phase": phase,
+        "profile": design.profile,
+        "split": design.split[phase],
+    }
+    if intervals:
+        publish("intervals.json", SUPPLEMENT.read_bytes())
+        report["supplement_sha256"] = SUPPLEMENT_DIGEST
     cells: dict[str, list[Summary]] = {"amarth": [], "official": []}
     discordant = False
     extraction_errors = 0
@@ -108,6 +118,20 @@ def _run(phase: str) -> None:
         )
         changed = sum(t.p_availability_changed for t in trials)
         discordant |= len(deltas) != count or mismatches > 0 or changed > 0
+        interval_checks: dict[str, object] = {}
+        if intervals:
+            compared = [
+                t.interval_delta for t in trials if t.interval_delta is not None
+            ]
+            failures = sum(
+                v > design.comparison_absolute_tolerance for v in compared
+            )
+            discordant |= len(compared) != count or failures > 0
+            interval_checks = {
+                "max_abs_interval_delta": max(compared, default=None),
+                "interval_mismatches": failures,
+                "incomplete_interval_pairs": count - len(compared),
+            }
         extraction_errors += (
             amarth.inference_failures + direct.inference_failures
         )
@@ -119,6 +143,7 @@ def _run(phase: str) -> None:
             bound = bounds[target] if bounds is not None else None
             criteria[f"{surface}.paired.{target}"] = threshold(phase, bound, 0)
         report[surface] = {
+            **interval_checks,
             "population_ate": float(surface == "linear"),
             "panel_sha256": digest.hexdigest(),
             "amarth": asdict(amarth),
@@ -161,5 +186,10 @@ def _run(phase: str) -> None:
 
 
 if __name__ == "__main__":
-    _, registered_phase = sys.argv
-    _run(registered_phase)
+    _, registered_phase, profile = sys.argv
+    if profile not in ("v1", "v2") or registered_phase not in (
+        "replay",
+        "calibration",
+    ):
+        raise ValueError("Unknown study or phase")
+    _run(registered_phase, intervals=profile == "v2")

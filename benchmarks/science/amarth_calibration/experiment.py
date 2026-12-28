@@ -2,6 +2,7 @@
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 from hashlib import sha256
 from importlib import import_module
 from pathlib import Path
@@ -14,10 +15,15 @@ from amarth.estimation.heterogeneous import UnsupportedTreatmentContrast
 from pydantic import BaseModel, ConfigDict
 
 from science.amarth_calibration.providers import Prediction, adapter, direct
-from science.amarth_calibration.scoring import Attempt, grade
+from science.amarth_calibration.scoring import Attempt, Estimate, grade
 
 MANIFEST = Path("benchmarks/science/amarth_calibration/protocol.json")
 DIGEST = "dd7c6d2eaf3804f85d619250c995fa627df9889b92a30c59a0f34c2fc4847fd7"
+SUPPLEMENT = MANIFEST.with_name("intervals.json")
+SUPPLEMENT_DIGEST = (
+    "24ba61acb868f5378091d759c5d235d86e1a888a1956dee75950c15c75fd4c90"
+)
+INTERVAL_PROFILE = "linear-dml-randomized-intervals-v2"
 
 
 @runtime_checkable
@@ -63,7 +69,19 @@ class ProtocolV1(BaseModel):
         return np.random.Generator(np.random.PCG64(sequence))
 
 
-def load() -> ProtocolV1:
+class Supplement(BaseModel):
+    """The registered extension can replace only stream IDs and study metadata."""
+
+    model_config = ConfigDict(frozen=True, strict=True, extra="forbid")
+    profile: str
+    historical_base: str
+    parent_sha256: str
+    split: dict[str, int]
+    interval_design: str
+    interval_modifiers: tuple[float, float]
+
+
+def load(*, intervals: bool = False) -> ProtocolV1:
     """Refuse a different manifest or dependency drift before generating data."""
     raw = MANIFEST.read_bytes()
     if sha256(raw).hexdigest() != DIGEST:
@@ -76,7 +94,27 @@ def load() -> ProtocolV1:
             or package.__version__ != version
         ):
             raise ValueError(f"Unregistered version of {name}")
-    return design
+    if not intervals:
+        return design
+    supplement = SUPPLEMENT.read_bytes()
+    if sha256(supplement).hexdigest() != SUPPLEMENT_DIGEST:
+        raise ValueError("Unregistered interval study")
+    extension = Supplement.model_validate_json(supplement)
+    if (
+        extension.parent_sha256 != DIGEST
+        or extension.profile != INTERVAL_PROFILE
+        or extension.interval_modifiers != (-0.5, 0.5)
+        or extension.interval_design != "randomized_binary"
+        or extension.split != {"replay": 3, "calibration": 4}
+    ):
+        raise ValueError("Incompatible interval study")
+    return design.model_copy(
+        update={
+            "profile": extension.profile,
+            "historical_base": extension.historical_base,
+            "split": extension.split,
+        }
+    )
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -94,6 +132,7 @@ class Trial:
     official: Attempt
     maximum_delta: float | None
     p_availability_changed: bool
+    interval_delta: float | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -136,6 +175,20 @@ def _fit(
     )
 
 
+def interval_error(left: Estimate, right: Estimate) -> float | None:
+    """Require all three pairs, even when both providers lack the same field."""
+    maximum = 0.0
+    for a, b in (
+        (left.interval, right.interval),
+        (left.low, right.low),
+        (left.high, right.high),
+    ):
+        if a is None or b is None:
+            return None
+        maximum = max(maximum, abs(a[0] - b[0]), abs(a[1] - b[1]))
+    return maximum
+
+
 def _difference(left: Prediction, right: Prediction) -> float:
     a, b = left.estimate, right.estimate
     delta = max(
@@ -168,12 +221,14 @@ def run_trial(
     held_out = [float(test.item(i)) for i in range(test.size)]
     prepared = perf_counter_ns()
     first = index % 2 == 0
+    intervals = design.profile == INTERVAL_PROFILE
+    provider = partial(adapter, intervals=True) if intervals else adapter
     if first:
-        a = _fit(adapter, frame, held_out)
+        a = _fit(provider, frame, held_out)
         b = _fit(direct, frame, held_out)
     else:
         b = _fit(direct, frame, held_out)
-        a = _fit(adapter, frame, held_out)
+        a = _fit(provider, frame, held_out)
     fitted = perf_counter_ns()
     center = float(x.mean())
 
@@ -202,11 +257,16 @@ def run_trial(
 
     amarth, official = assess(a), assess(b)
     delta = None
+    interval_delta = None
     changed = (
         amarth.score is not None and amarth.score.estimate.p is not None
     ) != (official.score is not None and official.score.estimate.p is not None)
     if a.prediction is not None and b.prediction is not None:
         delta = _difference(a.prediction, b.prediction)
+        if intervals:
+            interval_delta = interval_error(
+                a.prediction.estimate, b.prediction.estimate
+            )
     return Trial(
         index=index,
         inputs_sha256=digest.hexdigest(),
@@ -219,4 +279,5 @@ def run_trial(
         official=official,
         maximum_delta=delta,
         p_availability_changed=changed,
+        interval_delta=interval_delta,
     )
