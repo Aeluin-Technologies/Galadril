@@ -1,5 +1,7 @@
 """One fixed identity assignment per invocation, never an identity update."""
 
+from __future__ import annotations
+
 import re
 import subprocess
 import unittest
