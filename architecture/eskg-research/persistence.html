@@ -1,0 +1,406 @@
+<!DOCTYPE HTML>
+<html lang="en" class="light sidebar-visible" dir="ltr">
+    <head>
+        <!-- Book generated using mdBook -->
+        <meta charset="UTF-8">
+        <title>Storage comparison - Galadril Documentation</title>
+
+
+        <!-- Custom HTML head -->
+
+        <meta name="description" content="Documentation for Galadril project.">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta name="theme-color" content="#ffffff">
+
+        <link rel="icon" href="../../favicon-de23e50b.svg">
+        <link rel="shortcut icon" href="../../favicon-8114d1fc.png">
+        <link rel="stylesheet" href="../../css/variables-8adf115d.css">
+        <link rel="stylesheet" href="../../css/general-e96d0476.css">
+        <link rel="stylesheet" href="../../css/chrome-d279d366.css">
+        <link rel="stylesheet" href="../../css/print-9e4910d8.css" media="print">
+
+        <!-- Fonts -->
+        <link rel="stylesheet" href="../../fonts/fonts-9644e21d.css">
+
+        <!-- Highlight.js Stylesheets -->
+        <link rel="stylesheet" id="mdbook-highlight-css" href="../../highlight-493f70e1.css">
+        <link rel="stylesheet" id="mdbook-tomorrow-night-css" href="../../tomorrow-night-4c0ae647.css">
+        <link rel="stylesheet" id="mdbook-ayu-highlight-css" href="../../ayu-highlight-3fdfc3ac.css">
+
+        <!-- Custom theme stylesheets -->
+
+
+        <!-- Provide site root and default themes to javascript -->
+        <script>
+            const path_to_root = "../../";
+            const default_light_theme = "light";
+            const default_dark_theme = "light";
+            window.path_to_searchindex_js = "../../searchindex-8972e365.js";
+        </script>
+        <!-- Start loading toc.js asap -->
+        <script src="../../toc-d2548408.js"></script>
+    </head>
+    <body>
+    <div id="mdbook-help-container">
+        <div id="mdbook-help-popup">
+            <h2 class="mdbook-help-title">Keyboard shortcuts</h2>
+            <div>
+                <p>Press <kbd>←</kbd> or <kbd>→</kbd> to navigate between chapters</p>
+                <p>Press <kbd>S</kbd> or <kbd>/</kbd> to search in the book</p>
+                <p>Press <kbd>?</kbd> to show this help</p>
+                <p>Press <kbd>Esc</kbd> to hide this help</p>
+            </div>
+        </div>
+    </div>
+    <div id="mdbook-body-container">
+        <!-- Work around some values being stored in localStorage wrapped in quotes -->
+        <script>
+            try {
+                let theme = localStorage.getItem('mdbook-theme');
+                let sidebar = localStorage.getItem('mdbook-sidebar');
+
+                if (theme.startsWith('"') && theme.endsWith('"')) {
+                    localStorage.setItem('mdbook-theme', theme.slice(1, theme.length - 1));
+                }
+
+                if (sidebar.startsWith('"') && sidebar.endsWith('"')) {
+                    localStorage.setItem('mdbook-sidebar', sidebar.slice(1, sidebar.length - 1));
+                }
+            } catch (e) { }
+        </script>
+
+        <!-- Set the theme before any content is loaded, prevents flash -->
+        <script>
+            const default_theme = window.matchMedia("(prefers-color-scheme: dark)").matches ? default_dark_theme : default_light_theme;
+            let theme;
+            try { theme = localStorage.getItem('mdbook-theme'); } catch(e) { }
+            if (theme === null || theme === undefined) { theme = default_theme; }
+            const html = document.documentElement;
+            html.classList.remove('light')
+            html.classList.add(theme);
+            html.classList.add("js");
+        </script>
+
+        <input type="checkbox" id="mdbook-sidebar-toggle-anchor" class="hidden">
+
+        <!-- Hide / unhide sidebar before it is displayed -->
+        <script>
+            let sidebar = null;
+            const sidebar_toggle = document.getElementById("mdbook-sidebar-toggle-anchor");
+            if (document.body.clientWidth >= 1080) {
+                try { sidebar = localStorage.getItem('mdbook-sidebar'); } catch(e) { }
+                sidebar = sidebar || 'visible';
+            } else {
+                sidebar = 'hidden';
+                sidebar_toggle.checked = false;
+            }
+            if (sidebar === 'visible') {
+                sidebar_toggle.checked = true;
+            } else {
+                html.classList.remove('sidebar-visible');
+            }
+        </script>
+
+        <nav id="mdbook-sidebar" class="sidebar" aria-label="Table of contents">
+            <!-- populated by js -->
+            <mdbook-sidebar-scrollbox class="sidebar-scrollbox"></mdbook-sidebar-scrollbox>
+            <noscript>
+                <iframe class="sidebar-iframe-outer" src="../../toc.html"></iframe>
+            </noscript>
+            <div id="mdbook-sidebar-resize-handle" class="sidebar-resize-handle">
+                <div class="sidebar-resize-indicator"></div>
+            </div>
+        </nav>
+
+        <div id="mdbook-page-wrapper" class="page-wrapper">
+
+            <div class="page">
+                <div id="mdbook-menu-bar-hover-placeholder"></div>
+                <div id="mdbook-menu-bar" class="menu-bar sticky">
+                    <div class="left-buttons">
+                        <label id="mdbook-sidebar-toggle" class="icon-button" for="mdbook-sidebar-toggle-anchor" title="Toggle Table of Contents" aria-label="Toggle Table of Contents" aria-controls="mdbook-sidebar">
+                            <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M0 96C0 78.3 14.3 64 32 64H416c17.7 0 32 14.3 32 32s-14.3 32-32 32H32C14.3 128 0 113.7 0 96zM0 256c0-17.7 14.3-32 32-32H416c17.7 0 32 14.3 32 32s-14.3 32-32 32H32c-17.7 0-32-14.3-32-32zM448 416c0 17.7-14.3 32-32 32H32c-17.7 0-32-14.3-32-32s14.3-32 32-32H416c17.7 0 32 14.3 32 32z"/></svg></span>
+                        </label>
+                        <button id="mdbook-theme-toggle" class="icon-button" type="button" title="Change theme" aria-label="Change theme" aria-haspopup="true" aria-expanded="false" aria-controls="mdbook-theme-list">
+                            <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 576 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M371.3 367.1c27.3-3.9 51.9-19.4 67.2-42.9L600.2 74.1c12.6-19.5 9.4-45.3-7.6-61.2S549.7-4.4 531.1 9.6L294.4 187.2c-24 18-38.2 46.1-38.4 76.1L371.3 367.1zm-19.6 25.4l-116-104.4C175.9 290.3 128 339.6 128 400c0 3.9 .2 7.8 .6 11.6c1.8 17.5-10.2 36.4-27.8 36.4H96c-17.7 0-32 14.3-32 32s14.3 32 32 32H240c61.9 0 112-50.1 112-112c0-2.5-.1-5-.2-7.5z"/></svg></span>
+                        </button>
+                        <ul id="mdbook-theme-list" class="theme-popup" aria-label="Themes" role="menu">
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-default_theme">Auto</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-light">Light</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-rust">Rust</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-coal">Coal</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-navy">Navy</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-ayu">Ayu</button></li>
+                        </ul>
+                        <button id="mdbook-search-toggle" class="icon-button" type="button" title="Search (`/`)" aria-label="Toggle Searchbar" aria-expanded="false" aria-keyshortcuts="/ s" aria-controls="mdbook-searchbar">
+                            <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M416 208c0 45.9-14.9 88.3-40 122.7L502.6 457.4c12.5 12.5 12.5 32.8 0 45.3s-32.8 12.5-45.3 0L330.7 376c-34.4 25.2-76.8 40-122.7 40C93.1 416 0 322.9 0 208S93.1 0 208 0S416 93.1 416 208zM208 352c79.5 0 144-64.5 144-144s-64.5-144-144-144S64 128.5 64 208s64.5 144 144 144z"/></svg></span>
+                        </button>
+                    </div>
+
+                    <h1 class="menu-title">Galadril Documentation</h1>
+
+                    <div class="right-buttons">
+                        <a href="../../print.html" title="Print this book" aria-label="Print this book">
+                            <span class=fa-svg id="print-button"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M128 0C92.7 0 64 28.7 64 64v96h64V64H354.7L384 93.3V160h64V93.3c0-17-6.7-33.3-18.7-45.3L400 18.7C388 6.7 371.7 0 354.7 0H128zM384 352v32 64H128V384 368 352H384zm64 32h32c17.7 0 32-14.3 32-32V256c0-35.3-28.7-64-64-64H64c-35.3 0-64 28.7-64 64v96c0 17.7 14.3 32 32 32H64v64c0 35.3 28.7 64 64 64H384c35.3 0 64-28.7 64-64V384zm-16-88c-13.3 0-24-10.7-24-24s10.7-24 24-24s24 10.7 24 24s-10.7 24-24 24z"/></svg></span>
+                        </a>
+                        <a href="https://github.com/RealHinome/Galadril/tree/main/docs" title="Git repository" aria-label="Git repository">
+                            <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 496 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M165.9 397.4c0 2-2.3 3.6-5.2 3.6-3.3.3-5.6-1.3-5.6-3.6 0-2 2.3-3.6 5.2-3.6 3-.3 5.6 1.3 5.6 3.6zm-31.1-4.5c-.7 2 1.3 4.3 4.3 4.9 2.6 1 5.6 0 6.2-2s-1.3-4.3-4.3-5.2c-2.6-.7-5.5.3-6.2 2.3zm44.2-1.7c-2.9.7-4.9 2.6-4.6 4.9.3 2 2.9 3.3 5.9 2.6 2.9-.7 4.9-2.6 4.6-4.6-.3-1.9-3-3.2-5.9-2.9zM244.8 8C106.1 8 0 113.3 0 252c0 110.9 69.8 205.8 169.5 239.2 12.8 2.3 17.3-5.6 17.3-12.1 0-6.2-.3-40.4-.3-61.4 0 0-70 15-84.7-29.8 0 0-11.4-29.1-27.8-36.6 0 0-22.9-15.7 1.6-15.4 0 0 24.9 2 38.6 25.8 21.9 38.6 58.6 27.5 72.9 20.9 2.3-16 8.8-27.1 16-33.7-55.9-6.2-112.3-14.3-112.3-110.5 0-27.5 7.6-41.3 23.6-58.9-2.6-6.5-11.1-33.3 2.6-67.9 20.9-6.5 69 27 69 27 20-5.6 41.5-8.5 62.8-8.5s42.8 2.9 62.8 8.5c0 0 48.1-33.6 69-27 13.7 34.7 5.2 61.4 2.6 67.9 16 17.7 25.8 31.5 25.8 58.9 0 96.5-58.9 104.2-114.8 110.5 9.2 7.9 17 22.9 17 46.4 0 33.7-.3 75.4-.3 83.6 0 6.5 4.6 14.4 17.3 12.1C428.2 457.8 496 362.9 496 252 496 113.3 383.5 8 244.8 8zM97.2 352.9c-1.3 1-1 3.3.7 5.2 1.6 1.6 3.9 2.3 5.2 1 1.3-1 1-3.3-.7-5.2-1.6-1.6-3.9-2.3-5.2-1zm-10.8-8.1c-.7 1.3.3 2.9 2.3 3.9 1.6 1 3.6.7 4.3-.7.7-1.3-.3-2.9-2.3-3.9-2-.6-3.6-.3-4.3.7zm32.4 35.6c-1.6 1.3-1 4.3 1.3 6.2 2.3 2.3 5.2 2.6 6.5 1 1.3-1.3.7-4.3-1.3-6.2-2.2-2.3-5.2-2.6-6.5-1zm-11.4-14.7c-1.6 1-1.6 3.6 0 5.9 1.6 2.3 4.3 3.3 5.6 2.3 1.6-1.3 1.6-3.9 0-6.2-1.4-2.3-4-3.3-5.6-2z"/></svg></span>
+                        </a>
+                        <a href="https://github.com/RealHinome/Galadril/tree/main/docs/src/architecture/eskg-research/persistence.md" title="Suggest an edit" aria-label="Suggest an edit" rel="edit">
+                            <span class=fa-svg id="git-edit-button"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M421.7 220.3l-11.3 11.3-22.6 22.6-205 205c-6.6 6.6-14.8 11.5-23.8 14.1L30.8 511c-8.4 2.5-17.5 .2-23.7-6.1S-1.5 489.7 1 481.2L38.7 353.1c2.6-9 7.5-17.2 14.1-23.8l205-205 22.6-22.6 11.3-11.3 33.9 33.9 62.1 62.1 33.9 33.9zM96 353.9l-9.3 9.3c-.9 .9-1.6 2.1-2 3.4l-25.3 86 86-25.3c1.3-.4 2.5-1.1 3.4-2l9.3-9.3H112c-8.8 0-16-7.2-16-16V353.9zM453.3 19.3l39.4 39.4c25 25 25 65.5 0 90.5l-14.5 14.5-22.6 22.6-11.3 11.3-33.9-33.9-62.1-62.1L314.3 67.7l11.3-11.3 22.6-22.6 14.5-14.5c25-25 65.5-25 90.5 0z"/></svg></span>
+                        </a>
+
+                    </div>
+                </div>
+
+                <div id="mdbook-search-wrapper" class="hidden">
+                    <form id="mdbook-searchbar-outer" class="searchbar-outer">
+                        <div class="search-wrapper">
+                            <input type="search" id="mdbook-searchbar" name="searchbar" placeholder="Search this book ..." aria-controls="mdbook-searchresults-outer" aria-describedby="searchresults-header">
+                            <div class="spinner-wrapper">
+                                <span class=fa-svg id="fa-spin"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M304 48c0-26.5-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48s48-21.5 48-48zm0 416c0-26.5-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48s48-21.5 48-48zM48 304c26.5 0 48-21.5 48-48s-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48zm464-48c0-26.5-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48s48-21.5 48-48zM142.9 437c18.7-18.7 18.7-49.1 0-67.9s-49.1-18.7-67.9 0s-18.7 49.1 0 67.9s49.1 18.7 67.9 0zm0-294.2c18.7-18.7 18.7-49.1 0-67.9S93.7 56.2 75 75s-18.7 49.1 0 67.9s49.1 18.7 67.9 0zM369.1 437c18.7 18.7 49.1 18.7 67.9 0s18.7-49.1 0-67.9s-49.1-18.7-67.9 0s-18.7 49.1 0 67.9z"/></svg></span>
+                            </div>
+                        </div>
+                    </form>
+                    <div id="mdbook-searchresults-outer" class="searchresults-outer hidden">
+                        <div id="mdbook-searchresults-header" class="searchresults-header"></div>
+                        <ul id="mdbook-searchresults">
+                        </ul>
+                    </div>
+                </div>
+
+                <!-- Apply ARIA attributes after the sidebar and the sidebar toggle button are added to the DOM -->
+                <script>
+                    document.getElementById('mdbook-sidebar-toggle').setAttribute('aria-expanded', sidebar === 'visible');
+                    document.getElementById('mdbook-sidebar').setAttribute('aria-hidden', sidebar !== 'visible');
+                    Array.from(document.querySelectorAll('#mdbook-sidebar a')).forEach(function(link) {
+                        link.setAttribute('tabIndex', sidebar === 'visible' ? 0 : -1);
+                    });
+                </script>
+
+                <div id="mdbook-content" class="content">
+                    <main>
+                        <h1 id="eskg-persistence-isolation-and-retrieval"><a class="header" href="#eskg-persistence-isolation-and-retrieval">ESKG persistence, isolation and retrieval</a></h1>
+<p><strong>Decision for qualification.</strong> Preserve the PostgreSQL and Apache AGE path as the measured baseline. First compare its existing indexes, tuned AGE lookups and relational adjacency in the same PostgreSQL transaction. Evaluate append-only revisions with rebuildable projections against each viable read path. No replacement database, new service, schema change or cutover is justified by this desk study.</p>
+<p>The audit is static at Galadril <code>a2be7bb046064c86040136b83f96c89c55a11af2</code>. Test references describe assertions in source. No tests, builds, query plans, live catalogs or timings were obtained for this study. Versioned source takes precedence over comments in the <a href="../eskg.html">v1 contract</a>. Paths below use these directory prefixes.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Prefix</th><th>Directory</th></tr>
+</thead>
+<tbody>
+<tr><td>V</td><td><code>platform/vision/src/galadril_vision</code></td></tr>
+<tr><td>P</td><td><code>platform/vision/src/galadril_vision/connectors/postgres</code></td></tr>
+<tr><td>R</td><td><code>platform/vision/rust/src/adapters/postgres</code></td></tr>
+<tr><td>G</td><td><code>services/gateway/src/adapters/outbound/database</code></td></tr>
+<tr><td>M</td><td><code>schemas/postgres/gateway_migrations</code></td></tr>
+<tr><td>T</td><td><code>platform/vision/tests/postgres</code></td></tr>
+</tbody>
+</table>
+</div>
+<h2 id="current-persistence-boundary"><a class="header" href="#current-persistence-boundary">Current persistence boundary</a></h2>
+<h3 id="provisioning-and-authority"><a class="header" href="#provisioning-and-authority">Provisioning and authority</a></h3>
+<ul>
+<li><code>database/Dockerfile:3–7,29,77</code> pins a PG 18.6 / TimescaleDB 2.30.2 base and AGE commit <code>e43dc1a12b78fba4acef9835b2b10379b8d243b4</code>. <code>database/docker-entrypoint-initdb.d/003-install-extensions.sh:8–36</code> installs AGE, PostGIS, vector, vectorscale, pg_trgm, pg_textsearch and diagnostics among others. This identifies build inputs. Obtain the actual image digest and extension versions from each runner.</li>
+<li><code>P/admin.py:32–65</code>, <code>P/client.py:155–194,298–324</code>, <code>P/schema.py:8–15</code> apply the lexically sorted SQL resources in an engine transaction. <code>P/sql/000_extensions.sql:1–12</code> comes first, then graph existence/creation, SQLAlchemy metadata creation and remaining scripts including <strong>both</strong> 003 files. These scripts run again on provisioning. <code>G/connection.rs:303–324</code> separately runs SQLx migrations on pool initialization. Coordinate startup and upgrade both fresh and pre-existing installations. Name existence alone does not detect a divergent index or policy definition.</li>
+<li><code>database/docker-entrypoint-initdb.d/004-create-galadril-app.sh:15–40</code> and <code>infrastructure/docker/init-scripts/02-init-galadril-roles.sh:13–37</code> grant a non-superuser, non-bypass application role database CREATE, public schema creation and AGE catalog read access. The non-superuser maintenance role has BYPASSRLS, NOINHERIT and public schema CREATE. BYPASSRLS is role-wide. Table privileges limit effective reads. <code>P/sql/001_security.sql:3–46</code> forces RLS on eight public tables, checks tenant equality in USING and WITH CHECK, revokes public rights, grants application CRUD and limits explicit maintenance table grants here to outbox SELECT/UPDATE/DELETE plus sequence access. Missing or empty context matches no tenant. These tables permit mutation within scope. The role and migration design trusts the SQL-emitting service, including its power to set context and potentially own objects.</li>
+<li><code>P/client.py:31–99,199–267</code> checks application pool roles, sets transaction-local tenant context, checks optional fence scope and bounds fenced effects by the remaining lock and transaction budget. Maintenance uses a separate pool. <code>G/connection.rs:55–64,333–397</code> and <code>services/gateway/src/main.rs:388,521–528,616</code> validate tenant IDs, set local context, verify role and RLS flags and wire the stores. Gateway checks public tables with a literal tenant column. This checks neither the full policy expression nor AGE label tables in the graph schema. The identity-specific verifier goes further in <code>R/identity_ownership.rs:12–99</code>.</li>
+<li><code>M/202611160001_gol_ifc_clearances.sql:2–33</code> defines tenant-scoped classification and compartment ceilings and grants the application SELECT. <code>M/202611160002_gol_native_settlements.sql:1–26</code> tracks transfer disposition by command/attempt. Neither the tenant setting nor a settlement authorizes a graph resource. Preserve separate checks of actor, workload, action, purpose, source, resource and GOL flow on every use.</li>
+</ul>
+<h3 id="rows-indexes-and-replay-behavior"><a class="header" href="#rows-indexes-and-replay-behavior">Rows, indexes and replay behavior</a></h3>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Surface</th><th>Enforced representation and access</th><th>Consequence</th></tr>
+</thead>
+<tbody>
+<tr><td>Event</td><td><code>P/models.py:75–109</code>, <code>P/sql/003_document_evidence.sql:1–3</code>, <code>P/sql/009_partition_reports.sql:1–16</code>. Primary key (tenant, event ID, event time), type/time B-tree, GIN JSON path containment for document evidence, partial expression indexes for report run ID and recent pipeline/step reports. <code>P/graph.py:1049–1099</code> merges an AGE vertex then ignores SQL key conflicts.</td><td>A repeated key need not compare every property. Changed time can produce two SQL rows for one AGE identity. A receipt on the vertex does not imply the same proof fields on every SQL insertion path. The batch explicitly supplies receipts in <code>V/compute/tasks.py:1398–1410</code>.</td></tr>
+<tr><td>State</td><td><code>P/models.py:32–73</code>, <code>P/sql/002_entity_state_observation_key.sql:3–39</code>. Migrates only the recognized legacy primary key to (tenant, entity, event, event time). Tenant/entity/time index, point GiST and name trigram GIN. <code>P/graph.py:1150–1368</code> stores state and proof, optionally paired with business proof.</td><td>Two observations at the same instant survive with distinct event IDs. State type is outside the key. Ordinary inserts can conflict. The profiled branch preserves a matching first observation after comparing selected fields and ignoring specific model/modality fields. This is a narrow replay contract.</td></tr>
+<tr><td>Time</td><td><code>P/models.py:42–53,83–95</code>, <code>V/compute/tasks.py:687–716,1259–1337</code>. Event time and default ingestion time. Numeric inputs use milliseconds, naive timestamps assume UTC, absent time can fall back to now. A profiled write requires a supplied stable event time.</td><td>The schema declares ordinary tables. The located hypertable conversion in <code>database/tests/test_extensions.py:130</code> concerns a sample table. Neither extension installation nor ingestion time supplies validity intervals, observation time, publication order or the first usable knowledge time.</td></tr>
+<tr><td>Embedding</td><td><code>P/models.py:256–329</code>, <code>P/sql/008_embedding_profile.sql:1–35</code>, <code>P/vector.py:65–82,964–1078,1180–1227</code>. Vector(1024), tenant/ID/creation key, time indexes by tenant, entity and modality. Profile metadata check, partial unique tenant/ID key and tenant/profile/modality lookup. Global HNSW indexes dropped.</td><td>Profiled replay checks vector, identity, timestamp, metadata and receipt presence. Legacy replacement is confined to unprofiled rows. <code>G/search.rs:49–66,201–223,404–470</code> scopes compatible rows before exact distance and pagination. Measure the size of the compatible set and the cost of subsequent admission.</td></tr>
+<tr><td>Identity</td><td><code>P/models.py:330–394</code>, <code>P/sql/003_identity_provenance.sql:1–4</code>, <code>P/sql/004_identity_prototype_revision.sql:1–22</code>. Tenant/entity keys, unique tenant/LI IDs, modality lookup, signed-domain partial index including a UUID rotated on mutation. <code>V/compute/tasks.py:731–760</code> refuses remapping and takes the maximum version.</td><td><code>P/vector.py:54–111,445–558,684–844</code> uses tenant ownership and modality locking, checks the signed domain budget of 4,096 before authorizing batches, scores accepted candidates and confirms all catalog revisions. Distinguish an operational candidate cache from evidence for multiple identity hypotheses. Test whether invisible candidates affect overflow or retries.</td></tr>
+<tr><td>Causality</td><td><code>P/models.py:111–148</code>, <code>V/causal/runner.py:202–209,285–397,1311–1355</code>, <code>G/causal.rs:10–56</code>. Tenant/cache key, window and target/creation indexes, successful entries protected against conflicting replacement in this writer. Exact or latest success with cache-key tie-break.</td><td>The fenced path can commit edges, cache and journal together. Cache identity alone cannot express the transitive inputs of a proof. Invalidate by exact source, rule, model and input revisions.</td></tr>
+</tbody>
+</table>
+</div>
+<h3 id="age-writes-and-reads"><a class="header" href="#age-writes-and-reads">AGE writes and reads</a></h3>
+<p>The <a href="https://github.com/apache/age/blob/e43dc1a12b78fba4acef9835b2b10379b8d243b4/src/backend/commands/label_commands.c#L394-L403">pinned AGE label creation code</a> creates a unique native vertex ID index and separate edge start/end indexes. The <a href="https://github.com/apache/age/blob/e43dc1a12b78fba4acef9835b2b10379b8d243b4/src/backend/commands/label_commands.c#L458-L488">index implementation</a> uses graphid B-trees. Business IDs and tenants live in properties. No additional application-defined AGE tenant/business-ID index or label RLS policy was found in the audited DDL. Inventory the deployed catalogs and plans before inferring a scan or an index hit.</p>
+<ol>
+<li><code>P/graph.py:227–273,381–467</code> validates kind, tenant and reference, holds a receipt and serializes cooperating vertex writers by graph/tenant/ID advisory transaction lock. It looks across labels for duplicates, rejects a kind change or different typed reference/value and merges other properties. This protects the identity contract but rejects evolving business values on a typed entity. Preserve identity and move changes into separate assertion revisions. The retail test below characterizes this conflict.</li>
+<li><code>P/graph.py:485–579,606–736</code> validates directional endpoint pairs and merges ordinary relations by endpoints and label. Repeated role instances can collapse. The causal path adds inference ID and tenant and uses its own tenant lock. Metric helpers perform separate operations. No common cross-label uniqueness constraint was found. Concurrent edge writers, conflicting lock orders and writers outside the vertex protocol require dedicated tests.</li>
+<li><code>P/graph.py:739–1047</code> retrieves relationship observations with a full result fetch, explores both directions one frontier per round trip with distinct results, visited IDs, C ordering and a result cap, then discovers events using inclusive ISO string bounds and an unordered limit. Equivalent instants with different offsets can compare differently. <code>V/causal/runner.py:530–550,589–605,630–643</code> uses separate tenant transactions and inclusive SQL windows. Event lookup there relies on RLS for tenant filtering. A sequence of such reads has no demonstrated common snapshot.</li>
+<li><code>G/relations_age.rs:21–30,68–78,108–194,307–445</code> validates the graph name, binds agtype parameters, changes the local search path and filters vertices and edges by tenant. A configured graph name selects the graph. The search path alone does not partition it. The adapter unions explicit paths of lengths 1 through at most 3, orders by native path IDs, caps paths at 50, restores direction, validates relation kinds and deduplicates with an edge cap. Sorting and expanding a high-degree neighborhood can cost far more than returning 50 paths. Endpoint lookup matches the relation’s business <code>id</code> property, while ordinary Vision edge construction does not universally assign it. Check round-trip identity separately. <code>G/bootstrap.rs:68–225</code> is debug seeding with separate transactions.</li>
+<li><strong>Blocking IFC question.</strong> <code>services/gateway/src/application/usecases/explore.rs:36–65,85–150,155–310</code> checks endpoint views, filters returned nodes and requires event evidence for graph states in neighborhood retrieval. Only edges with visible endpoints and an authorized incident event survive. Management controls extra fields. However, the candidate limit precedes these checks. A hidden earlier path can displace an allowed path. A visible second-hop node reached only through a hidden intermediate can remain after edge filtering. Endpoint-only context lookup also needs the State source-event check if State becomes materialized. These are source-level counterexamples to treating post-filtering as a proof of noninterference. Actual client reachability and deployed policies remain to verify.</li>
+</ol>
+<h3 id="execution-delivery-and-recovery"><a class="header" href="#execution-delivery-and-recovery">Execution, delivery and recovery</a></h3>
+<ul>
+<li><code>V/compute/tasks.py:90–91,1062–1085,1348–1450,1580–1639</code> plans up to 64 effects and holds the Gateway permit across one tenant transaction containing the event, AGE writes, identity links, states, vectors and authorization outbox. Exact profiled retries may skip the remainder for that observation. The execution fence is optional at this API. Do not extend the fenced guarantee to every helper. The <a href="../eskg.html#atomic-causal-results">v1 causal contract</a> budgets one cache effect plus at most 63 links and 160 KiB encoded. Splitting a logical commit across independent permits loses the original guarantee.</li>
+<li><code>P/models.py:150–195</code>, <code>P/sql/005_execution_lease_fence.sql:3–234</code>, <code>P/fence.py:49–168</code>, <code>R/ledger.rs:28–66,106–191,201–212,321–400,486–590,839–923</code>. A global execution key embeds scope in the worker format. Correlation and lease indexes support the ledger. Claim compares publication, attempt, command, admission and payload as applicable. The invoker function locks the running row, checks token, revision, attempt, tenant and expiry, then sets a one-shot marker bound to the transaction ID. Recording a result requires that same transaction. Completion and retry have distinct journal states. Row ownership fences competing claims. It does not imply a cross-service atomic commit with Gateway or SpiceDB.</li>
+<li><code>P/sql/007_identity_runtime_fence.sql:4–130</code>, <code>R/identity_ownership.rs:104–142</code> use a tenant advisory try-lock, claim recheck and an exact outcome joined by both digests. Execution deletion cascades to outcomes. Preserve separate evidence custody before ledger retention. <code>R/ray_journal.rs:95–237</code> tracks worker generations, not the knowledge frontier.</li>
+<li><code>P/models.py:196–254</code>, <code>V/compute/tasks.py:918–1017</code>, <code>V/connectors/authz/relay.py:81–103,141–189</code>, <code>outbox.py:123–186,278–393,400–479</code> in that directory and <code>spicedb.py:287</code>. The unique tenant/object row coalesces pending grants, preserving matching entity fan-out. A dedicated relay verifies its maintenance role, claims due rows with SKIP LOCKED, then delivers outside the claim transaction. An unexpired lease and xmin guard acknowledgment and retry. A stale completion cannot delete a replacement row. An already dispatched TOUCH can still reach SpiceDB. Require explicit reconciliation of withdrawn grants and delayed deliveries. Keep dead letters containing tuples, row identifiers and token-bearing telemetry private.</li>
+</ul>
+<h3 id="existing-evidence-and-revision-stores"><a class="header" href="#existing-evidence-and-revision-stores">Existing evidence and revision stores</a></h3>
+<ul>
+<li><code>M/202610260001_pipeline_evidence.sql:2–28</code> and <code>M/202612120005_pipeline_evidence_projection.sql:3–18</code> provide tenant/source/unit identity, chronology and event B-trees, metadata/text GIN, forced tenant policies and paired nullable vector fields. <code>V/adapters/memory.py:490–564</code> stores unit proof and provenance in metadata, upserts text, facts, checksum, revision and metadata and clears vectors. The conflict clause leaves the event ID/time untouched. <code>G/search.rs:225–280</code> joins units by tenant and event ID only, choosing at most one or 128 before matching. Verify changed-time replays and collisions across source revisions. This projection cannot reconstruct lost prior passages.</li>
+<li><strong>Metadata release blocker.</strong> The same SQL matches metadata text and passes metadata into <code>services/gateway/src/domain/evidence.rs:90–107</code>. <code>services/gateway/src/application/usecases/evidence.rs:100–309</code> checks selectors and event access, advances a raw offset up to 256 scanned candidates per call and filters again after ranking. <code>services/gateway/src/adapters/inbound/graphql/schema.rs:2748–2791</code> serializes the page. A stored unit with a receipt can therefore carry private fields into matching and output for an event reader. Restrict both paths to authorized descriptors, bind units to exact admitted observations and discard the whole ranking on a changed input grant. Verify by changing only private metadata or denied candidates and comparing the entire public response including cursors.</li>
+<li><code>G/entity_states.rs:42–144</code> searches a concatenation of name, label and ID and pages by time with event-ID tie breaking. Check actual plans before crediting the name-only trigram index. <code>M/202610170002_directory_search.sql:1–11</code> handles punctuation separately. <code>G/search.rs:94–199,296–363</code> uses partial report lookups, half-open observation windows, a 65th overflow row and offset paging on event search. Event text search also matches the entire properties object. Test for private-field influence even when response fields are redacted. Time-only scans across types lack a matching tenant/time leading pair in the event indexes above.</li>
+<li><code>M/202610180002_document_retrieval.sql:2–104</code>, <code>202610200001_index_progress.sql:1–7</code>, <code>202610230001_resumable_document_indexing.sql:1–4</code> and <code>202612120004_document_embedding_spaces.sql:1–30</code> define forced-RLS file projections, job inventory, work revision, phrase GIN and optional lexical indexes. The later migration drops dimension-wide DiskANN indexes and adds execution identity. <code>G/document_index.rs:35,82–96,122–169,249–304,332–484,613–716</code> scopes by file ownership/project, expiry, policy, checksum and active revision. Graph expansion joins event evidence by document checksum and states by tenant, event ID and time. It rejects overflow at 257 hits or 1,025 links before entity/event authorization in <code>services/gateway/src/application/usecases/documents/retrieval.rs:395–450,694–738,882–890,1047–1059</code>. Revalidation is valuable. Test one extra denied link at the limit for warning and fallback changes. Keep admitted-only corpus statistics and distance computation.</li>
+<li><code>M/202612120001_gol_instances.sql:3–117</code>, <code>202612130011_gol_instance_writers.sql:1–5</code>, <code>202612130012_document_import.sql:1–4</code> already implement scoped immutable revisions, unique requests, replaceable heads, partial active business keys, bidirectional link indexes and expiring document links. Full role multiplicity lives in the payload. RLS adds owner, workspace, capability and installation. <code>G/gol_instances/store.rs:25–86,112–214</code>, <code>ledger.rs:13–134</code>, <code>links.rs:13–161</code> and <code>migration.rs:11–53</code> implement writer-aware replay, expected head transition, locked endpoint checks, recheck, up to 16 revisions per history read and ordered atomic migration of up to 64 commands. <code>M/202612120003_gol_instance_archives.sql:3–109</code> and <code>G/instance_archives.rs:19–166</code> schedule private archives by trigger, reserve a lease and conditionally pin or retire the object. Reuse these patterns and refer to authoritative GOL revisions. A live link grants no read permission and cannot stand in for historical role occurrences.</li>
+<li><code>services/gateway/src/application/usecases/authorization.rs:233–403</code> qualifies IDs, additionally checks raw upload admission for raw view, asks for fully consistent structural checks and evaluates applicable Cedar constraints. Verified tenant administrators have a contextual exemption after structural authorization. This sequence alone supplies no common snapshot across SQL, several authorization requests and eventual publication.</li>
+</ul>
+<h3 id="reconciliation-with-work-outside-this-baseline"><a class="header" href="#reconciliation-with-work-outside-this-baseline">Reconciliation with work outside this baseline</a></h3>
+<p>At <code>cc684152964415aeb8924b44cdfed551f1d2e031</code>, preserve <code>docs/src/architecture/eskg-memory.md:12–36,95–158</code>, <code>docs/science/eskg/ESKG-Architecture.md:12–35,74–105</code> and <code>ESKG-Data-Model.md:21–35,109–149</code> in that directory. They already specify one private tenant history, separate admitted frontiers, immutable addresses, sparse incidence, causal cuts and atomic edits. <code>platform/eskg/core/src/application/snapshot.rs</code> validates scope and merges two ordered snapshots. <code>platform/eskg/associative/src/domain/index.rs:18–125,128–265</code> maintains private in-memory passage postings and exact distances. Account for the full input comparison and passage coverage check on advance. Neither supplies a durable relational ledger. The same tree’s <code>G/search.rs:235–276</code> narrows evidence metadata before matching and projection. Reconcile this change and its tests before writing a parallel filter. The storage proposal below refines those contracts. It does not assume these branches are installed.</p>
+<h2 id="comparison-of-storage-options"><a class="header" href="#comparison-of-storage-options">Comparison of storage options</a></h2>
+<p>The two tables compare the same alternatives. Product links describe capabilities available in the cited documentation. Where a reference is unversioned, pin an actual release, edition, license and configuration before testing. Cost statements are workload hypotheses. No product claim establishes Galadril IFC, a bitemporal oracle or a performance result.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Option</th><th>Transaction and concurrency unit</th><th>Tenant boundary to qualify</th><th>Replication and recovery</th></tr>
+</thead>
+<tbody>
+<tr><td><a href="https://www.postgresql.org/docs/18/transaction-iso.html">PostgreSQL 18</a> as used today</td><td>MVCC, multi-table commit, explicit locks. Read Committed statements can see different cuts.</td><td><a href="https://www.postgresql.org/docs/18/ddl-rowsecurity.html">Forced RLS</a> plus application decisions. Audit owners, extra policies and referential-integrity side channels.</td><td><a href="https://www.postgresql.org/docs/18/warm-standby.html">Streaming standbys</a> can lag. <a href="https://www.postgresql.org/docs/18/continuous-archiving.html">Base backup and WAL replay</a> require tested restore and compatible extensions.</td></tr>
+<tr><td><a href="https://age.apache.org/faq/">Apache AGE</a> in the same PG</td><td>Cypher and relational writes can share the existing transaction. Cooperating locks protect property identity.</td><td>Graph namespace and explicit predicates. Verify access on actual label tables under each role.</td><td>Same physical PG recovery boundary. Check extension versions and native ID mappings on restore or logical rebuild.</td></tr>
+<tr><td>PG with indexed relational incidence</td><td>Same MVCC and constraints, ordered locks on affected heads, unique keys for concurrent genesis.</td><td>Tenant-leading composite keys, scoped foreign keys, forced RLS plus admitted projections.</td><td>Same PG replication. Rebuild adjacency at a verified revision and compare it with history.</td></tr>
+<tr><td><a href="https://learn.microsoft.com/en-us/azure/architecture/patterns/event-sourcing">Event sourcing with materialized projections</a> on PG</td><td>Compare expected head and append one batch. Separate consumers can lag, duplicate or reorder.</td><td>Scope streams, consumer progress, snapshots and replay authority independently.</td><td>Replicate ledger with PG. Recover a verified checkpoint plus a contiguous suffix. Journal every external effect.</td></tr>
+<tr><td><a href="https://neo4j.com/docs/operations-manual/current/database-internals/concurrent-data-access/">Neo4j</a></td><td>Graph transactions, read committed and write locks. Separate PG and graph commits require reconciliation.</td><td><a href="https://neo4j.com/docs/operations-manual/current/authentication-authorization/privileges-reads/">Traverse and read privileges</a> or separate databases where available. Reproduce occurrence authorization.</td><td><a href="https://neo4j.com/docs/operations-manual/current/clustering/introduction/">Clustered databases</a> and <a href="https://neo4j.com/docs/operations-manual/current/backup-restore/online-backup/">online backup</a> depend on deployment. Restore to a reconciled frontier.</td></tr>
+<tr><td><a href="https://docs.janusgraph.org/basics/transactions/">JanusGraph</a></td><td>Backend-dependent. Do not assume serializable multi-row atomicity on Cassandra or HBase.</td><td>Separate backend namespaces, credentials and index configuration. Validate every Gremlin step.</td><td>Backend replication plus <a href="https://docs.janusgraph.org/operations/recovery/">transaction log repair</a>. Secondary indexes may lag successful primary writes.</td></tr>
+<tr><td><a href="https://typedb.com/docs/core-concepts/typedb/transactions/">TypeDB</a></td><td>Concurrent data writers under snapshot isolation. Check write skew and schema changes.</td><td><a href="https://typedb.com/docs/core-concepts/typedb/users/">Documented standard users</a> default to broad database access. Test isolated deployments and a trusted host.</td><td><a href="https://typedb.com/docs/core-concepts/typedb/horizontal-scaling/">Raft replicas</a> in clustered editions. <a href="https://typedb.com/docs/maintenance-operation/typedb-backups/">Export/import or cloud backups</a> require cut reconciliation.</td></tr>
+<tr><td><a href="https://docs.oxfordsemantic.tech/transactions.html">RDFox</a></td><td>Serializable per store with concurrent snapshot readers and one writer per store. Measure contention.</td><td><a href="https://docs.oxfordsemantic.tech/access-control.html">Roles and resource permissions</a> plus separate admitted datasets. Prohibit derivation over unauthorized premises.</td><td><a href="https://docs.oxfordsemantic.tech/persistence.html">Configurable persistence</a>, snapshots and deltas. File-sequence HA needs compatible shared storage and lag checks.</td></tr>
+<tr><td><a href="https://docs.scylladb.com/manual/master/kb/consistency.html">ScyllaDB</a>, conditional</td><td>Tunable consistency and <a href="https://docs.scylladb.com/manual/stable/features/lwt.html">LWT</a> for conditional operations. No assumed atomic multi-partition graph revision.</td><td>Isolated keyspaces and service credentials plus tenant-bound partition access.</td><td>Replicated partitions, consistency-level choice and <a href="https://docs.scylladb.com/manual/stable/operating-scylla/procedures/backup-restore/restore.html">snapshot restore</a>. Reconcile both directions and repair lag.</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Option</th><th>Indexing and multi-hop path</th><th>History, revisions and temporal read cost</th><th>Write cost to measure</th></tr>
+</thead>
+<tbody>
+<tr><td>Current PostgreSQL</td><td>Event/type, state/time, GIN and relational joins. General graph reads delegate to AGE.</td><td>Event-time ranges and JSON filters, no general as-known revision read.</td><td>Heap, JSON, indexes, outbox, lease locks and WAL.</td></tr>
+<tr><td>AGE</td><td>Native endpoint indexes, candidate property indexes, Cypher path expansion and sorting.</td><td>Version vertices/edges explicitly. Time predicates and version filtering multiply path work.</td><td>Lookup, lock, MERGE and property updates per element, extension overhead and round trips.</td></tr>
+<tr><td>PG incidence</td><td>Forward/reverse B-trees, bounded joins per frontier and <a href="https://www.postgresql.org/docs/18/rangetypes.html">range indexes</a>.</td><td>Seek latest revision per line or intersect complete recording and valid intervals. Broad snapshots remain output-sensitive.</td><td>Incidence per role and reverse postings per support, page churn and WAL.</td></tr>
+<tr><td>Event projections</td><td>Stream position and head keys. Maintain adjacency for traversals.</td><td>Append corrections and retirements. Historical cost scales with checkpoint distance and projection read size.</td><td>Append plus projection writes, verification, checkpoints and replay catch-up.</td></tr>
+<tr><td>Neo4j</td><td><a href="https://neo4j.com/docs/cypher-manual/current/indexes/performance-indexes/">Property indexes</a> seed Cypher expansion. Bound high-degree fan-out.</td><td>Explicit revision nodes and validity edges, with version predicates at each hop.</td><td>Extra nodes, relationships, indexes, replicated log and PG synchronization.</td></tr>
+<tr><td>JanusGraph</td><td><a href="https://docs.janusgraph.org/schema/index-management/index-performance/">Graph and vertex-centric indexes</a> narrow entry and local adjacency. Distributed hops involve backend reads.</td><td>Versioned edges with time sort keys. Cross-partition consistent cuts need a manifest.</td><td>Backend writes, locks, indexes, repair and network fan-out.</td></tr>
+<tr><td>TypeDB</td><td><a href="https://typedb.com/features">Automatic indexes</a> and <a href="https://typedb.com/docs/core-concepts/typeql/entities-relations-attributes/">role-bearing relations</a> support typed joins.</td><td>Explicit revision relations and temporal attributes add joins. GOL remains authoritative.</td><td>Mapping, role players, attribute indexes and conflict handling.</td></tr>
+<tr><td>RDFox</td><td>SPARQL joins over triples or <a href="https://docs.oxfordsemantic.tech/7.7/tuple-tables.html">tuple tables</a> and materialized rules.</td><td>Encode occurrence and revision identity, then filter time before inference or load an admitted cut. Measure full resident footprint.</td><td>Assertions, inferred closure, deletion maintenance, serialized updates and persistence deltas.</td></tr>
+<tr><td>ScyllaDB</td><td><a href="https://docs.scylladb.com/manual/stable/cql/ddl.html">Partition and clustering keys</a> by tenant, endpoint, bucket and time. Client joins per frontier.</td><td>Append immutable versions, seek bounded buckets and merge ordered results across partitions.</td><td>Denormalized forward/reverse writes, replication, conditional coordination, compaction and tombstones.</td></tr>
+</tbody>
+</table>
+</div>
+<p>Prioritize Neo4j only if authorized adjacency dominates measured PG latency, TypeDB for a demonstrated role-query gap and RDFox as a materialization comparator. Consider JanusGraph or ScyllaDB only if measured partition growth or sustained throughput requires distribution and the complete atomicity protocol is affordable. A separate engine must earn its operating, licensing, synchronization and recovery costs on the same outputs.</p>
+<h2 id="candidate-persistence-contract-for-review"><a class="header" href="#candidate-persistence-contract-for-review">Candidate persistence contract for review</a></h2>
+<p>Use the <a href="provenance.html">temporal definitions</a>, <a href="ontology.html">GOL model</a> and <a href="incremental.html">maintenance contract</a>. Rust application ports own cut admission, batch commit, projection installation, authorized lookup and reconciliation. The adapter owns SQL, retry classification, plans and external checkpoint encoding. Keep raw documents, media, vectors and model outputs with their owners under existing retention. Reference immutable content and checked manifests. Reuse scoped GOL revisions, Vision journals and the existing Gateway authorization boundary. The following are logical keys and invariants to test before choosing physical tables.</p>
+<h3 id="keys-and-index-experiments"><a class="header" href="#keys-and-index-experiments">Keys and index experiments</a></h3>
+<p>Each key starts with tenant and the relevant validated scope. Bound foreign keys by the same scope on both sides. Use a typed immutable external address when another owner supplies the content. A live external reference must resolve to an exact pinned revision at the cut. Forbid cross-tenant foreign keys, global business uniqueness and caller-chosen scope settings.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Access</th><th>Candidate ordered keys and constraints</th><th>Correctness and cost check</th></tr>
+</thead>
+<tbody>
+<tr><td>History and head</td><td>Unique (line, revision), unique (line, commit), one successor per predecessor including genesis, (line, descending commit), current head pointing to an exact revision. Unique (batch, ordinal).</td><td>Seek latest revision at or before the joint cut, including retirements. Validate every expected head. A changed value creates a revision separate from the entity.</td></tr>
+<tr><td>Time</td><td>Per publication domain, (recorded instant, batch) and (known instant, batch) over closed markers. B-tree for points. Evaluate GiST range membership over derived recording spans and half-open valid periods, with tenant restriction.</td><td>Last head first, then rights and valid time. A range-first plan must independently prove no later replacement. Encode unknown and open extent separately. Never manufacture a one-tick range for a point. Measure narrow and broad cuts and historical version skew.</td></tr>
+<tr><td>Roles and hops</td><td>Unique (assertion revision, declaring relation, role, ordinal), reverse (participant address, role, assertion revision, ordinal), separate stable-target watching for at-cut references.</td><td>Store k incidences for k participants. Avoid quadratic pair expansion. Retain role direction, repeated participants and qualifiers. Traverse admitted frontiers by stable occurrence order with explicit hop semantics.</td></tr>
+<tr><td>Evidence and maintenance</td><td>Forward (conclusion revision, justification, site, ordinal), reverse (dependency kind, dependency revision, consumer, justification, site), selectors by predicate, definition, scope and temporal overlap. Include source, observation, model, rule, authority and installation revisions.</td><td>Index actual reads, changes to formerly empty selections, counterevidence, negation, aggregate domains and control dependencies. Compare both directions and complete support manifests after restart. Index direct occurrences first. Materializing all transitive pairs can cost quadratic space.</td></tr>
+<tr><td>Publication and retry</td><td>Unique scoped request identity, canonical command and pins, batch predecessor, change count, content commitment, result reference, outbox position, consumer frontier and immutable projection manifest.</td><td>Reject gaps, forks, changed payloads and mixed generations. Retain spent keys, tombstones, historical manifests and proof ancestors while required. Compare bytes per fact including indexes, unconsumed log, replicas and checkpoints separately.</td></tr>
+</tbody>
+</table>
+</div>
+<p>First measure existing AGE property access and endpoint expansion by label. Then evaluate tenant/business-ID expression indexes <strong>only</strong> if compatible with the emitted agtype predicates and pinned planner. Compare indexed relational incidence using the same scoped roots, direction, path semantics, allowed evidence and degree distribution. Also test event-state joins with (tenant, event ID, event time, entity) on states and untyped chronology with (tenant, event time, event ID) on events. Measure residual filtering, write amplification, WAL and lock duration for each additional index. Do not retain duplicate indexes without evidence.</p>
+<h3 id="commit-and-release-order"><a class="header" href="#commit-and-release-order">Commit and release order</a></h3>
+<ol>
+<li><strong>Admit.</strong> Bind authenticated actor, workload, delegation, purpose, destination, workspace, installation, capability, operation and request ID. Validate the GOL generation and import closure, source dependencies and canonical before/after command. Stage large payloads privately with checked lengths and digests. No authority follows from a staging handle.</li>
+<li><strong>Record.</strong> Under an effect permit and a revocation fence shared with policy changes, take the private tenant head lock, then affected line heads in canonical order. Compare all expected versions, selector dependencies and authority epochs. Serialize concurrent genesis by unique keys. Allocate the next position by transactional head update. Append the entire batch, ancestry, custody, role postings, invalidation obligations, retry outcome and outbox atomically. An aborted transaction advances nothing. Retry serialization failures or deadlocks only from a new admitted snapshot with bounded attempts and jitter. A timeout after submission has unknown outcome pending journal lookup.</li>
+<li><strong>Maintain.</strong> Apply only a complete next batch to the prior verified frontier in private staging. Include replacement supports, reverse indexes, selector memberships, model and rule pins, and independently checked results. Rebuild the affected scope when completeness cannot be proved. A missing input is never an empty set. Keep a canonical full rebuild for comparison. Restrict pending history to explicit audit rights.</li>
+<li><strong>Publish.</strong> Re-admit the complete effect under the current authority fence. Lock the publication predecessor and compare generation, input cut, scope, lease, policy and verified stage identity. In a single transaction install the manifest pointer, complete data/proof/index frontier, publication marker, result, idempotency outcome and delivery intent. Zero rows advanced means stale work or an exact retry requiring reconciliation. Larger batches require a reviewed permit covering the whole activation. An external engine exposes no independent reader or second writable head.</li>
+<li><strong>Read and release.</strong> Use one consistent read snapshot or immutable pinned generation across pages and hops. Never mix replicas at different replay positions. A lagging replica needs an equivalent certified path or refusal. Resolve a causally closed cut of external owners. Apply current authority before any join, ranking, truncation, proof search or count. Recheck all influences through final delivery, including streamed pages and cache hits. On revocation fence the affected view immediately, cancel stale work, invalidate leases and reject delivery. A final permission query followed by an unguarded send leaves a race. If the owner cannot serialize release with revocation, withhold the result.</li>
+<li><strong>Time authority remains a gate.</strong> Assign recording and publication instants at their respective durable boundaries with independently monotone clocks, ordered ties and closed watermarks. A transaction-start timestamp, a sample before COMMIT or a preallocated sequence cannot prove wall-clock visibility. Demonstrate a durable mapping across acknowledgment loss, rollback, clock drift and failover against an independent witness. Until then only verified ordered cuts can support exact replay. Keep the private batch position out of visible cursors. Reserve per-scope publication progress and resource budgets. A hidden-only change must cause no observable wait, cursor advance or fallback in another view. If the shared lock or backlog violates this under measurement, that profile fails qualification.</li>
+</ol>
+<h3 id="interruption-and-concurrency-matrix"><a class="header" href="#interruption-and-concurrency-matrix">Interruption and concurrency matrix</a></h3>
+<p>Exercise at least <strong>100 distinct recovery runs</strong> by crossing the ten boundaries below with five interleavings and two recovery paths. Use (a) same-command retry, (b) conflicting command under the same key, (c) competing writer against the same head, (d) source or policy revocation and (e) canceled owner followed by lease takeover. For each, compare process restart on durable storage with independent recovery from an authenticated checkpoint and contiguous journal on a clean worker. Also test database crash, replica promotion and restoration to an older valid checkpoint separately. Record the reached barrier and actual termination. An injected exception alone does not count as a crash.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Kill immediately after</th><th>Required observation on recovery</th></tr>
+</thead>
+<tbody>
+<tr><td>1. Private payload stage</td><td>Nothing visible. Verify or reclaim abandoned objects.</td></tr>
+<tr><td>2. Lock and head allocation before commit</td><td>Locks released and no consumed committed position.</td></tr>
+<tr><td>3. Partial revision and incidence insertion</td><td>No partial lineage, head, retry receipt or outbox.</td></tr>
+<tr><td>4. Record commit before client acknowledgment</td><td>Exactly one recorded outcome found by scoped key. Ordinary readers remain at the last publication.</td></tr>
+<tr><td>5. Worker claim before computation</td><td>Stale worker fenced. Resume from prior complete frontier.</td></tr>
+<tr><td>6. Partial derived state or reverse postings</td><td>Ignore incomplete stage. Replay and compare every support to the rebuild.</td></tr>
+<tr><td>7. Checkpoint upload before activation</td><td>Verify content, binding and independent latest anchor. A blob alone cannot advance visibility.</td></tr>
+<tr><td>8. Manifest switch before transaction commit</td><td>Previous complete publication survives rollback, subject to current grants.</td></tr>
+<tr><td>9. Publication commit before acknowledgment</td><td>One complete publication, one logical delivery intent and identical authorized retry.</td></tr>
+<tr><td>10. External delivery before local acknowledgment</td><td>Reconcile by actual destination outcome and key. Never send a withdrawn effect or replay a historical command by default.</td></tr>
+</tbody>
+</table>
+</div>
+<p>For a partial restore, compare the recovered head to an independently trusted latest anchor. Halt when continuity, live policy or external ownership cannot be reconstructed. Exercise concurrent identity assignment, opposite endpoint orders, pooled cancellation, first-write races, stale admission and changes to negative selections. Reject any ambiguous outcome as unqualified until reconciled.</p>
+<h2 id="evidence-needed-for-a-decision"><a class="header" href="#evidence-needed-for-a-decision">Evidence needed for a decision</a></h2>
+<p><strong>Existing tests to retain.</strong> <code>T/BUILD.bazel:39–162</code> locates client, graph, vector, models, migration, ownership and ESKG integration targets. <code>T/test_schema_migrations.py:20–134</code> checks source declarations. <code>T/test_graph.py:31–177,634–799,1091–1319</code> covers structural conflicts, limits, denials and receipt scopes. <code>T/test_vector.py:265–408,558–718,981–1149</code> checks admission before ranking, overflow, confirmation and replay. <code>T/test_identity_ownership.py:122–243</code> exercises tenant exclusion, commit visibility and reclaim. <code>T/test_eskg_contract_e2e.py:72–342,343–594,794–956,958–1148</code> exercises provision/reprovision, conflicting labels, cross-tenant traversal, time boundaries, fan-out, stale outbox completion, retail conflict rollback and vector commit/rollback. It uses a floating image and fixture permits. The separate <code>P/admin_test.py:12–81</code> uses a digest-pinned image to verify two provisioning runs, role, ledger flags, function and graph. <code>T/profiled_branch.py:387–549,683–698</code> checks replay, profiles and execution identity.</p>
+<p><code>platform/vision/tests/authz/test_outbox_postgres.py:137–275</code> tests concurrent replacement and expired acknowledgment with simulated external sinks. <code>G/relations_age.rs:582–744</code> exercises parameter binding and prints small plans using a privileged container connection. <code>G/connection.rs:659–776,832–913</code>, <code>G/entity_states.rs:166–279</code>, <code>G/causal.rs:76–183</code> cover pool isolation, ties, cancellation and cache lookup. Under <code>services/gateway/tests/support/</code>, <code>search/event_storage.rs:9–178</code>, <code>document_persistence/isolation/scope.rs:5–145</code>, <code>gol_instances/isolation.rs:9–115</code> and <code>gol_instances/migration.rs:36–96</code> exercise evidence, checksum and owner scope, replay and atomic cyclic upgrades. Simplified fixture tables and mocked authority establish narrower properties than a fully migrated installation.</p>
+<p><strong>Measurement protocol.</strong> Use pinned BuildBuddy Linux runners only, uncached test results, exact source and image digests, public input checksums, physical storage and durability configuration, executor CPU and memory, PostgreSQL parameters and extension identities. Run ten tenants with shared opaque IDs, skewed degrees, multiple revisions, independent conflicts and paired hidden histories. Compare at least 10,000 deterministic mixed operation sequences against a full rebuild at every cut. Require identical admitted facts, status, times, role multiplicity, proofs, ordering and refusal behavior. Test absent context, denied intermediates, an extra denied row at each cap, policy changes during ranking and metadata-only differences. Compare both observable responses and latency distributions. No raw identifiers, proof payloads or SQL parameters in public diagnostics.</p>
+<p>For 1 million entities and 10 million facts on 8 vCPU and 32 GiB, report cold and warm p50/p95/p99, result cardinalities, fan-out, concurrency and dispersion. The p95 gates are 100 ms indexed entity, 150 ms one hop, 500 ms two hops, 250 ms bitemporal snapshot, 1 s depth-20 provenance and 500 ms small revision publication. Fix snapshot selectivity, row width, page size and full-consumption cost separately. Initial ingestion must finish in under 30 minutes and a 1% update in under 3 minutes. Measure admission, SQL, computation, queueing, transfer and publication separately and end to end. Capture plans with actual rows, loops, buffers, spills and WAL on isolated data, plus CPU, peak RSS, lock waits, deadlocks, I/O, cumulative storage and replica lag. Reuse <code>database/diagnostics/snapshot.sql:1–33</code> and <code>statements.sql:1–21</code> for aggregate measurements. Reject whole-graph scans for indexed local access. Include preprocessing and index construction.</p>
+<p>Use GTFS and IncRML to compare changed fractions, explicit versus inferred deltas and full history cost. Use LDBC Interactive for contention, BI for analytical joins, Graphalytics for traversal and TGB for time-ordered ingestion and replay. Run actual Vision writes, Gateway neighborhood, document expansion, historical correction and source revocation alongside them. Measure crossover by affected postings, output churn and queue pressure as well as input fraction. Charge the decision cost and verify the alternative under identical authority. No timing waives a failed semantic or security gate.</p>
+<p><strong>Migration and rollback.</strong> Inventory existing schema definitions, grants, duplicate AGE identities, edge direction, proof gaps, event-time collisions, active leases, external retention and image compatibility. Backfill in a private shadow projection pinned to immutable evidence. Preserve provenance and explicitly mark unrecoverable history unavailable. Reconcile concurrent changes, compare complete authorized results and rehearse rollback without discarding any new revision. A rollback reader must enforce current permissions and preserve the same cut. Otherwise remain unavailable. Outstanding unknowns include deployed ownership and policies, restore objectives, actual extension plans, durable time mapping, cross-service revocation ordering, retained historical evidence and workload measurements. Require independent mathematical and security review and explicit cutover approval.</p>
+
+                    </main>
+
+                    <nav class="nav-wrapper" aria-label="Page navigation">
+                        <!-- Mobile navigation buttons -->
+                            <a rel="prev" href="../../architecture/eskg-research/incremental.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                                <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
+                            </a>
+
+                            <a rel="next prefetch" href="../../architecture/eskg-research/benchmarks.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                                <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
+                            </a>
+
+                        <div style="clear: both"></div>
+                    </nav>
+                </div>
+            </div>
+
+            <nav class="nav-wide-wrapper" aria-label="Page navigation">
+                    <a rel="prev" href="../../architecture/eskg-research/incremental.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                        <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
+                    </a>
+
+                    <a rel="next prefetch" href="../../architecture/eskg-research/benchmarks.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                        <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
+                    </a>
+            </nav>
+
+        </div>
+
+        <template id=fa-eye><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 576 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M288 32c-80.8 0-145.5 36.8-192.6 80.6C48.6 156 17.3 208 2.5 243.7c-3.3 7.9-3.3 16.7 0 24.6C17.3 304 48.6 356 95.4 399.4C142.5 443.2 207.2 480 288 480s145.5-36.8 192.6-80.6c46.8-43.5 78.1-95.4 93-131.1c3.3-7.9 3.3-16.7 0-24.6c-14.9-35.7-46.2-87.7-93-131.1C433.5 68.8 368.8 32 288 32zM432 256c0 79.5-64.5 144-144 144s-144-64.5-144-144s64.5-144 144-144s144 64.5 144 144zM288 192c0 35.3-28.7 64-64 64c-11.5 0-22.3-3-31.6-8.4c-.2 2.8-.4 5.5-.4 8.4c0 53 43 96 96 96s96-43 96-96s-43-96-96-96c-2.8 0-5.6 .1-8.4 .4c5.3 9.3 8.4 20.1 8.4 31.6z"/></svg></span></template>
+        <template id=fa-eye-slash><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M38.8 5.1C28.4-3.1 13.3-1.2 5.1 9.2S-1.2 34.7 9.2 42.9l592 464c10.4 8.2 25.5 6.3 33.7-4.1s6.3-25.5-4.1-33.7L525.6 386.7c39.6-40.6 66.4-86.1 79.9-118.4c3.3-7.9 3.3-16.7 0-24.6c-14.9-35.7-46.2-87.7-93-131.1C465.5 68.8 400.8 32 320 32c-68.2 0-125 26.3-169.3 60.8L38.8 5.1zM223.1 149.5C248.6 126.2 282.7 112 320 112c79.5 0 144 64.5 144 144c0 24.9-6.3 48.3-17.4 68.7L408 294.5c5.2-11.8 8-24.8 8-38.5c0-53-43-96-96-96c-2.8 0-5.6 .1-8.4 .4c5.3 9.3 8.4 20.1 8.4 31.6c0 10.2-2.4 19.8-6.6 28.3l-90.3-70.8zm223.1 298L373 389.9c-16.4 6.5-34.3 10.1-53 10.1c-79.5 0-144-64.5-144-144c0-6.9 .5-13.6 1.4-20.2L83.1 161.5C60.3 191.2 44 220.8 34.5 243.7c-3.3 7.9-3.3 16.7 0 24.6c14.9 35.7 46.2 87.7 93 131.1C174.5 443.2 239.2 480 320 480c47.8 0 89.9-12.9 126.2-32.5z"/></svg></span></template>
+        <template id=fa-copy><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M502.6 70.63l-61.25-61.25C435.4 3.371 427.2 0 418.7 0H255.1c-35.35 0-64 28.66-64 64l.0195 256C192 355.4 220.7 384 256 384h192c35.2 0 64-28.8 64-64V93.25C512 84.77 508.6 76.63 502.6 70.63zM464 320c0 8.836-7.164 16-16 16H255.1c-8.838 0-16-7.164-16-16L239.1 64.13c0-8.836 7.164-16 16-16h128L384 96c0 17.67 14.33 32 32 32h47.1V320zM272 448c0 8.836-7.164 16-16 16H63.1c-8.838 0-16-7.164-16-16L47.98 192.1c0-8.836 7.164-16 16-16H160V128H63.99c-35.35 0-64 28.65-64 64l.0098 256C.002 483.3 28.66 512 64 512h192c35.2 0 64-28.8 64-64v-32h-47.1L272 448z"/></svg></span></template>
+        <template id=fa-play><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 384 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M73 39c-14.8-9.1-33.4-9.4-48.5-.9S0 62.6 0 80V432c0 17.4 9.4 33.4 24.5 41.9s33.7 8.1 48.5-.9L361 297c14.3-8.7 23-24.2 23-41s-8.7-32.2-23-41L73 39z"/></svg></span></template>
+        <template id=fa-clock-rotate-left><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M75 75L41 41C25.9 25.9 0 36.6 0 57.9V168c0 13.3 10.7 24 24 24H134.1c21.4 0 32.1-25.9 17-41l-30.8-30.8C155 85.5 203 64 256 64c106 0 192 86 192 192s-86 192-192 192c-40.8 0-78.6-12.7-109.7-34.4c-14.5-10.1-34.4-6.6-44.6 7.9s-6.6 34.4 7.9 44.6C151.2 495 201.7 512 256 512c141.4 0 256-114.6 256-256S397.4 0 256 0C185.3 0 121.3 28.7 75 75zm181 53c-13.3 0-24 10.7-24 24V256c0 6.4 2.5 12.5 7 17l72 72c9.4 9.4 24.6 9.4 33.9 0s9.4-24.6 0-33.9l-65-65V152c0-13.3-10.7-24-24-24z"/></svg></span></template>
+
+
+
+        <script>
+            window.playground_copyable = true;
+        </script>
+
+
+        <script src="../../elasticlunr-ef4e11c1.min.js"></script>
+        <script src="../../mark-09e88c2c.min.js"></script>
+        <script src="../../searcher-09f2665d.js"></script>
+
+        <script src="../../clipboard-1626706a.min.js"></script>
+        <script src="../../highlight-abc7f01d.js"></script>
+        <script src="../../book-609e4cb8.js"></script>
+
+        <!-- Custom JS scripts -->
+
+
+
+    </div>
+    </body>
+</html>

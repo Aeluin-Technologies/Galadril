@@ -1,0 +1,354 @@
+<!DOCTYPE HTML>
+<html lang="en" class="light sidebar-visible" dir="ltr">
+    <head>
+        <!-- Book generated using mdBook -->
+        <meta charset="UTF-8">
+        <title>Benchmark matrix - Galadril Documentation</title>
+
+
+        <!-- Custom HTML head -->
+
+        <meta name="description" content="Documentation for Galadril project.">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta name="theme-color" content="#ffffff">
+
+        <link rel="icon" href="../../favicon-de23e50b.svg">
+        <link rel="shortcut icon" href="../../favicon-8114d1fc.png">
+        <link rel="stylesheet" href="../../css/variables-8adf115d.css">
+        <link rel="stylesheet" href="../../css/general-e96d0476.css">
+        <link rel="stylesheet" href="../../css/chrome-d279d366.css">
+        <link rel="stylesheet" href="../../css/print-9e4910d8.css" media="print">
+
+        <!-- Fonts -->
+        <link rel="stylesheet" href="../../fonts/fonts-9644e21d.css">
+
+        <!-- Highlight.js Stylesheets -->
+        <link rel="stylesheet" id="mdbook-highlight-css" href="../../highlight-493f70e1.css">
+        <link rel="stylesheet" id="mdbook-tomorrow-night-css" href="../../tomorrow-night-4c0ae647.css">
+        <link rel="stylesheet" id="mdbook-ayu-highlight-css" href="../../ayu-highlight-3fdfc3ac.css">
+
+        <!-- Custom theme stylesheets -->
+
+
+        <!-- Provide site root and default themes to javascript -->
+        <script>
+            const path_to_root = "../../";
+            const default_light_theme = "light";
+            const default_dark_theme = "light";
+            window.path_to_searchindex_js = "../../searchindex-8972e365.js";
+        </script>
+        <!-- Start loading toc.js asap -->
+        <script src="../../toc-d2548408.js"></script>
+    </head>
+    <body>
+    <div id="mdbook-help-container">
+        <div id="mdbook-help-popup">
+            <h2 class="mdbook-help-title">Keyboard shortcuts</h2>
+            <div>
+                <p>Press <kbd>←</kbd> or <kbd>→</kbd> to navigate between chapters</p>
+                <p>Press <kbd>S</kbd> or <kbd>/</kbd> to search in the book</p>
+                <p>Press <kbd>?</kbd> to show this help</p>
+                <p>Press <kbd>Esc</kbd> to hide this help</p>
+            </div>
+        </div>
+    </div>
+    <div id="mdbook-body-container">
+        <!-- Work around some values being stored in localStorage wrapped in quotes -->
+        <script>
+            try {
+                let theme = localStorage.getItem('mdbook-theme');
+                let sidebar = localStorage.getItem('mdbook-sidebar');
+
+                if (theme.startsWith('"') && theme.endsWith('"')) {
+                    localStorage.setItem('mdbook-theme', theme.slice(1, theme.length - 1));
+                }
+
+                if (sidebar.startsWith('"') && sidebar.endsWith('"')) {
+                    localStorage.setItem('mdbook-sidebar', sidebar.slice(1, sidebar.length - 1));
+                }
+            } catch (e) { }
+        </script>
+
+        <!-- Set the theme before any content is loaded, prevents flash -->
+        <script>
+            const default_theme = window.matchMedia("(prefers-color-scheme: dark)").matches ? default_dark_theme : default_light_theme;
+            let theme;
+            try { theme = localStorage.getItem('mdbook-theme'); } catch(e) { }
+            if (theme === null || theme === undefined) { theme = default_theme; }
+            const html = document.documentElement;
+            html.classList.remove('light')
+            html.classList.add(theme);
+            html.classList.add("js");
+        </script>
+
+        <input type="checkbox" id="mdbook-sidebar-toggle-anchor" class="hidden">
+
+        <!-- Hide / unhide sidebar before it is displayed -->
+        <script>
+            let sidebar = null;
+            const sidebar_toggle = document.getElementById("mdbook-sidebar-toggle-anchor");
+            if (document.body.clientWidth >= 1080) {
+                try { sidebar = localStorage.getItem('mdbook-sidebar'); } catch(e) { }
+                sidebar = sidebar || 'visible';
+            } else {
+                sidebar = 'hidden';
+                sidebar_toggle.checked = false;
+            }
+            if (sidebar === 'visible') {
+                sidebar_toggle.checked = true;
+            } else {
+                html.classList.remove('sidebar-visible');
+            }
+        </script>
+
+        <nav id="mdbook-sidebar" class="sidebar" aria-label="Table of contents">
+            <!-- populated by js -->
+            <mdbook-sidebar-scrollbox class="sidebar-scrollbox"></mdbook-sidebar-scrollbox>
+            <noscript>
+                <iframe class="sidebar-iframe-outer" src="../../toc.html"></iframe>
+            </noscript>
+            <div id="mdbook-sidebar-resize-handle" class="sidebar-resize-handle">
+                <div class="sidebar-resize-indicator"></div>
+            </div>
+        </nav>
+
+        <div id="mdbook-page-wrapper" class="page-wrapper">
+
+            <div class="page">
+                <div id="mdbook-menu-bar-hover-placeholder"></div>
+                <div id="mdbook-menu-bar" class="menu-bar sticky">
+                    <div class="left-buttons">
+                        <label id="mdbook-sidebar-toggle" class="icon-button" for="mdbook-sidebar-toggle-anchor" title="Toggle Table of Contents" aria-label="Toggle Table of Contents" aria-controls="mdbook-sidebar">
+                            <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M0 96C0 78.3 14.3 64 32 64H416c17.7 0 32 14.3 32 32s-14.3 32-32 32H32C14.3 128 0 113.7 0 96zM0 256c0-17.7 14.3-32 32-32H416c17.7 0 32 14.3 32 32s-14.3 32-32 32H32c-17.7 0-32-14.3-32-32zM448 416c0 17.7-14.3 32-32 32H32c-17.7 0-32-14.3-32-32s14.3-32 32-32H416c17.7 0 32 14.3 32 32z"/></svg></span>
+                        </label>
+                        <button id="mdbook-theme-toggle" class="icon-button" type="button" title="Change theme" aria-label="Change theme" aria-haspopup="true" aria-expanded="false" aria-controls="mdbook-theme-list">
+                            <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 576 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M371.3 367.1c27.3-3.9 51.9-19.4 67.2-42.9L600.2 74.1c12.6-19.5 9.4-45.3-7.6-61.2S549.7-4.4 531.1 9.6L294.4 187.2c-24 18-38.2 46.1-38.4 76.1L371.3 367.1zm-19.6 25.4l-116-104.4C175.9 290.3 128 339.6 128 400c0 3.9 .2 7.8 .6 11.6c1.8 17.5-10.2 36.4-27.8 36.4H96c-17.7 0-32 14.3-32 32s14.3 32 32 32H240c61.9 0 112-50.1 112-112c0-2.5-.1-5-.2-7.5z"/></svg></span>
+                        </button>
+                        <ul id="mdbook-theme-list" class="theme-popup" aria-label="Themes" role="menu">
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-default_theme">Auto</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-light">Light</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-rust">Rust</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-coal">Coal</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-navy">Navy</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-ayu">Ayu</button></li>
+                        </ul>
+                        <button id="mdbook-search-toggle" class="icon-button" type="button" title="Search (`/`)" aria-label="Toggle Searchbar" aria-expanded="false" aria-keyshortcuts="/ s" aria-controls="mdbook-searchbar">
+                            <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M416 208c0 45.9-14.9 88.3-40 122.7L502.6 457.4c12.5 12.5 12.5 32.8 0 45.3s-32.8 12.5-45.3 0L330.7 376c-34.4 25.2-76.8 40-122.7 40C93.1 416 0 322.9 0 208S93.1 0 208 0S416 93.1 416 208zM208 352c79.5 0 144-64.5 144-144s-64.5-144-144-144S64 128.5 64 208s64.5 144 144 144z"/></svg></span>
+                        </button>
+                    </div>
+
+                    <h1 class="menu-title">Galadril Documentation</h1>
+
+                    <div class="right-buttons">
+                        <a href="../../print.html" title="Print this book" aria-label="Print this book">
+                            <span class=fa-svg id="print-button"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M128 0C92.7 0 64 28.7 64 64v96h64V64H354.7L384 93.3V160h64V93.3c0-17-6.7-33.3-18.7-45.3L400 18.7C388 6.7 371.7 0 354.7 0H128zM384 352v32 64H128V384 368 352H384zm64 32h32c17.7 0 32-14.3 32-32V256c0-35.3-28.7-64-64-64H64c-35.3 0-64 28.7-64 64v96c0 17.7 14.3 32 32 32H64v64c0 35.3 28.7 64 64 64H384c35.3 0 64-28.7 64-64V384zm-16-88c-13.3 0-24-10.7-24-24s10.7-24 24-24s24 10.7 24 24s-10.7 24-24 24z"/></svg></span>
+                        </a>
+                        <a href="https://github.com/RealHinome/Galadril/tree/main/docs" title="Git repository" aria-label="Git repository">
+                            <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 496 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M165.9 397.4c0 2-2.3 3.6-5.2 3.6-3.3.3-5.6-1.3-5.6-3.6 0-2 2.3-3.6 5.2-3.6 3-.3 5.6 1.3 5.6 3.6zm-31.1-4.5c-.7 2 1.3 4.3 4.3 4.9 2.6 1 5.6 0 6.2-2s-1.3-4.3-4.3-5.2c-2.6-.7-5.5.3-6.2 2.3zm44.2-1.7c-2.9.7-4.9 2.6-4.6 4.9.3 2 2.9 3.3 5.9 2.6 2.9-.7 4.9-2.6 4.6-4.6-.3-1.9-3-3.2-5.9-2.9zM244.8 8C106.1 8 0 113.3 0 252c0 110.9 69.8 205.8 169.5 239.2 12.8 2.3 17.3-5.6 17.3-12.1 0-6.2-.3-40.4-.3-61.4 0 0-70 15-84.7-29.8 0 0-11.4-29.1-27.8-36.6 0 0-22.9-15.7 1.6-15.4 0 0 24.9 2 38.6 25.8 21.9 38.6 58.6 27.5 72.9 20.9 2.3-16 8.8-27.1 16-33.7-55.9-6.2-112.3-14.3-112.3-110.5 0-27.5 7.6-41.3 23.6-58.9-2.6-6.5-11.1-33.3 2.6-67.9 20.9-6.5 69 27 69 27 20-5.6 41.5-8.5 62.8-8.5s42.8 2.9 62.8 8.5c0 0 48.1-33.6 69-27 13.7 34.7 5.2 61.4 2.6 67.9 16 17.7 25.8 31.5 25.8 58.9 0 96.5-58.9 104.2-114.8 110.5 9.2 7.9 17 22.9 17 46.4 0 33.7-.3 75.4-.3 83.6 0 6.5 4.6 14.4 17.3 12.1C428.2 457.8 496 362.9 496 252 496 113.3 383.5 8 244.8 8zM97.2 352.9c-1.3 1-1 3.3.7 5.2 1.6 1.6 3.9 2.3 5.2 1 1.3-1 1-3.3-.7-5.2-1.6-1.6-3.9-2.3-5.2-1zm-10.8-8.1c-.7 1.3.3 2.9 2.3 3.9 1.6 1 3.6.7 4.3-.7.7-1.3-.3-2.9-2.3-3.9-2-.6-3.6-.3-4.3.7zm32.4 35.6c-1.6 1.3-1 4.3 1.3 6.2 2.3 2.3 5.2 2.6 6.5 1 1.3-1.3.7-4.3-1.3-6.2-2.2-2.3-5.2-2.6-6.5-1zm-11.4-14.7c-1.6 1-1.6 3.6 0 5.9 1.6 2.3 4.3 3.3 5.6 2.3 1.6-1.3 1.6-3.9 0-6.2-1.4-2.3-4-3.3-5.6-2z"/></svg></span>
+                        </a>
+                        <a href="https://github.com/RealHinome/Galadril/tree/main/docs/src/architecture/eskg-research/benchmarks.md" title="Suggest an edit" aria-label="Suggest an edit" rel="edit">
+                            <span class=fa-svg id="git-edit-button"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M421.7 220.3l-11.3 11.3-22.6 22.6-205 205c-6.6 6.6-14.8 11.5-23.8 14.1L30.8 511c-8.4 2.5-17.5 .2-23.7-6.1S-1.5 489.7 1 481.2L38.7 353.1c2.6-9 7.5-17.2 14.1-23.8l205-205 22.6-22.6 11.3-11.3 33.9 33.9 62.1 62.1 33.9 33.9zM96 353.9l-9.3 9.3c-.9 .9-1.6 2.1-2 3.4l-25.3 86 86-25.3c1.3-.4 2.5-1.1 3.4-2l9.3-9.3H112c-8.8 0-16-7.2-16-16V353.9zM453.3 19.3l39.4 39.4c25 25 25 65.5 0 90.5l-14.5 14.5-22.6 22.6-11.3 11.3-33.9-33.9-62.1-62.1L314.3 67.7l11.3-11.3 22.6-22.6 14.5-14.5c25-25 65.5-25 90.5 0z"/></svg></span>
+                        </a>
+
+                    </div>
+                </div>
+
+                <div id="mdbook-search-wrapper" class="hidden">
+                    <form id="mdbook-searchbar-outer" class="searchbar-outer">
+                        <div class="search-wrapper">
+                            <input type="search" id="mdbook-searchbar" name="searchbar" placeholder="Search this book ..." aria-controls="mdbook-searchresults-outer" aria-describedby="searchresults-header">
+                            <div class="spinner-wrapper">
+                                <span class=fa-svg id="fa-spin"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M304 48c0-26.5-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48s48-21.5 48-48zm0 416c0-26.5-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48s48-21.5 48-48zM48 304c26.5 0 48-21.5 48-48s-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48zm464-48c0-26.5-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48s48-21.5 48-48zM142.9 437c18.7-18.7 18.7-49.1 0-67.9s-49.1-18.7-67.9 0s-18.7 49.1 0 67.9s49.1 18.7 67.9 0zm0-294.2c18.7-18.7 18.7-49.1 0-67.9S93.7 56.2 75 75s-18.7 49.1 0 67.9s49.1 18.7 67.9 0zM369.1 437c18.7 18.7 49.1 18.7 67.9 0s18.7-49.1 0-67.9s-49.1-18.7-67.9 0s-18.7 49.1 0 67.9z"/></svg></span>
+                            </div>
+                        </div>
+                    </form>
+                    <div id="mdbook-searchresults-outer" class="searchresults-outer hidden">
+                        <div id="mdbook-searchresults-header" class="searchresults-header"></div>
+                        <ul id="mdbook-searchresults">
+                        </ul>
+                    </div>
+                </div>
+
+                <!-- Apply ARIA attributes after the sidebar and the sidebar toggle button are added to the DOM -->
+                <script>
+                    document.getElementById('mdbook-sidebar-toggle').setAttribute('aria-expanded', sidebar === 'visible');
+                    document.getElementById('mdbook-sidebar').setAttribute('aria-hidden', sidebar !== 'visible');
+                    Array.from(document.querySelectorAll('#mdbook-sidebar a')).forEach(function(link) {
+                        link.setAttribute('tabIndex', sidebar === 'visible' ? 0 : -1);
+                    });
+                </script>
+
+                <div id="mdbook-content" class="content">
+                    <main>
+                        <h1 id="eskg-benchmark-matrix-and-qualification-protocol"><a class="header" href="#eskg-benchmark-matrix-and-qualification-protocol">ESKG benchmark matrix and qualification protocol</a></h1>
+<p><strong>Research record.</strong> Public catalogues, manifests, specifications and selected source files were inspected. No payload was downloaded, no candidate executed and no new result obtained. “Available” below means listed by the publisher. Archive contents, reproducibility, runner access, capacity and rights for each intended use still need verification. Every acceptance cell starts <strong>unmeasured</strong>. Keep separate ledgers for upstream replication, matched ESKG comparisons, semantic and security checks, and operational readiness.</p>
+<h2 id="evidence-to-preserve-before-changing-the-engine"><a class="header" href="#evidence-to-preserve-before-changing-the-engine">Evidence to preserve before changing the engine</a></h2>
+<p>Paths below are repository-relative at the named revision. Do not mix branch evidence into the main baseline.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Revision</th><th>Existing evidence and constraints</th></tr>
+</thead>
+<tbody>
+<tr><td>Main <code>a2be7bb046064c86040136b83f96c89c55a11af2</code></td><td><code>tests/e2e/BUILD.bazel:65,92,155</code> contains official memory, HotpotQA and retrieval targets. <code>.github/workflows/scientific-benchmarks.yaml:78–111</code> selects separate 15-minute and one-hour Local/Ray schedules over two projected sources. <code>benchmarks/OPERATIONS.md:730–750</code> records 192/192 rows on a prior one-hour Ray attempt at <code>86ab33396</code>, with acquisition interruption only. This gives no 15-minute, ten-tenant or graph-update result. <code>benchmarks/science/operations/pair.py:119–147,242–255</code> rejects unequal projections and marks incomplete CPU totals unavailable, but reports mean, median and maximum latency. Preserve these controls and collect raw tails separately.</td></tr>
+<tr><td>Local scientific kernels <code>cc684152964415aeb8924b44cdfed551f1d2e031</code></td><td>Distinct from the observed tracking ref <code>b270e225b9224cf0edbec80cc9771bec95f83173</code>. <code>benchmarks/ESKG.md:8–23</code> freezes main fixture digests. <code>benchmarks/science/eskg/README.md:3–27,35–39</code> reports LongMemEval S mean Recall@5 of .610851 for the directed walk versus .913191 for BM25 on 470 answerable histories, dropping to .566170 vs .852624 under a strict timestamp cut. HotpotQA native and dense both reached .8875 on 40 questions, retail native .593750 versus official .822917 on 32. Keep negative outcomes and separate ordering from factual validity. <code>representation/README.md:16–24</code> under that directory explains the missing valid intervals. <code>m-preflight/README.md:8–22</code> records worker capacity limits. <code>matched/QUALIFICATION.md:36–57,59–87</code> describes synthetic isolation, failed attempts and controlled recovery only. No local model replay.</td></tr>
+<tr><td>Same local kernels, under <code>platform/eskg/</code></td><td><code>associative/benchmarks/README.md:3–27,52–85</code> gives a one-caller synthetic PRPACK, hub and posting-index control. <code>associative/INCREMENTAL.md:23–40</code> still sorts all admitted links and iterates cold. <code>selection/src/ranking.rs:58–123</code> routes through owner admission, budget, projection and recall, retains every site’s influence even beyond the 64-seed cap and checks cancellation before return. <code>selection/src/projection.rs:140–170</code> uses the same cut twice. <code>selection/src/budget.rs:27–104</code> reserves 32n² + 202n comparison units and checks address quotas. This tariff is neither measured cost nor a dense storage requirement. <code>selection/src/tests/paired.rs:112–199,277–352</code> and <code>selection/src/tests/tariffs.rs:108–208</code> supply refusal and loser controls. <code>selection/STEERING.md:44–84,101–111</code> reports 9/12 successful endorsed pairs changed membership without bridge-writer content. Retain the optional-site paired controls and ineligible controls in the private audit. Live host decisions remain unqualified.</td></tr>
+<tr><td>Separate D3 <code>844bf3d67d35be9d622e097495a57385cc47e525</code></td><td><code>platform/eskg/maintenance/DENSITY.md:5–27,102–135,156–195</code> and sibling <code>tests/density/{development,validation}.csv</code> preserve the <strong>rejected</strong> 50% dirty-consumer switch. All 432 validation triples agreed. Aggregate time improved 6.2% vs local but eight groups of two regressed 0.26%. Validation p95 was 11.137 ms local, 10.564 ms regroup-within-apply and 9.792 ms offline adaptive. Single M2 thread, synthetic fixed cohort, no live switch. Direct build omitted predecessor, spent keys and publication intent. Do not use its time as the equivalent update denominator.</td></tr>
+</tbody>
+</table>
+</div>
+<p>No GTFS-Madrid, IncRML, SNB, Graphalytics or TGB qualification was located in the inspected benchmark and ESKG trees. Main has no standalone <code>platform/eskg/selection</code>. Reconcile branch-only fixtures, grants, thresholds and raw results by tree identity before reuse. No merge is implied.</p>
+<h2 id="public-workload-register"><a class="header" href="#public-workload-register">Public workload register</a></h2>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Priority and population</th><th>Required experiment</th><th>Reference and boundary</th></tr>
+</thead>
+<tbody>
+<tr><td>GTFS Madrid, real subway seed with generated scale and edits</td><td>1, 10, 100 × every standard format and heterogeneous profiles × all change cells. Add 1000 if feasible.</td><td>Official mappings and queries, independent full RDF materialization and SPARQL answers. Measures construction and access.</td></tr>
+<tr><td>IncRML, observed versions</td><td>VVC, KMI, NMBS, BlueBike, every version in sequence. Also reproduce the supplied Madrid experiments.</td><td>Published ALL vs CHANGE, independent full replay, explicit and implicit paths. Tests source history and materialization.</td></tr>
+<tr><td><a href="https://ldbcouncil.org/benchmarks/snb/">SNB</a>, generated</td><td>Interactive v1 and BI separately at SF1, SF10. Add SF100 if feasible.</td><td>Official drivers, validation and reference systems. Transactional concurrency and analytical updates respectively.</td></tr>
+<tr><td><a href="https://ldbcouncil.org/benchmarks/graphalytics/">Graphalytics</a>, real and generated</td><td>Begin with cit-Patents, cover all six algorithms on applicable official graphs. Larger graph if feasible.</td><td>Publisher outputs and GraphBLAS. Graph analytics only.</td></tr>
+<tr><td><a href="https://proceedings.neurips.cc/paper_files/paper/2024/hash/fda026cf2423a01fcbcf1e1e43ee9a50-Abstract.html">TGB 2.0</a>, observed or extracted events</td><td>tkgl-polecat and large thgl-github.</td><td>Original chronological splits, independent prefix reconstruction. Storage and query adaptation, no prediction score.</td></tr>
+<tr><td><a href="https://ldbcouncil.org/benchmarks/spb/">Semantic Publishing</a>, supplemental</td><td>Concurrent editorial mutation and aggregation under RDF inference.</td><td>SPB v2.0 standard query mixes. Distinct from mandatory SNB.</td></tr>
+<tr><td>Controlled Galadril scenarios</td><td>100+ distinct workflows, 10,000+ mixed sequences, 100+ recovery schedules, ten tenants.</td><td>Independent reconstruction at every cut, authorization and atomicity oracles. No claim of live Amarth or LI-ESKG integration.</td></tr>
+</tbody>
+</table>
+</div>
+<h3 id="madrid-construction-and-changes"><a class="header" href="#madrid-construction-and-changes">Madrid construction and changes</a></h3>
+<p>Pin <a href="https://github.com/oeg-upm/gtfs-bench/tree/f391cf3d3594eb1671ae6f85e619036cdab3915c">GTFS-Madrid-Bench f391cf3</a> and lock the generator image by digest. The repository is Apache-2.0. Generated data follow the <a href="https://www.crtm.es/licencia-de-uso/">CRTM static data licence</a>. Credit <a href="https://www.crtm.es/">Powered by CRTM</a>, identify derived or raw data, preserve date and reuse metadata, avoid endorsement and verify currency conditions before display. Historical modifications are benchmark fixtures, never current transit information.</p>
+<ul>
+<li>The <a href="https://github.com/oeg-upm/gtfs-bench/blob/f391cf3d3594eb1671ae6f85e619036cdab3915c/composer/app.py#L835-L865">composer</a> exposes <strong>five</strong> standard choices including MongoDB alongside CSV, JSON, XML and MySQL. Keep RML, R2RML, xR2RML, CSVW and schema bytes as applicable. Load relational and document fixtures through their actual source adapters. Preserve nulls, joins, datatypes, graph names and row multiplicity. For five reproducible custom distributions, rotate this format order by offsets 0 through 4 across AGENCY, CALENDAR, CALENDAR_DATES, FEED_INFO, FREQUENCIES, ROUTES, SHAPES, STOPS, STOP_TIMES, TRIPS in that order. Each table sees each format once. These are our profiles, not an exhaustive Cartesian product. Pin each output since regeneration can vary.</li>
+<li>Inventory the <a href="https://api.github.com/repos/oeg-upm/gtfs-bench/git/trees/f391cf3d3594eb1671ae6f85e619036cdab3915c?recursive=1">tree</a>. Run <a href="https://github.com/oeg-upm/gtfs-bench/tree/f391cf3d3594eb1671ae6f85e619036cdab3915c/queries/simple">simple q1–q12</a> despite the root README counting eleven. Start at size 1. Then run all twelve and <a href="https://github.com/oeg-upm/gtfs-bench/tree/f391cf3d3594eb1671ae6f85e619036cdab3915c/queries">root q1–q18</a> across every scale, distribution and successor. Keep original and VIG variants distinct. Record load, mapping, initial delay, total time, answer count, memory and streaming dief@k/t where applicable. Separate virtual translation, source requests and result combination from materialized execution.</li>
+<li>Cross 0, 1, 5, 25, 50, 75, 100% with create, modify, delete and mixed changes, each as an explicit change log, a complete snapshot requiring detection and a partial feed without complete history. For the latter, require a scope and completeness signal. Omission alone cannot authorize deletion. Compare to the independently knowable state, report uncertainty and require eventual reconciliation against a complete checkpoint. Keep the repeated zero-change controls.</li>
+<li>In the <a href="https://github.com/oeg-upm/gtfs-bench/blob/f391cf3d3594eb1671ae6f85e619036cdab3915c/composer/app.py#L616-L705">upstream edit code</a>, route counts govern additions/deletions and calendar rows govern modifications. Positive percentages request floor(rate × count) + 1. At 100% the two distinct-ID selection loops demand more IDs than rows. Preflight attainable counts and bound runtime. Record those upstream cells as infeasible. Never silently patch, truncate or relabel them.</li>
+<li>Separately generate <strong>all</strong> exact-rate extensions from the same frozen base. Rank eligible stable keys by SHA-256 of length-prefixed seed, population, operation and key, break ties by key. Select nearest integer with half rounded up, capped at population size. Report numerator, denominator and realized rate, including sub-row cases. For mixed cases use zero-based ranked position modulo three. Remainder 0 clones a route family with fresh IDs and retains the original, 1 updates its service calendar, 2 deletes it. Derive every edit from the pre-state. For a service shared with any surviving unedited family, copy it once under a fresh ID for the updating families and relink their trips. Otherwise update it once in place. The lowest-ranked updating family owns that edit. Remove orphaned dependencies only after checking all surviving references. Report actual counts by operation and secondary row changes. Mark fewer than three selected families degenerate for mixed coverage. A pure 100% delete removes every eligible family. Measure source rows, normalized facts, dirty consumers and transitive closure separately. Never advertise rounded or nominal percentages as exact fact rates.</li>
+<li>Use <a href="https://github.com/RMLio/rmlmapper-java">RMLMapper</a> plus <a href="https://jena.apache.org/documentation/query/">Apache Jena ARQ</a> on the supported subset and a compatible <a href="https://github.com/frmichel/morph-xr2rml">xR2RML processor</a> for MongoDB. Cross-check the independent SQL projection where possible. Require RDF dataset isomorphism including blank nodes and exact SPARQL multiset bindings with unbound values, DISTINCT, aggregates, filters, order and tie semantics. Report unsupported mappings, ambiguous ordering and missing answers by query. A common external SPARQL engine over ESKG exports qualifies exported data only. Measure native query execution separately.</li>
+</ul>
+<h3 id="incrml-real-version-streams"><a class="header" href="#incrml-real-version-streams">IncRML real version streams</a></h3>
+<p>Keep the requested <a href="https://zenodo.org/records/10171157">Zenodo 1.0.0 record</a> and <a href="https://zenodo.org/api/records/10171157">1.0.0 manifest</a> separate from <a href="https://zenodo.org/records/14038823">1.1.0</a> and its <a href="https://zenodo.org/api/records/14038823">manifest</a>, which also lists <code>ingestion.tar.xz</code>. Both metadata records declare CC BY 4.0. Preserve Van Assche et al. attribution, upstream source conditions and changes. Check software and source-specific rights separately. Use the original release first, and the newer ingestion study as a separate replication. Both list <code>rmlmapper.jar</code> and paired files named <code>&lt;prefix&gt;-{ALL,CHANGE}.tar.xz</code> for the four selected populations. Match published size and MD5 as catalogue evidence and independently pin verified SHA-256 before use. Example original JAR MD5 is <code>a8b733f79a2dba536e1945053a33122b</code>.</p>
+<p><a href="https://journals.sagepub.com/doi/10.1177/22104968251412270">Article</a> and <a href="https://www.semantic-web-journal.net/system/files/swj3674.pdf#page=19">authors’ accessible manuscript, tables of source characteristics and Tables 10–11</a>. The last two columns below transcribe update-only reference measurements in seconds from the manuscript. These are comparison targets for replication, never ESKG results.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Prefix and supplied history</th><th>Versions, nominal cadence</th><th>Create / update / delete advertised</th><th style="text-align: right">Wall ALL → CHANGE</th><th style="text-align: right">CPU ALL → CHANGE</th></tr>
+</thead>
+<tbody>
+<tr><td>VVC, traffic signs, latest state</td><td>28,760 at 3 s</td><td>explicit / absent / explicit</td><td style="text-align: right">17.47 → 6.36</td><td style="text-align: right">41.10 → 22.73</td></tr>
+<tr><td>KMI, weather sensors, entire history</td><td>144 at 10 min</td><td>explicit / absent / absent</td><td style="text-align: right">527.95 → 119.63</td><td style="text-align: right">845.98 → 184.25</td></tr>
+<tr><td>NMBS, rail timetable, latest state</td><td>7 daily</td><td>explicit / implicit / implicit</td><td style="text-align: right">146.98 → 86.17</td><td style="text-align: right">227.29 → 144.21</td></tr>
+<tr><td>BlueBike, bike availability, latest state</td><td>1,440 minutely</td><td>explicit / implicit / implicit</td><td style="text-align: right">2.56 → 2.63</td><td style="text-align: right">7.68 → 8.21</td></tr>
+</tbody>
+</table>
+</div>
+<p>Preserve BlueBike’s slowdown and NMBS peak memory increase (20.08 to 27.88 GB). The reported maxima of 4.41× wall and 4.59× CPU concern KMI, while 315.83× cumulative storage concerns VVC. Publication measures generated data, not a fully indexed durable service. De Lijn (7 daily), JCDecaux (1,440 minutely) and OSM (1,440 minutely) are useful extensions. OSM is changes-only with no ALL archive. A reconstructed OSM base would be a different experiment.</p>
+<ol>
+<li>Authenticate version order from each manifest and timestamps. Reject missing or duplicated version positions and preserve genuine repeated payloads. Do not invent samples to complete a calendar day. The four series contain 30,351 versions and 30,347 transitions per pass. Use the first release as the baseline, apply every subsequent release in order, and capture initial, updates-only and combined totals. Validate exact archive internals, mappings, source equality, experiment-tool revision and JAR dependencies before replay. Do not assume the CHANGE tarball is an explicit event log.</li>
+<li>Replicate the authors’ experiment tool on pinned OpenJDK 11.0.20.1 with the supplied JAR, five passes and the authors’ median and standard deviation outputs. Preserve RDF quads and LDES change metadata. Report the optional Virtuoso SPARQL UPDATE ingestion experiment separately. For Madrid retain all 11-version series by change type, amount and scale. The authors explicitly alias 50% to <code>GTFS-Scale-100</code>. The 1% and 5% rates are extensions.</li>
+<li>Independently compare full construction, native source semantics, explicit change consumption and implicit snapshot diff for each series. Where events are absent, produce a separately marked oracle log by differencing adjacent complete, scope-matched versions, including stable identity and tombstones. Report derivation cost separately and also charged end to end. Where a complete snapshot is unavailable, require a verified base plus ordered history or mark that arm unavailable. Never disclose future changes to the implicit arm. For controlled rate tests replay deterministic edits on copied base versions, report these separately from all natural changes and stratify natural transitions by actual counts.</li>
+</ol>
+<h3 id="ldbc-workloads"><a class="header" href="#ldbc-workloads">LDBC workloads</a></h3>
+<p>Use the <a href="https://arxiv.org/pdf/2001.02299v11">SNB specification v2.2.4</a>, especially chapters 9–10, and the <a href="https://ldbcouncil.org/benchmarks/snb/datasets/">dataset catalogue</a>. For S in 1, 10 and optionally 100, pin the initial, parameter, update or factor files together. These generated networks have no observed social ground truth. Require compatible Datagen, driver and reference revisions. The linked Interactive driver, <a href="https://github.com/ldbc/ldbc_snb_bi/blob/main/LICENSE.txt">BI reference code</a>, Graphalytics driver and SPB repository identify Apache-2.0 software. SNB and Graphalytics specifications identify CC BY 4.0. The catalogue pages inspected did not establish a single payload licence for generated archives, real graphs, reference media or ontologies. Check each release’s notices and underlying terms before staging or redistribution. Keep third-party DBMS licences separate. Report as internal unaudited experiments, never council-certified scores.</p>
+<ul>
+<li><a href="https://ldbcouncil.org/benchmarks/snb/interactive/">Interactive v1</a> uses the <a href="https://github.com/ldbc/ldbc_snb_interactive_v1_driver">v1 driver</a> and <a href="https://github.com/ldbc/ldbc_snb_interactive_v1_impls">PostgreSQL reference</a>. Match <code>social_network-sfS-CsvCompositeMergeForeign-LongDateFormatter.tar.zst</code> or the serializer required by the adapter, <code>social_network-sfS-numpart-1.tar.zst</code> for one update partition and <code>substitution_parameters-sfS.tar.zst</code>. Use matching partitions when changing concurrency. Run all 14 complex, seven short reads and eight inserts including friendship creation, with official frequencies, dependencies and parameters. Preserve transaction validation and ACID checks. Record time compression ratio, delays, late starts, retries, throughput and per-type latency. Use 30–35 min warm-up, two hours measured, check the 2 h–2 h 15 min run rule and ≥95% starts less than one second late. Label relationship replacement/deletion as a separate extension.</li>
+<li><a href="https://ldbcouncil.org/benchmarks/snb/bi/">BI</a> uses the <a href="https://github.com/ldbc/ldbc_snb_bi">BI harness and cross-validator</a> with Neo4j or licensed Umbra. Catalogue paths include <code>bi-pre-audit/bi-sfS-composite-projected-fk.tar.zst</code> and <code>bi-pre-audit/factors/factors-sfS.tar.zst</code>. Confirm actual driver compatibility and generate matching substitutions. No warm-up. Power batch applies one day of inserts/deletes then 28 variants of Q1–Q20 × 30 parameters sequentially (840 reads). Throughput runs daily batches for at least an hour with at least one complete batch. Use disjoint writes then concurrent reads, and separately concurrent read/write only after ACID checks. Retain load, power, elapsed and complete-batch times, incomplete batches, validation outputs, power and throughput scores per SF. Withhold cost scores without complete comparable pricing.</li>
+<li><a href="https://arxiv.org/pdf/2011.15028v6">Graphalytics v1.0.5</a> with the <a href="https://github.com/ldbc/ldbc_graphalytics">driver</a> and <a href="https://github.com/ldbc/ldbc_graphalytics_platforms_graphblas">SuiteSparse GraphBLAS reference</a>. Use corrected <a href="https://ldbcouncil.org/benchmarks/graphalytics/datasets/">archives</a> after the March 2023 reference fixes, including properties and expected output, not just Parquet vertices/edges. Start at cit-Patents (3.77M vertices, 16.5M directed citations, listed archive 119.1 MB). Freeze dataset-specific roots, direction, damping, iterations, tie and unreachable rules. Run all published applicable pairs. For weighted SSSP require official weighted inputs and expected output, check test-sssp-directed and test-sssp-undirected and include a non-toy weighted archive selected from published descriptors before timing. Do not assign arbitrary patent weights. Add graph500-23 (4.6M vertices, 129.3M edges) if feasible. Check full vertex coverage, exact BFS and label-propagation community detection (CDLP), bijective component equivalence for WCC and absolute error ≤0.0001 × absolute reference per vertex for PageRank, local clustering coefficient and SSSP, including exact zeros. Separate load/format, algorithm, output, total makespan and validation. Missing reference pairs remain open. No temporal, provenance or personalized-ranking inference follows.</li>
+<li><a href="https://github.com/ldbc/ldbc_spb_bm_2.0">SPB v2.0</a> is an additional RDF stress test. Generate creative works against the supplied BBC-inspired reference resources and ontologies. Freeze generator seed, triples, inference profile, agent counts and duration. Compare a compatible SPARQL system such as Virtuoso using the same standard basic and advanced mixes separately, with concurrent editorial CRUD and aggregation readers. Retain operation counts, errors, query/s, editorial ops/s, result checks and revision visibility. Isolate engine-specific optimized mixes. Generated publications and editorial actions do not establish revision lineage.</li>
+</ul>
+<h3 id="tgb-storage-adaptation"><a class="header" href="#tgb-storage-adaptation">TGB storage adaptation</a></h3>
+<p><a href="https://tgb.complexdatalab.com/docs/tkg/">TKG release table</a> lists tkgl-polecat 2.0.0, CC0 1.0, 150,931 nodes, 1,779,610 edges and 1,826 days, with automated political event codes. <a href="https://tgb.complexdatalab.com/docs/thg/">Heterogeneous table</a> lists thgl-github 2.0.0, CC BY 4.0, 5,856,765 nodes, 17,499,577 edges, 2,510,415 timestamps, four node types and fourteen edge types. Preserve attribution and avoid publishing identifiers. Neither provides authenticated ESKG recording times, revocation truth or causal proofs.</p>
+<p>Pin the <a href="https://github.com/shenyangHuang/TGB/blob/c41fde52ff814eb9f1b462759f67af729d27bdf7/tgb/utils/info.py">TGB URL registry</a> (<code>tkgl-polecat.zip</code>, <code>thgl-github.zip</code>, internal file versions 1) and <a href="https://github.com/shenyangHuang/TGB/blob/c41fde52ff814eb9f1b462759f67af729d27bdf7/tgb/linkproppred/dataset.py#L365-L444">loader lines 365–444</a>. Reproduce the <a href="https://tgb.complexdatalab.com/docs/dataset_overview/">chronological splits</a> from loader masks at 70th and 85th percentile cuts. Keep equality in the earlier partition, log actual counts and preserve source ordinal for ties. Map inverse TKG edges added by the loader back to originals and exclude them from observed fact counts. Retain duplicates, type IDs, units and precision. Compare counts and per-relation bags to independent prefix replay at every timestamp boundary, verify all split snapshots and sample historical neighborhoods before/after restart. Add isolated deletion, reinsert and late-correction replays with separately marked simulated observation, recording and availability clocks. No sampled negatives, ranking metric, leaderboard or claim that timestamps alone prove bitemporality.</p>
+<h2 id="controlled-correctness-and-failure-matrix"><a class="header" href="#controlled-correctness-and-failure-matrix">Controlled correctness and failure matrix</a></h2>
+<p>Use <a href="plan.html">the integrated contract</a>, <a href="provenance.html">temporal replay</a> and <a href="incremental.html">maintenance specification</a>. Seed cases by SHA-256 over the UTF-8 fields <code>eskg-study-v1</code>, suite, case number, repetition and operation index in that order. Use zero-based decimal numbers without padding and prefix each field with its byte length as unsigned 64-bit big-endian. Use the same encoding for the Madrid ranking tuple above and canonical source keys. Commit input manifests, generated operation traces, query rosters and expected outcomes before measuring. Distinguish repetitions from different histories.</p>
+<ul>
+<li><strong>100 workflows</strong> cross ten initiating changes with ten dependency structures. Every case starts with a Vision observation, GOL validation and a reported assertion, a signed LI-ESKG contract fixture proposing rival identities with distributions, an Amarth contract fixture returning a conclusion and evidence, then correction or source withdrawal and current plus prior reads. No consumer modification. Vary late correction, partial interval replacement, withdrawal, conflicting sign, evidence expiry, rule revision, ontology migration, model replacement, proposed merge and proposed split. Cross with a chain, diamond, duplicate occurrences, independently justified alternatives, unsupported cycle after withdrawal, seeded recursive cycle, repeated n-ary roles, shared source fan-out, cross-installation edge and hidden alternative. Require case-specific assertions, distinct normalized traces and coverage of all 100 combinations. Mark fixtures as doubles. Exercise live GOL, authorization, database and ESKG for acceptance.</li>
+<li><strong>10,000 mixed histories</strong> use 100 traces per workflow with different keys, times, predecessor order, retries, contention and restart schedules. Guarantee inserts, corrections, deletes, revocations and restart in every history. Cover exact and conflicting retries, ties, unknown clocks, overlapping and touching extents, retroactive corrections, replacement of rules, lost last support and changes to negative or aggregate dependencies where authorized. Deduplicate identical logical schedules and replenish before freezing. Compare every committed prefix and attempted failure to a clean independent replay from immutable inputs, including after each restart. No shared dirty-set logic, indexes, caches or prior solution. Use the existing GOL reference closure for admitted programs. Compare both signs, revision heads, all supports and occurrences, negative and control dependencies, canonical lineage, source/model pins, intervals, publication frontier, private audit and currently permitted historical/current answers. Compare proof validity independently of proof enumeration order. Capture a minimal failing trace alongside the original. Any divergence blocks.</li>
+<li><strong>Ten tenants</strong> reuse colliding keys across principals and grants. Pair visible-only histories with the same histories plus hidden rows, control sites, edges, tombstones, alternatives, ranking losers, stalled batches and exhausted private queues. Require identical visible values, order, counts, errors, pagination, progress, availability and authorized lineage at aligned cuts, with no cross-scope reuse. Investigate latency differences separately. Revoke during computation, cache hit, commit, delivery, historical replay and retry. Require a live fence and no subsequent unauthorized handoff. Distinguish withdrawal of evidence from loss of read permission. Check direct and derived disclosures, including explanations and metadata.</li>
+<li><strong>100 interruption schedules minimum</strong> cross ten cut points with ten restart conditions. Interrupt before and after the journal/work commit, after staging facts, after reverse postings, after proof verification, immediately before and after activation commit, before delivery, after delivery before acknowledgement and during rebuild. Map points to the chosen implementation and add every uncovered durability boundary. Vary clean retry, duplicate request, conflicting request, competing writer, stale worker, policy change, revoked source, cancelled client, lost acknowledgement and second crash. Kill real processes, include database restart and reconcile on durable state. An uncommitted attempt exposes nothing. A recorded pending input stays private until complete activation. A completed publication and its intent recover exactly once, with deduplicated delivery and unchanged ancestry. No inference from graceful shutdown to crash durability.</li>
+<li><strong>Blocking semantics</strong> require 100% reference temporal and provenance answers and GTFS insert/update/delete materializations, zero lost revisions, zero automatic assertion or hypothesis promotions, no unexplained result differences, no unauthorized influence or partial publication. Unsupported operations must refuse as specified. Missing required support remains open even if the refusal is correct.</li>
+</ul>
+<h2 id="matched-performance-and-evidence"><a class="header" href="#matched-performance-and-evidence">Matched performance and evidence</a></h2>
+<p>Before engine changes, after independent review, prepare a reproducible harness and freeze all reference runs. Stages are catalogue and rights check, bounded acquisition and validation, deterministic transformation, reference materialization, oracle comparison, paired execution, independent verification and redacted report. Require immutable fixture and tool locks before scoring. Include negative controls for corrupt and missing files, misordered versions, stale permissions, missing counters and deliberately wrong answers. No scripts, new targets or baseline timings are claimed here.</p>
+<ol>
+<li>Compare existing transactional storage, GOL full reconstruction, DBSP via Feldera, Differential Dataflow, RDFox and Soufflé on the same permitted relations and deltas. Record native, adapter-assisted, full-rerun and unsupported operations independently for insertion, deletion, recursion, negation, aggregation, alternative supports, rule changes, historical reads and revision. Preserve a reason for every omission, including licence or hardware constraints. Use identical input custody, lineage, final verification, transaction and delivery fences. Report computation-only measurements separately. A volatile restart or final graph dump alone cannot substitute for a durable update.</li>
+<li>Run exclusively on pinned BuildBuddy Linux x86-64. <code>.bazelrc:20–45,65–68</code> supplies the CI executor and uncached benchmark configuration. Apply <code>--config=ci --config=release --config=ci-benchmark --nocache_test_results --spawn_strategy=remote --strategy=TestRunner=remote --noremote_local_fallback</code> from the authorized remote workflow. Check actual remote execution and no test-result reuse per action. Capture invocation and action IDs, clean Git SHA and trees for every component, compiler, Bazel and lockfiles, container digests, database versions, settings, indexes, CPU model and quotas, memory, swap, storage type and limits, isolation, kernel and concurrency. Scheduling estimates do not certify hardware. Include the service, database and helpers in the measured envelope. Record client resources separately.</li>
+<li>For custom timing use ten paired trials per cell, using a seeded shuffle of five AB and five BA pairs with independent identical starting checkpoints and recording the exact order. Retain all trials and failures, report paired ratios, absolute paired differences, medians, range and raw samples. Use the upstream repetition and warm-up rules for replications. Time from update admission through durable visibility, including detection, queueing, authorization, change planning, verification, publication and teardown attributable to the update. Break out startup, load, parsing, mapping, I/O, compute, verification, commit, service and queue time. Capture monotonic wall time, process-tree CPU user/system, throttling, peak and steady RSS, cgroup peak, faults, allocation or GC, bytes read/written, write calls and device operations, WAL, retained logical and allocated bytes, indexes, checkpoints, scratch high water, compaction, throughput and retries. Mark missing or reset counters unknown. Avoid summing overlapping timers or double-counting WAL in physical writes.</li>
+<li>For GTFS and IncRML report per-cell median paired candidate/full cost under the same retention and durability contract. At 0% require CPU and physical bytes written each ≤0.20 of full and report write counts too. At 1%, 5%, 25% require wall ratios ≤1/3, 1/2, 2/3 respectively. Measure at 50% and bracket crossings with extra points if needed. At 75% and 100% require ≤1.25, showing each overrun. Where full cost is zero report absolute costs and do not claim a positive speedup. At low rates (0–5% here), target retained cumulative storage ≤0.5 of equivalent complete snapshots including all versions at matched compression. Separate history size from cumulative write traffic. Never pool workloads to mask a regression. Train any selector on development histories only, freeze it and charge detection and switching on held-out histories of different shape, skew, density and authority. Require correctness, no shape regression and improved total and p95 against both constants before promotion.</li>
+<li>For capacity use a stable, preselected subset of thgl-github ordered by source chronology, breaking ties by ordinal. Verify ≥1M distinct entities and 10M actual typed facts after projection. If the first 10M fail entity coverage, select one incident fact for each of the first million distinct source endpoints in encounter order then fill by chronological order to exactly 10M, retaining original timestamps. Report sampling bias, duplicate semantics and counts. Keep full unsampled TGB replay separate. Measure initial durable ingestion &lt;1,800 s and 100,000 distinct fact revisions &lt;180 s within an enforced 32 GiB and 8 vCPU. No padding with generated inverse edges. If insufficient, record the gap. A 100M-fact test is optional and separately identified.</li>
+<li>On that population use separate controlled overlays for depth and bitemporal histories. Freeze at least 1,000 requests per operation and cache state stratified by degree including hubs, hits/misses, history length and output size. Report observed distributions and each stratum. Measure single client and eight concurrent clients separately. Cold requires verified empty application and DB caches and uncached backing reads on isolated workers. If only process restart is possible, label OS cache unknown. Warm uses one declared untimed pass. Publish nearest-rank p50/p95/p99, sample counts, timeouts, errors and throughput. Include all response pages until complete. Report deadlines as censored and withhold a pass when failed operations prevent confirmation.</li>
+</ol>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>End-to-end operation</th><th style="text-align: right">p95 ceiling</th><th>Cardinalities to retain</th></tr>
+</thead>
+<tbody>
+<tr><td>Indexed entity read</td><td style="text-align: right">100 ms</td><td>One exact key, returned properties and revisions</td></tr>
+<tr><td>One hop</td><td style="text-align: right">150 ms</td><td>Typed in/out degree, duplicates and total returned</td></tr>
+<tr><td>Two hops</td><td style="text-align: right">500 ms</td><td>Frontier widths, paths, unique results and revisits</td></tr>
+<tr><td>Bitemporal snapshot</td><td style="text-align: right">250 ms</td><td>One indexed entity at valid and knowledge cuts, all matching facts. Also measure full-domain export separately without inferring its latency from point snapshots</td></tr>
+<tr><td>Provenance depth 20</td><td style="text-align: right">1,000 ms</td><td>All ancestry through 20 dependency edges, fan-out and alternative proofs</td></tr>
+<tr><td>Small revision</td><td style="text-align: right">500 ms</td><td>One accepted fact correction through durable publication, report affected closure and distinguish fan-out cases</td></tr>
+</tbody>
+</table>
+</div>
+<p>The point snapshot and single-fact revision are explicit workload definitions proposed for review. Keep full-domain results visible. Capture examined rows, plan, index usage, bytes and allocation scaling across increasing irrelevant graph size. A local indexed query that performs a whole-graph scan or systematic dense storage fails regardless of elapsed time.</p>
+<p>Retain a private per-cell record with run identity, approved manifest and configuration digests, release terms, seeds, split and mapping pins, hardware, workload, mode, trace commitments, raw observations, oracle verdict, failures and deviations. Export only approved aggregate measurements. Never include private data, capabilities, credentials or signed locations. Record each miss with its measured scope, attribution, proposed remedy and independent rerun identity. Preserve original failures. Successful CI, semantic equivalence, speed targets and production readiness require distinct decisions.</p>
+
+                    </main>
+
+                    <nav class="nav-wrapper" aria-label="Page navigation">
+                        <!-- Mobile navigation buttons -->
+                            <a rel="prev" href="../../architecture/eskg-research/persistence.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                                <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
+                            </a>
+
+                            <a rel="next prefetch" href="../../architecture/eskg-research/reviews.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                                <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
+                            </a>
+
+                        <div style="clear: both"></div>
+                    </nav>
+                </div>
+            </div>
+
+            <nav class="nav-wide-wrapper" aria-label="Page navigation">
+                    <a rel="prev" href="../../architecture/eskg-research/persistence.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                        <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
+                    </a>
+
+                    <a rel="next prefetch" href="../../architecture/eskg-research/reviews.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                        <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
+                    </a>
+            </nav>
+
+        </div>
+
+        <template id=fa-eye><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 576 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M288 32c-80.8 0-145.5 36.8-192.6 80.6C48.6 156 17.3 208 2.5 243.7c-3.3 7.9-3.3 16.7 0 24.6C17.3 304 48.6 356 95.4 399.4C142.5 443.2 207.2 480 288 480s145.5-36.8 192.6-80.6c46.8-43.5 78.1-95.4 93-131.1c3.3-7.9 3.3-16.7 0-24.6c-14.9-35.7-46.2-87.7-93-131.1C433.5 68.8 368.8 32 288 32zM432 256c0 79.5-64.5 144-144 144s-144-64.5-144-144s64.5-144 144-144s144 64.5 144 144zM288 192c0 35.3-28.7 64-64 64c-11.5 0-22.3-3-31.6-8.4c-.2 2.8-.4 5.5-.4 8.4c0 53 43 96 96 96s96-43 96-96s-43-96-96-96c-2.8 0-5.6 .1-8.4 .4c5.3 9.3 8.4 20.1 8.4 31.6z"/></svg></span></template>
+        <template id=fa-eye-slash><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M38.8 5.1C28.4-3.1 13.3-1.2 5.1 9.2S-1.2 34.7 9.2 42.9l592 464c10.4 8.2 25.5 6.3 33.7-4.1s6.3-25.5-4.1-33.7L525.6 386.7c39.6-40.6 66.4-86.1 79.9-118.4c3.3-7.9 3.3-16.7 0-24.6c-14.9-35.7-46.2-87.7-93-131.1C465.5 68.8 400.8 32 320 32c-68.2 0-125 26.3-169.3 60.8L38.8 5.1zM223.1 149.5C248.6 126.2 282.7 112 320 112c79.5 0 144 64.5 144 144c0 24.9-6.3 48.3-17.4 68.7L408 294.5c5.2-11.8 8-24.8 8-38.5c0-53-43-96-96-96c-2.8 0-5.6 .1-8.4 .4c5.3 9.3 8.4 20.1 8.4 31.6c0 10.2-2.4 19.8-6.6 28.3l-90.3-70.8zm223.1 298L373 389.9c-16.4 6.5-34.3 10.1-53 10.1c-79.5 0-144-64.5-144-144c0-6.9 .5-13.6 1.4-20.2L83.1 161.5C60.3 191.2 44 220.8 34.5 243.7c-3.3 7.9-3.3 16.7 0 24.6c14.9 35.7 46.2 87.7 93 131.1C174.5 443.2 239.2 480 320 480c47.8 0 89.9-12.9 126.2-32.5z"/></svg></span></template>
+        <template id=fa-copy><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M502.6 70.63l-61.25-61.25C435.4 3.371 427.2 0 418.7 0H255.1c-35.35 0-64 28.66-64 64l.0195 256C192 355.4 220.7 384 256 384h192c35.2 0 64-28.8 64-64V93.25C512 84.77 508.6 76.63 502.6 70.63zM464 320c0 8.836-7.164 16-16 16H255.1c-8.838 0-16-7.164-16-16L239.1 64.13c0-8.836 7.164-16 16-16h128L384 96c0 17.67 14.33 32 32 32h47.1V320zM272 448c0 8.836-7.164 16-16 16H63.1c-8.838 0-16-7.164-16-16L47.98 192.1c0-8.836 7.164-16 16-16H160V128H63.99c-35.35 0-64 28.65-64 64l.0098 256C.002 483.3 28.66 512 64 512h192c35.2 0 64-28.8 64-64v-32h-47.1L272 448z"/></svg></span></template>
+        <template id=fa-play><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 384 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M73 39c-14.8-9.1-33.4-9.4-48.5-.9S0 62.6 0 80V432c0 17.4 9.4 33.4 24.5 41.9s33.7 8.1 48.5-.9L361 297c14.3-8.7 23-24.2 23-41s-8.7-32.2-23-41L73 39z"/></svg></span></template>
+        <template id=fa-clock-rotate-left><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M75 75L41 41C25.9 25.9 0 36.6 0 57.9V168c0 13.3 10.7 24 24 24H134.1c21.4 0 32.1-25.9 17-41l-30.8-30.8C155 85.5 203 64 256 64c106 0 192 86 192 192s-86 192-192 192c-40.8 0-78.6-12.7-109.7-34.4c-14.5-10.1-34.4-6.6-44.6 7.9s-6.6 34.4 7.9 44.6C151.2 495 201.7 512 256 512c141.4 0 256-114.6 256-256S397.4 0 256 0C185.3 0 121.3 28.7 75 75zm181 53c-13.3 0-24 10.7-24 24V256c0 6.4 2.5 12.5 7 17l72 72c9.4 9.4 24.6 9.4 33.9 0s9.4-24.6 0-33.9l-65-65V152c0-13.3-10.7-24-24-24z"/></svg></span></template>
+
+
+
+        <script>
+            window.playground_copyable = true;
+        </script>
+
+
+        <script src="../../elasticlunr-ef4e11c1.min.js"></script>
+        <script src="../../mark-09e88c2c.min.js"></script>
+        <script src="../../searcher-09f2665d.js"></script>
+
+        <script src="../../clipboard-1626706a.min.js"></script>
+        <script src="../../highlight-abc7f01d.js"></script>
+        <script src="../../book-609e4cb8.js"></script>
+
+        <!-- Custom JS scripts -->
+
+
+
+    </div>
+    </body>
+</html>
