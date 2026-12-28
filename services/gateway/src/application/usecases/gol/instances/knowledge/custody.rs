@@ -35,7 +35,16 @@ impl Selector {
         request: &Question,
     ) -> Result<Self> {
         let collection = hash(
-            b"galadril.knowledge.collection.v1\0",
+            // Preserve the published browser certificate format. The model
+            // channel has its own domain and never accepts a browser proof.
+            match request.audience {
+                super::Audience::Browser => {
+                    b"galadril.knowledge.collection.v1\0"
+                },
+                super::Audience::Model => {
+                    b"galadril.knowledge.llm.extraction.v2\0"
+                },
+            },
             &(
                 &row.tenant_id,
                 &row.actor_id,
@@ -45,7 +54,6 @@ impl Selector {
                 installation,
                 &row.definition,
                 &request.program,
-                request.audience.channel(),
             ),
         )?;
         let query = hash(

@@ -324,7 +324,7 @@ fn every_authority_dimension_changes_the_recovery_key() -> Result<()> {
     };
     let binding = Selector::bind("alice", &release, &original, &request)?;
     ensure!(binding != Selector::bind("bob", &release, &original, &request)?);
-    for field in 0..8 {
+    for field in 0..9 {
         let mut record = original.clone();
         let mut modified = release.clone();
         let mut target = question();
@@ -336,6 +336,7 @@ fn every_authority_dimension_changes_the_recovery_key() -> Result<()> {
             4 => modified.revision.push('x'),
             5 => target.program.push('X'),
             6 => target.arguments.reverse(),
+            7 => target.audience = super::Audience::Model,
             _ => record.instance_id.push('x'),
         }
         ensure!(
