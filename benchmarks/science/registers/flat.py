@@ -54,7 +54,8 @@ def _surface(
     labels = TypeAdapter(list[int]).validate_python(
         array_values(classifier.classes_), strict=True
     )
-    patterns = list(product((0, 1), repeat=width))
+    alphabet: tuple[int, ...] = (0, 1)
+    patterns: list[tuple[int, ...]] = list(product(alphabet, repeat=width))
     raw = classifier.predict_proba(patterns)
     matrix = TypeAdapter(list[list[float]]).validate_python(
         array_values(raw), strict=True

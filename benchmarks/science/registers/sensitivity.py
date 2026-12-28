@@ -32,8 +32,8 @@ def conditional(
         raise ValueError("Incomplete partition panel")
     groups: dict[tuple[int, ...], int] = {}
     order: list[int] = []
-    for world in zip(*draws, strict=True):
-        assignment = tuple(int(state in ("0", "1")) for state in world)
+    for ordinal in range(128):
+        assignment = tuple(int(row[ordinal] in ("0", "1")) for row in draws)
         order.append(groups.setdefault(assignment, len(groups)))
     fits = tuple(fit(assignment, responses) for assignment in groups)
     missing = sum(fits[index].amarth is None for index in order)
