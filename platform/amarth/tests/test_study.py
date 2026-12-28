@@ -832,6 +832,40 @@ def test_conditional_revision_carries_only_prior_checks_for_unchanged_scales() -
     )
 
 
+def test_new_revisions_require_a_plan_before_fitting() -> None:
+    with pytest.raises(ValueError, match="revision plan"):
+        investigate(
+            _plan(previous_run="1" * 64), _window(64), predecessor="a" * 64
+        )
+
+
+def test_replay_checks_one_exact_transition_at_a_time() -> None:
+    from amarth.study import plan_revision, replay_revision
+
+    start = investigate(_plan(), _window(32)).model_dump_json()
+    run_a, run_b = "1" * 64, "2" * 64
+    plan_b = _plan(previous_run=run_a)
+    guide = plan_revision(plan_b, 1.0, start)
+    middle = investigate(
+        plan_b, _window(40), predecessor=guide.predecessor, revision_plan=guide
+    ).model_dump_json()
+    plan_c = _plan(previous_run=run_b)
+    next_guide = plan_revision(plan_c, 1.0, middle)
+    end = investigate(
+        plan_c,
+        _window(48),
+        predecessor=next_guide.predecessor,
+        revision_plan=next_guide,
+    ).model_dump_json()
+    assert replay_revision(run_a, start, middle).dossier.revision_plan == guide
+    assert (
+        replay_revision(run_b, middle, end).dossier.revision_plan == next_guide
+    )
+    for key, raw in ((run_a, middle), (run_b, start), (run_b, middle + " ")):
+        with pytest.raises(ValueError):
+            replay_revision(key, raw, end)
+
+
 def test_incompatible_provider_is_not_called_for_a_shared_cause() -> None:
     shared = {**_graph("hidden", "ux uy xy"), "latent": ["u"]}
     with patch(
