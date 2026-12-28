@@ -4,7 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-from collections.abc import AsyncGenerator, Iterable, Mapping, Sequence
+from collections.abc import (
+    AsyncGenerator,
+    Callable,
+    Iterable,
+    Mapping,
+    Sequence,
+)
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -882,6 +888,18 @@ async def _drain_owned[T](work: asyncio.Future[T]) -> None:
         _ = work.exception()
 
 
+async def _owned_thread[**P, T](
+    fn: Callable[P, T], *args: P.args, **kwargs: P.kwargs
+) -> T:
+    """Do not relinquish private validation work when its host is cancelled."""
+    job = asyncio.create_task(asyncio.to_thread(fn, *args, **kwargs))
+    try:
+        return await asyncio.shield(job)
+    except asyncio.CancelledError:
+        await _drain_owned(job)
+        raise
+
+
 async def _partition_evidence(
     spec: CausalSliceSpec,
     window_start: datetime,
@@ -966,7 +984,7 @@ async def _admit_predecessor(
         or not isinstance(previous, str)
     ):
         raise GolDenied("Invalid investigation predecessor")
-    return await asyncio.to_thread(
+    return await _owned_thread(
         Predecessor.bind, effect, previous, plan, bucket_seconds
     )
 
@@ -1119,17 +1137,11 @@ class AmarthCausalRunner:
 
         # A late correction can occur under the same GOL generation.
         # Complete authorization and collection before reading a success.
-        identity = asyncio.create_task(
-            asyncio.to_thread(
-                _discovery_identity if study is None else source_digest,
-                observation_window,
-            )
+        roster = await _owned_thread(
+            _discovery_identity if study is None else source_digest,
+            observation_window,
         )
-        try:
-            cache_payload["observations"] = await asyncio.shield(identity)
-        except asyncio.CancelledError:
-            await _drain_owned(identity)
-            raise
+        cache_payload["observations"] = roster
         if study is None:
             cache_payload.update(
                 entity_scope_size=entity_count, event_scope_size=event_count
@@ -1152,8 +1164,8 @@ class AmarthCausalRunner:
                 execution_fence,
             )
 
-        analysis = asyncio.create_task(
-            asyncio.to_thread(
+        try:
+            result = await _owned_thread(
                 _analyze,
                 observation_window,
                 effective_outcome,
@@ -1161,12 +1173,6 @@ class AmarthCausalRunner:
                 study,
                 predecessor,
             )
-        )
-        try:
-            result = await asyncio.shield(analysis)
-        except asyncio.CancelledError:
-            await _drain_owned(analysis)
-            raise
         except (ValueError, TypeError, RuntimeError):
             outcome = await self._write_run(
                 _CausalCacheWrite(
@@ -1185,13 +1191,19 @@ class AmarthCausalRunner:
                 return outcome
             raise CausalJobError("Causal analysis unavailable") from None
 
-        if isinstance(result, Report):
-            if (
-                result.dossier.source != cache_payload["observations"]
-                or result.dossier.predecessor != predecessor
-            ):
-                raise GolDenied("Investigation inputs changed")
-            summary = study_summary(result)
+        if study is not None:
+            if not isinstance(result, Report):
+                raise GolDenied("Missing investigation result")
+            summary = await _owned_thread(
+                study_summary,
+                result,
+                study,
+                observation_window,
+                roster,
+                predecessor,
+            )
+        elif isinstance(result, Report):
+            raise GolDenied("Unexpected investigation result")
         elif result["metadata"].get("windows_analyzed") == 0:
             return await self._skip(
                 effective_spec,
