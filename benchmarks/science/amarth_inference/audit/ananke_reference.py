@@ -1,4 +1,4 @@
-"""Decision-only Ananke reference for the frozen marginal ID panel.
+"""Pinned Ananke reference for the frozen marginal ID panels.
 
 Run inside the dedicated hash-locked CPython 3.11 environment. This adapter
 does not estimate effects, check formulas, answer IDC or grant publication.
@@ -106,12 +106,13 @@ def _check_graph(
     graph: object,
     directed: set[tuple[str, str]],
     bidirected: set[tuple[str, str]],
+    nodes: tuple[str, ...],
     fixed: str | None = None,
 ) -> None:
     """Check separate edge sets so bows cannot collapse to a single mark."""
     if (
         not isinstance(graph, _Graph)
-        or set(graph.vertices) != set(_NODES)
+        or set(graph.vertices) != set(nodes)
         or graph.fixed != ([] if fixed is None else [fixed])
         or graph.di_edges != directed
         or graph.bi_edges != bidirected
@@ -135,16 +136,28 @@ def identify(mask: int, treatment: int, outcome: int) -> bool:
         or treatment == outcome
     ):
         raise ValueError("invalid marginal panel query")
-    graphs, identification = _provider()
     directed = {edge for i, edge in enumerate(_PAIRS) if mask & (1 << i)}
     bidirected = {edge for i, edge in enumerate(_PAIRS) if mask & (8 << i)}
+    return ask(
+        _NODES, directed, bidirected, _NODES[treatment], _NODES[outcome]
+    )[0]
+
+
+def ask(
+    nodes: tuple[str, ...],
+    directed: set[tuple[str, str]],
+    bidirected: set[tuple[str, str]],
+    x: str,
+    y: str,
+) -> tuple[bool, _Query]:
+    """Return the checked decision and the same call's original query."""
+    graphs, identification = _provider()
     graph = graphs.ADMG(
-        vertices=_NODES,
+        vertices=nodes,
         di_edges=directed.copy(),
         bi_edges=bidirected.copy(),
     )
-    _check_graph(graph, directed, bidirected)
-    x, y = _NODES[treatment], _NODES[outcome]
+    _check_graph(graph, directed, bidirected, nodes)
     query = identification.OneLineID(graph, [x], [y])
     if (
         not isinstance(query, _Query)
@@ -157,10 +170,16 @@ def identify(mask: int, treatment: int, outcome: int) -> bool:
         query.swig,
         {edge for edge in directed if edge[1] != x},
         {edge for edge in bidirected if x not in edge},
+        nodes,
         fixed=x,
     )
     result = query.id()
-    _check_graph(graph, directed, bidirected)
+    _check_graph(graph, directed, bidirected, nodes)
     if not isinstance(result, bool):
         raise TypeError("Ananke did not return an ID decision")
-    return result
+    return result, query
+
+
+def prepare() -> None:
+    """Authenticate and import once before starting warm-call measurements."""
+    _provider()

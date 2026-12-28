@@ -1,13 +1,15 @@
 """Exact finite-population controls for the preregistered identification panel."""
 
+from collections.abc import Iterator
 from dataclasses import dataclass
 from fractions import Fraction
 from itertools import product
+from math import isfinite
 from struct import pack
 
-type Risk = tuple[Fraction, Fraction, Fraction]
-type Counts = tuple[int, ...]
-type Cell = tuple[int, int, int, int, int]
+Risk = tuple[Fraction, Fraction, Fraction]
+Counts = tuple[int, ...]
+Cell = tuple[int, int, int, int, int]
 
 BITS = (0, 1)
 CELLS: tuple[Cell, ...] = tuple(product(BITS, BITS, BITS, BITS, BITS))
@@ -200,3 +202,37 @@ def panel() -> tuple[bytes, list[Expected]]:
         tables.extend(pack("<32H", *factual))
         expected.extend(entries)
     return bytes(tables), expected
+
+
+def marginals() -> Iterator[tuple[bytes, Expected]]:
+    """Reuse the frozen base-two population and only P(Y | do(X=1))."""
+    for mask in range(1024):
+        factual, entries = _truth(mask, 2)
+        (question,) = (
+            entry for entry in entries if entry.key == f"{mask}:2:1:all"
+        )
+        yield pack("<32H", *factual), question
+
+
+def compare(expected: Expected, row: str) -> float:
+    """Require the exact question, verifier status and both outcome levels."""
+    key, *out = row.split()
+    if key != expected.key:
+        raise ValueError(f"{expected.key} received {key}")
+    if expected.values is None:
+        if out != ["obstruction"]:
+            raise ValueError(f"{key} lacks a verified obstruction")
+        return 0.0
+    if len(out) != 3:
+        raise ValueError(f"{key} lacks a complete verified distribution")
+    p0, p1, mass = map(float, out)
+    if not all(isfinite(p) and 0 <= p <= 1 for p in (p0, p1, mass)) or not mass:
+        raise ValueError(f"{key} invalid probability")
+    errors = [
+        abs(Fraction(p) - truth)
+        for p, truth in zip((p0, p1, mass), expected.values, strict=True)
+    ]
+    error = max(*errors, abs(Fraction(p0) + Fraction(p1) - 1))
+    if error >= Fraction(1, 10**10):
+        raise ValueError(f"{key} error {error}")
+    return float(error)
