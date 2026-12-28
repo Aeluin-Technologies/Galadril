@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 from itertools import combinations
-from typing import TYPE_CHECKING, Annotated, Literal
+from operator import not_
+from typing import TYPE_CHECKING, Annotated, Literal, Self
 
 import networkx as nx
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from amarth.estimation.adjustment import Dag
 
@@ -48,20 +49,43 @@ class Separation(_Frozen):
 
 
 class Probe(_Frozen):
-    """A missing witness never establishes observational equivalence."""
+    """Keep tied implications without presenting an arbitrary first choice."""
 
     left: str
     right: str
     witness: Separation | None
     reason: Literal[
-        "markov_implication", "no_common_pair", "bounded_search_exhausted"
+        "markov_implication",
+        "no_common_pair",
+        "bounded_search_exhausted",
+        "unranked_alternatives",
     ]
+    alternatives: tuple[Separation, ...] = Field(
+        default=(), max_length=660, exclude_if=not_
+    )
+
+    @model_validator(mode="after")
+    def check_choice(self) -> Self:
+        """A single recommendation and an unranked set are mutually exclusive."""
+        if (self.witness is not None) != (self.reason == "markov_implication"):
+            raise ValueError("Invalid measurement recommendation")
+        if self.reason == "unranked_alternatives":
+            sizes = {len(item.given) for item in self.alternatives}
+            if (
+                len(sizes) != 1
+                or len(set(self.alternatives)) != len(self.alternatives)
+                or len(self.alternatives) < 2
+            ):
+                raise ValueError("Invalid measurement alternatives")
+        elif self.alternatives:
+            raise ValueError("Unexpected measurement alternatives")
+        return self
 
 
 class RevisionPlan(_Frozen):
     """A prospective decision. The owner must independently replay both inputs."""
 
-    version: Literal[1] = 1
+    version: Literal[1, 2]
     predecessor: str = Field(pattern=r"^[a-f0-9]{64}$")
     selected: str
     excluded: str
@@ -84,6 +108,7 @@ def _probe(left: Hypothesis, right: Hypothesis) -> Probe:
     )
     a, b = _full_graph(left), _full_graph(right)
     for size in (0, 1):
+        matches: list[Separation] = []
         for x, y in combinations(common, 2):
             for subset in combinations(
                 [v for v in common if v not in (x, y)], size
@@ -91,16 +116,31 @@ def _probe(left: Hypothesis, right: Hypothesis) -> Probe:
                 first = nx.is_d_separator(a, {x}, {y}, set(subset))
                 second = nx.is_d_separator(b, {x}, {y}, set(subset))
                 if first != second:
-                    return Probe(
-                        left=left.name,
-                        right=right.name,
-                        witness=Separation(
+                    matches.append(
+                        Separation(
                             variables=(x, y),
                             given=() if not subset else (subset[0],),
                             implied_by=left.name if first else right.name,
-                        ),
-                        reason="markov_implication",
+                        )
                     )
+        # Ordering by name is reproducible but says nothing about power.
+        # Finish this entire stratum before offering any recommendation.
+        if len(matches) == 1:
+            (only,) = matches
+            return Probe(
+                left=left.name,
+                right=right.name,
+                witness=only,
+                reason="markov_implication",
+            )
+        if matches:
+            return Probe(
+                left=left.name,
+                right=right.name,
+                witness=None,
+                reason="unranked_alternatives",
+                alternatives=tuple(matches),
+            )
     return Probe(
         left=left.name,
         right=right.name,
@@ -143,7 +183,8 @@ def propose(
                     open_check=check,
                 )
             )
-    return RevisionPlan(
+    result = RevisionPlan(
+        version=2,
         predecessor=digest,
         selected=selected,
         excluded=excluded,
@@ -153,3 +194,6 @@ def propose(
         continuity=tuple(continuity),
         probes=tuple(_probe(a, b) for a, b in combinations(active, 2)),
     )
+    if len(result.model_dump_json().encode()) > 1_048_576:
+        raise ValueError("Revision plan exceeds evidence budget")
+    return result
