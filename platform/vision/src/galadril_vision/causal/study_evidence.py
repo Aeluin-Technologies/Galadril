@@ -38,7 +38,9 @@ class Predecessor:
             parent = Report.model_validate_json(encoded, strict=True)
         except ValueError:
             raise GolDenied("Invalid investigation predecessor") from None
-        if parent.dossier.question != question_key(plan, bucket_seconds):
+        if parent.dossier.question != question_key(
+            plan, bucket_seconds
+        ) or parent.methods != method_identity(parent.plan):
             raise GolDenied("Invalid investigation predecessor")
         return cls(
             read=read,

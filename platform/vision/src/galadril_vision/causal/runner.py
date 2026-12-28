@@ -1048,8 +1048,8 @@ class AmarthCausalRunner:
         )
         window_start = window_end - effective_spec.lookback
         cache_payload: dict[str, object] = {
-            # Earlier investigation successes lack a verifiable proposal set.
-            "v": 19 if effective_spec.investigation is None else 18,
+            # Older study hits did not recheck the full joint adjustment.
+            "v": 19 if effective_spec.investigation is None else 20,
             "embedding_space": self._embedding_profile.space_id
             if self._embedding_profile
             else None,

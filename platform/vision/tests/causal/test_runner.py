@@ -519,7 +519,7 @@ async def test_simulation_is_preserved_without_certifying_counterfactuals(
             return
         result = await job
     assert result["status"] == "success"
-    assert result["cache_key"] == "revision-18"
+    assert result["cache_key"] == "revision-20"
     (stored,) = (
         args[-1]
         for query, args in client.connection.calls
