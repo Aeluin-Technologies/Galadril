@@ -283,3 +283,34 @@ binomial coefficients for the candidate count. The profile keeps the
 same inspection budget while increasing enumeration and storage costs.
 No automatic diagnosis follows, even with one surviving set. Independent
 support for the hypothesis family remains necessary.
+
+[BuildBuddy replay](https://app.buildbuddy.io/invocation/506124f6-85b1-45c7-917d-fbd91c3b1610)
+used the executable changes from `79a7286449dfd4b15e1b210281346fa0bf4e529e`
+in combined tree `f9155af2e16353c827e66a9078af8b681e2e6ceb`. The 12 original
+inspection summaries, four Top-k counts and graph inventory matched the
+primary replay. All 14 graph and prefix commitments and 42 policy choices
+matched across the two profiles.
+
+| Broader model across 14 runs | Checks | Exact set retained | Mean channel recall | Sum of worst branch sizes | False rivals | Empty | Unique correct | Unique wrong |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| No check | 0 | 10 | 92.86% | 74 | 64 | 1 | 6 | 2 |
+| Expert first lead | 14 | 10 | 78.57% | 46 | 25 | 3 | 6 | 1 |
+| Original minimax check | 5 | 10 | 92.86% | 42 | 30 | 1 | 6 | 2 |
+
+All five incorrect probe singletons became unresolved. Four now contained
+the true joint fault set. One still lacked it despite full channel recall.
+At fixed inspection choices, dropping minimality recovered four candidate
+sets while increasing the total number of false rivals from 7 to 30. The
+number of uniquely correct sets stayed at six. Two incorrect singletons
+remained outside the probe scenario. Withhold a mechanism claim even when
+the surviving explanation appears unique. A separate assignment record,
+independent physical measurements and validation of the alarm model would
+be required to proceed. These five probe cases share one exposed scenario.
+They cannot establish a statistically generalizable improvement.
+
+The private summary SHA-256 digests are
+`1507159bc2c91bdbad011294162c3af8983e8b284c2026bc48f1276c27b0a4b1`
+for `check_summary.json` and
+`9a9da2e23e9568fd2499c6d89c8d077be61eee348e3ee7b77dbf88ce58d47e3a`
+for `sensitivity_summary.json`. The pinned upstream ranking and deterministic
+alias order require no additional random seed.
