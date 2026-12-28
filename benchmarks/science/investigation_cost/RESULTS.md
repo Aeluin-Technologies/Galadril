@@ -77,3 +77,37 @@ outputs under their original names and SHA-256 digests.
 | first-use.json | `f1dfd7f1697420243d1296d3386a7cd88443537f39f14147e4b3298c48602691` |
 | summary.json | `f247f4372631913b460054c23655daa19cb68147c23e8baeabc27f2a7aae1ef0` |
 | worker.json | `a8e4c856c8f8720938d3c7d9dfa0fdd7fede7e665cdc8d251a2b18d2572bca0a` |
+
+## Follow-up with separate processes
+
+The [second execution](https://app.buildbuddy.io/invocation/506124f6-85b1-45c7-917d-fbd91c3b1610)
+passed all three package targets. It used the same base with patched
+tree `f9155af2e16353c827e66a9078af8b681e2e6ceb`. The package matches
+`7666f2d96707fa965023ec5b5418759f201c5927`. All 520 report digests,
+byte counts and seeds agreed for the [follow-up](README.md#follow-up-to-the-thread-regression).
+The first batch ran on the single thread first. Linux AMD EPYC 9575F
+exposed **three** CPUs by affinity, with a visible cgroup quota of
+30 CPUs and a memory ceiling of 45 GiB. Keep this comparison separate
+from the first run and the reference hardware series.
+
+| Schedule | First batch ms | Setup + shutdown ms | Warm batch p50 / p95 / p99 ms | Warm chains/s | All chains/s | CPU s |
+| --- | ---: | ---: | --- | ---: | ---: | ---: |
+| One thread | 315.4 | 0.3 | 295.1 / 366.5 / 433.9 | 13.18 | 13.16 | 7.86 |
+| Four spawned processes | 1,863.0 | 796.9 | 147.6 / 162.7 / 301.3 | 25.93 | 15.96 | 15.90 |
+
+Four processes won 24 of 25 warm batches. The paired warm throughput
+ratio was 1.968 [1.793, 2.119] using the procedure above with starting
+state 420005. Including initial dispatch, transfers and shutdown, the
+ratio fell to 1.213. Neither startup nor shutdown was independently
+repeated. CPU time grew by a factor of 2.024. The client peak was
+326,460 KiB. Four spawned workers each recorded 324,412 to 324,668
+KiB. Adding the five peaks gives 1,624,876 KiB, with unknown overlap
+and helper costs. No simultaneous peak follows from this sum.
+The throughput increase comes at a substantial resource cost. Keep
+the process pool confined to this experiment.
+
+| File | SHA-256 |
+| --- | --- |
+| deliveries.jsonl | `8db8fb733f1ce8124220f221f2754de856eec77e6df82142c5aa3a5dce7b8364` |
+| parallel.json | `392fe3fd2fc7569c9c9c73e363f1c3d65b265558dd220e4e275d7f033f13bbab` |
+| worker.json | `5008393aa3b8a032f5b0b58db9ecccd3139d20cb01935282e80d77b4709158b0` |
