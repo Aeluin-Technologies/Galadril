@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta
+from importlib import import_module
+from importlib.metadata import version
 from math import isfinite
 from statistics import median_low
-from typing import Literal
+from typing import Literal, Protocol, runtime_checkable
 
 import numpy as np
 import pandas as pd
@@ -130,12 +132,53 @@ class PcmciCell(_PcmciEvidence):
         return self
 
 
+@runtime_checkable
+class _AdjustmentReference(Protocol):
+    def false_discovery_control(
+        self, ps: list[float], *, axis: None, method: Literal["bh"]
+    ) -> np.ndarray[tuple[int], np.dtype[np.float64]]: ...
+
+
+def _verify_lagged_bh(cells: tuple[PcmciCell, ...]) -> None:
+    """Check the full positive-lag family independently of Tigramite."""
+    reference = import_module("scipy.stats")
+    if version("scipy") != "1.18.1" or not isinstance(
+        reference, _AdjustmentReference
+    ):
+        raise ValueError("unsupported BH reference")
+    # Canonical ordering includes self-history and excludes lag-zero padding.
+    # SciPy multiplies by m/rank where Tigramite divides by rank/m.
+    expected = reference.false_discovery_control(
+        [cell.p_value for cell in cells], axis=None, method="bh"
+    )
+    if expected.shape != (len(cells),) or not np.allclose(
+        [cell.q_value for cell in cells],
+        expected,
+        rtol=8 * np.finfo(np.float64).eps,
+        atol=0,
+    ):
+        raise ValueError("inconsistent full-family PCMCI BH adjustment")
+
+
+def require_pcmci_history(samples: int, width: int, tau_max: int) -> None:
+    """Require room for centered current and lagged columns after cutoff.
+
+    Tigramite aligns MCI tests at 2*tau_max to include lagged parents of
+    the source. This profile requires the entire aligned design to have
+    full column rank, a sufficient guard independent of parent selection.
+    """
+    cutoff = 2 * tau_max
+    if samples - cutoff <= width * (cutoff + 1):
+        raise ValueError("insufficient PCMCI history for full rank")
+
+
 class PcmciWindow(_PcmciEvidence):
     """Private, complete tests for a single measured regular window.
 
     Profile v1 fixes Tigramite 5.2.10.1 PCMCI, analytic ParCorr, PC alpha
     0.2, MCI alpha 0.05, maximum conditioning dimension 5 and lagged BH.
-    A valid shape grants neither statistical validity nor publication rights.
+    SciPy 1.18.1 independently verifies the full BH adjustment on replay.
+    Raw values still require source-bound replay before scientific use.
     """
 
     profile: Literal["pcmci.parcorr.bh.v1"]
@@ -163,6 +206,7 @@ class PcmciWindow(_PcmciEvidence):
             != (self.samples - 1, timedelta(0))
         ):
             raise ValueError("invalid PCMCI sampling grid")
+        require_pcmci_history(self.samples, width, self.tau_max)
         if len(self.cells) != width * width * self.tau_max:
             raise ValueError("incomplete PCMCI family")
         for index, cell in enumerate(self.cells):
@@ -171,6 +215,7 @@ class PcmciWindow(_PcmciEvidence):
                 pair, width
             ) or cell.lag != offset + 1:
                 raise ValueError("inconsistent PCMCI cell order")
+        _verify_lagged_bh(self.cells)
         return self
 
 

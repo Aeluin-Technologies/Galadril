@@ -34,6 +34,7 @@ from amarth.observations import (
     WindowEvidence,
     prepare_observation_window,
     representative_window,
+    require_pcmci_history,
 )
 
 type _EmbeddingMatrix = np.ndarray[tuple[int, ...], np.dtype[np.float64]]
@@ -861,17 +862,55 @@ def _admit_pcmci_window(
         )
     ):
         raise ValueError("invalid PCMCI columns")
-    values = window.to_numpy(dtype=np.float64, copy=True)
-    if not np.isfinite(values).all() or np.any(
-        values.min(axis=0) == values.max(axis=0)
-    ):
-        raise ValueError("expected finite varying PCMCI measurements")
+    require_pcmci_history(len(window), len(columns), tau_max)
+    values = _exact_measurements(window)
+    _check_history_rank(values, tau_max)
     return _MeasuredWindow(
         pd.DataFrame(values, columns=columns),
         columns,
         _sample_time(times[0]).astimezone(UTC),
         _sample_time(times[-1]).astimezone(UTC),
     )
+
+
+def _exact_measurements(
+    window: pd.DataFrame,
+) -> np.ndarray[tuple[int, ...], np.dtype[np.float64]]:
+    """Compare in the original dtype to detect loss beyond 2**53."""
+    try:
+        with np.errstate(over="raise", invalid="raise"):
+            values = window.to_numpy(dtype=np.float64, copy=True)
+            if not np.isfinite(values).all():
+                raise ValueError("nonfinite PCMCI measurements")
+            measured = pd.DataFrame(
+                values, index=window.index, columns=window.columns
+            )
+            if not measured.astype(window.dtypes).equals(window):
+                raise ValueError("PCMCI precision loss")
+    except (FloatingPointError, OverflowError) as error:
+        raise ValueError("PCMCI precision loss") from error
+    return values
+
+
+def _check_history_rank(
+    values: np.ndarray[tuple[int, ...], np.dtype[np.float64]], tau_max: int
+) -> None:
+    """Check the exact shared MCI support, including source-parent lags."""
+    cutoff = 2 * tau_max
+    history = np.column_stack(
+        [values[cutoff - k : len(values) - k] for k in range(cutoff + 1)]
+    )
+    try:
+        with np.errstate(over="raise", divide="raise", invalid="raise"):
+            correlation = np.corrcoef(history, rowvar=False)
+            if (
+                not np.isfinite(correlation).all()
+                or np.linalg.matrix_rank(correlation, hermitian=True)
+                != history.shape[1]
+            ):
+                raise ValueError("deficient PCMCI history rank")
+    except (FloatingPointError, np.linalg.LinAlgError) as error:
+        raise ValueError("unstable PCMCI history rank") from error
 
 
 def _require_lagged_support[Node: Hashable](
