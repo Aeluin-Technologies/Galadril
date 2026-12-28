@@ -81,6 +81,7 @@ py_test(
     data = [
         "fixtures/yates.oats.txt",
         "fixtures/yates.replay.json",
+        "fixtures/yates.synthetic.replay.json",
     ],
     legacy_create_init = False,
     deps = [

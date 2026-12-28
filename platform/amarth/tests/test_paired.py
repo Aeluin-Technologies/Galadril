@@ -143,7 +143,6 @@ class PairedTest(unittest.TestCase):
         self.assertEqual(revised.differences[0], historical.differences[0] - 1)
         self.assertAlmostEqual(revised.estimate, 11 - 1 / 18)
         self.assertEqual(revised.p_value, 2 / 2**18)
-        print("SIMULATED_REVISION", revised.archive().decode())
         self.assertEqual(
             revised.archive(),
             _DATA.with_name("yates.synthetic.replay.json").read_bytes(),
