@@ -1,6 +1,7 @@
 """Compare verified native estimates with matched external point estimates."""
 
 import unittest
+from io import BytesIO
 from pathlib import Path
 
 from science.amarth_inference.comparison import Fixture, compare, expand, load
@@ -8,6 +9,15 @@ from science.amarth_inference.comparison import Fixture, compare, expand, load
 
 class ComparisonTest(unittest.TestCase):
     """Results include every prespecified cohort, including refused designs."""
+
+    def test_only_read_the_supplied_bounded_stream(self) -> None:
+        """A caller owns the input channel. Report parsing cannot select a path."""
+        line = b"54,6,2,8,6,24,8,12,3,1,0.25\n"
+        self.assertEqual(load(BytesIO(line))[0].estimate, 0.25)
+        oversized = BytesIO(line * 200)
+        with self.assertRaisesRegex(ValueError, "oversized"):
+            load(oversized)
+        self.assertEqual(oversized.tell(), 4097)
 
     def test_matched_estimates_and_refusals(self) -> None:
         """All three estimators must recover the same stratum-weighted mean."""
