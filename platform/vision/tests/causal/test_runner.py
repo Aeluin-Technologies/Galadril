@@ -2703,6 +2703,7 @@ async def test_predictions_are_not_accepted_as_factual_intervention_evidence() -
         "question",
         "legacy",
         "duration",
+        "withdrawn_at_write",
     ],
 )
 async def test_causal_revision_checks_predecessor_before_writing(
@@ -2741,6 +2742,15 @@ async def test_causal_revision_checks_predecessor_before_writing(
     async def authorize(
         effects: Sequence[GolEffect], *, tenant_id: str | None = None
     ) -> AsyncGenerator[tuple[str | None, ...]]:
+        if any(effect.operation == "write" for effect in effects):
+            dependency, output = effects
+            assert (
+                dependency.operation == "read"
+                and dependency.receipt == "signed"
+            )
+            assert output.operation == "write"
+            if scope == "withdrawn_at_write":
+                raise GolDenied("revoked at commit")
         for effect in effects:
             if effect.operation == "read":
                 assert (
@@ -2809,7 +2819,13 @@ async def test_causal_revision_checks_predecessor_before_writing(
         if scope != "ok":
             with pytest.raises(GolDenied):
                 await runner.run()
-            assert client.connection.statements == 1
+            if scope == "withdrawn_at_write":
+                assert not any(
+                    "INSERT INTO causal_runs" in query
+                    for query, _ in client.connection.calls
+                )
+            else:
+                assert client.connection.statements == 1
             return
         response = await runner.run()
     assert response["status"] == "success" and response["cache_key"] != key
