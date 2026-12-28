@@ -8,7 +8,8 @@ py_library(
         "report.py",
         "static_panel.py",
     ],
-    imports = ["."],
+    imports = [".", "../.."],
+    visibility = ["//benchmarks/science/cooperation/intake:__pkg__"],
     deps = [
         "//platform/amarth/src/amarth/discovery:static_provider",
         "@pip//causal_learn",
