@@ -50,6 +50,9 @@ nonlinear mechanisms, selection effects or adaptive multiple testing.
 Freeze this separate diagnostic at review b287f5f1 before opening streams
 6–9. The original two planning windows use slope 0.6. They only select
 the structural question. No fitted parameter, subject or outcome transfers.
+Only the theoretical laws in cells 6 and 7 share the stated covariance.
+This tests a preselected contrast on new populations. It does not validate
+transport or stability between planning and confirmation.
 Verify that only the chain versus fork review requests a mean contrast,
 that neither proposal is dropped and that the observed-data search still
 abstains. Preserve all earlier streams and output files unchanged.

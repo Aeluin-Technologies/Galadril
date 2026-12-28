@@ -7,13 +7,13 @@ from importlib import import_module
 from typing import Literal, Protocol, runtime_checkable
 
 import numpy as np
-from amarth.inquiry import Separation
+from amarth.inquiry import ContrastRequest, Separation
 from amarth.observations import Observation, ObservationWindow
 from amarth.study import (
     Investigation,
     investigate,
     plan_revision,
-    replay_revision,
+    review_follow_up,
 )
 from eskg.capacity.resources import sample
 from pydantic import BaseModel
@@ -92,7 +92,9 @@ def _history(day: int) -> ObservationWindow:
     )
 
 
-def _freeze(rival: Rival) -> Separation | None:
+def _freeze(
+    rival: Rival,
+) -> tuple[Separation | None, tuple[ContrastRequest, ...]]:
     key = "a" * 64
     parent = investigate(_design(rival, None), _history(1)).model_dump_json()
     spec = _design(rival, key)
@@ -101,8 +103,11 @@ def _freeze(rival: Rival) -> Separation | None:
         spec, _history(2), predecessor=guide.predecessor, revision_plan=guide
     )
     raw = child.model_dump_json()
-    if replay_revision(key, parent, raw) != child:
+    review = review_follow_up(key, parent, raw)
+    if review.report != child or len(review.report.dossier.proposals) != 2:
         raise ValueError("Inconsistent transition")
+    if rival != "fork" and review.requests:
+        raise ValueError("Unexpected escalation of an observational probe")
     publish(
         f"{rival}.json",
         json.dumps({"key": key, "parent": parent, "child": raw}).encode(),
@@ -127,14 +132,21 @@ def _freeze(rival: Rival) -> Separation | None:
             or reciprocal not in probe.alternatives
         ):
             raise ValueError("Unexpected conditional measurement set")
-        return registered
+        return registered, review.requests
     if rival == "fork" and (
         probe.reason != "bounded_search_exhausted"
         or probe.witness is not None
         or probe.alternatives
     ):
         raise ValueError("Expected abstention for equivalent structures")
-    return probe.witness
+    return probe.witness, review.requests
+
+
+@runtime_checkable
+class _TwoSample(Protocol):
+    def ttest_ind(
+        self, a: Vector, b: Vector, *, equal_var: bool, alternative: str
+    ) -> object: ...
 
 
 @runtime_checkable
@@ -242,11 +254,97 @@ def _panel(
     ).encode() + b"\n", count
 
 
+def _equal_law(request: ContrastRequest) -> None:
+    """Compare exact population laws using independent disturbance bases."""
+    expected = ContrastRequest(
+        no_path="fork",
+        path_possible="chain",
+        treatment="x",
+        outcome="y",
+        control=-0.5,
+        intervention=0.5,
+    )
+    if request != expected:
+        raise ValueError("Unexpected randomized contrast")
+    chain = np.array([[1, 0, 0], [1, 1, 0], [1, 1, 1]])
+    fork = np.array([[0.5, 1, 0], [1, 0, 0], [1, 0, 1]])
+    covariance = chain @ chain.T
+    if not np.array_equal(covariance, fork @ np.diag([2, 0.5, 1]) @ fork.T):
+        raise ValueError("Unequal observational laws")
+    # At zero disturbances, intervening on X shifts M only in the chain.
+    delta = request.intervention - request.control
+    publish(
+        "contrast.json",
+        json.dumps(
+            {
+                "request": request.model_dump(),
+                "covariance": covariance.tolist(),
+                "mean_differences": {"chain": delta, "fork": 0.0},
+            },
+            allow_nan=False,
+        ).encode(),
+    )
+
+
+def _randomized_panel(
+    request: ContrastRequest, stream: int, truth: float
+) -> bytes:
+    """Probe the registered null, never select a graph from the p-value."""
+    stats = import_module("scipy.stats")
+    if not isinstance(stats, _TwoSample):
+        raise TypeError("Unavailable two-sample test")
+    rng = np.random.default_rng(np.random.SeedSequence([_ROOT, stream]))
+    levels = np.repeat([request.control, request.intervention], _SIZE // 2)
+    raw: list[float] = []
+    estimates: list[float] = []
+    for _ in range(_REPLICATES):
+        x = rng.permutation(levels)
+        u, v = rng.standard_normal((2, _SIZE))
+        m = np.sqrt(2.0) * u if stream == 6 else x + u
+        y = (0.1 if stream == 8 else 1.0) * m + v
+        if stream == 9:
+            y -= x
+        treated = y[x == request.intervention]
+        control = y[x == request.control]
+        result = stats.ttest_ind(
+            treated, control, equal_var=True, alternative="two-sided"
+        )
+        if not isinstance(result, _Marginal):
+            raise TypeError("Unavailable contrast probability")
+        p = result.pvalue
+        if not isinstance(p, (float, np.float64)) or not 0 <= p <= 1:
+            raise ValueError("Invalid contrast probability")
+        raw.append(float(p))
+        estimates.append(float(treated.mean() - control.mean()))
+    count = sum(p < _ALPHA for p in raw)
+    row = {
+        "stream": stream,
+        "seed": _ROOT,
+        "n": _SIZE,
+        "replicates": _REPLICATES,
+        "alpha": _ALPHA,
+        "truth": truth,
+        "bias": float(np.mean(estimates)) - truth,
+        "rejections": count,
+        "ci95": binomial_interval(count, _REPLICATES, "exact"),
+    }
+    print(json.dumps(row, allow_nan=False))
+    return (
+        json.dumps(
+            {**row, "raw_p": raw, "estimates": estimates}, allow_nan=False
+        ).encode()
+        + b"\n"
+    )
+
+
 def _run() -> None:
     publish("worker.json", json.dumps(sample(), allow_nan=False).encode())
-    candidates = (_freeze("collider"), _freeze("star"))
-    if _freeze("fork") is not None:
+    candidates = (_freeze("collider")[0], _freeze("star")[0])
+    passive, requests = _freeze("fork")
+    if passive is not None or len(requests) != 1:
         raise ValueError("Unexpected witness for equivalent structures")
+    (request,) = requests
+    _equal_law(request)
     counts: list[int] = []
     with create("pvalues.jsonl") as stream:
         for i, (decision, expected) in enumerate(
@@ -258,6 +356,9 @@ def _run() -> None:
                 record, count = _panel(decision, slope, 3 * i + j)
                 stream.write(record)
                 counts.append(count)
+    with create("randomized.jsonl") as stream:
+        for index, truth in enumerate((0.0, 1.0, 0.1, 0.0), start=6):
+            stream.write(_randomized_panel(request, index, truth))
     # Archive all cells even on drift. This checks replay only. Statistical
     # power and model promotion require separate assessments.
     if counts != [46, 196, 1000, 47, 209, 1000]:
