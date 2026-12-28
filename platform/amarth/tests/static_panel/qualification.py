@@ -1,25 +1,29 @@
 """Manual BuildBuddy static holdout, never run as part of the development suite."""
 
 import json
-import os
 import resource
 from dataclasses import asdict
 from importlib.metadata import version
-from pathlib import Path
+from io import TextIOWrapper
 
-from eskg.capacity.resources import emit, sample
+from eskg.capacity.resources import sample
 from report import summarize
+from science.evidence import create, publish
 from static_panel import METHODS, Trial, evaluate
 
 
 def main() -> None:
     """Archive each trial before checking replay integrity across the panel."""
-    output = Path(os.environ["TEST_UNDECLARED_OUTPUTS_DIR"])
-    emit("worker", sample())
+    publish(
+        "worker.json",
+        json.dumps(sample(), sort_keys=True, allow_nan=False).encode("ascii"),
+    )
     clean = True
     with (
-        (output / "trials.jsonl").open("w", encoding="utf-8") as archive,
-        (output / "summary.jsonl").open("w", encoding="utf-8") as report,
+        create("trials.jsonl") as trials,
+        create("summary.jsonl") as summary_file,
+        TextIOWrapper(trials, encoding="utf-8") as archive,
+        TextIOWrapper(summary_file, encoding="utf-8") as report,
     ):
         for case in range(1, 7):
             groups: dict[str, list[Trial]] = {method: [] for method in METHODS}
@@ -47,9 +51,7 @@ def main() -> None:
             resource.RUSAGE_SELF
         ).ru_maxrss,
     }
-    (output / "environment.json").write_text(
-        json.dumps(environment), encoding="utf-8"
-    )
+    publish("environment.json", json.dumps(environment).encode("utf-8"))
     print(json.dumps(environment))
     if not clean:
         raise SystemExit(
