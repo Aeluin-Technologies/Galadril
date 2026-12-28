@@ -182,6 +182,48 @@ def _check_identification(
     )
 
 
+_CONTEXT = frozenset(
+    {
+        ("scope", "evaluated"),
+        ("scope", "associated"),
+        ("association", "associated"),
+        ("discovery", "associated"),
+        ("discovery", "abstained"),
+        ("comparison", "evaluated"),
+        ("comparison", "abstained"),
+    }
+)
+
+
+def _check_context(run: Projection, row: Record) -> None:
+    """A search row cannot bypass the structural provider's admission."""
+    if row.method != run.methods[0].name or row.scale not in run.plan.scales:
+        raise ValueError("Unbound search evidence")
+    if (row.kind, row.status) in _CONTEXT:
+        return
+    if not run.plan.graphs and (row.kind, row.status, row.detail) == (
+        "identification",
+        "abstained",
+        "no_structural_assumptions",
+    ):
+        return
+    raise ValueError("Search cannot assert structural effects")
+
+
+_DOWNSTREAM = {
+    "direct": "estimated",
+    "indirect": "estimated",
+    "heterogeneity": "estimated",
+    "mechanism": "estimated",
+    "attribution": "estimated",
+    "intervention": "simulated",
+    "counterfactual": "simulated",
+    "sensitivity": "evaluated",
+    "robustness": "evaluated",
+    "placebo": "evaluated",
+}
+
+
 def assess_method(
     plan: Investigation,
     graph: Hypothesis,
@@ -223,10 +265,16 @@ def assess_method(
         elif (
             method.identification == "dowhy.backdoor"
             and record.status != "abstained"
-            and (identified != "identified" or total != "estimated")
         ):
-            raise ValueError("Downstream claim without an identified estimate")
-        elif (
+            if (
+                identified != "identified"
+                or total != "estimated"
+                or record.status != _DOWNSTREAM.get(record.kind)
+                or record.value is None
+                or record.samples != samples
+            ):
+                raise ValueError("Invalid downstream claim")
+        if (
             record.kind in ("sensitivity", "robustness")
             and record.status == "evaluated"
         ):
@@ -266,14 +314,13 @@ def _follow_up(graph: Hypothesis, rows: list[tuple[int, Record]]) -> FollowUp:
 
 
 def _proposal(
-    run: Projection, scale: int, graph: Hypothesis, cohort: Cohort
+    run: Projection,
+    scale: int,
+    graph: Hypothesis,
+    cohort: Cohort,
+    rows: list[tuple[int, Record]],
 ) -> Proposal:
     search, *providers = run.methods
-    rows = [
-        (i, r)
-        for i, r in enumerate(run.records)
-        if r.graph == graph.name and r.scale == scale
-    ]
     declarations = [(i, r) for i, r in rows if r.method == search.name]
     if (
         len(declarations) != len(graph.edges)
@@ -281,6 +328,11 @@ def _proposal(
     ):
         raise ValueError("Incomplete graph or cohort")
     for (_, row), edge in zip(declarations, graph.edges, strict=True):
+        if any(
+            number is not None
+            for number in (row.value, row.lower, row.upper, row.probability)
+        ):
+            raise ValueError("Graph declarations must be symbolic")
         if (
             row.kind,
             row.status,
@@ -334,16 +386,20 @@ def assemble(
         {method.name for method in run.methods}
     ) != len(run.methods):
         raise ValueError("Ambiguous providers")
-    context = tuple(i for i, row in enumerate(run.records) if not row.graph)
-    if any(
-        run.records[i].method != run.methods[0].name
-        or run.records[i].scale not in run.plan.scales
-        for i in context
-    ):
-        raise ValueError("Unbound search evidence")
+    # Keep offsets in source order. Each scope consumes its own rows once.
+    by_scope: dict[tuple[int, str], list[tuple[int, Record]]] = {}
+    context: list[int] = []
+    for i, row in enumerate(run.records):
+        if row.graph:
+            by_scope.setdefault((row.scale, row.graph), []).append((i, row))
+        else:
+            _check_context(run, row)
+            context.append(i)
     scopes = ((s, g) for s in run.plan.scales for g in run.plan.graphs)
     proposals = tuple(
-        _proposal(run, scale, graph, cohort)
+        _proposal(
+            run, scale, graph, cohort, by_scope.get((scale, graph.name), [])
+        )
         for (scale, graph), cohort in zip(scopes, cohorts, strict=True)
     )
     covered = list(context)
@@ -366,7 +422,7 @@ def assemble(
         source=basis.source,
         predecessor=basis.predecessor,
         question=question_key(run.plan, run.bucket_seconds),
-        context=context,
+        context=tuple(context),
         proposals=proposals,
         next_step="review_proposals" if proposals else "specify_structure",
         commitment=digest.hexdigest(),
