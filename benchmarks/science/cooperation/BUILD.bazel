@@ -1,0 +1,17 @@
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
+
+py_library(
+    name = "factorial",
+    testonly = True,
+    srcs = ["factorial.py"],
+    imports = ["../.."],
+    deps = ["//benchmarks/science/metrics"],
+)
+
+py_test(
+    name = "factorial_test",
+    size = "small",
+    srcs = ["factorial_test.py"],
+    legacy_create_init = False,
+    deps = [":factorial"],
+)
