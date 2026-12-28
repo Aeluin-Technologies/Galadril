@@ -138,3 +138,40 @@ same four inputs changed which physical pair it proposed. An exploratory
 prior-correlation control also lost power when the signal moved. Older
 plans remain historical records. They cannot certify a v2 transition.
 No observed correlations rank the v2 proposals.
+
+## Private follow-up after observational search
+
+Replay the authorized parent and child before considering an additional
+measurement. Return the complete child with its original probes, every
+rival, refusal and assumption intact. Do not change the signed v2 format.
+This optional read-only review has no persistence or action authority.
+
+For each active pair with reason `bounded_search_exhausted`, ask whether precisely
+one graph excludes every directed path from treatment X to response Y.
+Require both nodes measured in both graphs. Include hidden vertices when
+checking reachability. Require scales equal to (1,), all declared lags zero
+and no modifier. Skip other profiles.
+Keep existing observational probes and all eligible pairs without ranking.
+
+Under a modular acyclic SCM with stable background distribution and no
+omitted causal route from X to Y, no path
+implies equal response laws under perfect assignment to either level of X.
+A path permits a difference but does not require one. Ask for independently
+randomized, protocol-matched records at the two declared levels with
+complete response ascertainment, provenance and an audited environment.
+Require compliance, no interference, nonselective sampling and a fresh,
+predeclared analysis with error control. Request a test of the mean
+contrast only. Equal means cannot establish equal laws. A credible mean difference
+challenges the no-path model **and its assumptions**. A null result need
+not settle anything. Never act, infer power, select a winner or assert
+equivalence from search exhaustion. Missing design, scope or authority
+requires further review before acquisition or reuse.
+
+An exact regression uses independent centered Gaussian disturbances.
+In a chain, X has variance 1, M = X + U and Y = M + V with unit noise
+variances. In a fork, M has variance 2, X = M/2 + W with noise variance
+1/2, and Y = M + V. Both induce the covariance rows (1,1,1), (1,2,2)
+and (1,2,3) on (X,M,Y). For a unit change in X the response mean shifts
+by one or zero respectively. Independently test exact path cancellation
+using M = X + U and Y = M - X + V. A directed path can coexist with
+an invariant response law. These fixtures test logic, not discovery power.
