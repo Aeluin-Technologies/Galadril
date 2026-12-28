@@ -92,6 +92,7 @@ impl<'a> StudyExecution<'a> {
              WHERE idempotency_key=$1 AND tenant_id=$2 AND publication_revision=$3
                AND command_id=$4 AND correlation_id=$5 AND pipeline=$6 AND step=$7
                AND sink_admission_sha256=$8 AND sink_payload_sha256=$9
+               AND attempt=$12
                AND status='running' AND NOT retry_pending AND result IS NULL
                AND prepared_result_wire IS NULL
              FOR UPDATE",
@@ -107,6 +108,7 @@ impl<'a> StudyExecution<'a> {
         .bind(self.payload)
         .bind(anchor.map(<[u8; 32]>::as_slice))
         .bind(self.cache.as_slice())
+        .bind(c.attempt())
         .fetch_one(conn).await?;
         exact.then_some(()).ok_or(LedgerError::ScopeConflict)
     }

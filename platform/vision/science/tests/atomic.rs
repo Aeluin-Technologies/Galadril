@@ -246,9 +246,13 @@ async fn activation_and_execution_share_one_decision() -> Result<()> {
         1,
     )?
     .with_sink_scope("approved", &serde_json::Map::new())?;
-    if let Ok(changed) = Study::bind(&host, &old, &first, &later, CACHE) {
-        ensure!(changed.current(connect(&options).await?, head).await.is_err());
-    }
+    let changed = Study::bind(&host, &old, &first, &later, CACHE)?;
+    ensure!(
+        changed
+            .current(connect(&options).await?, head)
+            .await
+            .is_err()
+    );
     host.deny.set(Some(Stage::Commit));
     ensure!(study.current(connect(&options).await?, head).await.is_err());
     host.deny.set(None);
