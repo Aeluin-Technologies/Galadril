@@ -22,6 +22,7 @@ class Estimate:
     interval: Bounds | None = None
     low: Bounds | None = None
     high: Bounds | None = None
+    inference_errors: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not isfinite(self.mean) or not isfinite(self.slope):
@@ -89,6 +90,9 @@ class Attempt:
     """Keep failures and refusals outside the loss denominator."""
 
     ns: int
+    copy_ns: int = 0
+    call_ns: int | None = None
+    extraction_ns: int | None = None
     score: Score | None = None
     refusal: str | None = None
     error: str | None = None
@@ -187,6 +191,11 @@ class Summary:
     coverage_at_minus_half: Rate
     coverage_at_plus_half: Rate
     elapsed_ns: int
+    copy_ns: int
+    timed_calls: int
+    call_ns: int
+    extraction_ns: int
+    inference_failures: int
 
 
 def summarize(attempts: list[Attempt]) -> Summary:
@@ -205,4 +214,11 @@ def summarize(attempts: list[Attempt]) -> Summary:
         coverage_at_minus_half=_rate([s.low_covered for s in scores]),
         coverage_at_plus_half=_rate([s.high_covered for s in scores]),
         elapsed_ns=sum(a.ns for a in attempts),
+        copy_ns=sum(a.copy_ns for a in attempts),
+        timed_calls=sum(a.call_ns is not None for a in attempts),
+        call_ns=sum(a.call_ns for a in attempts if a.call_ns is not None),
+        extraction_ns=sum(
+            a.extraction_ns for a in attempts if a.extraction_ns is not None
+        ),
+        inference_failures=sum(bool(s.estimate.inference_errors) for s in scores),
     )

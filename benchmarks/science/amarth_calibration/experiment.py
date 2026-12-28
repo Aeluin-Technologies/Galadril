@@ -96,6 +96,7 @@ class Trial:
 @dataclass(frozen=True, kw_only=True)
 class _Fit:
     ns: int
+    copy_ns: int
     prediction: Prediction | None = None
     refusal: str | None = None
     error: str | None = None
@@ -107,17 +108,28 @@ def _fit(
     x: list[float],
 ) -> _Fit:
     start = perf_counter_ns()
+    copied = frame.copy(deep=True)
+    modifiers = x.copy()
+    copy_ns = perf_counter_ns() - start
     try:
-        prediction = provider(frame.copy(deep=True), x.copy())
+        prediction = provider(copied, modifiers)
     except UnsupportedTreatmentContrast as exc:
-        return _Fit(ns=perf_counter_ns() - start, refusal=exc.reason)
+        return _Fit(
+            ns=perf_counter_ns() - start, copy_ns=copy_ns, refusal=exc.reason
+        )
     except Exception as exc:
         # Keep every provider error in its own denominator and fail after archival.
-        return _Fit(ns=perf_counter_ns() - start, error=type(exc).__name__)
+        return _Fit(
+            ns=perf_counter_ns() - start,
+            copy_ns=copy_ns,
+            error=type(exc).__name__,
+        )
     return _Fit(
         ns=perf_counter_ns() - start,
+        copy_ns=copy_ns,
         prediction=prediction,
-        refusal="unidentified" if prediction is None else None,
+        # The adapter also returns None for a caught DoWhy ValueError.
+        error="missing_estimate" if prediction is None else None,
     )
 
 
@@ -164,7 +176,12 @@ def run_trial(
 
     def assess(fit: _Fit) -> Attempt:
         if fit.prediction is None:
-            return Attempt(ns=fit.ns, refusal=fit.refusal, error=fit.error)
+            return Attempt(
+                ns=fit.ns,
+                copy_ns=fit.copy_ns,
+                refusal=fit.refusal,
+                error=fit.error,
+            )
         score = grade(
             fit.prediction.estimate,
             fit.prediction.effects,
@@ -172,16 +189,21 @@ def run_trial(
             center=center,
             linear=linear,
         )
-        return Attempt(ns=fit.ns, score=score)
+        return Attempt(
+            ns=fit.ns,
+            copy_ns=fit.copy_ns,
+            call_ns=fit.prediction.call_ns,
+            extraction_ns=fit.prediction.extraction_ns,
+            score=score,
+        )
 
     amarth, official = assess(a), assess(b)
     delta = None
-    changed = False
+    changed = (
+        amarth.score is not None and amarth.score.estimate.p is not None
+    ) != (official.score is not None and official.score.estimate.p is not None)
     if a.prediction is not None and b.prediction is not None:
         delta = _difference(a.prediction, b.prediction)
-        changed = (a.prediction.estimate.p is None) != (
-            b.prediction.estimate.p is None
-        )
     return Trial(
         index=index,
         inputs_sha256=digest.hexdigest(),
