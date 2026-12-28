@@ -28,6 +28,8 @@ const RULES: &str = "
 
 fn question() -> Question {
     Question {
+        audience: super::Audience::Browser,
+        expected_revision: None,
         program: "Paths".into(),
         instance_id: "d0000000-0000-4000-8000-000000000001".into(),
         predicate: "Reach".into(),
@@ -35,6 +37,23 @@ fn question() -> Question {
         proof: None,
         previous_proof: None,
     }
+}
+
+#[test]
+fn pins_are_checked_before_publication_and_model_transfer_is_host_only()
+-> Result<()> {
+    let source = row(2, "[]");
+    let mut request = question();
+    for pin in ["1", "02", "3", ""] {
+        request.expected_revision = Some(pin.into());
+        assert!(request.require_revision(&source).is_err());
+    }
+    request.expected_revision = Some("2".into());
+    request.require_revision(&source)?;
+    let wire = json!({"instance_id":source.instance_id,"program":"Paths",
+        "predicate":"Reach","arguments":["A","C"],"audience":"Model"});
+    assert!(serde_json::from_value::<Question>(wire).is_err());
+    Ok(())
 }
 
 fn row(revision: u64, observations: &str) -> Instance {

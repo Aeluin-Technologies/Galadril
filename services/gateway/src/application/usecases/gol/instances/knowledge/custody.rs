@@ -45,6 +45,7 @@ impl Selector {
                 installation,
                 &row.definition,
                 &request.program,
+                request.audience.channel(),
             ),
         )?;
         let query = hash(

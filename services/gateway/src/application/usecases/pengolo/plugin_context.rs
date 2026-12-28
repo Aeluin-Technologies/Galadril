@@ -220,6 +220,35 @@ impl PengoloService {
         Ok(Neighborhood::parse(view)?.references())
     }
 
+    /// A conclusion is a separate consent mode without a neighborhood or
+    /// ranking surface. Bind the exact authorized answer to this generation.
+    async fn deduction_context(
+        &self,
+        actor: &Principal<'_>,
+        binding: &PluginSelection,
+    ) -> Result<Option<(String, Value)>> {
+        let Some(consent) =
+            binding.facts.as_ref().filter(|facts| facts.deduction)
+        else {
+            return Ok(None);
+        };
+        let (service, installation) = self.plugin_scope(binding)?;
+        let answer = service
+            .selected_facts(
+                actor,
+                &installation,
+                &binding.instance_id,
+                consent,
+            )
+            .await?;
+        let digest = Sha256::digest(serde_json::to_vec(&(
+            "eskg.status.v2",
+            binding,
+            &answer,
+        ))?);
+        Ok(Some((format!("{digest:x}"), answer)))
+    }
+
     pub(super) async fn plugin_digest(
         &self,
         actor: &Principal<'_>,
@@ -227,6 +256,11 @@ impl PengoloService {
     ) -> Result<Option<String>> {
         match &input.plugin_context {
             Some(binding) => {
+                if let Some((digest, _)) =
+                    self.deduction_context(actor, binding).await?
+                {
+                    return Ok(Some(digest));
+                }
                 let view = self.ranker_input(actor, binding).await?;
                 let digest = view.bound_digest(binding.facts.as_ref())?;
                 if let Some(consent) = &binding.facts {
@@ -269,6 +303,15 @@ impl PengoloService {
         )?;
         let binding =
             input.plugin_context.context("Missing plugin selection")?;
+        if let Some((digest, answer)) =
+            self.deduction_context(actor, &binding).await?
+        {
+            ensure!(
+                string(&generation.data, "pluginDigest")? == digest,
+                "Conclusion changed"
+            );
+            return Ok(if facts { answer } else { Value::Null });
+        }
         let view = self.ranker_input(actor, &binding).await?;
         ensure!(
             string(&generation.data, "pluginDigest")? ==

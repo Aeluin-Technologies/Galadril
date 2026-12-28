@@ -196,6 +196,7 @@ impl Authority for Access {
                 roots: vec!["Item".into()],
                 relations: vec!["Link".into()],
                 documents: true,
+                model_questions: Vec::new(),
                 model_fields: std::collections::BTreeMap::from([(
                     "Item".into(),
                     vec!["title".into()],

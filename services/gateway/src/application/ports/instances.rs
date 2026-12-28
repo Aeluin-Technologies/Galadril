@@ -76,6 +76,7 @@ pub trait CommitGuard: Send + Sync {
 pub struct Projection<'a> {
     pub scope: &'a InstanceScope,
     pub principal: &'a str,
+    pub channel: (&'static str, &'static str),
     pub current: &'a Instance,
     pub authority: [u8; 32],
     pub predecessor: [u8; 32],

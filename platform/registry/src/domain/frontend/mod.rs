@@ -7,8 +7,8 @@ mod process;
 mod vocabulary;
 
 pub use business_context::{
-    BusinessContext, DocumentImportRule, VaultKind, VaultPurpose,
-    VaultRequirement,
+    BusinessContext, DocumentImportRule, ModelQuestion, VaultKind,
+    VaultPurpose, VaultRequirement,
 };
 pub use descriptor::{FrontendDescriptor, FrontendPermission};
 pub(crate) use descriptor::{FrontendIcon, MAX_DESCRIPTOR_BYTES};

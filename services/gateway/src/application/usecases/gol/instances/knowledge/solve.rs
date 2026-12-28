@@ -105,6 +105,7 @@ struct Evaluation<'a> {
     gate: &'a dyn Gate,
     history: &'a History,
     flow: &'a Flow,
+    audience: super::Audience,
 }
 
 impl Evaluation<'_> {
@@ -120,6 +121,7 @@ impl Evaluation<'_> {
             self.input.archive,
             hash(b"galadril.knowledge.revision.v1\0", row)?,
         )?;
+        let (destination, purpose) = self.audience.channel();
         let guard = Guard {
             pin,
             snapshot: &snapshot,
@@ -128,8 +130,8 @@ impl Evaluation<'_> {
             control: self.flow,
             sink: self.flow,
             connection: &Connection {
-                destination: "browser".parse()?,
-                purpose: "ontology_exploration".parse()?,
+                destination: destination.parse()?,
+                purpose: purpose.parse()?,
             },
         };
         let expected = pin.commitment(&snapshot);
@@ -190,6 +192,7 @@ pub(super) async fn solve(
         gate,
         history,
         flow: &flow,
+        audience: question.audience,
     };
     let (head, earlier) =
         history.rows.split_last().context("Missing history")?;

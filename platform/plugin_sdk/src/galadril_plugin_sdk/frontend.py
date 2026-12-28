@@ -567,6 +567,21 @@ def _eligible_field(name: str, slots: set[str]) -> bool:
     )
 
 
+type QuestionName = Annotated[
+    str, Field(pattern=r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
+]
+
+
+class ModelQuestion(PresentationContract):
+    """Fixed ground proposition for one explicitly approved status transfer."""
+
+    root: LocalSymbol
+    name: QuestionName
+    program: QuestionName
+    predicate: QuestionName
+    arguments: tuple[QuestionName, ...] = Field(min_length=1, max_length=8)
+
+
 class BusinessContext(PresentationContract):
     """Bound the requested projection of an independently authorized GOL package."""
 
@@ -582,6 +597,9 @@ class BusinessContext(PresentationContract):
         LocalSymbol,
         Annotated[tuple[LocalSymbol, ...], Field(min_length=1, max_length=16)],
     ] = Field(alias="model_fields", default_factory=dict, max_length=64)
+    model_questions: tuple[ModelQuestion, ...] = Field(
+        default=(), max_length=16
+    )
     document_imports: tuple[DocumentImportRule, ...] = Field(
         default=(), max_length=16
     )
@@ -607,6 +625,18 @@ class BusinessContext(PresentationContract):
                 or not all(_eligible_field(name, slots) for name in fields)
             ):
                 raise ValueError("Invalid model field declaration")
+        selected: set[tuple[str, str]] = set()
+        for question in self.model_questions:
+            key = (question.root, question.name)
+            if (
+                question.root not in self.roots
+                or key in selected
+                or question.name
+                in self.disclosable_fields.get(question.root, ())
+                or not _eligible_field(question.name, slots)
+            ):
+                raise ValueError("Invalid model question declaration")
+            selected.add(key)
         symbols = self.roots + self.relations
         if len(set(symbols)) != len(symbols):
             raise ValueError("Repeated business context symbol")

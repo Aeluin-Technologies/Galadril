@@ -7,7 +7,9 @@ use galadril_ontology::instance::Instance;
 use serde_json::{Value, json};
 
 use super::{Installation, InstanceService};
-use crate::application::usecases::gol::instances::InstanceOperation;
+use crate::application::usecases::gol::instances::{
+    InstanceOperation, Question,
+};
 use crate::application::usecases::pengolo::Principal;
 use crate::domain::pengolo::FieldConsent;
 
@@ -70,6 +72,11 @@ impl InstanceService {
         consent: &FieldConsent,
     ) -> Result<Value> {
         consent.validate()?;
+        if consent.deduction {
+            return self
+                .selected_deduction(actor, installation, root, consent)
+                .await;
+        }
         self.project_fields(
             actor,
             installation,
@@ -82,6 +89,64 @@ impl InstanceService {
             },
         )
         .await
+    }
+
+    /// Re-evaluate only a release-pinned proposition. Neither the plugin nor
+    /// the provider supplies rules, observations or a reusable proof.
+    async fn selected_deduction(
+        &self,
+        actor: &Principal<'_>,
+        installation: &Installation,
+        root: &str,
+        consent: &FieldConsent,
+    ) -> Result<Value> {
+        let session = self.session(actor, installation).await?;
+        let row = session.load(root).await?;
+        session.require_scope(&row)?;
+        session.require_pin(&row.definition)?;
+        ensure!(
+            row.state == "active" &&
+                row.definition.kind == "entity" &&
+                row.revision == consent.expected_revision &&
+                row.definition.sha256 == consent.expected_digest,
+            "Stale question selection"
+        );
+        let name = consent
+            .selected_fields
+            .first()
+            .context("Missing question")?;
+        let declaration = session
+            .declaration
+            .model_questions
+            .iter()
+            .find(|q| q.root == row.definition.symbol && &q.name == name)
+            .context("Question unavailable")?;
+        session.read_checked(&row, InstanceOperation::Model).await?;
+        let question = Question::for_model(&row, declaration);
+        let status = self
+            .authority
+            .knowledge(
+                actor,
+                installation,
+                &session.scope,
+                self.store.as_ref(),
+                &row,
+                &question,
+            )
+            .await?;
+        ensure!(
+            matches!(
+                status.as_str(),
+                Some("supported" | "refuted" | "conflicting" | "unknown")
+            ),
+            "Invalid conclusion"
+        );
+        ensure!(session.load(root).await? == row, "Stale question selection");
+        session.read_checked(&row, InstanceOperation::Model).await?;
+        session.recheck_release().await?;
+        Ok(
+            json!({"deduction":true, "fields":{(name):status}, "revision":row.revision, "sha256":row.definition.sha256}),
+        )
     }
 
     async fn project_fields(

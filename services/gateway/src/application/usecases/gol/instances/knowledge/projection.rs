@@ -128,6 +128,7 @@ impl Session<'_> {
             authority: self.authority,
             scope: self.live.scope,
             principal: self.live.actor.user,
+            channel: self.live.audience.channel(),
             current: self.current,
         };
         self.live.store.publish_knowledge(projection, self).await
