@@ -206,6 +206,7 @@ py_test(
     legacy_create_init = False,
     deps = [
         "//platform/amarth/src/amarth",
+        "@pip//econml",  # keep: dynamic LinearDML interval oracle
         "@pip//lightgbm",
         "@pip//networkx",
         "@pip//numpy",
