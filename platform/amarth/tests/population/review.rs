@@ -21,6 +21,10 @@ use crate::support::{Test, consume_population};
 
 fn cut(owner: &PopulationOwner) -> Test<Cut<'_>> {
     Ok(Cut {
+        protocol: *blake3::Hash::from_hex(std::env::var(
+            "AMARTH_REGISTER_PLAN",
+        )?)?
+        .as_bytes(),
         question: &owner.reviewed.manifest.question,
         valid_at: 1,
         known_at: CommitVersion::new(1),
@@ -78,6 +82,9 @@ fn no_scientific_work_before_complete_authorized_transfer() -> Test {
     }
     assert!(probe(approved, None, true).is_err());
     let mut wrong = approved;
+    wrong.protocol = [0; 32];
+    assert!(probe(wrong, None, false).is_err());
+    wrong = approved;
     wrong.expected_digest = [0; 32];
     assert!(probe(wrong, None, false).is_err());
     assert!(
@@ -181,6 +188,7 @@ fn condition_on_every_draw_without_feeding_effects_back() -> Test {
     )
     .map_err(|_| "study unavailable")?;
     assert_eq!(result.selection().valid_at, 1);
+    assert_eq!(result.selection().protocol, approved.protocol);
     assert_eq!(result.selection().known_at, approved.known_at);
     assert_eq!(result.source().proposal(), &owner.reviewed);
     assert_eq!(result.source().revision(), approved.expected_revision);
@@ -210,8 +218,13 @@ fn condition_on_every_draw_without_feeding_effects_back() -> Test {
         .ok_or("replay")?;
     assert_eq!(replay.digest()?, approved.expected_digest);
     println!(
-        "Amarth synthetic sensitivity: 128 draws, {linked} linked, {} separate, {calls} DoWhy calls, no pooled effect",
-        128 - linked
+        "Amarth records={} protocol_sha256={} revision_blake3={} draws=128 linked={linked} separate={} calls={calls} both={} pooled=false",
+        replay.manifest.observations.len(),
+        std::env::var("AMARTH_REGISTER_PLAN")?,
+        blake3::Hash::from(approved.expected_digest),
+        128 - linked,
+        calls == 2
     );
+    assert_eq!(linked, 0, "change to the original 504-record regression");
     Ok(())
 }

@@ -16,6 +16,8 @@ use li_storage::ledger::population::{
 /// A frontier may select an older transaction for this particular event.
 #[derive(Clone, Copy)]
 pub struct Cut<'a> {
+    /// Independent commitment to the downstream question and register.
+    pub protocol: [u8; 32],
     pub question: &'a Ref,
     pub valid_at: i64,
     pub known_at: CommitVersion,
@@ -96,7 +98,8 @@ pub fn condition<'a, B: KvBackend, A: Authority>(
     mut evaluate: impl FnMut(&Manifest, &[usize]) -> Result<Outcome, Unavailable>,
 ) -> Result<Sensitivity<'a>, Unavailable> {
     let transfer = |view: Exchange<'_>| {
-        if view.profile != PROFILE ||
+        if selection.protocol == [0; 32] ||
+            view.profile != PROFILE ||
             view.revision != selection.expected_revision ||
             view.digest != selection.expected_digest
         {

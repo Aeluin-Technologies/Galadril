@@ -1,32 +1,54 @@
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 
+_RUST = "docker://docker.io/library/rust@sha256:c49256cbe5ea0188bc658a689500d70c41eb51f009a7a7be209caf60a944f3ec"
+
+# Only the locked toolchain build can fetch crates. No Python worker runs
+# in this action. The test receives only the resulting binary and its data.
+genrule(
+    name = "compile_reader",
+    testonly = True,
+    srcs = [
+        "provider.rs",
+        "review.rs",
+        "//platform/amarth/adapters/population:consumer",
+        "@amarth_population_li//file",
+        "@amarth_population_gol//file",
+    ],
+    outs = ["exchange"],
+    cmd = "bash $(location compile.sh) $(location @amarth_population_li//file) $(location @amarth_population_gol//file) $(location //platform/amarth/adapters/population:consumer) $(location review.rs) $(location provider.rs) $@",
+    executable = True,
+    exec_properties = {
+        "EstimatedCPU": "6000m",
+        "EstimatedFreeDiskBytes": "12GB",
+        "EstimatedMemory": "12GB",
+        "container-image": _RUST,
+        "network": "external",
+        "workload-isolation-type": "firecracker",
+    },
+    tags = ["manual", "requires-network"],
+    tools = ["compile.sh"],
+)
+
 sh_test(
     name = "handoff_test",
     size = "large",
     timeout = "long",
     srcs = ["handoff.sh"],
     args = [
-        "$(rootpath @amarth_population_li//file)",
-        "$(rootpath @amarth_population_gol//file)",
-        "$(rootpath //platform/amarth/adapters/population:consumer)",
-        "$(rootpath review.rs)",
-        "$(rootpath provider.rs)",
+        "$(rootpath :compile_reader)",
         "$(rootpath //platform/amarth/tests:population_effect)",
+        "$(rootpath protocol.json)",
+        "84741d5d1ba600a9d1be5ba885fdec09e035af50b9ad5f4c2d1b0a9a4c316985",
     ],
     data = [
-        "provider.rs",
-        "review.rs",
-        "//platform/amarth/adapters/population:consumer",
+        "protocol.json",
+        ":compile_reader",
         "//platform/amarth/tests:population_effect",
-        "@amarth_population_li//file",
-        "@amarth_population_gol//file",
     ],
     exec_properties = {
-        "test.EstimatedCPU": "6000m",
-        "test.EstimatedFreeDiskBytes": "12GB",
-        "test.EstimatedMemory": "12GB",
-        "test.container-image": "docker://docker.io/library/rust@sha256:c49256cbe5ea0188bc658a689500d70c41eb51f009a7a7be209caf60a944f3ec",
-        "test.network": "external",
+        "test.container-image": _RUST,
+        "test.network": "off",
+        "test.workload-isolation-type": "firecracker",
     },
-    tags = ["manual", "requires-network"],
+    tags = ["manual", "integration"],
 )

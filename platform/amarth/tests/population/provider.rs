@@ -13,14 +13,14 @@ use super::consumer::{Outcome, Unavailable};
 /// determine exposure, so repeats can share work without losing draw mass.
 #[derive(Default)]
 pub(super) struct Trial {
+    calls: usize,
     linked: Option<f64>,
     separate: Option<f64>,
 }
 
 impl Trial {
     pub(super) fn calls(&self) -> usize {
-        usize::from(self.linked.is_some()) +
-            usize::from(self.separate.is_some())
+        self.calls
     }
 
     pub(super) fn estimate(
@@ -50,6 +50,7 @@ impl Trial {
         if let Some(effect) = *slot {
             return Ok(Outcome::Estimate(effect));
         }
+        self.calls += 1;
         let effect = invoke(assignment).map_err(|_| Unavailable)?;
         *slot = Some(effect);
         Ok(Outcome::Estimate(effect))
