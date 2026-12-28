@@ -36,10 +36,10 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "light";
-            window.path_to_searchindex_js = "searchindex-8972e365.js";
+            window.path_to_searchindex_js = "searchindex-ecf7902e.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="toc-d2548408.js"></script>
+        <script src="toc-422c4bce.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -10017,6 +10017,123 @@ Use <strong>GOL-defined occurrences with named roles, separate statements and in
 <li>The historic scan skips tombstones. Require a host check over the complete private manifest including absences, withdrawals, predecessors and selector authority at admission and release. A private retirement cannot silently suppress a visible contribution.</li>
 </ul>
 <p>The implementation reviews must repeat these checks on concrete code, tests and failure traces. Any divergence, omitted permission dependency or unverified handoff blocks release.</p>
+<div style="break-before: page; page-break-before: always;"></div>
+<h1 id="consumer-contracts-for-eskg"><a class="header" href="#consumer-contracts-for-eskg">Consumer contracts for ESKG</a></h1>
+<p>This document defines candidate handoffs for review after qualification.
+It establishes no network endpoint, deployed ontology, claim of calibration
+or right to install or publish. Consumers remain independent owners of
+their contributions. The <a href="../../platform/eskg/gol/canonical.gol">canonical package</a>
+is the executable example for version 1.0.0. The source of a declaration
+and its admitted publication must both be pinned.</p>
+<h2 id="write-contract"><a class="header" href="#write-contract">Write contract</a></h2>
+<p>The producer submits a GOL instance and its immutable support material to
+its existing authenticated owner. The owner resolves the following records
+in one authority scope. A client cannot supply an authoritative clock,
+tenant, grant, label or published predecessor by placing it in a payload.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Record</th><th>Required binding</th></tr>
+</thead>
+<tbody>
+<tr><td><a href="../../platform/eskg/gol/src/admission.rs">Manifest</a></td><td>Approved model symbol, exact definition and GOL publication pin, owner workspace, installation and live binding context.</td></tr>
+<tr><td><a href="../../platform/eskg/core/src/domain/identity.rs">Ref</a></td><td>Tenant, issuer, kind, stable object key and immutable revision. The issuer binds owner, collection, installation and workspace without aliasing.</td></tr>
+<tr><td>Statement</td><td>Model and positive statement ID, canonical typed proposition, validity and explicit GOL attitude. Preserve independent positive and opposing contributions. A replacement has a predecessor. A change of proposition requires a linked withdrawal and issuance.</td></tr>
+<tr><td>Provenance</td><td>Exact activity and agent, source manifests, model or rule revisions, ordered proof inputs, controls and selection coverage, including alternatives and negative reads. Bind the labels and permissions of every influence.</td></tr>
+<tr><td><a href="../../platform/eskg/postgres/src/binding.rs">Command</a></td><td>Verified scope, request and business identities, expected committed head, fence epoch, authority and definition commitments, complete input commitment and canonical bytes. The delivery intent is separately bound to the computed result.</td></tr>
+</tbody>
+</table>
+</div>
+<p>Validate references through the GOL host before and after resolution.
+Resolve external handles under the same authorization and retain the exact
+bytes for replay. A string field in the canonical package identifies a
+host-validated immutable manifest. A producer cannot smuggle an unchecked
+record or a new type declaration through it. Formalize new producer-specific
+profiles in GOL and review them before admission.</p>
+<p>Use signed UTC microseconds. An event interval is half open. The observation
+clock can predate or follow the start of validity. Keep production, recording
+and first publication distinct. The core can represent an explicitly
+unavailable observation time. The current GOL observation profile requires an
+aligned clock, so withhold unaligned captures from that profile. A retrospective
+correction adds a new recorded revision. It leaves prior published cuts intact.</p>
+<h2 id="producer-profiles"><a class="header" href="#producer-profiles">Producer profiles</a></h2>
+<h3 id="li-eskg"><a class="header" href="#li-eskg">LI-ESKG</a></h3>
+<p>Supply one <code>Hypothesis</code> per proposed identity statement. Bind <code>protocol</code> to
+the versioned model, candidate generation method, calibration population and
+abstention rule. Bind <code>candidates</code> to the complete distribution. Require
+canonical ordered candidate references, the unresolved outcome, support
+and opposing evidence for each, and a declared numeric interpretation.
+For a categorical probability distribution require distinct mutually
+exclusive outcomes, nonnegative finite masses and exact normalization
+under the declared decimal convention. Preserve uncalibrated scores as
+scores. Missing calibration requires abstention from automated selection.
+Do not renormalize an authorized subset or reveal excluded candidates.</p>
+<p>A proposed merge or split cites every predecessor and proposed successor.
+Preserve existing object keys, assertions and roles. A separate authorized
+decision is required for a transition. A candidate distribution, maximum
+score or change of model cannot perform it. Retraction invalidates each
+dependent selection, including decisions for which the candidate lost.</p>
+<h3 id="amarth"><a class="header" href="#amarth">Amarth</a></h3>
+<p>A causal hypothesis uses the same candidate boundary. A reported conclusion
+uses <code>DerivedKnowledge</code> with <code>conclusion</code>, <code>derivation</code>, <code>premises</code>,
+<code>ruleRevision</code> and <code>supportManifest</code>. The latter binds the estimand,
+population and time window, identification assumptions, observations and
+exclusions, alternative models, uncertainty, procedure and versioned
+artifacts, seeds and proof obligations. Keep inferential status and model
+scope separate from observed facts. A different assumption or model requires
+a new revision and fresh eligibility checks. GOL verification of a logical
+implication cannot establish causal identification.</p>
+<h3 id="vision-and-ringil"><a class="header" href="#vision-and-ringil">Vision and Ringil</a></h3>
+<p>A capture binds <code>Observation.origin</code>, <code>capture</code>, <code>subject</code> and the payload
+manifest. Preserve the acquisition source, sensor or model revision, clock
+alignment, uncertainty and evidence quality. A separately issued assertion
+can cite the observation. Ringil may report a time-bounded <code>Event</code> with
+its participants. Use reviewed GOL roles for qualified relations. Keep raw
+bytes behind their own access policy. No data read, inference or ESKG
+response authorizes an actuator or flight command.</p>
+<h3 id="plugins"><a class="header" href="#plugins">Plugins</a></h3>
+<p>Use the approved installed ontology revision and the Registry publication
+lifecycle. Bind every object to its originating installation. Reauthorize
+cross-package references at the target owner. Map a predicate to its actual
+GOL declaration. The acquisition example’s buyer, seller, target and event
+roles are specific to that predicate. Validate the full effect graph through
+GOL before permitting pipeline side effects. Logical recursion cannot
+license an effect cycle.</p>
+<h2 id="studio-and-pengolo-reads"><a class="header" href="#studio-and-pengolo-reads">Studio and Pengolo reads</a></h2>
+<p>Bind the caller, workload, purpose, audience, destination, operation,
+tenant, visibility domain, selection manifest, active policy and historical
+position before evaluating. For a history line supply its stable address,
+the valid instant or overlap interval and a published knowledge position.
+Resolve the head first, then test validity. Ask about the same valid instant
+at two positions to compare before and after a correction. For tied
+publication times use the original committed position.</p>
+<p>The <a href="../../platform/eskg/core/src/application/release.rs">history boundary</a>
+allows only the selected authorized record or an authorized absence. A gap
+in coverage or access is an opaque refusal. A fact view can expose the
+GOL status unknown, supported, refuted or conflicting only within a complete
+admitted view. A private <a href="../../platform/eskg/gol/src/maintenance/lineage.rs">explanation</a>
+binds the expected cut and dictionary, all groundings, base issuers and
+proof occurrences. A separate audit authorization must cover that complete
+slice and the controls for the cut. Never export private dependency counts,
+discarded candidates, internal identifiers or denial causes.</p>
+<p>Revalidate historical and present obligations under a guard held through
+handoff. Cancel on any changed dependency or revoked authority. Invalidate
+derived views, cursors and workload measurements when their bindings expire.
+Existing Gateway checks are point decisions. Their pagination and ranking
+are outside this serialized release contract. Withhold production use until
+an owner can provide complete authorized input selection, revocation
+serialization, independent custody and recovery after authority rotation.</p>
+<h2 id="retry-and-adoption"><a class="header" href="#retry-and-adoption">Retry and adoption</a></h2>
+<p>An exact retry can recover a pending or active internal result under fresh
+authority. Changed payload, predecessor, grant or audience requires rejection
+of the replay. On a lost acknowledgement resolve the original business
+identity before attempting another external effect. No implicit promotion
+or retry under a broader privilege is allowed.</p>
+<p>Each future adapter must pass the <a href="../../platform/eskg/scenarios/README.html">controlled histories</a>
+with its own authenticated captures. Add issuer failure, rotation during
+delivery, duplicate and reordered input, unavailable proof, clock skew and
+cross-installation denial. Exercise actual owner persistence and delivery
+separately. Until then, the fixtures remain simulations.</p>
 <div style="break-before: page; page-break-before: always;"></div>
 <h1 id="published-ingestion-contracts"><a class="header" href="#published-ingestion-contracts">Published ingestion contracts</a></h1>
 <h2 id="publication-and-discovery"><a class="header" href="#publication-and-discovery">Publication and discovery</a></h2>
