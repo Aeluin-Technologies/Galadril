@@ -664,9 +664,7 @@ async def test_causal_cache_denial_performs_no_unauthorized_database_io(
             ),
             pytest.raises(GolDenied),
         ):
-            await runner.run(
-                spec=build_slice_spec_from_step_params({"target": "other"})
-            )
+            await runner.run()
     else:
         with (
             pytest.raises(GolDenied),
@@ -677,7 +675,10 @@ async def test_causal_cache_denial_performs_no_unauthorized_database_io(
         ):
             await runner.run()
 
-    assert client.connection.statements == int(authorized_read)
+    assert client.connection.statements == 2 * int(authorized_read)
+    if authorized_read:
+        assert "FROM entity_states" in client.connection.calls[0][0]
+        assert "SELECT result_summary" in client.connection.calls[1][0]
     assert all(
         "INSERT INTO causal_runs" not in query
         for query, _ in client.connection.calls
@@ -850,7 +851,7 @@ async def test_unsigned_causal_cache_hit_is_never_returned() -> None:
 @pytest.mark.anyio
 @pytest.mark.parametrize(
     ("target", "reason", "statements"),
-    [("entity:one", "empty_slice", 5), ("other", "unsupported_target", 4)],
+    [("entity:one", "empty_slice", 5), ("other", "unsupported_target", 3)],
 )
 @pytest.mark.usefixtures("admitted_sql_transport")
 async def test_causal_runner_records_skips_without_starting_analysis(
@@ -1359,7 +1360,7 @@ async def test_legacy_router_uses_distinct_cache_revision() -> None:
     async def prior_success(
         _pg: PostgresClient, _tenant: str, key: str, _target: str
     ) -> GolEffect | None:
-        if key in {f"revision-{version}" for version in range(9, 15)}:
+        if key in {f"revision-{version}" for version in range(9, 17)}:
             return Mock(spec=GolEffect)
         return None
 
@@ -1373,7 +1374,7 @@ async def test_legacy_router_uses_distinct_cache_revision() -> None:
     ):
         result = await _causal_runner(client).run()
     assert result["reason"] == "empty_slice"
-    assert result["cache_key"] == "revision-15"
+    assert result["cache_key"] == "revision-17"
 
 
 @pytest.mark.anyio
@@ -1486,7 +1487,7 @@ async def test_causal_replay_uses_only_admitted_cache_scope(
             result = await _causal_runner(client).run()
             assert result["status"] == "skipped"
             assert result["reason"] == "cache_hit"
-            assert result["cache_key"] == client.connection.calls[0][1][1]
+            assert result["cache_key"] == client.connection.calls[1][1][1]
         elif signed_scope == "failed":
             result = await _causal_runner(client).run()
             assert result["status"] == "skipped"
@@ -1495,8 +1496,10 @@ async def test_causal_replay_uses_only_admitted_cache_scope(
             with pytest.raises(GolDenied, match="cache scope changed"):
                 await _causal_runner(client).run()
 
+    assert "FROM entity_states" in client.connection.calls[0][0]
+    assert "SELECT result_summary" in client.connection.calls[1][0]
     assert client.connection.statements == (
-        5 if signed_scope == "failed" else 1
+        5 if signed_scope == "failed" else 2
     )
     analysis.assert_not_called()
 
@@ -1558,7 +1561,8 @@ async def test_causal_root_evidence_enforces_the_requested_budget(
     ):
         await _causal_runner(client).run(spec=spec)
 
-    assert client.connection.statements == 2
+    assert client.connection.statements == 1
+    assert "FROM entity_states" in client.connection.calls[0][0]
     analysis.assert_not_called()
 
 
@@ -1754,7 +1758,8 @@ async def test_malformed_relational_state_is_rejected_before_authorization() -> 
 
     authorize.assert_not_called()
     analyze.assert_not_called()
-    assert client.connection.statements == 2
+    assert client.connection.statements == 1
+    assert "FROM entity_states" in client.connection.calls[0][0]
 
 
 @pytest.mark.anyio
