@@ -3,7 +3,6 @@
 from dataclasses import dataclass
 from fractions import Fraction
 from itertools import product
-from math import prod
 from struct import pack
 
 type Risk = tuple[Fraction, Fraction, Fraction]
@@ -90,12 +89,22 @@ def _laws(mask: int, base: int) -> tuple[Counts, Counts]:
                 raise ValueError("state-dependent SCM denominator")
             denominator = scale
             wb, wc, wd, wx, wy = terms
-            action_weight += wb * wc * wd * wy
-            observed_weight += prod(terms)
+            without_treatment = wb * wc * wd * wy
+            action_weight += without_treatment
+            observed_weight += without_treatment * wx
         factual.append(observed_weight)
         intervened.append(action_weight)
     if min(factual) <= 0 or sum(factual) != denominator:
         raise ValueError("nonpositive or unnormalized factual table")
+    x_width = base + (mask & 7).bit_count() + bool(mask & 512)
+    for level in BITS:
+        mass = sum(
+            count
+            for cell, count in zip(CELLS, intervened, strict=True)
+            if cell[3] == level
+        )
+        if mass * x_width != denominator:
+            raise ValueError("truncated intervention table has invalid mass")
     if denominator > (12096 if base == 2 else 35840):
         raise ValueError("law exceeds the preregistered population bound")
     return tuple(factual), tuple(intervened)
