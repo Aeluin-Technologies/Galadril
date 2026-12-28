@@ -163,6 +163,20 @@ py_test(
     deps = [":provider", ":triads", ":collective", ":triad_metrics"],
 )
 
+py_library(
+    name = "collection",
+    testonly = True,
+    srcs = ["collection.py"],
+    imports = ["../.."],
+    deps = [
+        ":collective",
+        ":provider",
+        ":triads",
+        "//benchmarks/eskg/capacity:resources",
+        "//benchmarks/science:evidence",
+    ],
+)
+
 py_test(
     name = "triad_study",
     size = "enormous",
@@ -173,6 +187,7 @@ py_test(
     legacy_create_init = False,
     tags = ["manual", "benchmark"],
     deps = [
+        ":collection",
         ":collective",
         ":decisions",
         ":estimation",
