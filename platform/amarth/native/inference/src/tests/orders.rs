@@ -10,6 +10,90 @@ fn order(district: &[VariableId], steps: &[VariableId]) -> FixingOrder {
 }
 
 #[test]
+fn fixing_a_shared_collider_does_not_reduce_to_observational_risk() -> Check {
+    // See EXTERNAL.md for the two exact laws, in W, M, X, Y order.
+    let [w, m, x] = ids()?;
+    let y = VariableId::new(w.study(), 4)?;
+    let pin = w.study().revision();
+    let axes = [w, m, x, y];
+    let g = graph(
+        Family::Admg,
+        &axes,
+        vec![
+            Edge::directed(w, m, pin)?,
+            Edge::directed(m, x, pin)?,
+            Edge::directed(x, y, pin)?,
+            Edge::bidirected(w, x, pin)?,
+            Edge::bidirected(w, y, pin)?,
+        ],
+    )?;
+    let laws = [
+        (
+            [
+                447, 153, 87, 81, 53, 19, 93, 91, 91, 93, 19, 53, 81, 87, 153,
+                447,
+            ],
+            [(3.0 / 8.0, 11.0 / 32.0), (5.0 / 8.0, 21.0 / 32.0)],
+        ),
+        (
+            [
+                324, 36, 20, 20, 45, 5, 25, 25, 115, 75, 31, 79, 156, 124,
+                236, 684,
+            ],
+            [(3.0 / 10.0, 3.0 / 11.0), (7.0 / 10.0, 101.0 / 140.0)],
+        ),
+    ];
+    for (counts, answers) in laws {
+        for (arm, (expected, observed)) in answers.into_iter().enumerate() {
+            let mut q = question(&g, x, y);
+            q.interventions.insert(x, u32::try_from(arm)?);
+            let sample = Sample {
+                revision: q.law,
+                axes: &axes,
+                counts: &counts,
+            };
+            let mut mass = 0.0;
+            let mut events = 0.0;
+            for (index, &count) in counts.iter().enumerate() {
+                if (index / 2) % 2 == arm {
+                    mass += f64::from(count);
+                    if index % 2 == 1 {
+                        events += f64::from(count);
+                    }
+                }
+            }
+            assert!((events / mass - observed).abs() < 1e-12);
+            let supplied = import_orders(&q, &[order(&[y], &[m, w, x])])?;
+            for proof in [identify(&q)?, supplied] {
+                let Verified::Functional(f) = verify(&q, &proof)? else {
+                    return Err("identifiable response refused".into());
+                };
+                let risks = f.estimate(sample)?;
+                let [no, yes] = risks.as_slice() else {
+                    return Err("missing response level".into());
+                };
+                assert!((*yes - expected).abs() < 1e-12);
+                assert!((*no - (1.0 - expected)).abs() < 1e-12);
+                assert!((*yes - observed).abs() > 0.01);
+            }
+
+            // A successful numerical answer from the observed chain cannot
+            // erase the two bidirected edges of the admitted graph.
+            let shortcut = Proof {
+                query: q.clone(),
+                expression: Expression::Dag(BTreeMap::from([
+                    (w, Set::new()),
+                    (m, Set::from([w])),
+                    (y, Set::from([x])),
+                ])),
+            };
+            assert!(matches!(verify(&q, &shortcut), Err(Error::InvalidProof)));
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn frontdoor_checks_actual_order_before_estimation() -> Check {
     let [a, m, y] = ids()?;
     let pin = a.study().revision();
