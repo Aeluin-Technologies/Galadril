@@ -209,11 +209,6 @@ async fn non_owner_custody_and_epoch_rotation() -> Result<()> {
     Ok(())
 }
 
-// Baseline for the new contract against the only previously available read.
-fn read_current(_head: Head) -> Action<'static> {
-    Action::Read
-}
-
 #[tokio::test]
 async fn current_read_requires_the_pinned_activation_and_live_rights()
 -> Result<()> {
@@ -230,7 +225,7 @@ async fn current_read_requires_the_pinned_activation_and_live_rights()
         anyhow::bail!("missing publication")
     };
     let head = receipt.head;
-    let read = read_current(head);
+    let read = Action::ReadCurrent(head);
     ensure!(submit(&mut conn, &host, &first, read).await? == active);
     for deny in [&host.deny_old, &host.deny_current, &host.deny_commit] {
         deny.set(true);
@@ -257,7 +252,7 @@ async fn current_read_requires_the_pinned_activation_and_live_rights()
         },
     ] {
         ensure!(
-            submit(&mut conn, &host, &first, read_current(wrong))
+            submit(&mut conn, &host, &first, Action::ReadCurrent(wrong))
                 .await
                 .is_err(),
             "a different publication anchor was accepted"
@@ -294,7 +289,7 @@ async fn recorded_successor_blocks_current_but_preserves_history() -> Result<()>
     let State::Active(ref receipt) = active else {
         anyhow::bail!("missing publication")
     };
-    let read = read_current(receipt.head);
+    let read = Action::ReadCurrent(receipt.head);
     // Neither a different tenant nor a different domain can block this head.
     for seed in [1, 10] {
         submit(&mut conn, &host, &command(seed)?, Action::Record).await?;
@@ -318,7 +313,7 @@ async fn recorded_successor_blocks_current_but_preserves_history() -> Result<()>
     let State::Active(ref second) = latest else {
         anyhow::bail!("missing successor")
     };
-    let current = read_current(second.head);
+    let current = Action::ReadCurrent(second.head);
     ensure!(submit(&mut conn, &host, &first, read).await.is_err());
     ensure!(submit(&mut conn, &host, &first, current).await.is_err());
     ensure!(submit(&mut conn, &host, &next, current).await? == latest);
