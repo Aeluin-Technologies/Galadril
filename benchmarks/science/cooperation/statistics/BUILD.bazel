@@ -1,0 +1,18 @@
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
+
+py_library(
+    name = "quality",
+    testonly = True,
+    srcs = ["quality.py"],
+    imports = ["../../.."],
+    visibility = ["//benchmarks/science/cooperation:__pkg__"],
+    deps = ["//benchmarks/science/metrics"],
+)
+
+py_test(
+    name = "quality_test",
+    size = "small",
+    srcs = ["quality_test.py"],
+    legacy_create_init = False,
+    deps = [":quality"],
+)
