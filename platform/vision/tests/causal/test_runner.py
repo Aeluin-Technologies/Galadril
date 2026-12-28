@@ -14,6 +14,7 @@ from typing import Never
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
+from amarth.inquiry import RevisionPlan
 from amarth.observations import CausalLink, ObservationWindow, WindowEvidence
 from amarth.router import AmarthRouter, AnalysisResult
 from amarth.study import Investigation, Report, investigate
@@ -2788,6 +2789,7 @@ async def test_predictions_are_not_accepted_as_factual_intervention_evidence() -
         "duration",
         "context",
         "profile",
+        "modified_guide",
         "withdrawn_at_write",
     ],
 )
@@ -2884,6 +2886,24 @@ async def test_causal_revision_checks_predecessor_before_writing(
     if scope in ("context", "profile"):
         previous_result = _recommit_invalid_claim(previous_result, scope)
     parent = previous_result.model_dump_json()
+
+    def execute_study(
+        plan: Investigation,
+        inputs: ObservationWindow,
+        *,
+        predecessor: str,
+        revision_plan: RevisionPlan,
+    ) -> Report:
+        if scope == "modified_guide":
+            # Rebuild a self-consistent child with a false decision. The
+            # authorized parent, run, method and child digest all still match.
+            revision_plan = revision_plan.model_copy(
+                update={"criterion": "declared_modifier"}
+            )
+        return investigate(
+            plan, inputs, predecessor=predecessor, revision_plan=revision_plan
+        )
+
     runner = AmarthCausalRunner(
         pg=client.pg,
         graph=_graph_scope(),
@@ -2902,17 +2922,22 @@ async def test_causal_revision_checks_predecessor_before_writing(
         patch(
             "galadril_vision.causal.runner.protected_gol_effects", new=authorize
         ),
+        patch("galadril_vision.causal.runner.investigate", new=execute_study),
+        patch(
+            "galadril_vision.causal.runner._partition_evidence", return_value=()
+        ) as source,
         patch.object(runner, "_graph_window", new=graph_window),
     ):
         if scope != "ok":
             with pytest.raises(GolDenied):
                 await runner.run()
-            if scope == "withdrawn_at_write":
+            if scope in ("withdrawn_at_write", "modified_guide"):
                 assert not any(
                     "INSERT INTO causal_runs" in query
                     for query, _ in client.connection.calls
                 )
             else:
+                source.assert_not_called()
                 assert client.connection.statements == 1
             return
         response = await runner.run()
