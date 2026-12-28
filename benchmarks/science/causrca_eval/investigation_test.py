@@ -1,8 +1,10 @@
 """Regression cases for blinded retrospective differential diagnosis."""
 
+import json
 import unittest
+from hashlib import sha256
 
-from science.causrca_eval.investigation import diagnose, evaluate
+from science.causrca_eval.investigation import diagnose, evaluate, freeze_pair
 
 _PREFIX = (
     b"time_s,node,value,type\n"
@@ -12,6 +14,32 @@ _PREFIX = (
 
 
 class DiagnosisTest(unittest.TestCase):
+    def test_permuted_answers_never_bind_to_a_different_case(self) -> None:
+        def reply(expert: bool, prefix: bytes, index: int = 0) -> bytes:
+            return json.dumps(
+                dict(
+                    case=f"case{index:03}.csv",
+                    expert=expert,
+                    prefix_sha256=sha256(prefix).hexdigest(),
+                    response='["v000"]',
+                )
+            ).encode()
+
+        left, right = reply(False, _PREFIX), reply(True, _PREFIX)
+        pair = freeze_pair(2, 0, _PREFIX, left, right)
+        self.assertEqual(pair.expert.ranking, ("x0",))
+        other = _PREFIX.replace(b"1,v000", b"2,v000")
+        for a, b in (
+            (reply(False, other), right),
+            (left, reply(True, other)),
+            (reply(False, other), reply(True, other)),
+            (reply(False, _PREFIX, 1), reply(True, _PREFIX, 1)),
+            (right, left),
+            (b'["v000"]', b'["v000"]'),
+        ):
+            with self.subTest(a=a, b=b), self.assertRaises(ValueError):
+                freeze_pair(2, 0, _PREFIX, a, b)
+
     def test_bad_rankings_or_label_columns_cannot_enter(self) -> None:
         for response in (b'["v000","v000"]', b'["cause"]', b'{"rank":1}'):
             with self.subTest(response=response), self.assertRaises(ValueError):
