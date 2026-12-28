@@ -20,3 +20,62 @@ py_test(
     srcs = ["calibration_test.py"],
     deps = [":scoring"],
 )
+
+py_library(
+    name = "experiment",
+    testonly = True,
+    srcs = [
+        "experiment.py",
+        "providers.py",
+    ],
+    data = ["protocol.json"],
+    imports = ["../.."],
+    deps = [
+        ":scoring",
+        "//platform/amarth/src/amarth",
+        "@pip//dowhy",  # keep: runtime version check
+        "@pip//econml",  # keep: loaded via the public LinearDML protocol
+        "@pip//lightgbm",
+        "@pip//networkx",
+        "@pip//numpy",
+        "@pip//pandas",
+        "@pip//pydantic",
+        "@pip//scikit_learn",  # keep: runtime version check
+    ],
+)
+
+_ENV = {
+    "MKL_NUM_THREADS": "1",
+    "OMP_NUM_THREADS": "1",
+    "OPENBLAS_NUM_THREADS": "1",
+}
+
+py_test(
+    name = "replay",
+    size = "large",
+    srcs = ["run.py"],
+    args = ["replay"],
+    env = _ENV,
+    main = "run.py",
+    tags = ["manual", "benchmark"],
+    deps = [
+        ":experiment",
+        ":scoring",
+        "@pip//numpy",
+    ],
+)
+
+py_test(
+    name = "calibration",
+    size = "enormous",
+    srcs = ["run.py"],
+    args = ["calibration"],
+    env = _ENV,
+    main = "run.py",
+    tags = ["manual", "benchmark"],
+    deps = [
+        ":experiment",
+        ":scoring",
+        "@pip//numpy",
+    ],
+)
