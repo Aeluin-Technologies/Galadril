@@ -25,7 +25,7 @@ def environment(name, image):
         testonly = True,
     )
 
-def reference_test(name, env, image, sources = []):
+def reference_test(name, env, image, sources = [], driver = ":replay"):
     """Replay the same Rust decisions under a fresh, private Python prefix."""
     wheels = ":" + env + "_wheels"
     sh_test(
@@ -33,10 +33,10 @@ def reference_test(name, env, image, sources = []):
         size = "large",
         timeout = "long",
         srcs = ["audit/reference.sh"],
-        args = [name, "$(rootpath %s)" % wheels, "$(rootpath :replay)"],
+        args = [name, "$(rootpath %s)" % wheels, "$(rootpath %s)" % driver],
         data = [
             wheels,
-            ":replay",
+            driver,
             "audit/panel.py",
             "audit/references.json",
         ] + sources,

@@ -1,8 +1,11 @@
 //! Replay five-node ID and IDC queries on a fixed binary test panel.
 //!
-//! Only observational counts arrive on stdin. The intervention distributions,
-//! adjustment values and obstruction witnesses remain in the Python test.
+//! The default input contains only counts. The optional orders profile also
+//! supplies the provider's proposed fixing sequences for each marginal.
+//! Intervention distributions and obstruction controls remain in Python.
 #![forbid(unsafe_code)]
+
+mod orders;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
@@ -20,7 +23,7 @@ use amarth_inference::{
 type Check<T> = Result<T, Box<dyn Error>>;
 type Axes = [VariableId; 5];
 
-fn graph(mask: u32) -> Check<(CheckedGraph, Axes)> {
+fn graph(mask: u32, mut family: Family) -> Check<(CheckedGraph, Axes)> {
     let scope = Scope::new(1, 1, 1, 1)?;
     let revision = u64::from(mask) + 1;
     let pin = Revision::new(scope, 1, revision)?;
@@ -47,7 +50,6 @@ fn graph(mask: u32) -> Check<(CheckedGraph, Axes)> {
             edges.push(Edge::directed(u, v, pin)?);
         }
     }
-    let mut family = Family::Dag;
     for (bit, u, v) in [(64_u32, b, d), (128, c, d), (512, x, y)] {
         if mask & bit != 0 {
             edges.push(Edge::bidirected(u, v, pin)?);
@@ -145,8 +147,15 @@ fn replay(
 fn main() -> Check<()> {
     let mut input = io::stdin().lock();
     let mut out = io::BufWriter::new(io::stdout().lock());
+    let mut args = std::env::args_os().skip(1);
+    if let Some(flag) = args.next() {
+        if flag != "--orders" || args.next().is_some() {
+            return Err("unregistered replay profile".into());
+        }
+        return orders::run(&mut input, &mut out);
+    }
     for mask in 0..1024 {
-        let (g, axes) = graph(mask)?;
+        let (g, axes) = graph(mask, Family::Dag)?;
         let [_, c, _, x, y] = axes;
         for base in [2, 3] {
             let counts = read_counts(&mut input)?;

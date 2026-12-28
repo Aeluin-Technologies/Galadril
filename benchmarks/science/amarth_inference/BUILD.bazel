@@ -21,6 +21,33 @@ reference_test("y0_vertices", "y0", PY313, _DIFFERENTIAL)
 
 reference_test("ananke", "ananke", PY311, _DIFFERENTIAL)
 
+_ORDERS = _DIFFERENTIAL + [
+    "audit/orders.py",
+    "finite.py",
+]
+
+reference_test("y0_orders", "y0", PY313, _ORDERS, driver = ":finite_replay")
+
+reference_test("ananke_orders", "ananke", PY311, _ORDERS, driver = ":finite_replay")
+
+py_test(
+    name = "orders_test",
+    size = "medium",
+    srcs = [
+        "audit/ananke_reference.py",
+        "audit/differential.py",
+        "audit/orders.py",
+        "audit/orders_test.py",
+    ],
+    imports = ["../.."],
+    main = "audit/orders_test.py",
+    deps = [
+        ":finite",
+        ":panel",
+        "//benchmarks/science:evidence",
+    ],
+)
+
 py_test(
     name = "differential_test",
     size = "small",
@@ -122,7 +149,11 @@ py_library(
 rust_binary(
     name = "finite_replay",
     testonly = True,
-    srcs = ["finite_replay.rs"],
+    srcs = [
+        "finite_replay.rs",
+        "orders.rs",
+    ],
+    crate_root = "finite_replay.rs",
     edition = "2024",
     deps = [
         "//platform/amarth/native/graph:graph",
