@@ -355,11 +355,10 @@ class EmbeddingConfounderEstimator:
         lgb.LGBMRegressor | lgb.LGBMClassifier,
         int,
     ]:
-        """Dynamically configures LightGBM models to prevent finite-sample bias.
+        """Bound tree complexity and choose the number of cross-fitting folds.
 
-        In Double ML, overfitting the nuisance models breaks Neyman Orthogonality.
-        We strictly constrain tree complexity on smaller datasets and adjust
-        cross-fitting folds.
+        These resource limits cannot establish nuisance convergence rates,
+        independence across folds or finite-sample coverage.
         """
         cv_folds = 2 if n_samples < 5000 else 3
 
@@ -376,7 +375,6 @@ class EmbeddingConfounderEstimator:
             max_depth = 5
             n_estimators = 96
 
-        # Enforce minimum samples per leaf to prevent memorization of noise.
         min_child = int(min(500.0, max(20.0, n_samples * 0.02)))
 
         lgb_params: _LightGbmNuisanceOptions = {
