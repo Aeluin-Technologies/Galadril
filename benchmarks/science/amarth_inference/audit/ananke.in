@@ -1,0 +1,14 @@
+# Isolated marginal ID comparison on CPython 3.11, Linux x86_64.
+# Retain the complete runtime closure. Optional visualization is unused.
+ananke-causal==0.5.0
+# Last pgmpy release before the unrelated generative and XGBoost dependencies.
+pgmpy==0.1.25
+# statsmodels 0.13.5 still imports scipy._lib._util._lazywhere.
+scipy==1.15.3
+# pgmpy requires torch. Only the official CPU build is eligible.
+--find-links https://download.pytorch.org/whl/cpu/torch/
+torch==2.16.0+cpu --hash=sha256:b6f70dde4aad8e4f92eddc17631408b6498ae9b0305829fa52fa7a17d0758a4c
+# uv omits hashes for --find-links candidates. After resolution, remove
+# the find-links directive from the lock and replace the torch requirement
+# with the official wheel below and the published --hash above.
+# https://download-r2.pytorch.org/whl/cpu/torch-2.16.0%2Bcpu-cp311-cp311-manylinux_2_28_x86_64.whl
