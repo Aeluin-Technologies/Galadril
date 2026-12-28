@@ -95,35 +95,36 @@ async fn expired(
     conn: &mut sqlx::PgConnection,
     execution: &ExecutionCommand,
 ) -> Result<Option<String>> {
-    tokio::time::timeout(Duration::from_secs(20),async {
+    const REMAINING: &str = "
+        SELECT EXTRACT(epoch FROM lease_expires_at - clock_timestamp())::float8,
+               prepared_result_wire
+        FROM public.pipeline_executions
+        WHERE idempotency_key=$1 AND status='running' AND study_anchor IS NOT NULL
+          AND result IS NULL AND result_checkpoint IS NULL";
+    tokio::time::timeout(Duration::from_secs(20), async {
         loop {
-            let mut tx=tenant(conn,"tenant0").await?;
+            let mut tx = tenant(conn, "tenant0").await?;
             sqlx::query("SELECT set_config('app.eskg_domain','oats',true)")
-                .execute(&mut *tx).await?;
-            let (remaining,prepared):(f64,Option<String>)=sqlx::query_as(
-                "SELECT EXTRACT(epoch FROM lease_expires_at - clock_timestamp())::float8,
-                        prepared_result_wire
-                 FROM public.pipeline_executions
-                 WHERE idempotency_key=$1 AND status='running' AND study_anchor IS NOT NULL
-                   AND result IS NULL AND result_checkpoint IS NULL")
-                .bind(execution.idempotency_key()).fetch_one(&mut *tx).await?;
+                .execute(&mut *tx)
+                .await?;
+            let (remaining, prepared): (f64, Option<String>) =
+                sqlx::query_as(REMAINING)
+                    .bind(execution.idempotency_key())
+                    .fetch_one(&mut *tx)
+                    .await?;
             tx.commit().await?;
-            if remaining<=0.0{return Ok(prepared);}
+            if remaining <= 0.0 {
+                return Ok(prepared);
+            }
             tokio::time::sleep(Duration::try_from_secs_f64(remaining)?).await;
         }
-    }).await?
+    })
+    .await?
 }
 
 #[tokio::test]
 async fn recover_pending_checkpoint_and_completed_study() -> Result<()> {
-    let replay =
-        tokio::process::Command::new("platform/amarth/tests/replay_trial")
-            .kill_on_drop(true)
-            .output()
-            .await?;
-    ensure!(replay.status.success());
-    let (old, new) = paired_fixture::verified_replays(&replay.stdout)
-        .map_err(|_| Refused)?;
+    let (old, new) = dossiers().await?;
     let (db, options) = start().await?;
     let mut conn = connect(&options).await?;
     sqlx::raw_sql(include_str!("../../../eskg/postgres/schema.sql"))

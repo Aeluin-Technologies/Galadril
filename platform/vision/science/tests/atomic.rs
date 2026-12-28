@@ -141,16 +141,30 @@ async fn marker(
     Ok(())
 }
 
-#[tokio::test]
-async fn activation_and_execution_share_one_decision() -> Result<()> {
-    let replay =
-        tokio::process::Command::new("platform/amarth/tests/replay_trial")
+// Both isolation tests replay the same study. Run the actual provider once
+// per Bazel test process so two workers cannot race on worker.json. Each
+// consumer independently validates its dossiers against the pinned archive.
+async fn dossiers() -> Result<(Dossier, Dossier)> {
+    static REPLAY: tokio::sync::OnceCell<Vec<u8>> =
+        tokio::sync::OnceCell::const_new();
+    let raw = REPLAY
+        .get_or_try_init(|| async {
+            let replay = tokio::process::Command::new(
+                "platform/amarth/tests/replay_trial",
+            )
             .kill_on_drop(true)
             .output()
             .await?;
-    ensure!(replay.status.success());
-    let (old, new) = paired_fixture::verified_replays(&replay.stdout)
-        .map_err(|_| Refused)?;
+            ensure!(replay.status.success());
+            Ok::<_, anyhow::Error>(replay.stdout)
+        })
+        .await?;
+    Ok(paired_fixture::verified_replays(raw).map_err(|_| Refused)?)
+}
+
+#[tokio::test]
+async fn activation_and_execution_share_one_decision() -> Result<()> {
+    let (old, new) = dossiers().await?;
     let (db, options) = start().await?;
     let mut conn = connect(&options).await?;
     sqlx::raw_sql(include_str!("../../../eskg/postgres/schema.sql"))
