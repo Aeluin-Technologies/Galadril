@@ -1,0 +1,126 @@
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
+load("//benchmarks/science:worker.bzl", "REFERENCE_WORKER")
+
+_READER = "//platform/amarth/tests/population:compile_reader"
+
+_PRIVATE = {
+    "test.EstimatedCPU": REFERENCE_WORKER["test.EstimatedCPU"],
+    "test.EstimatedMemory": REFERENCE_WORKER["test.EstimatedMemory"],
+    "test.container-image": "docker://docker.io/library/rust@sha256:c49256cbe5ea0188bc658a689500d70c41eb51f009a7a7be209caf60a944f3ec",
+    "test.network": "off",
+    "test.workload-isolation-type": "firecracker",
+}
+
+_ENV = {
+    "MKL_NUM_THREADS": "1",
+    "OMP_NUM_THREADS": "1",
+    "OPENBLAS_NUM_THREADS": "1",
+}
+
+py_library(
+    name = "decisions",
+    testonly = True,
+    srcs = ["decisions.py"],
+    imports = ["../.."],
+)
+
+py_library(
+    name = "provider",
+    testonly = True,
+    srcs = ["cohorts.py", "provider.py"],
+    imports = ["../.."],
+    deps = [
+        "@pip//pydantic",
+        "@pip//scikit_learn",  # keep: narrow runtime protocol
+    ],
+)
+
+py_test(
+    name = "contract_test",
+    size = "small",
+    srcs = ["contract_test.py"],
+    legacy_create_init = False,
+    deps = [":decisions", ":provider"],
+)
+
+py_library(
+    name = "exchange",
+    testonly = True,
+    srcs = ["exchange.py"],
+    imports = ["../.."],
+    deps = [":decisions", ":provider", "//benchmarks/science:files"],
+)
+
+py_test(
+    name = "exchange_test",
+    size = "medium",
+    srcs = ["exchange_test.py"],
+    data = [_READER],
+    env = _ENV,
+    exec_properties = _PRIVATE,
+    legacy_create_init = False,
+    tags = ["manual", "integration"],
+    deps = [":exchange", ":provider"],
+)
+
+py_library(
+    name = "estimation",
+    testonly = True,
+    srcs = ["estimation.py"],
+    imports = ["../.."],
+    deps = [
+        ":decisions",
+        "//platform/amarth/src/amarth",
+        "@pip//dowhy",
+        "@pip//networkx",
+        "@pip//pandas",
+        "@pip//pydantic",
+    ],
+)
+
+py_test(
+    name = "estimation_test",
+    size = "medium",
+    srcs = ["estimation_test.py"],
+    env = _ENV,
+    legacy_create_init = False,
+    deps = [":estimation"],
+)
+
+py_library(
+    name = "grading",
+    testonly = True,
+    srcs = ["grading.py"],
+    imports = ["../.."],
+    deps = [":decisions", ":estimation", ":provider", "//benchmarks/science/metrics"],
+)
+
+py_test(
+    name = "grading_test",
+    size = "medium",
+    srcs = ["grading_test.py"],
+    env = _ENV,
+    legacy_create_init = False,
+    deps = [":estimation", ":grading", ":provider"],
+)
+
+py_test(
+    name = "study",
+    size = "enormous",
+    srcs = ["study.py"],
+    data = [_READER],
+    env = _ENV,
+    exec_properties = _PRIVATE,
+    legacy_create_init = False,
+    tags = ["manual", "benchmark"],
+    deps = [
+        ":decisions",
+        ":estimation",
+        ":exchange",
+        ":grading",
+        ":provider",
+        "//benchmarks/eskg/capacity:resources",
+        "//benchmarks/science:evidence",
+        "@pip//pydantic",
+    ],
+)
