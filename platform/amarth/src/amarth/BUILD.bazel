@@ -12,7 +12,9 @@ py_library(
         "decision_memory.py",
         "decision_policy.py",
         "decision_prediction.py",
+        "dossier.py",
         "experiment.py",
+        "inquiry.py",
         "intervention.py",
         "learning/__init__.py",
         "learning/forecasts.py",
@@ -49,6 +51,7 @@ py_library(
         "@pip//pandas",
         "@pip//pydantic",
         "@pip//scikit_learn",
+        "@pip//scipy",  # keep
         "@pip//structlog",
     ],
 )

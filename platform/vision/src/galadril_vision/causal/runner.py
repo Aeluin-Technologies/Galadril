@@ -4,10 +4,17 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-from collections.abc import AsyncGenerator, Iterable, Mapping, Sequence
+from collections.abc import (
+    AsyncGenerator,
+    Callable,
+    Iterable,
+    Mapping,
+    Sequence,
+)
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from math import isfinite
 from typing import (
     TYPE_CHECKING,
     Literal,
@@ -17,6 +24,7 @@ from typing import (
 )
 
 import orjson
+from amarth.dossier import source_digest
 from amarth.observations import (
     CausalLink,
     GraphRelationshipObservation,
@@ -43,7 +51,7 @@ from galadril_vision.causal.partition import (
 )
 from galadril_vision.causal.study_evidence import (
     CausalJobError,
-    study_identity,
+    Predecessor,
     study_summary,
 )
 from galadril_vision.common.types import normalize_tenant_id
@@ -169,6 +177,46 @@ def _make_cache_key(payload: Mapping[str, object]) -> str:
     """Creates a deterministic inference identity for idempotent graph writes."""
     raw = orjson.dumps(payload, option=orjson.OPT_SORT_KEYS)
     return hashlib.sha256(raw).hexdigest()
+
+
+def _relationship_digest(edge: GraphRelationshipObservation) -> bytes:
+    """Commit to one admitted occurrence, including its evidence revision."""
+    try:
+        encoded = orjson.dumps(
+            (
+                edge.source_node_id,
+                edge.target_node_id,
+                edge.relationship_type,
+                edge.observed_at,
+                edge.properties,
+            ),
+            option=orjson.OPT_SORT_KEYS,
+        )
+    except orjson.JSONEncodeError:
+        raise GolDenied("Causal relationship unavailable") from None
+    return hashlib.sha256(encoded).digest()
+
+
+def _discovery_identity(window: ObservationWindow) -> str:
+    """Bind the scalar study projection and discovery-only graph inputs.
+
+    Stream each extra feature separately to avoid copying the entire window.
+    Positions bind vectors to the ordered observations in the scalar digest.
+    """
+    digest = hashlib.sha256(source_digest(window).encode("ascii"))
+    for position, row in enumerate(window.observations):
+        if row.embeddings:
+            digest.update(
+                orjson.dumps(
+                    (position, row.embeddings), option=orjson.OPT_SORT_KEYS
+                )
+            )
+    # AGE may return an arbitrary permutation. Discovery counts occurrences,
+    # so retain duplicates while sorting only fixed-width commitments.
+    digest.update(b"\x00relationships/v1\x00")
+    for occurrence in sorted(map(_relationship_digest, window.relationships)):
+        digest.update(occurrence)
+    return digest.hexdigest()
 
 
 def _parse_entity_target(target: str) -> str | None:
@@ -580,7 +628,7 @@ async def _load_embedding_rows(
                 + """
                   AND created_at >= %s AND created_at <= %s
                   AND entity_id = ANY(%s::text[])
-                ORDER BY created_at ASC
+                ORDER BY created_at ASC, id ASC
                 LIMIT %s
                 """,
                 (
@@ -619,7 +667,7 @@ async def _load_event_rows(
                 FROM eskg_events
                 WHERE event_time >= %s AND event_time <= %s
                   AND event_id = ANY(%s::text[])
-                ORDER BY event_time ASC
+                ORDER BY event_time ASC, event_id ASC
                 LIMIT %s
                 """,
                 (window_start, window_end, list(event_ids), max_rows),
@@ -670,6 +718,10 @@ def _numeric_properties(values: Mapping[str, object]) -> dict[str, float]:
 def _relationship_properties(
     values: Mapping[str, object],
 ) -> dict[str, str | float | int | bool | None]:
+    # orjson encodes nonfinite floats as null. Reject before computing an
+    # identity so a malformed property cannot replay a valid null value.
+    if any(isinstance(v, float) and not isfinite(v) for v in values.values()):
+        raise GolDenied("Causal relationship unavailable")
     return {
         key: value
         for key, value in values.items()
@@ -836,6 +888,18 @@ async def _drain_owned[T](work: asyncio.Future[T]) -> None:
         _ = work.exception()
 
 
+async def _owned_thread[**P, T](
+    fn: Callable[P, T], *args: P.args, **kwargs: P.kwargs
+) -> T:
+    """Do not relinquish private validation work when its host is cancelled."""
+    job = asyncio.create_task(asyncio.to_thread(fn, *args, **kwargs))
+    try:
+        return await asyncio.shield(job)
+    except asyncio.CancelledError:
+        await _drain_owned(job)
+        raise
+
+
 async def _partition_evidence(
     spec: CausalSliceSpec,
     window_start: datetime,
@@ -877,6 +941,7 @@ def _analyze(
     outcome: str,
     duration: str | None,
     study: Investigation | None,
+    parent: Predecessor | None,
 ) -> AnalysisResult | Report:
     """Keep statistical links separate from claims under supplied causal hypotheses."""
     if study is None:
@@ -884,13 +949,27 @@ def _analyze(
         return AmarthRouter(strict_dag=False).analyze_observation_window(
             window, outcome, analysis_window_size=duration
         )
-    return investigate(study, window)
+    if parent is None:
+        return investigate(study, window, predecessor=None)
+    return investigate(
+        study,
+        window,
+        predecessor=parent.guide.predecessor,
+        revision_plan=parent.guide,
+    )
 
 
-async def _parent_fingerprint(
-    client: PostgresClient, tenant: str, target: str, key: str
-) -> str:
+async def _admit_predecessor(
+    client: PostgresClient,
+    tenant: str,
+    target: str,
+    plan: Investigation,
+    bucket_seconds: float,
+) -> Predecessor | None:
     """Reauthorize the exact predecessor before recording a revision."""
+    key = plan.previous_run
+    if key is None:
+        return None
     async with client.tenant_connection(tenant) as connection:
         cursor = await connection.execute(
             "SELECT result_summary FROM causal_runs WHERE tenant_id=%s AND target=%s AND cache_key=%s AND status='success'",
@@ -912,7 +991,9 @@ async def _parent_fingerprint(
         or not isinstance(previous, str)
     ):
         raise GolDenied("Invalid investigation predecessor")
-    return hashlib.sha256(previous.encode()).hexdigest()
+    return await _owned_thread(
+        Predecessor.bind, effect, previous, plan, bucket_seconds, key
+    )
 
 
 class AmarthCausalRunner:
@@ -974,7 +1055,8 @@ class AmarthCausalRunner:
         )
         window_start = window_end - effective_spec.lookback
         cache_payload: dict[str, object] = {
-            "v": 13 if effective_spec.investigation is None else 14,
+            # Older study hits did not recheck the full joint adjustment.
+            "v": 19 if effective_spec.investigation is None else 20,
             "embedding_space": self._embedding_profile.space_id
             if self._embedding_profile
             else None,
@@ -994,26 +1076,37 @@ class AmarthCausalRunner:
             "include_presence_links": effective_spec.include_presence_links,
         }
         source = effective_spec.partition_input
+        study = effective_spec.investigation
+        dependencies: tuple[GolEffect, ...] = ()
+        parent: Predecessor | None = None
+        if study is not None:
+            if study.outcome_feature != effective_outcome:
+                raise CausalJobError("Mismatched investigation response")
+            parent = await _admit_predecessor(
+                self._pg,
+                self._tenant_id,
+                effective_spec.target,
+                study,
+                bucket_seconds,
+            )
+            cache_payload.update(
+                investigation=study.model_dump(mode="json"),
+                methods=[
+                    m.model_dump(mode="json") for m in method_identity(study)
+                ],
+            )
+            if parent is not None:
+                dependencies = (parent.read,)
+                cache_payload.update(
+                    predecessor=parent.guide.predecessor,
+                    parent_receipt=parent.receipt,
+                    revision_plan=parent.guide.model_dump(mode="json"),
+                )
+        # Freeze the prospective design before either source can expose
+        # present outcomes. The parent stays pinned through commit or reuse.
         predictions = await _partition_evidence(
             effective_spec, window_start, window_end, bucket, cache_payload
         )
-        study = effective_spec.investigation
-        if study is not None:
-            cache_payload.update(
-                await self._study_binding(
-                    study, effective_spec.target, effective_outcome
-                )
-            )
-        cache_key = _make_cache_key(cache_payload)
-        if study is None:
-            cached = await _successful_run(
-                self._pg, self._tenant_id, cache_key, effective_spec.target
-            )
-            if cached is not None:
-                return await self._report_cache_hit(
-                    cached, cache_key, execution_fence
-                )
-
         entity_id = _parse_entity_target(effective_spec.target)
         standalone = (
             source is not None and effective_spec.target == source.target
@@ -1023,13 +1116,14 @@ class AmarthCausalRunner:
         if not entity_id or (source is not None and not predictions):
             return await self._skip(
                 effective_spec,
-                cache_key,
+                _make_cache_key(cache_payload),
                 window_start,
                 window_end,
                 "empty_slice"
                 if source is not None and not predictions
                 else "unsupported_target",
                 execution_fence,
+                dependencies,
             )
 
         (
@@ -1039,6 +1133,37 @@ class AmarthCausalRunner:
         ) = await self._collect_window(
             effective_spec, entity_id, window_start, window_end, predictions
         )
+        # Keep the existing investigation skip key for an empty projection.
+        if study is not None and not observation_window.observations:
+            return await self._skip(
+                effective_spec,
+                _make_cache_key(cache_payload),
+                window_start,
+                window_end,
+                "empty_slice",
+                execution_fence,
+                dependencies,
+            )
+
+        # A late correction can occur under the same GOL generation.
+        # Complete authorization and collection before reading a success.
+        roster = await _owned_thread(
+            _discovery_identity if study is None else source_digest,
+            observation_window,
+        )
+        cache_payload["observations"] = roster
+        if study is None:
+            cache_payload.update(
+                entity_scope_size=entity_count, event_scope_size=event_count
+            )
+        cache_key = _make_cache_key(cache_payload)
+        cached = await _successful_run(
+            self._pg, self._tenant_id, cache_key, effective_spec.target
+        )
+        if cached is not None:
+            return await self._report_cache_hit(
+                cached, cache_key, execution_fence, dependencies
+            )
         if not observation_window.observations:
             return await self._skip(
                 effective_spec,
@@ -1049,32 +1174,15 @@ class AmarthCausalRunner:
                 execution_fence,
             )
 
-        if study is not None:
-            cache_payload["observations"] = await asyncio.to_thread(
-                study_identity, observation_window
-            )
-            cache_key = _make_cache_key(cache_payload)
-            cached = await _successful_run(
-                self._pg, self._tenant_id, cache_key, effective_spec.target
-            )
-            if cached is not None:
-                return await self._report_cache_hit(
-                    cached, cache_key, execution_fence
-                )
-        analysis = asyncio.create_task(
-            asyncio.to_thread(
+        try:
+            result = await _owned_thread(
                 _analyze,
                 observation_window,
                 effective_outcome,
                 effective_window,
                 study,
+                parent,
             )
-        )
-        try:
-            result = await asyncio.shield(analysis)
-        except asyncio.CancelledError:
-            await _drain_owned(analysis)
-            raise
         except (ValueError, TypeError, RuntimeError):
             outcome = await self._write_run(
                 _CausalCacheWrite(
@@ -1087,13 +1195,25 @@ class AmarthCausalRunner:
                 ),
                 {"status": "failed", "cache_key": cache_key},
                 execution_fence,
+                dependencies,
             )
             if outcome["status"] == "skipped":
                 return outcome
             raise CausalJobError("Causal analysis unavailable") from None
 
-        if isinstance(result, Report):
-            summary = study_summary(result)
+        if study is not None:
+            if not isinstance(result, Report):
+                raise GolDenied("Missing investigation result")
+            summary = await _owned_thread(
+                study_summary,
+                result,
+                study,
+                observation_window,
+                roster,
+                parent,
+            )
+        elif isinstance(result, Report):
+            raise GolDenied("Unexpected investigation result")
         elif result["metadata"].get("windows_analyzed") == 0:
             return await self._skip(
                 effective_spec,
@@ -1126,6 +1246,7 @@ class AmarthCausalRunner:
             ),
             output,
             execution_fence,
+            dependencies,
         )
 
     def _admit_occurrence(
@@ -1152,28 +1273,6 @@ class AmarthCausalRunner:
         if lease.tenant_id != self._tenant_id:
             raise GolDenied("Causal admission tenant does not match the runner")
         return window_end, lease.generation_id
-
-    async def _study_binding(
-        self, study: Investigation, target: str, outcome: str
-    ) -> dict[str, object]:
-        """Authorize a revision and bind its scientific contracts before cache lookup."""
-        if study.outcome_feature != outcome:
-            raise CausalJobError("Mismatched investigation response")
-        binding: dict[str, object] = {
-            "investigation": study.model_dump(mode="json"),
-            "methods": [
-                method.model_dump(mode="json")
-                for method in method_identity(study)
-            ],
-        }
-        if study.previous_run:
-            binding["predecessor"] = await _parent_fingerprint(
-                self._pg,
-                self._tenant_id,
-                target,
-                study.previous_run,
-            )
-        return binding
 
     @staticmethod
     def _link_summary(
@@ -1277,17 +1376,18 @@ class AmarthCausalRunner:
         cache: _CausalCacheWrite,
         result: dict[str, JsonValue],
         fence: ExecutionFence | None,
+        dependencies: tuple[GolEffect, ...] = (),
     ) -> dict[str, JsonValue]:
         effect = cache.effect(self._tenant_id)
         try:
             async with _causal_transaction(
                 self._pg,
                 self._tenant_id,
-                (effect,),
+                (*dependencies, effect),
                 fence,
                 cache_key=cache.cache_key,
             ) as (connection, receipts):
-                (cache_receipt,) = receipts
+                *_, cache_receipt = receipts
                 if not await cache.write(
                     connection, self._tenant_id, effect, cache_receipt
                 ):
@@ -1303,11 +1403,17 @@ class AmarthCausalRunner:
                 raise GolDenied(
                     "Committed causal evidence unavailable"
                 ) from None
-            return await self._report_cache_hit(cached, cache.cache_key, fence)
+            return await self._report_cache_hit(
+                cached, cache.cache_key, fence, dependencies
+            )
         return result
 
     async def _report_cache_hit(
-        self, cached: GolEffect, cache_key: str, fence: ExecutionFence | None
+        self,
+        cached: GolEffect,
+        cache_key: str,
+        fence: ExecutionFence | None,
+        dependencies: tuple[GolEffect, ...],
     ) -> dict[str, JsonValue]:
         result: dict[str, JsonValue] = {
             "status": "skipped",
@@ -1316,9 +1422,14 @@ class AmarthCausalRunner:
         }
         if fence is not None:
             async with _causal_transaction(
-                self._pg, self._tenant_id, (cached,), fence
+                self._pg, self._tenant_id, (*dependencies, cached), fence
             ) as (connection, _):
                 await fence.record_result(connection, result)
+        elif dependencies:
+            async with protected_gol_effects(
+                (*dependencies, cached), tenant_id=self._tenant_id
+            ):
+                return result
         return result
 
     async def _graph_window(
@@ -1432,6 +1543,7 @@ class AmarthCausalRunner:
         window_end: datetime,
         reason: str,
         fence: ExecutionFence | None,
+        dependencies: tuple[GolEffect, ...] = (),
     ) -> dict[str, JsonValue]:
         result: dict[str, JsonValue] = {
             "status": "skipped",
@@ -1449,6 +1561,7 @@ class AmarthCausalRunner:
             ),
             result,
             fence,
+            dependencies,
         )
 
 

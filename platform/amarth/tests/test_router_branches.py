@@ -763,8 +763,16 @@ def test_aggregate_dags_summarizes_supported_edges() -> None:
     assert not result["metadata"]["counterfactual_ready"]
     assert not consensus.has_edge("rare", "edge")
     [link] = result["causal_links"]
-    assert link.lag_steps == 2
-    assert link.effect_size == pytest.approx(0.8)
+    # The former integer median reported lag 2 and a coefficient of 0.8.
+    # Neither was observed. Both fields must describe one actual window.
+    assert link.lag_steps == 1
+    assert link.time_lag_seconds == 60.0
+    assert link.effect_size == pytest.approx(0.6)
+    assert consensus.edges["a", "b"]["weight"] == link.effect_size
+    with pytest.raises(ValueError, match="lag"):
+        type(link).model_validate({**link.model_dump(), "lag_steps": 2})
+    with pytest.raises(ValueError, match="statistic"):
+        type(link).model_validate({**link.model_dump(), "effect_size": 1.0})
     with pytest.raises(ValueError, match="statistic"):
         type(link).model_validate_json(
             link.model_copy(update={"effect_size": -0.8}).model_dump_json()
@@ -775,6 +783,186 @@ def test_aggregate_dags_summarizes_supported_edges() -> None:
     assert [
         (w.lag_steps, w.p_value, w.q_value) for w in link.window_evidence
     ] == [(1, 0.01, 0.02), (3, 0.03, 0.04)]
+
+
+def test_investigation_keeps_every_test_independent_of_edge_selection() -> None:
+    """Compare every slot in two complete families to native Tigramite."""
+    rng = np.random.default_rng(832)
+    data = rng.normal(size=(160, 2))
+    data[2:, 1] += 0.8 * data[1:-1, 0] - 0.7 * data[:-2, 0]
+    index = pd.date_range("2026-01-01", periods=160, freq="s", tz="UTC")
+    frame = pd.DataFrame(data, columns=["x", "y"], index=index)
+    windows = (frame.iloc[:80], frame.iloc[80:])
+    with (
+        patch("amarth.router.discover_graph") as projection,
+        patch("amarth.router.DowhyEstimator") as estimation,
+    ):
+        reports = AmarthRouter().discover_pcmci_windows(
+            windows, tau_max=2, cadence=timedelta(seconds=1)
+        )
+    projection.assert_not_called()
+    estimation.assert_not_called()
+    assert len(reports) == 2
+    for report, window in zip(reports, windows, strict=True):
+        assert report.columns == ("x", "y")
+        assert report.samples == 80
+        assert report.first_sample == window.index[0]
+        assert report.last_sample == window.index[-1]
+        assert report.cadence == timedelta(seconds=1)
+        assert report.tau_max == 2
+        assert (
+            type(report).model_validate_json(report.model_dump_json()) == report
+        )
+        provider = PCMCI(
+            dataframe=pp.DataFrame(
+                window.to_numpy(dtype=np.float64), var_names=["x", "y"]
+            ),
+            cond_ind_test=ParCorr(significance="analytic"),
+            verbosity=0,
+        )
+        raw = provider.run_pcmci(
+            tau_min=1,
+            tau_max=2,
+            pc_alpha=0.2,
+            alpha_level=0.05,
+            max_conds_dim=5,
+            fdr_method="none",
+        )
+        adjusted = provider.run_pcmci(
+            tau_min=1,
+            tau_max=2,
+            pc_alpha=0.2,
+            alpha_level=0.05,
+            max_conds_dim=5,
+            fdr_method="fdr_bh",
+        )
+        assert len(report.cells) == 8
+        seen: set[tuple[int, int, int]] = set()
+        for cell in report.cells:
+            key = cell.source, cell.target, cell.lag
+            seen.add(key)
+            assert cell.p_value == pytest.approx(
+                raw["p_matrix"].item(*key), abs=0, rel=1e-10
+            )
+            assert cell.q_value == pytest.approx(
+                adjusted["p_matrix"].item(*key), abs=0, rel=1e-10
+            )
+            assert cell.statistic == pytest.approx(
+                raw["val_matrix"].item(*key), abs=1e-12
+            )
+        assert seen == {
+            (i, j, k) for i in range(2) for j in range(2) for k in (1, 2)
+        }
+        for altered in (
+            report.cells[:-1],
+            report.cells[1:] + report.cells[:1],
+            report.cells[:-1] + report.cells[:1],
+        ):
+            with pytest.raises(ValueError):
+                type(report).model_validate_json(
+                    report.model_copy(
+                        update={"cells": altered}
+                    ).model_dump_json()
+                )
+        cell = report.cells[0]
+        with pytest.raises(ValueError):
+            type(cell).model_validate(
+                {**cell.model_dump(), "p_value": 0.8, "q_value": 0.2}
+            )
+
+
+def test_investigation_rejects_an_incorrect_full_family_adjustment() -> None:
+    """A plausible q >= p cannot stand in for the actual lag-family BH."""
+    data = np.random.default_rng(832).normal(size=(80, 2))
+    index = pd.date_range("2026-01-01", periods=80, freq="s", tz="UTC")
+    frame = pd.DataFrame(data, columns=["x", "y"], index=index)
+    p = np.ones((2, 2, 2))
+    p[:, :, 0] = np.nan
+    p[:, :, 1] = [[0.001, 0.01], [0.1, 0.5]]
+    # Correct all four slots independently of lag zero and edge selection.
+    q = p.copy()
+    q[:, :, 1] = [[0.004, 0.02], [0.4 / 3, 0.5]]
+    wrong = q.copy()
+    wrong[0, 0, 1] = 0.003
+    router = AmarthRouter()
+    with (
+        patch.object(
+            PCMCI,
+            "run_pcmci",
+            return_value={"p_matrix": p, "val_matrix": np.zeros_like(p)},
+        ),
+        patch.object(PCMCI, "get_corrected_pvalues", side_effect=[q, wrong]),
+    ):
+        (report,) = router.discover_pcmci_windows(
+            (frame,), tau_max=1, cadence=timedelta(seconds=1)
+        )
+        with pytest.raises(ValueError, match="BH"):
+            router.discover_pcmci_windows(
+                (frame,), tau_max=1, cadence=timedelta(seconds=1)
+            )
+    tampered = report.cells[0].model_copy(update={"q_value": 0.003})
+    altered = report.model_copy(update={"cells": (tampered, *report.cells[1:])})
+    with pytest.raises(ValueError, match="BH"):
+        type(report).model_validate_json(altered.model_dump_json())
+
+
+def test_investigation_rejects_unsupported_effective_designs() -> None:
+    """Validate measurements and the actual MCI history after 2*tau_max."""
+    rng = np.random.default_rng(832)
+    index = pd.date_range("2026-01-01", periods=80, freq="s", tz="UTC")
+    sample = rng.normal(size=(80, 2))
+    frame = pd.DataFrame(sample, columns=["x", "y"], index=index)
+    impulse = np.zeros(80)
+    impulse[0] = 1.0
+    invalid = (
+        frame.assign(y=impulse),
+        frame.assign(y=sample[:, 0] * 2.0),
+        frame.assign(y=np.roll(sample[:, 0], 1)),
+        frame.assign(y=np.arange(80, dtype=np.int64) + 2**53),
+    )
+    with patch.object(PCMCI, "run_pcmci") as fit:
+        for window in invalid:
+            with pytest.raises(ValueError, match="rank|precision"):
+                AmarthRouter().discover_pcmci_windows(
+                    (window,), tau_max=2, cadence=timedelta(seconds=1)
+                )
+    fit.assert_not_called()
+
+
+def test_investigation_checks_the_whole_panel_before_fitting() -> None:
+    """Reject silent axis drift, thinning, truncation and future filling."""
+    data = np.random.default_rng(832).normal(size=(80, 2))
+    index = pd.date_range("2026-01-01", periods=80, freq="s", tz="UTC")
+    frame = pd.DataFrame(data, columns=["x", "y"], index=index)
+    left, right = frame.iloc[:40], frame.iloc[40:]
+    router = AmarthRouter(max_analysis_windows=2, max_pcmci_variables=2)
+    with patch.object(PCMCI, "run_pcmci") as fit:
+        for windows in (
+            (),
+            (left, left),
+            (right, left),
+            (left, right, right),
+            (left, right.iloc[:12]),
+            (left, right.drop(index=index[52])),
+            (left, right[["y", "x"]]),
+            (left, right.assign(y=np.nan)),
+            (left, right.assign(y=1.0)),
+            (left, right.assign(y="1.0")),
+            (left, right.assign(y=pd.to_timedelta(np.arange(40), unit="s"))),
+            (left, right.rename(columns={"y": "x"})),
+            (left.assign(z=0.0),),
+            (left.tz_localize(None),),
+        ):
+            with pytest.raises(ValueError):
+                router.discover_pcmci_windows(
+                    windows, tau_max=2, cadence=timedelta(seconds=1)
+                )
+        for step in (0, 2):
+            with pytest.raises(ValueError):
+                router.discover_pcmci_windows(
+                    (left,), tau_max=2, cadence=timedelta(seconds=step)
+                )
+    fit.assert_not_called()
 
 
 def test_window_statistics_survive_a_sign_change_and_round_trip() -> None:

@@ -105,9 +105,28 @@ non-supporting window records no edge statistics. Its omission of the edge
 does not establish independence. Only analyzed windows enter the denominator,
 after cadence checks, minimum-sample filtering and any window budget.
 
-The router keeps median effect and integer-truncated median lag over
-supporting windows for compatibility. These descriptive summaries may refer
-to different observations. Link-level p and q are available only for one
+The router chooses the lower median of the observed supporting lags and
+the signed statistic from the earliest supporting window at that lag.
+For example, lags 1 and 5 give lag 1 even when their signs differ. A
+historical summary with an unsupported lag or a conflicting statistic
+fails validation. Preserve the archive and recompute from authorized
+source windows. Vision uses separate cache generations 17 (discovery)
+and 16 (explicit study) to avoid reusing pre-change conclusions.
+Discovery collects the admitted window before lookup. Its key covers
+ordered observations and vectors, scope sizes and the multiset of
+relationships. A change to a retained relationship receipt can invalidate
+reuse even if its numerical features remain unchanged. The key cannot
+authenticate an observation or serialize revocation with publication.
+
+The private `AmarthRouter.discover_pcmci_windows` profile retains every
+positive-lag MCI test, including self-history and nonsignificant cells.
+For each regular window of width d and lag limit L, SciPy checks the
+Tigramite BH adjustment across all d²L tests in canonical order. This
+check covers the adjustment only. Raw statistics still require a replay
+against the same authorized observations. Admission requires a full-rank
+centered design after the 2L cutoff and may exclude short panels.
+
+Link-level p and q are available only for one
 analyzed window. Even one supporting window among several leaves both fields
 absent. For temporal links `score_kind=window_support_fraction` means the
 legacy `confidence_score` equals `stability`, the fraction of analyzed windows
@@ -123,9 +142,10 @@ columns carry equal temporal scores and stabilities, without a score-kind
 field. [Gateway](../../services/gateway/src/application/usecases/causal.rs)
 checks column alignment and exposes nullable p and q separately for
 [GOL analytics](../../services/gateway/src/application/usecases/gol/host/sources/analytics.rs).
-Keep the authorized Amarth report for window-level audit. The legacy Vision
-cache revision advances to 13 to exclude earlier pooled or imputed summaries
-and runs that could have published graph edges.
+Keep the authorized Amarth report for window-level audit. Do not reuse
+historical Vision summaries with pooled statistics or imputed values.
+The current Vision router still uses the consensus projection. It does
+not invoke the private full-family replay for each published summary.
 The independent [window qualification](../vision/execution_adapter/qualification/pcmci_windows.py)
 uses only the adjusted value.
 

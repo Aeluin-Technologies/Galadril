@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from collections.abc import Buffer, Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
+from importlib.metadata import version
 from itertools import chain
 from math import isfinite
 from typing import (
@@ -23,12 +24,17 @@ from sklearn.decomposition import PCA
 from structlog.stdlib import get_logger
 
 from amarth.discovery import DiscoveryMethod, discover_graph
+from amarth.discovery.pcmci import PcmciDiscoverer
 from amarth.estimation.dowhy import CausalEstimateResult, DowhyEstimator
 from amarth.observations import (
     CausalLink,
     ObservationWindow,
+    PcmciCell,
+    PcmciWindow,
     WindowEvidence,
     prepare_observation_window,
+    representative_window,
+    require_pcmci_history,
 )
 
 type _EmbeddingMatrix = np.ndarray[tuple[int, ...], np.dtype[np.float64]]
@@ -78,8 +84,6 @@ class AnalysisResult(TypedDict):
 @dataclass(slots=True)
 class _EdgeStatistics:
     support: dict[int, Mapping[str, object]] = field(default_factory=dict)
-    lags: list[float] = field(default_factory=list)
-    effects: list[float] = field(default_factory=list)
     method: str = "tigramite.pcmci"
 
 
@@ -100,6 +104,50 @@ class AmarthRouter:
         self.strict_dag = strict_dag
         self.max_pcmci_variables = max_pcmci_variables
         self.max_analysis_windows = max_analysis_windows
+
+    def discover_pcmci_windows(
+        self,
+        windows: Sequence[pd.DataFrame],
+        *,
+        tau_max: int,
+        cadence: timedelta,
+    ) -> tuple[PcmciWindow, ...]:
+        """Retain every positive-lag test for one preselected series.
+
+        The caller supplies authorized, disjoint, timestamp-indexed scalar
+        windows for a single entity and environment. Bind the returned
+        evidence to that study and its immutable selection before release.
+        This private path performs no projection, estimation or publication.
+
+        Raises:
+            ValueError: A window, axis, sample or provider is inadmissible.
+        """
+        if (
+            not 1 <= len(windows) <= min(self.max_analysis_windows, 16)
+            or type(tau_max) is not int
+            or not 1 <= tau_max <= 12
+            or cadence <= timedelta(0)
+            or version("tigramite") != "5.2.10.1"
+        ):
+            raise ValueError("unsupported PCMCI window profile")
+        # Validate all windows before the first provider call. Freeze a
+        # numeric snapshot so a later mutation cannot change an admitted fit.
+        admitted = tuple(
+            _admit_pcmci_window(
+                window, tau_max, cadence, self.max_pcmci_variables
+            )
+            for window in windows
+        )
+        for first, second in zip(admitted, admitted[1:], strict=False):
+            if first.last >= second.first or first.columns != second.columns:
+                raise ValueError("inconsistent PCMCI panel")
+        provider = PcmciDiscoverer(
+            tau_max=tau_max,
+            pc_alpha=0.2,
+            mci_alpha=0.05,
+            max_conditioning_dimension=5,
+        )
+        return tuple(window.evaluate(provider, cadence) for window in admitted)
 
     def analyze_observation_window(
         self,
@@ -562,13 +610,6 @@ class AmarthRouter:
                     ),
                 )
                 edge.support[index] = data
-                for values, data_key in (
-                    (edge.lags, "optimal_lag"),
-                    (edge.effects, "effect_size"),
-                ):
-                    value = data.get(data_key)
-                    if isinstance(value, (int, float)):
-                        values.append(float(value))
 
         consensus: nx.DiGraph[Hashable] = nx.DiGraph()
         consensus.add_nodes_from(dags[0].nodes)
@@ -581,13 +622,18 @@ class AmarthRouter:
                 for index, window in enumerate(windows)
             )
             local = evidence[0] if len(evidence) == 1 else None
+            index = representative_window(evidence)
+            witness = evidence[index]
+            statistic = _edge_number(
+                edge.support[index].get("effect_size", 0.0), "effect_size"
+            )
             consensus.add_edge(
                 source,
                 target,
                 stability=stability,
-                optimal_lag=self._median_int(edge.lags),
-                effect_size=self._median_float(edge.effects),
-                weight=self._median_float(edge.effects),
+                optimal_lag=witness.lag_steps or 0,
+                effect_size=statistic,
+                weight=statistic,
                 p_value=local.p_value if local else None,
                 q_value=local.q_value if local else None,
                 confidence_score=stability,
@@ -597,14 +643,6 @@ class AmarthRouter:
                 status="stable_temporal",
             )
         return consensus
-
-    @staticmethod
-    def _median_int(values: list[float]) -> int:
-        return int(np.median(values)) if values else 0
-
-    @staticmethod
-    def _median_float(values: list[float]) -> float:
-        return float(np.median(values)) if values else 0.0
 
     def _window_evidence(
         self, window: pd.DataFrame, edge: Mapping[str, object] | None
@@ -754,6 +792,125 @@ class AmarthRouter:
             return 0.0
         timestamps = pd.to_datetime(df[time_col], utc=True).sort_values()
         return float(timestamps.diff().dt.total_seconds().iloc[1])
+
+
+@dataclass(frozen=True, slots=True)
+class _MeasuredWindow:
+    """One validated, privately owned panel slice."""
+
+    frame: pd.DataFrame
+    columns: tuple[str, ...]
+    first: datetime
+    last: datetime
+
+    def evaluate(
+        self, provider: PcmciDiscoverer, cadence: timedelta
+    ) -> PcmciWindow:
+        """Freeze all cells in source, target, positive-lag order."""
+        matrices = provider.test_family(self.frame)
+        width = len(self.columns)
+        cells = tuple(
+            PcmciCell(
+                source=i,
+                target=j,
+                lag=k,
+                statistic=matrices.statistics.item(i, j, k),
+                p_value=matrices.p_values.item(i, j, k),
+                q_value=matrices.q_values.item(i, j, k),
+            )
+            for i in range(width)
+            for j in range(width)
+            for k in range(1, provider.tau_max + 1)
+        )
+        return PcmciWindow(
+            profile="pcmci.parcorr.bh.v1",
+            columns=self.columns,
+            first_sample=self.first,
+            last_sample=self.last,
+            cadence=cadence,
+            samples=len(self.frame),
+            tau_max=provider.tau_max,
+            cells=cells,
+        )
+
+
+def _admit_pcmci_window(
+    window: pd.DataFrame, tau_max: int, cadence: timedelta, max_columns: int
+) -> _MeasuredWindow:
+    """Reject unsupported inputs without sorting, dropping or filling rows."""
+    times = window.index
+    if (
+        not isinstance(times, pd.DatetimeIndex)
+        or times.tz is None
+        or times.hasnans
+        or not max(30, 3 * tau_max + 1) <= len(window) <= 10_000
+        or not 2 <= len(window.columns) <= min(max_columns, 32)
+    ):
+        raise ValueError("invalid PCMCI dimensions or timestamps")
+    if times[0].nanosecond or not (times[1:] - times[:-1] == cadence).all():
+        raise ValueError("irregular PCMCI window")
+    columns = TypeAdapter(tuple[str, ...]).validate_python(
+        tuple(window.columns), strict=True
+    )
+    if (
+        not window.columns.is_unique
+        or any(not name or name.strip() != name for name in columns)
+        or not all(
+            pd.api.types.is_integer_dtype(window[name])
+            or pd.api.types.is_float_dtype(window[name])
+            for name in columns
+        )
+    ):
+        raise ValueError("invalid PCMCI columns")
+    require_pcmci_history(len(window), len(columns), tau_max)
+    values = _exact_measurements(window)
+    _check_history_rank(values, tau_max)
+    return _MeasuredWindow(
+        pd.DataFrame(values, columns=columns),
+        columns,
+        _sample_time(times[0]).astimezone(UTC),
+        _sample_time(times[-1]).astimezone(UTC),
+    )
+
+
+def _exact_measurements(
+    window: pd.DataFrame,
+) -> np.ndarray[tuple[int, ...], np.dtype[np.float64]]:
+    """Compare in the original dtype to detect loss beyond 2**53."""
+    try:
+        with np.errstate(over="raise", invalid="raise"):
+            values = window.to_numpy(dtype=np.float64, copy=True)
+            if not np.isfinite(values).all():
+                raise ValueError("nonfinite PCMCI measurements")
+            measured = pd.DataFrame(
+                values, index=window.index, columns=window.columns
+            )
+            if not measured.astype(window.dtypes).equals(window):
+                raise ValueError("PCMCI precision loss")
+    except (FloatingPointError, OverflowError) as error:
+        raise ValueError("PCMCI precision loss") from error
+    return values
+
+
+def _check_history_rank(
+    values: np.ndarray[tuple[int, ...], np.dtype[np.float64]], tau_max: int
+) -> None:
+    """Check the exact shared MCI support, including source-parent lags."""
+    cutoff = 2 * tau_max
+    history = np.column_stack(
+        [values[cutoff - k : len(values) - k] for k in range(cutoff + 1)]
+    )
+    try:
+        with np.errstate(over="raise", divide="raise", invalid="raise"):
+            correlation = np.corrcoef(history, rowvar=False)
+            if (
+                not np.isfinite(correlation).all()
+                or np.linalg.matrix_rank(correlation, hermitian=True)
+                != history.shape[1]
+            ):
+                raise ValueError("deficient PCMCI history rank")
+    except (FloatingPointError, np.linalg.LinAlgError) as error:
+        raise ValueError("unstable PCMCI history rank") from error
 
 
 def _require_lagged_support[Node: Hashable](

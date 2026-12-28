@@ -9,14 +9,16 @@ from __future__ import annotations
 import warnings
 from collections.abc import Buffer, Hashable, Sequence
 from dataclasses import dataclass
-from math import isfinite
+from math import isclose, isfinite
 from time import perf_counter
-from typing import Protocol, TypedDict, TypeIs, runtime_checkable
+from typing import Literal, Protocol, TypedDict, TypeIs, runtime_checkable
 
 import lightgbm as lgb
 import networkx as nx
 import numpy as np
 import pandas as pd
+from amarth.estimation import dml_intervals
+from amarth.estimation.adjustment import verified_adjustment
 from amarth.estimation.dowhy import RefutationEvidence, refutation_options
 from dowhy import CausalModel
 from sklearn.decomposition import PCA
@@ -93,7 +95,26 @@ class _PredictsEffects(Protocol):
 
 @runtime_checkable
 class _InfersAte(Protocol):
-    def ate_inference(self, modifiers: _EmbeddingMatrix, /) -> object: ...
+    def ate_inference(
+        self, modifiers: _EmbeddingMatrix, /, *, T0: int, T1: int
+    ) -> object: ...
+
+
+@runtime_checkable
+class _ReportsPredictions(Protocol):
+    @property
+    def pred(self) -> object: ...
+
+
+@runtime_checkable
+class _ReportsMean(Protocol):
+    @property
+    def mean_point(self) -> object: ...
+
+
+@runtime_checkable
+class _ReportsMeanInterval(Protocol):
+    def conf_int_mean(self, *, alpha: float) -> object: ...
 
 
 @runtime_checkable
@@ -106,7 +127,17 @@ logger = get_logger(__name__)
 
 @dataclass
 class HeterogeneousEstimateResult:
-    """Container for Heterogeneous Causal Estimation results."""
+    """LinearDML effects per unit of treatment.
+
+    observed_mean_ci95 is EconML's nominal 95% confidence interval for
+    the equally weighted mean conditional effect at the observed modifiers.
+    It conditions on these rows and excludes population sampling of X.
+    It does not bound individual effects or certify overlap, independent
+    units, identification or empirical coverage. Missing evidence is None.
+    modifier_ci95 preserves request order and refusals for separate nominal
+    95% pointwise conditional effects. These are neither simultaneous bands
+    nor prediction intervals for individual outcomes.
+    """
 
     treatment: str
     outcome: str
@@ -115,8 +146,11 @@ class HeterogeneousEstimateResult:
     refutation_passed: bool
     summary: str
     p_value: float | None
+    conditioning: tuple[str, ...]
     modifier_slope: float | None = None
     refutation: RefutationEvidence | None = None
+    observed_mean_ci95: tuple[float, float] | None = None
+    modifier_ci95: dml_intervals.PointIntervals = ()
 
 
 class _LightGbmNuisanceOptions(TypedDict):
@@ -129,6 +163,18 @@ class _LightGbmNuisanceOptions(TypedDict):
     learning_rate: float
     n_jobs: int
     verbose: int
+
+
+class UnsupportedTreatmentContrast(ValueError):
+    """The projected observations contradict the requested support profile."""
+
+    def __init__(self, *, modifier_only: bool) -> None:
+        self.reason = (
+            "outside_modifier_support"
+            if modifier_only
+            else "outside_adjustment_support"
+        )
+        super().__init__(self.reason)
 
 
 class EmbeddingConfounderEstimator:
@@ -152,7 +198,7 @@ class EmbeddingConfounderEstimator:
         """Initializes the HTE estimator.
 
         Args:
-            discrete_treatment: True if the treatment is categorical/boolean.
+            discrete_treatment: Require binary treatment coded as 0 and 1.
             max_embedding_components: Maximum PCA dimensions passed to DML.
             refutation_simulations: Bounded DoWhy subset refits; zero disables.
             n_jobs: Thread limit for LightGBM. DoWhy draws subsets serially
@@ -181,18 +227,35 @@ class EmbeddingConfounderEstimator:
         dag: nx.DiGraph[Hashable] | None = None,
         *,
         pre_treatment_modifier: str | None = None,
+        contrast: tuple[float, float] = (0.0, 1.0),
+        interval_modifiers: tuple[float, ...] = (),
+        interval_design: Literal["randomized_binary"] | None = None,
     ) -> HeterogeneousEstimateResult | None:
         """Fit LinearDML conditional on the supplied pre-treatment modifier.
 
         The caller supplies a fully observed causal DAG and asserts that the
         scalar modifier was measured before treatment. DoWhy selects adjustment
         variables. A modifier may have both roles only under that hypothesis.
+        The requested control and intervention constrain empirical support.
+        The fitted linear effect is still per unit of treatment. The caller
+        scales that effect once by the signed change in treatment.
         Return None if identification or conditional adjustment fails.
 
+        interval_modifiers requests up to 16 distinct finite floats. Point
+        intervals require interval_design="randomized_binary", an explicit
+        caller assertion of independent randomized 0-to-1 assignment with
+        overlap on the requested domain. Treatment must be a root with no
+        additional adjustment. Repeated levels must occur in both arms.
+        For distinct continuous observations, overlapping arm ranges prevent
+        outer extrapolation but cannot detect interior gaps or prove overlap.
+
         Raises:
+            UnsupportedTreatmentContrast: The observed treatment range excludes
+                an endpoint or discrete arms disagree with the binary profile.
             ValueError: A legacy embedding argument is supplied, roles are
                 ambiguous, or the DAG and observed scalar data disagree.
         """
+        dml_intervals.validate_points(interval_modifiers)
         if embedding_col is not None or not pre_treatment_modifier:
             raise ValueError(
                 "DML requires an explicit pre-treatment scalar modifier"
@@ -211,10 +274,19 @@ class EmbeddingConfounderEstimator:
             logger.error("unidentifiable_effect", error_type=type(e).__name__)
             return None
 
-        if not _valid_conditioning(
+        conditioning = _conditioning_set(
             identified_estimand, graph, treatment, outcome, modifier_name
-        ):
+        )
+        if conditioning is None:
             return None
+        _require_support(
+            df,
+            treatment,
+            modifier_name,
+            conditioning,
+            contrast,
+            binary=self.discrete_treatment,
+        )
 
         model_y, model_t, cv_folds = self._build_nuisance_models(n_samples)
 
@@ -261,7 +333,12 @@ class EmbeddingConfounderEstimator:
                 "DoWhy returned an estimator without a treatment effect"
             )
 
-        cates = _numerical_result(estimator.effect(effect_modifiers))
+        raw_effects = estimator.effect(effect_modifiers)
+        if np.ma.isMaskedArray(raw_effects):
+            raise ValueError(
+                "LinearDML requires one finite effect per observation"
+            )
+        cates = _numerical_result(raw_effects)
         if (
             cates.shape not in ((n_samples,), (n_samples, 1))
             or not np.isfinite(cates).all()
@@ -284,7 +361,40 @@ class EmbeddingConfounderEstimator:
             or (modifier_slope is not None and not np.isfinite(modifier_slope))
         ):
             raise ValueError("LinearDML produced a non-finite summary")
-        p_value = _inference_p_value(estimator, effect_modifiers)
+        p_value, observed_mean_ci95 = _mean_inference(
+            estimator, effect_modifiers, cates, float(ate)
+        )
+
+        pointwise: dml_intervals.PointIntervals = tuple(
+            (point, None) for point in interval_modifiers
+        )
+        if (
+            interval_modifiers
+            and interval_design == "randomized_binary"
+            and self.discrete_treatment
+            and contrast == (0.0, 1.0)
+            and graph.in_degree(treatment) == 0
+            and conditioning == (modifier_name,)
+            and modifier_slope is not None
+            and isinstance(estimator, _WithEstimator)
+        ):
+            try:
+                pointwise = dml_intervals.point_intervals(
+                    estimator.estimator,
+                    interval_modifiers,
+                    modifier=modifier,
+                    treatment=df.loc[:, [treatment]]
+                    .to_numpy(dtype=np.float64)
+                    .ravel(),
+                    ate=float(ate),
+                    slope=modifier_slope,
+                    repeated=not df[modifier_name].is_unique,
+                )
+            except Exception as error:
+                logger.warning(
+                    "failed_to_access_point_provider",
+                    error_type=type(error).__name__,
+                )
 
         refutation = RefutationEvidence("data_subset_refuter")
         if self.refutation_simulations > 0:
@@ -319,6 +429,9 @@ class EmbeddingConfounderEstimator:
             refutation=refutation,
             summary=str(estimate),
             p_value=p_value,
+            conditioning=conditioning,
+            observed_mean_ci95=observed_mean_ci95,
+            modifier_ci95=pointwise,
         )
 
     def _build_nuisance_models(
@@ -328,11 +441,10 @@ class EmbeddingConfounderEstimator:
         lgb.LGBMRegressor | lgb.LGBMClassifier,
         int,
     ]:
-        """Dynamically configures LightGBM models to prevent finite-sample bias.
+        """Bound tree complexity and choose the number of cross-fitting folds.
 
-        In Double ML, overfitting the nuisance models breaks Neyman Orthogonality.
-        We strictly constrain tree complexity on smaller datasets and adjust
-        cross-fitting folds.
+        These resource limits cannot establish nuisance convergence rates,
+        independence across folds or finite-sample coverage.
         """
         cv_folds = 2 if n_samples < 5000 else 3
 
@@ -349,7 +461,6 @@ class EmbeddingConfounderEstimator:
             max_depth = 5
             n_estimators = 96
 
-        # Enforce minimum samples per leaf to prevent memorization of noise.
         min_child = int(min(500.0, max(20.0, n_samples * 0.02)))
 
         lgb_params: _LightGbmNuisanceOptions = {
@@ -490,31 +601,67 @@ def _is_adjustment(value: object) -> TypeIs[list[object]]:
     return isinstance(value, list)
 
 
-def _valid_conditioning(
+def _conditioning_set(
     estimand: object,
     dag: nx.DiGraph[Hashable],
     treatment: str,
     outcome: str,
     modifier: str,
-) -> bool:
-    """Check that adding the modifier leaves backdoor paths blocked."""
+) -> tuple[str, ...] | None:
+    """Retain the adjustment actually checked with the modifier for this DAG."""
     if not isinstance(estimand, _BackdoorEstimand):
-        return False
+        return None
     adjustment = estimand.get_backdoor_variables()
     if not _is_adjustment(adjustment):
-        return False
-    conditioned: set[Hashable] = {modifier}
+        return None
+    conditioned: set[str] = set()
     for node in adjustment:
-        if (
-            not isinstance(node, str)
-            or node not in dag
-            or nx.has_path(dag, treatment, node)
-        ):
-            return False
+        if not isinstance(node, str) or node in conditioned:
+            return None
         conditioned.add(node)
-    backdoor = dag.copy()
-    backdoor.remove_edges_from(list(backdoor.out_edges(treatment)))
-    return nx.is_d_separator(backdoor, {treatment}, {outcome}, conditioned)
+    # A modifier may already be part of DoWhy's selected adjustment.
+    conditioned.add(modifier)
+    return verified_adjustment(dag, treatment, outcome, tuple(conditioned))
+
+
+def _require_support(
+    frame: pd.DataFrame,
+    treatment: str,
+    modifier: str,
+    conditioning: tuple[str, ...],
+    contrast: tuple[float, float],
+    *,
+    binary: bool,
+) -> None:
+    """Reject range violations on the joint projection of repeated levels.
+
+    A continuous column with entirely distinct measurements must not hide a
+    violation on a repeated covariate. Keep singleton cells of repeated axes.
+    This empirical no-extrapolation rule cannot certify population positivity.
+    """
+    control, intervention = contrast
+    if (
+        not isfinite(control)
+        or not isfinite(intervention)
+        or control == intervention
+    ):
+        raise ValueError("Invalid treatment contrast")
+    low, high = sorted(contrast)
+    doses = frame[treatment]
+    # The discrete provider reports a single 0-to-1 effect. A third arm or
+    # a gap between 0 and 2 would invalidate the unit contrast interpretation.
+    if binary and (
+        (low, high) != (0.0, 1.0) or not doses.isin([0.0, 1.0]).all()
+    ):
+        raise UnsupportedTreatmentContrast(modifier_only=False)
+    if doses.min() > low or doses.max() < high:
+        raise UnsupportedTreatmentContrast(modifier_only=False)
+    levels = [name for name in conditioning if not frame[name].is_unique]
+    if not levels:
+        return
+    strata = frame.groupby(levels, observed=True, sort=False)[treatment]
+    if strata.min().max() > low or strata.max().min() < high:
+        raise UnsupportedTreatmentContrast(modifier_only=levels == [modifier])
 
 
 def _dml_model(
@@ -543,10 +690,13 @@ def _numerical_result(value: object) -> _EmbeddingMatrix:
     raise TypeError("EconML returned a non-numeric result")
 
 
-def _inference_p_value(
-    estimator: _PredictsEffects, modifiers: pd.DataFrame
-) -> float | None:
-    """Reads optional ATE inference while keeping third-party failures private."""
+def _mean_inference(
+    estimator: _PredictsEffects,
+    modifiers: pd.DataFrame,
+    cates: _EmbeddingMatrix,
+    ate: float,
+) -> tuple[float | None, tuple[float, float] | None]:
+    """Request the same unit contrast once and extract each field separately."""
     try:
         if not isinstance(estimator, _WithEstimator):
             raise TypeError("DoWhy did not expose the fitted EconML estimator")
@@ -554,8 +704,37 @@ def _inference_p_value(
         if not isinstance(fitted, _InfersAte):
             raise TypeError("EconML did not expose ATE inference")
         inference = fitted.ate_inference(
-            modifiers.to_numpy(dtype=np.float64, copy=False)
+            modifiers.to_numpy(dtype=np.float64, copy=False), T0=0, T1=1
         )
+        # Legacy providers may expose only the test. Once a target is
+        # reported it binds both statistics, even on a p-only response.
+        has_predictions = isinstance(inference, _ReportsPredictions)
+        has_mean = isinstance(inference, _ReportsMean)
+        if not has_predictions and not has_mean:
+            if isinstance(inference, _ReportsMeanInterval):
+                return None, None
+            return _inference_p_value(inference), None
+        if not has_predictions or not has_mean:
+            return None, None
+        predictions = dml_intervals.floating_result(inference.pred)
+        if predictions.shape not in ((cates.size,), (cates.size, 1)):
+            return None, None
+        if not np.allclose(predictions.ravel(), cates, rtol=0, atol=1e-10):
+            return None, None
+        mean = dml_intervals.scalar(inference.mean_point)
+        if not isclose(mean, ate, rel_tol=0, abs_tol=1e-10):
+            return None, None
+    except Exception as error:
+        logger.warning(
+            "failed_to_extract_p_value", error_type=type(error).__name__
+        )
+        return None, None
+    return _inference_p_value(inference), _mean_interval(inference, mean)
+
+
+def _inference_p_value(inference: object) -> float | None:
+    """Read the optional two-sided test independently of interval support."""
+    try:
         if not isinstance(inference, _ReportsPValue):
             raise TypeError("EconML did not expose a p-value")
         # A scalar contrast cannot select one outcome from a vector. Check
@@ -579,3 +758,19 @@ def _inference_p_value(
             "failed_to_extract_p_value", error_type=type(error).__name__
         )
     return None
+
+
+def _mean_interval(
+    inference: object, mean: float
+) -> tuple[float, float] | None:
+    """Extract optional interval evidence after checking the common target."""
+    try:
+        if not isinstance(inference, _ReportsMeanInterval):
+            return None
+        bounds = inference.conf_int_mean(alpha=0.05)
+        return dml_intervals.checked_bounds(bounds, mean)
+    except Exception as error:
+        logger.warning(
+            "failed_to_extract_mean_interval", error_type=type(error).__name__
+        )
+        return None

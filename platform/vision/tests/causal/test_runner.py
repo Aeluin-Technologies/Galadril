@@ -1,6 +1,7 @@
 """Tests for Vision's ESKG-to-Amarth observation bridge."""
 
 import asyncio
+import hashlib
 import json
 from collections.abc import AsyncGenerator, Iterator, Sequence
 from contextlib import asynccontextmanager
@@ -13,8 +14,10 @@ from typing import Never
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
+from amarth.inquiry import RevisionPlan
 from amarth.observations import CausalLink, ObservationWindow, WindowEvidence
 from amarth.router import AmarthRouter, AnalysisResult
+from amarth.study import Investigation, Report, investigate
 from galadril_ontology import (
     GatewayGolClient,
     GolDenied,
@@ -396,11 +399,64 @@ async def test_relationship_observation_uses_the_bounded_window(
     )
 
 
+def _recommit_invalid_claim(report: Report, substitution: str) -> Report:
+    """Recommit a false claim on the same roster, preserving record offsets."""
+    from amarth.dossier import Basis
+
+    if substitution == "adjustment":
+        rows = tuple(
+            r.model_copy(update={"detail": "dowhy_backdoor:[y]"})
+            if r.kind == "identification"
+            else r
+            for r in report.records
+        )
+        edited = report.model_copy(update={"records": rows})
+    elif substitution == "profile":
+        search, provider = report.methods
+        edited = report.model_copy(
+            update={
+                "methods": (
+                    search,
+                    provider.model_copy(update={"identification": "none"}),
+                )
+            }
+        )
+    else:
+        rows = tuple(
+            r.model_copy(
+                update={"kind": "total", "status": "estimated", "value": 1.0}
+            )
+            if r.kind == "scope"
+            else r
+            for r in report.records
+        )
+        edited = report.model_copy(update={"records": rows})
+    dossier = edited.dossier
+    digest = hashlib.sha256(b"amarth.scalar.dossier.v1\0")
+    digest.update(edited.model_dump_json(exclude={"dossier"}).encode())
+    digest.update(
+        dossier.model_dump_json(include=set(Basis.model_fields)).encode()
+    )
+    for proposal in dossier.proposals:
+        digest.update(proposal.cohort.model_dump_json().encode())
+    return edited.model_copy(
+        update={
+            "dossier": dossier.model_copy(
+                update={"commitment": digest.hexdigest()}
+            )
+        }
+    )
+
+
 @pytest.mark.anyio
 @pytest.mark.usefixtures("admitted_sql_transport")
-async def test_simulation_is_preserved_without_certifying_counterfactuals() -> (
-    None
-):
+@pytest.mark.parametrize(
+    "substitution",
+    ["none", "plan", "document", "window", "adjustment", "context", "profile"],
+)
+async def test_simulation_is_preserved_without_certifying_counterfactuals(
+    substitution: str,
+) -> None:
     """Run an explicit additive study through the public Vision coordinator."""
     client = _Client()
     runner = _causal_runner(client, k_max=2)
@@ -444,13 +500,50 @@ async def test_simulation_is_preserved_without_certifying_counterfactuals() -> (
             (start + timedelta(seconds=i), "State", values, "one", str(i))
         )
     window = (("one",), tuple(row[4] for row in rows), tuple(rows), (), (), ())
-    with patch.object(runner, "_graph_window", return_value=window):
-        result = await runner.run(
+
+    def produce(
+        plan: Investigation,
+        inputs: ObservationWindow,
+        *,
+        predecessor: str | None,
+    ) -> Report:
+        if substitution == "plan":
+            plan = plan.model_copy(update={"control": -0.75})
+        if substitution == "window":
+            inputs = inputs.model_copy(
+                update={"start": inputs.start - timedelta(seconds=1)}
+            )
+        report = investigate(plan, inputs, predecessor=predecessor)
+        if substitution == "document":
+            return report.model_copy(update={"evidence": "f" * 64})
+        if substitution in ("adjustment", "context", "profile"):
+            return _recommit_invalid_claim(report, substitution)
+        return report
+
+    with (
+        patch("galadril_vision.causal.runner.investigate", new=produce),
+        patch.object(runner, "_graph_window", return_value=window),
+        patch(
+            "galadril_vision.causal.runner._make_cache_key",
+            new=_cache_revision,
+        ),
+    ):
+        job = runner.run(
             spec=spec,
             at=start + timedelta(minutes=30),
             target_outcome="State.y",
         )
+        if substitution != "none":
+            with pytest.raises(GolDenied):
+                await job
+            assert not any(
+                "INSERT INTO causal_runs" in query
+                for query, _ in client.connection.calls
+            )
+            return
+        result = await job
     assert result["status"] == "success"
+    assert result["cache_key"] == "revision-20"
     (stored,) = (
         args[-1]
         for query, args in client.connection.calls
@@ -643,12 +736,17 @@ async def test_causal_observation_uses_signed_values_only(
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("authorized_read", [False, True])
+@pytest.mark.parametrize("target", ["entity:one", "other"])
 async def test_causal_cache_denial_performs_no_unauthorized_database_io(
     authorized_read: bool,
+    target: str,
 ) -> None:
     """Checks that denial precedes the respective cache read or write."""
     client = _Client()
     runner = _causal_runner(client)
+    spec = build_slice_spec_from_step_params(
+        {"target": target, "k_min": 0, "k_max": 0}
+    )
     if authorized_read:
         with (
             patch(
@@ -657,9 +755,7 @@ async def test_causal_cache_denial_performs_no_unauthorized_database_io(
             ),
             pytest.raises(GolDenied),
         ):
-            await runner.run(
-                spec=build_slice_spec_from_step_params({"target": "other"})
-            )
+            await runner.run(spec=spec)
     else:
         with (
             pytest.raises(GolDenied),
@@ -668,9 +764,13 @@ async def test_causal_cache_denial_performs_no_unauthorized_database_io(
                 return_value=None,
             ),
         ):
-            await runner.run()
+            await runner.run(spec=spec)
 
-    assert client.connection.statements == int(authorized_read)
+    collected = authorized_read and target == "entity:one"
+    assert client.connection.statements == 2 * int(collected)
+    if collected:
+        assert "FROM entity_states" in client.connection.calls[0][0]
+        assert "SELECT result_summary" in client.connection.calls[1][0]
     assert all(
         "INSERT INTO causal_runs" not in query
         for query, _ in client.connection.calls
@@ -736,6 +836,176 @@ def admitted_sql_transport() -> Iterator[None]:
 
 @pytest.mark.anyio
 @pytest.mark.usefixtures("admitted_sql_transport")
+@pytest.mark.parametrize("invalid", [float("nan"), float("inf"), -float("inf")])
+async def test_nonfinite_edge_cannot_replay_a_null_property(
+    invalid: float,
+) -> None:
+    """A malformed weight must fail before reading or writing a cache row."""
+    client = _Client()
+    analysis = _ObservationCapture()
+    at = datetime(2026, 6, 1, 12, tzinfo=UTC)
+    edge: dict[str, JsonValue] = {"timestamp": at.isoformat(), "weight": None}
+    runner = _causal_runner(client, k_max=2)
+    with (
+        patch.object(
+            runner,
+            "_graph_window",
+            return_value=(
+                ("one", "two"),
+                ("event",),
+                ((at, "Trial", {"confidence": 0.9}, "one", "event"),),
+                (),
+                (),
+                (("one", "two", "TRIGGERS", edge),),
+            ),
+        ),
+        patch(
+            "galadril_vision.causal.runner.AmarthRouter", return_value=analysis
+        ),
+    ):
+        assert (await runner.run(at=at))["status"] == "success"
+        count = client.connection.statements
+        edge["weight"] = invalid
+        with pytest.raises(GolDenied, match="Causal relationship unavailable"):
+            await runner.run(at=at)
+        assert client.connection.statements == count
+        assert len(analysis.windows) == 1
+
+
+@pytest.mark.anyio
+@pytest.mark.usefixtures("admitted_sql_transport")
+async def test_relationship_replay_preserves_multiplicity_without_row_order() -> (
+    None
+):
+    """AGE does not promise a common enumeration order across reads."""
+    client = _Client()
+    at = datetime(2026, 6, 1, 12, tzinfo=UTC)
+    analysis = _ObservationCapture()
+    edge = ("one", "two", "TRIGGERS", {"timestamp": at.isoformat()})
+    other = ("two", "one", "TRIGGERS", {"timestamp": at.isoformat()})
+    runner = _causal_runner(client, k_max=2)
+    keys: list[object] = []
+    for edges in ((edge, other), (other, edge), (other, edge, edge)):
+        with (
+            patch.object(
+                runner,
+                "_graph_window",
+                return_value=(
+                    ("one", "two"),
+                    ("event",),
+                    ((at, "Trial", {"confidence": 0.9}, "one", "event"),),
+                    (),
+                    (),
+                    edges,
+                ),
+            ),
+            patch(
+                "galadril_vision.causal.runner.AmarthRouter",
+                return_value=analysis,
+            ),
+        ):
+            keys.append((await runner.run(at=at))["cache_key"])
+    first, reversed_order, duplicate = keys
+    assert first == reversed_order
+    assert first != duplicate
+
+
+@pytest.mark.anyio
+@pytest.mark.usefixtures("admitted_sql_transport")
+async def test_discovery_replay_recollects_the_admitted_window() -> None:
+    """Corrections within one lease must displace an earlier signed success."""
+    at = datetime(2026, 6, 1, 12, tzinfo=UTC)
+    observed = at - timedelta(seconds=1)
+    signed: dict[str, JsonValue] = {
+        "tenant_id": "tenant-a",
+        "entity_id": "one",
+        "event_id": "event-one",
+        "state_type": "Trial",
+        "event_time": observed.isoformat(),
+        "confidence": 0.9,
+    }
+    metadata: dict[str, object] = {
+        "gol_state_symbol_key": "test::ObservationState",
+        "gol_state_id": "state-one",
+        "gol_state_value": signed,
+        "gol_state_receipt": "initial-receipt",
+    }
+    rows: list[tuple[object, ...]] = [
+        (observed, "Trial", metadata, "one", "event-one")
+    ]
+    committed: dict[str, dict[str, JsonValue]] = {}
+
+    class Connection(_Connection):
+        async def execute(
+            self, query: str, parameters: tuple[object, ...]
+        ) -> _Cursor:
+            result = await super().execute(query, parameters)
+            if "FROM entity_states" in query:
+                return _Cursor(rows)
+            if "INSERT INTO causal_runs" in query:
+                _, key, _, _, _, status, document = parameters
+                assert isinstance(key, str) and isinstance(document, str)
+                if status == "success":
+                    assert key not in committed
+                    committed[key] = _JSON_OBJECT.validate_json(document)
+            if "SELECT result_summary" in query:
+                key = parameters[1]
+                assert isinstance(key, str)
+                if key in committed:
+                    return Mock(
+                        spec=_Cursor,
+                        fetchone=AsyncMock(return_value=(committed[key],)),
+                    )
+            return result
+
+    client = _Client()
+    client.connection = Connection()
+    analysis = _ObservationCapture()
+    edge: dict[str, JsonValue] = {"timestamp": observed.isoformat()}
+    graph = _graph_scope((("one", "two", "TRIGGERS", edge),))
+    runner = _causal_runner(client, graph=graph, k_max=2)
+    with patch(
+        "galadril_vision.causal.runner.AmarthRouter", return_value=analysis
+    ):
+        original = await runner.run(at=at)
+        assert original["status"] == "success"
+        signed["display_label"] = "excluded from the authorized projection"
+        replay = await runner.run(at=at)
+        assert replay["reason"] == "cache_hit"
+        assert replay["cache_key"] == original["cache_key"]
+
+        signed["confidence"] = 0.3
+        metadata["gol_state_receipt"] = "corrected-receipt"
+        corrected = await runner.run(at=at)
+        assert corrected["status"] == "success"
+        assert corrected["cache_key"] != original["cache_key"]
+        edge["weight"] = 0.5
+        revised = await runner.run(at=at)
+        assert revised["status"] == "success"
+        assert revised["cache_key"] != corrected["cache_key"]
+
+        before = client.connection.statements
+        metadata.pop("gol_state_receipt")
+        with pytest.raises(GolDenied, match="Causal evidence unavailable"):
+            await runner.run(at=at)
+        assert all(
+            "causal_runs" not in query
+            for query, _ in client.connection.calls[before:]
+        )
+        rows.clear()
+        removed = await runner.run(at=at)
+        assert removed["reason"] == "empty_slice"
+        removed_key = removed["cache_key"]
+        assert isinstance(removed_key, str) and removed_key not in committed
+
+    assert [
+        window.observations[0].scalar_values["confidence"]
+        for window in analysis.windows
+    ] == [0.9, 0.3, 0.3]
+
+
+@pytest.mark.anyio
+@pytest.mark.usefixtures("admitted_sql_transport")
 async def test_unsigned_causal_cache_hit_is_never_returned() -> None:
     """A row indexed under the correct tenant and target still needs a receipt."""
     client = _Client()
@@ -749,7 +1019,7 @@ async def test_unsigned_causal_cache_hit_is_never_returned() -> None:
 @pytest.mark.anyio
 @pytest.mark.parametrize(
     ("target", "reason", "statements"),
-    [("entity:one", "empty_slice", 5), ("other", "unsupported_target", 4)],
+    [("entity:one", "empty_slice", 5), ("other", "unsupported_target", 3)],
 )
 @pytest.mark.usefixtures("admitted_sql_transport")
 async def test_causal_runner_records_skips_without_starting_analysis(
@@ -1244,25 +1514,27 @@ async def test_temporal_abstention_does_not_cache_a_negative_result() -> None:
     ] == ["skipped"]
 
 
+def _cache_revision(payload: dict[str, object]) -> str:
+    """Expose the evidence generation used for the real cache lookup."""
+    return f"revision-{payload['v']}"
+
+
 @pytest.mark.anyio
 @pytest.mark.usefixtures("admitted_sql_transport")
 async def test_legacy_router_uses_distinct_cache_revision() -> None:
-    """A successful run with interpolated evidence must not bypass discovery."""
+    """A legacy summary without a joint lag witness cannot bypass discovery."""
     client = _Client()
-
-    def versioned_key(payload: dict[str, object]) -> str:
-        return f"revision-{payload['v']}"
 
     async def prior_success(
         _pg: PostgresClient, _tenant: str, key: str, _target: str
     ) -> GolEffect | None:
-        if key in {"revision-9", "revision-10", "revision-11"}:
+        if key in {f"revision-{version}" for version in range(9, 17)}:
             return Mock(spec=GolEffect)
         return None
 
     with (
         patch(
-            "galadril_vision.causal.runner._make_cache_key", new=versioned_key
+            "galadril_vision.causal.runner._make_cache_key", new=_cache_revision
         ),
         patch(
             "galadril_vision.causal.runner._successful_run", new=prior_success
@@ -1270,7 +1542,7 @@ async def test_legacy_router_uses_distinct_cache_revision() -> None:
     ):
         result = await _causal_runner(client).run()
     assert result["reason"] == "empty_slice"
-    assert result["cache_key"] == "revision-13"
+    assert result["cache_key"] == "revision-19"
 
 
 @pytest.mark.anyio
@@ -1383,7 +1655,7 @@ async def test_causal_replay_uses_only_admitted_cache_scope(
             result = await _causal_runner(client).run()
             assert result["status"] == "skipped"
             assert result["reason"] == "cache_hit"
-            assert result["cache_key"] == client.connection.calls[0][1][1]
+            assert result["cache_key"] == client.connection.calls[1][1][1]
         elif signed_scope == "failed":
             result = await _causal_runner(client).run()
             assert result["status"] == "skipped"
@@ -1392,8 +1664,10 @@ async def test_causal_replay_uses_only_admitted_cache_scope(
             with pytest.raises(GolDenied, match="cache scope changed"):
                 await _causal_runner(client).run()
 
+    assert "FROM entity_states" in client.connection.calls[0][0]
+    assert "SELECT result_summary" in client.connection.calls[1][0]
     assert client.connection.statements == (
-        5 if signed_scope == "failed" else 1
+        5 if signed_scope == "failed" else 2
     )
     analysis.assert_not_called()
 
@@ -1455,7 +1729,8 @@ async def test_causal_root_evidence_enforces_the_requested_budget(
     ):
         await _causal_runner(client).run(spec=spec)
 
-    assert client.connection.statements == 2
+    assert client.connection.statements == 1
+    assert "FROM entity_states" in client.connection.calls[0][0]
     analysis.assert_not_called()
 
 
@@ -1651,7 +1926,8 @@ async def test_malformed_relational_state_is_rejected_before_authorization() -> 
 
     authorize.assert_not_called()
     analyze.assert_not_called()
-    assert client.connection.statements == 2
+    assert client.connection.statements == 1
+    assert "FROM entity_states" in client.connection.calls[0][0]
 
 
 @pytest.mark.anyio
@@ -2501,7 +2777,22 @@ async def test_predictions_are_not_accepted_as_factual_intervention_evidence() -
 
 @pytest.mark.anyio
 @pytest.mark.usefixtures("admitted_sql_transport")
-@pytest.mark.parametrize("scope", ["ok", "different", "unsigned", "revoked"])
+@pytest.mark.parametrize(
+    "scope",
+    [
+        "ok",
+        "different",
+        "unsigned",
+        "revoked",
+        "question",
+        "legacy",
+        "duration",
+        "context",
+        "profile",
+        "modified_guide",
+        "withdrawn_at_write",
+    ],
+)
 async def test_causal_revision_checks_predecessor_before_writing(
     scope: str,
 ) -> None:
@@ -2525,7 +2816,9 @@ async def test_causal_revision_checks_predecessor_before_writing(
                     if scope == "different"
                     else "entity:one",
                     "status": "success",
-                    "investigation": '{"version":1}',
+                    "investigation": '{"version":1}'
+                    if scope == "legacy"
+                    else parent,
                 },
             }
             return Mock(
@@ -2536,6 +2829,15 @@ async def test_causal_revision_checks_predecessor_before_writing(
     async def authorize(
         effects: Sequence[GolEffect], *, tenant_id: str | None = None
     ) -> AsyncGenerator[tuple[str | None, ...]]:
+        if any(effect.operation == "write" for effect in effects):
+            dependency, output = effects
+            assert (
+                dependency.operation == "read"
+                and dependency.receipt == "signed"
+            )
+            assert output.operation == "write"
+            if scope == "withdrawn_at_write":
+                raise GolDenied("revoked at commit")
         for effect in effects:
             if effect.operation == "read":
                 assert (
@@ -2565,6 +2867,43 @@ async def test_causal_revision_checks_predecessor_before_writing(
             ],
         },
     }
+    plan = Investigation.model_validate(params["investigation"])
+    previous = plan.model_copy(
+        update={
+            "previous_run": None,
+            "control": -1.0 if scope == "question" else 0.0,
+        }
+    )
+    previous_result = investigate(
+        previous,
+        ObservationWindow(
+            start=datetime(2026, 1, 1, tzinfo=UTC),
+            end=datetime(2026, 1, 2, tzinfo=UTC),
+            bucket=timedelta(hours=2 if scope == "duration" else 1),
+            observations=(),
+        ),
+    )
+    if scope in ("context", "profile"):
+        previous_result = _recommit_invalid_claim(previous_result, scope)
+    parent = previous_result.model_dump_json()
+
+    def execute_study(
+        plan: Investigation,
+        inputs: ObservationWindow,
+        *,
+        predecessor: str,
+        revision_plan: RevisionPlan,
+    ) -> Report:
+        if scope == "modified_guide":
+            # Rebuild a self-consistent child with a false decision. The
+            # authorized parent, run, method and child digest all still match.
+            revision_plan = revision_plan.model_copy(
+                update={"criterion": "declared_modifier"}
+            )
+        return investigate(
+            plan, inputs, predecessor=predecessor, revision_plan=revision_plan
+        )
+
     runner = AmarthCausalRunner(
         pg=client.pg,
         graph=_graph_scope(),
@@ -2583,12 +2922,23 @@ async def test_causal_revision_checks_predecessor_before_writing(
         patch(
             "galadril_vision.causal.runner.protected_gol_effects", new=authorize
         ),
+        patch("galadril_vision.causal.runner.investigate", new=execute_study),
+        patch(
+            "galadril_vision.causal.runner._partition_evidence", return_value=()
+        ) as source,
         patch.object(runner, "_graph_window", new=graph_window),
     ):
         if scope != "ok":
             with pytest.raises(GolDenied):
                 await runner.run()
-            assert client.connection.statements == 1
+            if scope in ("withdrawn_at_write", "modified_guide"):
+                assert not any(
+                    "INSERT INTO causal_runs" in query
+                    for query, _ in client.connection.calls
+                )
+            else:
+                source.assert_not_called()
+                assert client.connection.statements == 1
             return
         response = await runner.run()
     assert response["status"] == "success" and response["cache_key"] != key
@@ -2603,6 +2953,16 @@ async def test_causal_revision_checks_predecessor_before_writing(
     assert (
         key in value["investigation"] and "abstained" in value["investigation"]
     )
+    report = Report.model_validate_json(value["investigation"])
+    assert (
+        report.dossier.predecessor
+        == hashlib.sha256(parent.encode()).hexdigest()
+    )
+    guide = report.dossier.revision_plan
+    assert guide is not None
+    assert guide.predecessor == report.dossier.predecessor
+    assert guide.selected == "amarth.additive"
+    assert guide.probes == ()
     assert value["persisted_edges"] == "0"
     assert value["validated_effects"] == value["causal_links"] == "0"
     assert value["entity_scope_size"] == value["event_scope_size"] == "1"

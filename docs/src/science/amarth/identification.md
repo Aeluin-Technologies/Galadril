@@ -56,6 +56,41 @@ See [Pearl on structural interventions](https://pubmed.ncbi.nlm.nih.gov/20305706
 
 For the archived finite Rust profile retain the limits of 16 variables, 65,536 cells and 8 million aggregate kernel cells. Dense scratch scales with cell count and work per kernel with cell count times axis count. Budget exhaustion is incomplete work. Compare the archived normalization tolerance of 1e−9 separately from the stricter new numerical acceptance threshold.
 
+## LinearDML support in the conditional investigation
+
+The version 5 conditional adapter uses the adjustment returned by DoWhy plus
+the declared pre-treatment modifier. It checks d-separation for the combined
+set after removing outgoing treatment edges. Treatment and outcome must refer
+to the same authorized complete-case cohort. The production library supplies
+the fit. The adapter checks whether a requested contrast can proceed to it.
+
+Let R consist of conditioning columns with at least one repeated value.
+For each observed joint value r of R, require
+
+    min(X | R = r) ≤ min(control, intervention)
+    max(X | R = r) ≥ max(control, intervention).
+
+Use the whole sample if R is empty. Keep singleton cells of repeated columns.
+This rejects deterministic XOR assignment even when each covariate alone
+appears balanced. One entirely unique column cannot mask a violation on the
+others. The treatment slope is per unit, scaled once by the signed change.
+The [negative controls before the fix](https://app.buildbuddy.io/invocation/1304e506-5804-495f-b0dd-a208b6ab4664)
+include both deterministic assignments and an absent endpoint in one cell.
+The balanced control reverses a dose from 4 to 2 with mean effect −7.
+
+The continuous profile checks the observed range. A cell containing doses
+0 and 2 can pass a request for dose 1 without a single observation there.
+The separate binary adapter therefore accepts only numeric 0 and 1 and
+requires both arms in every checked cell. No multicategory claim follows.
+Neither screen establishes within-fold support, effective sample size,
+overlap given continuously varying covariates, independent units or outcome
+observability. Replicated but sparse columns can force abstention.
+Deduplication of the checked conditioning set leaves the provider's feature
+and adjustment roles unchanged.
+Keep the design assumptions explicit. Review support and missing outcomes
+by arm before interpreting a fitted slope. Neither an unchallenged diagnostic
+nor a fitted propensity certifies positivity.
+
 ## Longitudinal and cross-population questions
 
 Follow [Hernán and Robins](https://pubmed.ncbi.nlm.nih.gov/26994063/) and [What If, part III](https://www.hsph.harvard.edu/miguel-hernan/wp-content/uploads/sites/1268/2024/01/hernanrobins_WhatIf_2jan24.pdf). Freeze eligibility, strategies, allocation, time zero, follow-up, censoring, outcomes, causal contrast and analysis before observing results. Include a mapping from every trial field to its observational counterpart as in the [2025 TARGET statement](https://pubmed.ncbi.nlm.nih.gov/40899949/). Do not use future adherence to select survivors at baseline. Count repeat eligibility episodes within the same unit as dependent.
