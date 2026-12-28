@@ -127,6 +127,20 @@ reader waited is visible even when the frontier itself did not advance.
 All writers and revokers must take that same lock. Refuse on uncertainty.
 Never retry as `Read`, which remains an explicit historical operation.
 
+On an ordinary pre-commit refusal the adapter waits for rollback before
+returning. Dropping the SQLx transaction alone can keep the row lock until
+the connection is polled again. If the future is cancelled, rollback fails
+or a commit reply is lost, discard the uncertain connection and reconcile
+under fresh admission. The application cannot infer a successful rollback
+from an opaque refusal.
+
+The `revocation_test` schedule observes a recorder holding the frontier
+and a current reader waiting for it via PostgreSQL blocking PIDs. It also
+checks the refusing session's locks from a third connection. The 100
+histories cross ten tenants and ten domains with a synthetic authority.
+The `science_test` exercises the same distinction between historical and
+current reads across a real paired study and a simulated correction.
+
 This check covers the current domain publication at private commit only.
 The owner still resolves retirements, applies the valid-time interval to
 that revision alone and reauthorizes delivery. A failed interval check
