@@ -21,6 +21,9 @@ class DiagnosisTest(unittest.TestCase):
                     case=f"case{index:03}.csv",
                     expert=expert,
                     prefix_sha256=sha256(prefix).hexdigest(),
+                    binding_sha256=sha256(
+                        sha256(prefix).digest() + b'["v000"]'
+                    ).hexdigest(),
                     response='["v000"]',
                 )
             ).encode()
@@ -35,6 +38,7 @@ class DiagnosisTest(unittest.TestCase):
             (reply(False, other), reply(True, other)),
             (reply(False, _PREFIX, 1), reply(True, _PREFIX, 1)),
             (right, left),
+            (left.replace(b"v000", b"v001"), right.replace(b"v000", b"v001")),
             (b'["v000"]', b'["v000"]'),
         ):
             with self.subTest(a=a, b=b), self.assertRaises(ValueError):
