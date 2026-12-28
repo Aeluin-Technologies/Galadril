@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 from shutil import copyfile
 
+from science.pilot.diagnostics import describe
 from science.pilot.ledger import mismatches
 
 
@@ -13,10 +14,16 @@ def verify(package: Path, evidence: Path) -> None:
     expected = package / "results"
     streams = sorted(replay.glob("*.in")) + sorted(replay.glob("*.out"))
     smoke = sorted((replay / "frozen").glob("*.json"))
-    changes = mismatches((expected / "SHA256SUMS").read_text(), streams)
+    changes = mismatches(
+        (expected / "SHA256SUMS").read_text(),
+        streams,
+        evidence=evidence / "SHA256SUMS",
+    )
     changes.extend(
         mismatches(
-            (package.parent / "river_eval/smoke.sha256").read_text(), smoke
+            (package.parent / "river_eval/smoke.sha256").read_text(),
+            smoke,
+            evidence=evidence / "smoke.sha256",
         )
     )
     for role in ("discovery", "expert", "autonomous", "river", "forecast"):
@@ -29,6 +36,7 @@ def verify(package: Path, evidence: Path) -> None:
         f"Compared {len(streams)} streams and {len(smoke)} river artifacts"
     )
     if changes:
+        describe(expected, replay)
         raise ValueError(f"Historical replay differs in {sorted(changes)}")
 
 

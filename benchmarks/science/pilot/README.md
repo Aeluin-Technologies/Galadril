@@ -176,3 +176,10 @@ actions (two modes, three systems, three splits). Only the expert mode
 receives the prior graph. The grader alone combines rankings, private
 truth and published metrics. Exact reproduction includes the historical
 published mismatches. It cannot resolve their cause.
+
+On divergence, test logs show only allowlisted panel names, counts,
+F1, directed SHD and maximum absolute changes in forecast MAE and RMSE
+across identically bound requests. The two observed digest manifests
+and all graded reports remain in the private test output directory.
+Retain these artifacts under their original access policy. A small
+metric difference never changes the verdict on byte equality.

@@ -117,7 +117,8 @@ def frozen_pilot():
     py_test(
         name = "linux_replay",
         size = "large",
-        srcs = ["ledger.py", "linux_replay.py"],
+        srcs = ["diagnostics.py", "ledger.py", "linux_replay.py"],
+        deps = ["@pip//pydantic"],
         imports = ["../.."],
         data = reports + smoke + [
             _RIVER + "smoke.sha256",

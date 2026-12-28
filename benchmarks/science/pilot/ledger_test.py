@@ -20,7 +20,8 @@ class LedgerTest(unittest.TestCase):
                 f"{sha256(p.read_bytes()).hexdigest()}  ./{p.name}\n"
                 for p in (first, second)
             )
-            self.assertEqual(mismatches(manifest, [first, second]), [])
+            receipt = folder / "observed"
+            self.assertEqual(n                mismatches(manifest, [first, second], evidence=receipt), []n            )n            self.assertEqual(receipt.read_text(), manifest)
             first.write_bytes(b"input")
             second.write_bytes(b"")
             self.assertEqual(
