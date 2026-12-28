@@ -196,21 +196,18 @@ where
         )
         .await
         .map_err(|_| LedgerError::Storage)??;
+        let read =
+            eskg_postgres::admit_current(&study.owner, study.command, pin)
+                .map_err(|_| LedgerError::ScopeConflict)?;
         PgCoupled(&mut conn, &marker)
-            .resume(
-                &study.owner,
-                study.command,
-                pin,
-                &permit,
-                async move |conn| {
-                    let row = study
-                        .execution
-                        .worker(conn, &pin.digest, &self.event)
-                        .await
-                        .map_err(|_| Refused)?;
-                    action(row).await.map_err(|_| Refused)
-                },
-            )
+            .resume(read, &permit, async move |conn| {
+                let row = study
+                    .execution
+                    .worker(conn, &pin.digest, &self.event)
+                    .await
+                    .map_err(|_| Refused)?;
+                action(row).await.map_err(|_| Refused)
+            })
             .await
             .map_err(|_| LedgerError::ScopeConflict)
     }

@@ -327,6 +327,32 @@ pub(crate) async fn commit<G: Guard>(
     }
 }
 
+/// A live, single-use grant for an authenticated current read. Bind the
+/// operation synchronously so its lifetime includes the entire transaction.
+pub struct Current<'a, G> {
+    command: &'a Command,
+    pinned: Head,
+    guard: G,
+}
+
+/// Acquire the owner's guard over the exact command and current head.
+///
+/// # Errors
+/// Refuses invalid envelopes and any denial by the owner.
+pub fn admit_current<'a, A: crate::Authority>(
+    owner: &'a A,
+    command: &'a Command,
+    pinned: Head,
+) -> Result<Current<'a, A::Permit<'a>>, Refused> {
+    command.validate()?;
+    let guard = owner.admit(command, Action::ReadCurrent(pinned))?;
+    Ok(Current {
+        command,
+        pinned,
+        guard,
+    })
+}
+
 impl<E: PgEffect> crate::PgCoupled<'_, E> {
     /// Resume one already committed local effect. The trusted owner must
     /// authorize the exact callback separately from the journal read.
@@ -339,18 +365,19 @@ impl<E: PgEffect> crate::PgCoupled<'_, E> {
     /// No intermediate result escapes on refusal or uncertain commit.
     pub async fn resume<T>(
         &mut self,
-        owner: &impl crate::Authority,
-        command: &Command,
-        pinned: Head,
+        read: Current<'_, impl Guard>,
         permit: &impl Guard,
         local: impl AsyncFnOnce(&mut PgConnection) -> Result<T, Refused>,
     ) -> Result<T, Refused> {
         if self.0.is_in_transaction() {
             return Err(Refused);
         }
-        command.validate()?;
+        let Current {
+            command,
+            pinned,
+            guard,
+        } = read;
         let action = Action::ReadCurrent(pinned);
-        let guard = owner.admit(command, action)?;
         let envelope = command.envelope()?;
         let op = Operation {
             admitted: Admitted {
