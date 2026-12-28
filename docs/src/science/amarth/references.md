@@ -59,7 +59,13 @@ including adverse results, belong with the [qualification protocol](qualificatio
   Probe changed from 4 true positives, 32 false positives and 5 misses to
   6, 38 and 3. F1 changed from 0.178 to 0.226 while directed SHD rose
   from 36 to 40. Upstream gCastle SHD uses a different convention.
-  The maximum absolute MAE difference across 20 paired forecasts was
-  7.82 × 10⁻¹⁴. Five forecasts were unavailable. Neither a new holdout nor a
-  controlled algorithm change was involved. Preserve both archives and the
-  failed equality checks while isolating the source of the discrepancies.
+  The maximum absolute MAE difference was 7.82 × 10⁻¹⁴ across 20 paired
+  method results from 10 of 15 station windows. Five incomplete-input
+  records represent ten missing method results. One record covers a
+  three-station panel with both methods. This was an exposed regression.
+* [First recalculation](https://app.buildbuddy.io/invocation/9f032816-02d1-442d-a695-500c3b014597)
+  and [second recalculation](https://app.buildbuddy.io/invocation/79a7197a-37d1-4387-aec4-ce5a7971db62)
+  used the same historical revision. All 13 selected remote actions missed
+  the cache in both runs and produced identical digests across runs. Only
+  seven have corresponding historical digests. One matched and six differed.
+  Repetition on Linux leaves the original discrepancy unresolved.
