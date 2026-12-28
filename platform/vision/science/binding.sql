@@ -30,4 +30,23 @@ CREATE POLICY study_execution_scope ON public.pipeline_executions
         study_domain IS NULL OR
         study_domain = NULLIF(pg_catalog.current_setting('app.eskg_domain', TRUE), '')
     );
+
+-- Returning a bound row to the ordinary replay namespace would let an old
+-- receipt bypass current-head verification. Supersede by a new execution.
+CREATE FUNCTION public.vision_preserve_study_binding()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY INVOKER
+SET search_path = pg_catalog, pg_temp
+AS $preserve$
+BEGIN
+    RAISE EXCEPTION 'immutable study execution' USING ERRCODE = '23514';
+END
+$preserve$;
+
+REVOKE ALL ON FUNCTION public.vision_preserve_study_binding() FROM PUBLIC;
+CREATE TRIGGER preserve_study_binding
+    BEFORE UPDATE OR DELETE ON public.pipeline_executions
+    FOR EACH ROW WHEN (OLD.study_domain IS NOT NULL)
+    EXECUTE FUNCTION public.vision_preserve_study_binding();
 COMMIT;

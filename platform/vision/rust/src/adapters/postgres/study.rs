@@ -72,6 +72,12 @@ impl<'a> StudyExecution<'a> {
                        WHERE polrelid=e.tableoid AND polname='study_execution_scope'
                          AND NOT polpermissive AND polcmd='*'
                    )
+                   AND EXISTS (
+                       SELECT FROM pg_catalog.pg_trigger
+                       WHERE tgrelid=e.tableoid AND tgname='preserve_study_binding'
+                         AND tgenabled IN ('O','A')
+                         AND tgfoid='public.vision_preserve_study_binding()'::regprocedure
+                   )
              ) AND CASE WHEN $10::bytea IS NULL THEN
                  NOT sink_effect_committed AND effect_marker_xid IS NULL
                  AND effect_result IS NULL AND study_anchor IS NULL
