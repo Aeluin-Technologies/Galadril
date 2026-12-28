@@ -59,8 +59,9 @@ serves as an input to estimation.
 
 Source currency is separate from scientific support. A revised file makes
 this evidence obsolete for that revision while preserving the original
-result. No cross-service authentication, GOL attestation, identity inference
-or Vision publication is claimed.
+result. The receipt test below concerns contract and lineage checks only.
+Cross-service authentication, identity inference and Vision publication
+remain outside this study.
 
 ## What survives a read?
 
@@ -72,7 +73,7 @@ It preserves the original archive as UTF-8 and presents the source and
 protocol digests with 18 allocations in report order. Each allocation
 contains four physical row and column pairs, in increasing dose order.
 
-The test-only [Rust reader](tests/receipts/main.rs) trusts the pinned
+The test-only [Rust reader](tests/receipts/peer.rs) trusts the pinned
 public fixtures independently of the submitted document. It
 [indexes the original TSV](tests/receipts/layout.rs) by whole plot and
 dose, checks all 18 differences and builds the expected sequence of
@@ -90,4 +91,25 @@ The controlled authority checks these roots, one slot obligation and the
 request at both read and release. A failure in any slot withholds the
 entire acknowledgment. This establishes agreement with a public reference.
 The reader cannot authenticate a live issuer or distinguish a replayed
-matching submission from a freshly generated one. No result is published.
+matching submission from a freshly generated one. This reader emits a
+test acknowledgment only.
+
+## What survives a correction?
+
+The [private publication test](../eskg/postgres/tests/science.rs) starts
+the actual [Amarth producer](tests/replay_trial.py) on the same worker.
+It sends the original presentation and a second synthetic result to the
+GOL reader before recording either in an isolated ESKG journal.
+
+The second input changes grain from 20 to 21 lb at row 16, column 3 and
+the corresponding fourfold yield from 80 to 84. This is a simulated change
+to one control subplot. The original source and archive remain pinned.
+The first pair loses one pound of difference, so the new estimate must be
+11 − 1/18 lb. The other 17 differences and the conditional randomization
+p-value remain unchanged. The alternate result always carries synthetic
+origin. There is no evidence for a transcription error in the original.
+
+The [ESKG adapter](../eskg/science/README.md) binds all three result roles,
+including intermediate allocations and their guards, into one activation.
+The test checks denial at commit, reconnects and checks both versions.
+An authenticated production issuer and cross-service fencing remain open.

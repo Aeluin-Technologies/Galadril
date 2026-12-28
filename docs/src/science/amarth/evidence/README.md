@@ -1,0 +1,105 @@
+# Paired provider evaluations and private study admission
+
+All recorded tests ran on BuildBuddy with test result caching disabled.
+[Artifact digests](artifacts.tsv) bind the child invocation, source commit,
+Git tree, target, file size and SHA-256. The parent runner starts from
+886ab416, applies the patch, verifies the Git tree and supplies the tested
+commit as child metadata. These are measurements of separate revisions.
+The test gate reports replay integrity. Publication, performance and
+scientific acceptance have independent criteria.
+
+## Static discovery
+
+[Protocol](../../../../../platform/amarth/tests/static_panel/README.md)
+at be31c8d53. First [execution](https://app.buildbuddy.io/invocation/5de73f67-baf2-4ee4-999b-d84543b8a0f5)
+at 2f2a9ad4f. [Accounting replay](https://app.buildbuddy.io/invocation/7e9d399c-baf4-4687-a2f1-f3a03eaaa9b7)
+at 3f01a6730 after review. The common trial and summary fields agree
+except elapsed times. The replay retains independent adapter and reference
+outcomes even on errors. Both runs use the same split.
+
+There are six scenarios, 100 independent draws each, three paired methods
+per draw and 2,048 units before any selection. All 1,000 admissible adapter
+matrices match the respective direct causal-learn 0.1.4.8 calls. All 800
+expected design refusals skipped both searches. The calls share the same
+scientific implementation. Ground-truth scores use separately specified
+partial graph classes. No GOL or external authority participates here.
+
+| Method | Strong skeleton F1 | Strong compelled mark F1 | Weak skeleton F1 | Weak compelled mark F1 |
+|---|---:|---:|---:|---:|
+| PC | 0.9885 | 0.9851 | 0.9950 | 0.6767 |
+| FCI | 0.9885 | 0.9802 | 0.9950 | 0.5861 |
+| GES | 0.9950 | 0.9917 | 0.9983 | 0.7667 |
+
+All three methods meet the prespecified 0.85 and 0.80 thresholds on the
+strong primary case. On the weak case all three retain adjacency accuracy
+while losing many compelled marks. There is no promotion on that profile.
+The chain has no compelled marks, so its mark F1 is undefined. FCI recovered
+all scored marks in the four-variable latent case. That observation does
+not identify a particular latent factor. The endpoints of a PAG and a CPDAG
+have different meanings. Avoid ranking the methods by pooled mark F1.
+
+## Heterogeneous effects
+
+[Protocol](../../../../../benchmarks/science/amarth_calibration/README.md)
+at 4eeb56b63. The [first regression](https://app.buildbuddy.io/invocation/73d26ae6-098f-47f1-a176-422dec81ba3d)
+at 0498ea741 and its [accounting replay](https://app.buildbuddy.io/invocation/0d03f2d6-d80b-40b0-948e-e29427467494)
+at a58354c71 each use the same 100 draws per surface. The latter preserves
+valid point estimates if a single inference operation fails. The separate
+[calibration split](https://app.buildbuddy.io/invocation/74d193d4-017c-4949-b5d5-ea210742439f)
+at a58354c71 has 2,000 independent draws per surface. Each draw uses 2,000
+randomized units. Amarth and direct EconML share the historical two-fold,
+32-tree LinearDML design. No GOL or embedding model runs in this comparison.
+
+| Conditional effect | Mean error | RMSE of observed-X average | PEHE | Direct 95% interval coverage for observed-X average |
+|---|---:|---:|---:|---:|
+| 0 | −0.00090 | 0.05446 | 0.07871 | 1,895 / 2,000 |
+| 1 + X | +0.00173 | 0.05430 | 0.07884 | 1,901 / 2,000 |
+
+All 4,000 comparisons returned points and matched within 1e-10. Maximum
+observed numerical difference was 8.89e-16 or less. Under the null, 105
+of 2,000 tests rejected at 5% (5.25%, Wilson 95% interval 4.36–6.32%).
+The median absolute standardized bias was 0.02425 on the mean and 0.01029
+on the slope. All four upper paired bootstrap bounds were below zero for
+the declared 1.05 margin. This comparison checks the same LinearDML model
+through two call paths. It does not choose between estimators.
+
+**Amarth interval calibration remains unavailable.** The adapter exposes no
+intervals. The direct provider's coverage cannot fill these six missing
+cells. The calibration verdict remains unavailable despite numerical
+agreement. Nonrandom assignment, nonempty adjustment sets, weak overlap,
+the four-estimator comparison and operational performance remain open.
+
+## Private study with GOL
+
+[Combined test](https://app.buildbuddy.io/invocation/87b437db-f5a7-43a4-ac62-3cac7827d07b)
+at 1443e2276 runs [the paired trial](../../../../../platform/amarth/PAIRED_RESULT.md)
+and one synthetic correction. Each goes through three GOL reviews of a
+72-occurrence roster. The private PostgreSQL journal preserves the two
+activations across a new connection. The owner fixture simulates grants
+and denials. See the [security boundary](../../../../../platform/eskg/science/README.md).
+
+The recorded observation for both studies was 20.465 s for Python startup
+and provider replay and 40.61 ms for the Rust layout, GOL reads and dossier
+assembly. The first successful recording took 17.01 ms, activation 14.13 ms
+and the two recovery operations together 34.44 ms. These are single elapsed
+times on a shared test worker. Provisioning, unsuccessful operations and
+the simulated correction's writes are outside those intervals. No isolated
+GOL latency, percentile or reference hardware claim follows.
+
+[Negative controls](https://app.buildbuddy.io/invocation/129c0ff3-73f3-4e75-b654-cd9aa6c5a56e)
+reproduced an exchange of control and seal and a mismatch in information
+flow. A [further test](https://app.buildbuddy.io/invocation/2e799e72-4020-480d-87e1-4a0105eb87c8)
+caught reuse of a role seal. The combined test includes all three fixes.
+There is no service-level publication, automatic revision selection or
+authorization to release a result.
+
+## Worker accounting
+
+The scheduling request on a BuildBuddy controller is insufficient evidence
+for its remote tests. The worker samples at b16affc11 showed only three
+affinity CPUs and a 45 GiB memory limit in both provider replays. The
+reference request now applies to the actual test action. The subsequent
+[static replay](https://app.buildbuddy.io/invocation/c80c5e42-dd16-40a1-8a02-61c1abe56996)
+at 5b7e70a82 still had three affinity CPUs and a 45 GiB limit. Verify the
+private worker file alongside the controller logs before reporting any
+reference timing. A new measurement on the same split remains a replay.
