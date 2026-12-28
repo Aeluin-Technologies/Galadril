@@ -16,6 +16,8 @@ from pydantic import (
 from tigramite.independence_tests.parcorr import ParCorr
 from tigramite.rpcmci import RPCMCI
 
+from amarth.discovery.breaks import BreakDesign as BreakDesign
+from amarth.discovery.breaks import screen_break as screen_break
 from amarth.discovery.temporal import Column, Sample, prepare_series, read_cube
 
 
