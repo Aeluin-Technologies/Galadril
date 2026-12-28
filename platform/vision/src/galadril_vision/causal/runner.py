@@ -992,7 +992,7 @@ async def _admit_predecessor(
     ):
         raise GolDenied("Invalid investigation predecessor")
     return await _owned_thread(
-        Predecessor.bind, effect, previous, plan, bucket_seconds
+        Predecessor.bind, effect, previous, plan, bucket_seconds, key
     )
 
 

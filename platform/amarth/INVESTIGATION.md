@@ -103,6 +103,13 @@ lookup, search across principals or fallback on missing authority.
   of both documents can verify the historical decision. No plan grants
   access and prior advice never serves as input to a later decision.
 
+For an audit of A → B → C, call `replay_revision` separately on A → B
+and B → C with the authorized key of each parent and the original bytes
+of each document. The second check alone does not certify the first.
+New revisions require a plan before fitting. Legacy documents without
+a plan remain readable but cannot certify their incoming transition.
+This replay checks the planning decision, not statistical replication.
+
 Controls include marginal, conditional and observationally indistinguishable
 rivals, a screened shared latent, an invalidated candidate, changed
 assumptions, ordering, a substituted parent and recomputed false advice.

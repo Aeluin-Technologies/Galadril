@@ -30,7 +30,13 @@ from amarth.inquiry import RevisionPlan, propose
 from amarth.observations import ObservationWindow
 from amarth.structural import AdditiveModel, ConditionalEffect
 
-__all__ = ["Investigation", "Report", "investigate", "plan_revision"]
+__all__ = [
+    "Investigation",
+    "Report",
+    "investigate",
+    "plan_revision",
+    "replay_revision",
+]
 
 
 def _comparison_refusal(
@@ -272,6 +278,30 @@ def plan_revision(
     )
 
 
+def replay_revision(parent_run: str, parent_raw: str, child_raw: str) -> Report:
+    """Recompute one transition after the host has authorized both exact documents.
+
+    The parent run key must come from the authenticated read. No earlier
+    transition is verified transitively and no fitted effect is re-estimated.
+    """
+    encoded = child_raw.encode()
+    if len(encoded) > 1_048_576:
+        raise ValueError("Expected bounded study successor")
+    child = Report.model_validate_json(encoded, strict=True)
+    if (
+        child.plan.previous_run != parent_run
+        or child.methods != method_identity(child.plan)
+    ):
+        raise ValueError("Incompatible study successor")
+    expected = plan_revision(child.plan, child.bucket_seconds, parent_raw)
+    if (
+        child.dossier.revision_plan != expected
+        or child.dossier.predecessor != expected.predecessor
+    ):
+        raise ValueError("Invalid revision plan")
+    return child
+
+
 def investigate(
     plan: Investigation,
     window: ObservationWindow,
@@ -281,6 +311,10 @@ def investigate(
     revision_plan: RevisionPlan | None = None,
 ) -> Report:
     """Run bounded discovery and test only explicitly hypothesized mechanisms."""
+    if (plan.previous_run is None) != (
+        revision_plan is None
+    ) or predecessor != (revision_plan.predecessor if revision_plan else None):
+        raise ValueError("Missing or incompatible revision plan")
     engines = configured_methods(plan) if methods is None else methods
     names = {engine.contract.name for engine in engines}
     if not engines or SEARCH.name in names or len(names) != len(engines):
