@@ -708,6 +708,33 @@ def test_independent_units_are_paired_within_one_record() -> None:
             _plan(**invalid)
 
 
+@pytest.mark.parametrize("block", [1, 5])
+def test_refits_preserve_joint_uncertainty_and_factual_residuals(
+    block: int,
+) -> None:
+    """Keep factual attribution fixed when the resampling budget changes."""
+    window = _window(321)
+    reports = [
+        investigate(_plan(block_size=block, resamples=count), window)
+        for count in (32, 96)
+    ]
+    first, second = reports
+    for left, right in zip(first.records, second.records, strict=True):
+        if left.kind in ("mechanism", "attribution"):
+            assert left == right
+        if left.kind in (
+            "total",
+            "direct",
+            "indirect",
+            "intervention",
+            "counterfactual",
+        ):
+            assert left.value == right.value
+            assert left.lower is not None and left.upper is not None
+            assert right.lower is not None and right.upper is not None
+            assert (left.lower, left.upper) != (right.lower, right.upper)
+
+
 def test_warm_study_measurements() -> None:
     """Report repeatable one-worker timings beside the structural recovery oracle."""
     window = _window(500)
