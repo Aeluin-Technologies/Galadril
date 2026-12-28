@@ -396,10 +396,6 @@ impl GolService {
         key: &str,
         fields: impl Iterator<Item = &'a str>,
     ) -> Result<()> {
-        let Reference::Symbol(symbol) = &receipt.target else {
-            anyhow::bail!("Expected signed record")
-        };
-        ensure!(reference_key(&receipt.target) == key, "Wrong signed target");
         let (module, _) = key.split_once("::").context("Unknown target")?;
         let ontology = self
             .backend()?
@@ -407,6 +403,19 @@ impl GolService {
             .module_owners
             .get(&module.parse()?)
             .map_or_else(|| module.to_owned(), ToString::to_string);
+        Self::record_reads(ontology, receipt, key, fields)
+    }
+
+    fn record_reads<'a>(
+        ontology: String,
+        receipt: &mut LabelReceipt,
+        key: &str,
+        fields: impl Iterator<Item = &'a str>,
+    ) -> Result<()> {
+        let Reference::Symbol(symbol) = &receipt.target else {
+            anyhow::bail!("Expected signed record")
+        };
+        ensure!(reference_key(&receipt.target) == key, "Wrong signed target");
         let mut read = Dependency {
             ontology,
             target: key.to_owned(),
@@ -822,6 +831,99 @@ mod tests {
         Evidence, StoredObservation, StoredSource, instance_digest, project,
         validate_selection,
     };
+
+    #[test]
+    fn study_input_retains_the_original_revision_across_descendants()
+    -> Result<()> {
+        use std::collections::BTreeSet;
+
+        use galadril_ontology::{
+            Classification, ModuleVersion, Reference, Version,
+        };
+
+        use super::super::{
+            Flow, Operation, ReceiptScope, ReceiptSigner, RequestedEffect,
+        };
+
+        let signer = ReceiptSigner::new(&[21; 32])?;
+        let target: Reference = ModuleVersion::new(
+            "fixture.study".parse()?,
+            Version::new(1, 0, 0),
+        )
+        .reference("CausalRun".parse()?)
+        .into();
+        let key = super::reference_key(&target);
+        let mut lineage = BTreeSet::new();
+        for generation in 1..=3 {
+            let instance = format!("run_{generation}");
+            let revision = format!("revision_{generation}");
+            let value = json!({"cache_key":format!("{generation:064x}"),"status":"success","target":"entity:e","investigation":"signed"});
+            let token = signer
+                .batch()
+                .prepare(
+                    &ReceiptScope {
+                        tenant: "tenant_a",
+                        target: &target,
+                        instance_id: &instance,
+                        generation: "abcdef0123456789abcdef0123456789",
+                        source_revision: &revision,
+                        dependencies: &lineage,
+                        lineage: None,
+                    },
+                    &Flow::new(Classification::Restricted),
+                    &value,
+                )?
+                .publish()?;
+            let mut receipt =
+                signer.verify(&token, "tenant_a", &instance, &value)?;
+            assert!(receipt.dependencies == lineage);
+            let mut changed = value.clone();
+            changed["investigation"] = json!("replacement");
+            assert!(
+                signer
+                    .verify(&token, "tenant_a", &instance, &changed)
+                    .is_err()
+            );
+            assert!(
+                signer
+                    .verify(&token, "tenant_b", &instance, &value)
+                    .is_err()
+            );
+            let read: RequestedEffect = serde_json::from_value(json!({
+                "operation":"read", "target":key, "purpose":"causal_analysis", "destination":"causal_state",
+                "instanceId": instance, "receipt":token, "proposal":value
+            }))?;
+            receipt.dependencies.insert(
+                super::study_input(&read)?
+                    .ok_or_else(|| anyhow::anyhow!("Missing input pin"))?,
+            );
+            super::GolService::record_reads(
+                "fixture.study".into(),
+                &mut receipt,
+                &key,
+                read.read_fields()?,
+            )?;
+            lineage = receipt.dependencies;
+            assert_eq!(lineage.len(), 6 * generation);
+            assert_eq!(
+                lineage
+                    .iter()
+                    .filter(|d| d.revision == "revision_1" &&
+                        d.instance_id == "run_1" &&
+                        d.operation == Operation::Read)
+                    .count(),
+                5
+            );
+            assert_eq!(
+                lineage
+                    .iter()
+                    .filter(|d| d.target == "stored:study_input")
+                    .count(),
+                generation
+            );
+        }
+        Ok(())
+    }
 
     #[test]
     fn study_input_requires_the_complete_signed_scope() -> Result<()> {
