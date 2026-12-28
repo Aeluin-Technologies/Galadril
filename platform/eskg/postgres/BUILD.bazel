@@ -60,12 +60,14 @@ rust_binary(
             "requires-docker",
         ],
         deps = _TEST_DEPS + {
+            "science": ["//platform/amarth/tests:paired_fixture", "//platform/eskg/science"],
             "maintenance": ["//platform/eskg/gol", "@crates//:galadril-ontology"],
             "workflows": ["//platform/eskg/gol", "//platform/eskg/scenarios:producer_histories", "@crates//:galadril-ontology"],
         }.get(name, []),
     )
     for name, extra_sources, tools in [
         ("protocol", [], []),
+        ("science", [], []),
         ("revocation", [], []),
         ("maintenance", [], []),
         ("workflows", [], []),
