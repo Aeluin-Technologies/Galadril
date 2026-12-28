@@ -42,5 +42,6 @@ py_test(
     deps = [
         ":panel",
         "//benchmarks/eskg/capacity:resources",
+        "//benchmarks/science:evidence",
     ],
 )

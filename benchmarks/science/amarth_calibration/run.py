@@ -1,16 +1,14 @@
 """Archive complete test-only panels before checking adapter discrepancies."""
 
 import json
-import os
 import sys
 from dataclasses import asdict
 from hashlib import sha256
-from pathlib import Path
 from resource import RUSAGE_SELF, getrusage
 from statistics import median
 
 import numpy as np
-from eskg.capacity.resources import emit, sample
+from eskg.capacity.resources import sample
 
 from science.amarth_calibration.experiment import (
     DIGEST,
@@ -27,6 +25,7 @@ from science.amarth_calibration.verdict import (
     panel,
     threshold,
 )
+from science.evidence import create, publish
 
 
 def _paired(
@@ -69,11 +68,14 @@ def _median_bias(cells: list[Summary], *, slope: bool) -> float | None:
     return median(biases)
 
 
-def _run(phase: str, output: Path) -> None:
+def _run(phase: str) -> None:
     design = load()
-    emit("worker", sample())
+    publish(
+        "worker.json",
+        json.dumps(sample(), sort_keys=True, allow_nan=False).encode("ascii"),
+    )
     count = design.replicates[phase]
-    (output / "protocol.json").write_bytes(MANIFEST.read_bytes())
+    publish("protocol.json", MANIFEST.read_bytes())
     report: dict[str, object] = {"protocol_sha256": DIGEST, "phase": phase}
     cells: dict[str, list[Summary]] = {"amarth": [], "official": []}
     discordant = False
@@ -81,12 +83,16 @@ def _run(phase: str, output: Path) -> None:
     criteria: dict[str, Decision] = {}
     for surface in design.surfaces:
         trials: list[Trial] = []
-        path = output / f"{surface}.jsonl"
-        with path.open("x", encoding="ascii") as stream:
+        digest = sha256()
+        with create(f"{surface}.jsonl") as stream:
             for index in range(count):
                 trial = run_trial(design, phase, surface, index)
-                print(json.dumps(asdict(trial), allow_nan=False), file=stream)
+                data = (
+                    json.dumps(asdict(trial), allow_nan=False) + "\n"
+                ).encode("ascii")
+                stream.write(data)
                 stream.flush()
+                digest.update(data)
                 trials.append(trial)
         if len({t.inputs_sha256 for t in trials}) != count:
             raise ValueError("Repeated synthetic panel")
@@ -114,7 +120,7 @@ def _run(phase: str, output: Path) -> None:
             criteria[f"{surface}.paired.{target}"] = threshold(phase, bound, 0)
         report[surface] = {
             "population_ate": float(surface == "linear"),
-            "panel_sha256": sha256(path.read_bytes()).hexdigest(),
+            "panel_sha256": digest.hexdigest(),
             "amarth": asdict(amarth),
             "official": asdict(direct),
             "max_abs_delta": max(deltas, default=None),
@@ -148,7 +154,7 @@ def _run(phase: str, output: Path) -> None:
     report["inference_failures"] = extraction_errors
     report["linux_peak_rss_kib"] = getrusage(RUSAGE_SELF).ru_maxrss
     serialized = json.dumps(report, allow_nan=False, sort_keys=True)
-    (output / "summary.json").write_text(serialized + "\n", encoding="ascii")
+    publish("summary.json", (serialized + "\n").encode("ascii"))
     print(serialized, flush=True)
     if discordant or extraction_errors:
         raise ValueError("Incomplete or discordant replay. See summary.json")
@@ -156,4 +162,4 @@ def _run(phase: str, output: Path) -> None:
 
 if __name__ == "__main__":
     _, registered_phase = sys.argv
-    _run(registered_phase, Path(os.environ["TEST_UNDECLARED_OUTPUTS_DIR"]))
+    _run(registered_phase)
