@@ -1444,6 +1444,7 @@ pipeline_e2e_test(
         "//platform/plugin_runtime:instances",
         "//platform/plugin_sdk",
         "//platform/vision/src/galadril_vision/knowledge",
+        "//platform/vision/src/galadril_vision/knowledge:postgres",
         "//tests/e2e/fixtures/paths:host",
         "@pip//httpx",
         "@pip//psycopg",

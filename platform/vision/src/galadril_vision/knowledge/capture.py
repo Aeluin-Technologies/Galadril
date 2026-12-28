@@ -15,6 +15,38 @@ from pydantic import JsonValue
 from galadril_vision.knowledge.host import _review
 
 
+def _validated_inference(result: StepResult) -> StepResult:
+    """Require a released, completed inference without transient authority."""
+    event = StepResult.model_validate(result.model_dump())
+    route = event.pipeline.split("/")
+    record = event.output.get("record")
+    data = event.output.get("data")
+    if (
+        len(route) != 3
+        or not all(route)
+        or route[0] != event.tenant_id
+        or event.step_type is not StepType.INFERENCE
+        or event.status is not EventStatus.COMPLETED
+        or event.failure is not None
+        or event.error_type is not None
+        or event.error_message is not None
+        or event.admission is not None
+        or event.command_id.int == 0
+        or event.correlation_id.int == 0
+        or not isinstance(record, dict)
+        or record.get("tenant_id") != event.tenant_id
+        or not isinstance(record.get("storage_path"), str)
+        or not record.get("storage_path")
+        or not isinstance(data, dict)
+        or not isinstance(data.get("model_name"), str)
+        or not data.get("model_name")
+        or not isinstance(data.get("prediction"), dict)
+        or not data.get("prediction")
+    ):
+        raise InstanceRejected()
+    return event
+
+
 @dataclass(frozen=True, slots=True, repr=False)
 class Capture:
     """Private comparison pin, never a grant or an assertion of model accuracy.
@@ -31,33 +63,9 @@ class Capture:
     def review(cls, result: StepResult, approved: InstanceCommit) -> "Capture":
         """Pin the complete publication, source, model output and host command."""
         try:
-            event = StepResult.model_validate(result.model_dump())
+            event = _validated_inference(result)
             command = InstanceCommit.model_validate(approved)
-            route = event.pipeline.split("/")
-            record = event.output.get("record")
-            data = event.output.get("data")
-            if (
-                len(route) != 3
-                or not all(route)
-                or route[0] != event.tenant_id
-                or event.step_type is not StepType.INFERENCE
-                or event.status is not EventStatus.COMPLETED
-                or event.failure is not None
-                or event.error_type is not None
-                or event.error_message is not None
-                or str(event.event_id) != command.request_id
-                or event.command_id.int == 0
-                or event.correlation_id.int == 0
-                or not isinstance(record, dict)
-                or record.get("tenant_id") != event.tenant_id
-                or not isinstance(record.get("storage_path"), str)
-                or not record.get("storage_path")
-                or not isinstance(data, dict)
-                or not isinstance(data.get("model_name"), str)
-                or not data.get("model_name")
-                or not isinstance(data.get("prediction"), dict)
-                or not data.get("prediction")
-            ):
+            if str(event.event_id) != command.request_id:
                 raise InstanceRejected()
             envelope = json.dumps(
                 [

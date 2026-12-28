@@ -18,3 +18,17 @@ py_library(
         "@pip//pydantic",
     ],
 )
+
+py_library(
+    name = "postgres",
+    srcs = ["postgres.py"],
+    imports = ["../.."],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":knowledge",
+        "//platform/pipeline/src/galadril_pipeline",
+        "//platform/plugin_runtime:instances",
+        "@pip//psycopg",
+        "@pip//psycopg_binary",  # keep
+    ],
+)

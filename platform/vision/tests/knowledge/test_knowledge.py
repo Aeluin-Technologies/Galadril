@@ -205,6 +205,7 @@ class KnowledgeTests(IsolatedAsyncioTestCase):
             {"tenant_id": "other"},
             {"pipeline": "tenant/route/other"},
             {"status": "failed"},
+            {"admission": "transient-authority"},
             {"output": {}},
             {"event_id": self.row.instance_id},
         ):

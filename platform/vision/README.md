@@ -263,3 +263,32 @@ withhold the answer and reconcile the separately committed observation.
 The host owns withdrawal of previously approved disclosures. The helper
 does not create a subscription or automatically convert predictions into
 facts.
+
+For the native Vision ledger use
+`//platform/vision/src/galadril_vision/knowledge:postgres`. Keep the
+authorization callback and the publication coordinates in the trusted
+host. Use the existing tenant transaction and an independently reviewed
+source path. Open a new transaction for each resolution.
+
+```python
+from galadril_vision.knowledge.postgres import read_inference
+
+async def resolve_authorized_result():
+    async with postgres.tenant_connection(review.tenant_id) as connection:
+        return await read_inference(
+            connection, notification,
+            tenant_id=review.tenant_id,
+            pipeline_id=review.pipeline_id,
+            revision=review.published_revision_id,
+            step=review.step,
+            storage_path=review.source_path,
+            authorize=review.reauthorize_transfer,
+        )
+```
+
+The callback checks the same caller, publication, source, model and
+destination before the query and again before disclosure. The adapter
+requires active row security, an exact leased completion and a matching
+native result wire and JSON audit row. It refuses ambiguous or legacy
+entries, transient admissions and mismatched notifications. Never use a
+maintenance role or derive a transfer grant from a Kafka message.

@@ -53,3 +53,10 @@ the actual stored event and source grants and approves the corresponding
 edge. Repeating the approved command must yield one revision and one
 publication. The plugin worker and approval host run in the test process.
 These checks do not measure prediction quality or production deployment.
+
+The PostgreSQL resolver runs as galadril_app with the tenant bound inside
+a read-only transaction. Compare the active published revision through
+Gateway and check both raw and pipeline permissions in SpiceDB. Require
+refusal for a different database scope, a changed notification and a
+simulated withdrawal between admission and release. A separate privileged
+probe counts revisions and activations after retry.
