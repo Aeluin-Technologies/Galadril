@@ -187,7 +187,9 @@ class RunnerTest(unittest.TestCase):
                 lambda a, p, k: 1.0,
             )
 
-    def test_projection_refuses_linked_partition_and_existing_output(self) -> None:
+    def test_projection_refuses_linked_partition_and_existing_output(
+        self,
+    ) -> None:
         root = self.directory / "batches"
         root.mkdir()
         partition = root / "0"
