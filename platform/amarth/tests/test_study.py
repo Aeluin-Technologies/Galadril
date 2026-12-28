@@ -319,6 +319,41 @@ def test_conditional_effect_rejects_deterministic_joint_assignment(
     )
 
 
+@pytest.mark.parametrize("both_arms", [False, True])
+def test_conditional_effect_requires_the_requested_contrast_in_each_cell(
+    both_arms: bool,
+) -> None:
+    """Keep balanced cells, including a reverse contrast away from zero."""
+    window = _window(768)
+    samples: list[Observation] = []
+    for i, row in enumerate(window.observations):
+        z, m = float(i % 2), float((i // 2) % 2)
+        x = 2.0 + (i // 4) % 3
+        if not both_arms and z == m == 1.0 and x == 4.0:
+            x = 3.0
+        y = (2 + 3 * z) * x + z + m + i / 10000.0
+        samples.append(
+            row.model_copy(
+                update={"scalar_values": {"z": z, "m": m, "x": x, "y": y}}
+            )
+        )
+    graph = _graph("adjusted", "zx zy mx my xy")
+    graph["assumptions"] = _DML_ASSUMPTIONS
+    plan = _plan(graphs=[graph], modifier="z", control=4.0, intervention=2.0)
+    report = investigate(
+        plan, window.model_copy(update={"observations": tuple(samples)})
+    )
+    if both_arms:
+        assert _value(report, "total") == pytest.approx(-7.0, abs=0.3)
+    else:
+        assert any(
+            row.status == "abstained"
+            and row.detail == "outside_adjustment_support"
+            for row in report.records
+        )
+        assert not any(row.kind == "total" for row in report.records)
+
+
 def test_cross_fit_rejects_replayed_observation_at_a_later_tick() -> None:
     """A later timestamp does not make an already admitted record independent."""
     plan = _plan(graphs=[_conditional_graph()], modifier="z")
