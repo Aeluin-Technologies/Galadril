@@ -165,3 +165,14 @@ A difference in BLAS output still fails exact reproduction. No adjustment
 of the stored reference is allowed. Use a fresh action cache namespace or
 disable remote cache reads for an independent cold rerun. The upstream
 causRCA reference controls are a separate comparison.
+
+Add `//benchmarks/science/pilot:upstream_replay` for both gCastle reports
+and the 12 aggregate ranking records over all cases and test subsets.
+The same reviewed source slices as `causrca_eval/official.sh` run with
+the locked repository Python dependencies. One more public network action
+downloads the pinned definitions from GitHub and gCastle 1.0.4 from PyPI.
+Private projection writes anonymous prefix CSVs for 18 separate model
+actions (two modes, three systems, three splits). Only the expert mode
+receives the prior graph. The grader alone combines rankings, private
+truth and published metrics. Exact reproduction includes the historical
+published mismatches. It cannot resolve their cause.

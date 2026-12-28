@@ -1,6 +1,6 @@
 load("@rules_python//python:defs.bzl", "py_library", "py_test")
 
-exports_files(["inference.sb", "official.sh", "worker.py"])
+exports_files(["inference.sb", "official.sh", "worker.py", "baseline.jsonl"])
 
 py_library(
     name = "causrca_eval",
@@ -38,4 +38,11 @@ py_test(
         "//benchmarks/science/causrca",
         "@pip//pydantic",
     ],
+)
+
+py_binary(
+    name = "project",
+    srcs = ["project.py"],
+    visibility = ["//benchmarks/science/pilot:__pkg__"],
+    deps = [":causrca_eval"],
 )
