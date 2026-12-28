@@ -131,6 +131,11 @@ async fn publication_survives_retry_and_preserves_history() -> Result<()> {
         anyhow::bail!("missing original")
     };
     let activated = activate.elapsed();
+    let prior = Action::ReadCurrent(original.head);
+    ensure!(
+        transact(&mut journal, &approved, &first, prior).await? ==
+            State::Active(original.clone())
+    );
     let second = command(&new, original.head)?;
     let next = Verified::new(&host, &new);
     ensure!(
@@ -141,6 +146,17 @@ async fn publication_survives_retry_and_preserves_history() -> Result<()> {
     let at = transact(&mut journal, &next, &second, Action::Record)
         .await?
         .recorded_at();
+    // The correction exists even though its replacement estimate does not.
+    // A caller asking for the current result must wait or abstain.
+    ensure!(
+        transact(&mut journal, &approved, &first, prior)
+            .await
+            .is_err()
+    );
+    ensure!(
+        transact(&mut journal, &approved, &first, Action::Read).await? ==
+            State::Active(original.clone())
+    );
     let revision = new.candidate(at);
     ensure!(
         revision.output != original.result.output &&
@@ -160,6 +176,16 @@ async fn publication_survives_retry_and_preserves_history() -> Result<()> {
     drop(conn);
     let mut reopened = connect(&options).await?;
     let mut journal = PgJournal(&mut reopened);
+    let latest = Action::ReadCurrent(current.head);
+    ensure!(
+        transact(&mut journal, &approved, &first, prior)
+            .await
+            .is_err()
+    );
+    ensure!(
+        transact(&mut journal, &next, &second, latest).await? ==
+            State::Active(current.clone())
+    );
     let read = Instant::now();
     ensure!(
         transact(&mut journal, &next, &second, Action::Read).await? ==
@@ -179,6 +205,11 @@ async fn publication_survives_retry_and_preserves_history() -> Result<()> {
     );
     for denied in [Rights::Historical, Rights::Current] {
         host.deny.set(Some(denied));
+        ensure!(
+            transact(&mut journal, &next, &second, latest)
+                .await
+                .is_err()
+        );
         ensure!(
             transact(&mut journal, &approved, &first, Action::Read)
                 .await
