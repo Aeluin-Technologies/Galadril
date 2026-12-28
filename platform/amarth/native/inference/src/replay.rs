@@ -25,7 +25,7 @@ fn district(graph: &CheckedGraph, active: &Set, node: VariableId) -> Set {
     }
 }
 
-fn descendants(
+pub(super) fn descendants(
     graph: &CheckedGraph,
     random: &Set,
     node: VariableId,
