@@ -86,3 +86,24 @@ py_test(
     legacy_create_init = False,
     deps = [":estimation"],
 )
+
+py_test(
+    name = "study",
+    size = "enormous",
+    srcs = ["grading.py", "study.py"],
+    data = [_READER],
+    env = _ENV,
+    exec_properties = _PRIVATE,
+    legacy_create_init = False,
+    tags = ["manual", "benchmark"],
+    deps = [
+        ":decisions",
+        ":estimation",
+        ":exchange",
+        ":provider",
+        "//benchmarks/eskg/capacity:resources",
+        "//benchmarks/science:evidence",
+        "//benchmarks/science/metrics",
+        "@pip//pydantic",
+    ],
+)

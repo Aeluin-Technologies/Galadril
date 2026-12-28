@@ -45,6 +45,7 @@ class Comparison:
 class Truth:
     """Private grading record. Only the factual readout reaches estimation."""
 
+    pin: str
     assigned: int
     baseline: float
 
@@ -92,8 +93,7 @@ def cohort(
         z = allocate.randrange(2)
         p, q, em, er, ey = (noise.gauss(0, 1) for _ in range(5))
         readout = p + q + em + er
-        rows.append(
-            (_records(source, z, damage, alias), Truth(z, readout / 4 + ey))
-        )
+        comparison = _records(source, z, damage, alias)
+        rows.append((comparison, Truth(comparison.pin(), z, readout / 4 + ey)))
     Random(tape(*prefix, "order")).shuffle(rows)
     return tuple(r for r, _ in rows), tuple(t for _, t in rows)
