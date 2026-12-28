@@ -149,3 +149,8 @@ def score(root: Path, batch: Batch) -> dict[str, float]:
     return TypeAdapter(dict[str, dict[str, FiniteFloat]]).validate_python(
         result.to_dict(), strict=True
     )["Result"]
+
+
+def source_pins() -> dict[str, str]:
+    """Return a detached copy of the exact reviewed upstream source inventory."""
+    return _PINS.copy()

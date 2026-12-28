@@ -59,7 +59,12 @@ def download(url: str) -> Iterator[bytes]:
         with httpx.stream(
             "GET",
             url,
-            headers={"Accept-Encoding": "identity"},
+            headers={
+                "Accept-Encoding": "identity",
+                "User-Agent": (
+                    "Galadril-Science/1.0 (+https://github.com/Aeluin-Technologies)"
+                ),
+            },
             trust_env=False,
             timeout=30,
         ) as response:

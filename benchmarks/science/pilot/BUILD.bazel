@@ -1,5 +1,6 @@
 # gazelle:ignore
 load("@rules_python//python:defs.bzl", "py_binary", "py_library", "py_test")
+load(":replay.bzl", "frozen_pilot", "upstream_controls")
 
 py_library(
     name = "release",
@@ -82,4 +83,31 @@ py_test(
         "//benchmarks/science/river_eval",
         "//benchmarks/science/rivers",
     ],
+)
+
+py_test(
+    name = "ledger_test",
+    size = "small",
+    srcs = ["ledger.py", "ledger_test.py"],
+    main = "ledger_test.py",
+    imports = ["../.."],
+)
+
+py_binary(
+    name = "fetch_model",
+    srcs = ["fetch_model.py"],
+    deps = ["//benchmarks/science:store", "//benchmarks/science/river_eval"],
+)
+
+frozen_pilot()
+
+upstream_controls()
+
+py_test(
+    name = "diagnostics_test",
+    size = "small",
+    srcs = ["diagnostics.py", "diagnostics_test.py"],
+    main = "diagnostics_test.py",
+    imports = ["../.."],
+    deps = ["@pip//pydantic"],
 )

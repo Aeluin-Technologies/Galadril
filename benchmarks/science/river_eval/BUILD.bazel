@@ -33,12 +33,14 @@ py_test(
 
 py_binary(
     name = "cli",
+    visibility = ["//benchmarks/science/pilot:__pkg__"],
     srcs = ["cli.py"],
     deps = [":river_eval"],
 )
 
 py_binary(
     name = "cohort",
+    visibility = ["//benchmarks/science/pilot:__pkg__"],
     srcs = ["cohort.py"],
     deps = [
         ":river_eval",
