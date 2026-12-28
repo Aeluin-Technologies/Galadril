@@ -871,6 +871,65 @@ def test_investigation_keeps_every_test_independent_of_edge_selection() -> None:
             )
 
 
+def test_investigation_rejects_an_incorrect_full_family_adjustment() -> None:
+    """A plausible q >= p cannot stand in for the actual lag-family BH."""
+    data = np.random.default_rng(832).normal(size=(80, 2))
+    index = pd.date_range("2026-01-01", periods=80, freq="s", tz="UTC")
+    frame = pd.DataFrame(data, columns=["x", "y"], index=index)
+    p = np.ones((2, 2, 2))
+    p[:, :, 0] = np.nan
+    p[:, :, 1] = [[0.001, 0.01], [0.1, 0.5]]
+    # Correct all four slots independently of lag zero and edge selection.
+    q = p.copy()
+    q[:, :, 1] = [[0.004, 0.02], [0.4 / 3, 0.5]]
+    wrong = q.copy()
+    wrong[0, 0, 1] = 0.003
+    router = AmarthRouter()
+    with (
+        patch.object(
+            PCMCI,
+            "run_pcmci",
+            return_value={"p_matrix": p, "val_matrix": np.zeros_like(p)},
+        ),
+        patch.object(PCMCI, "get_corrected_pvalues", side_effect=[q, wrong]),
+    ):
+        (report,) = router.discover_pcmci_windows(
+            (frame,), tau_max=1, cadence=timedelta(seconds=1)
+        )
+        with pytest.raises(ValueError, match="BH"):
+            router.discover_pcmci_windows(
+                (frame,), tau_max=1, cadence=timedelta(seconds=1)
+            )
+    tampered = report.cells[0].model_copy(update={"q_value": 0.003})
+    altered = report.model_copy(update={"cells": (tampered, *report.cells[1:])})
+    with pytest.raises(ValueError, match="BH"):
+        type(report).model_validate_json(altered.model_dump_json())
+
+
+def test_investigation_rejects_unsupported_effective_designs() -> None:
+    """Validate measurements and the actual MCI history after 2*tau_max."""
+    rng = np.random.default_rng(832)
+    index = pd.date_range("2026-01-01", periods=80, freq="s", tz="UTC")
+    frame = pd.DataFrame(
+        rng.normal(size=(80, 2)), columns=["x", "y"], index=index
+    )
+    impulse = np.zeros(80)
+    impulse[0] = 1.0
+    invalid = (
+        frame.assign(y=impulse),
+        frame.assign(y=frame["x"] * 2.0),
+        frame.assign(y=np.roll(frame["x"], 1)),
+        frame.assign(y=np.arange(80, dtype=np.int64) + 2**53),
+    )
+    with patch.object(PCMCI, "run_pcmci") as fit:
+        for window in invalid:
+            with pytest.raises(ValueError, match="rank|precision"):
+                AmarthRouter().discover_pcmci_windows(
+                    (window,), tau_max=2, cadence=timedelta(seconds=1)
+                )
+    fit.assert_not_called()
+
+
 def test_investigation_checks_the_whole_panel_before_fitting() -> None:
     """Reject silent axis drift, thinning, truncation and future filling."""
     data = np.random.default_rng(832).normal(size=(80, 2))
