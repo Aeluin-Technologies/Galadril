@@ -83,8 +83,12 @@ evaluation use the archived libraries.
 The primary denominator is 1,024 masks × two questions at X=1. The
 10,240 additional checks exercise the other action and conditioning levels
 and an asymmetric law. For bows the two profiles repeat the same witnesses.
-Repeated checks add no independent observations. A separate verified
-marginal query measures the event mass even when IDC exchanges the event.
+Repeated checks add no independent observations. Conditioning is limited
+to one binary baseline variable C in these five-node graphs. This panel
+cannot establish general IDC correctness. For functional cases only,
+the test compares the exact conditioning mass with a separately verified
+marginal probability of C under intervention, even when IDC exchanges C.
+Obstruction rows check the verdict only and carry no numerical mass.
 A timeout, missing row, altered order, invalid verdict, incomplete distribution
 or absolute error at or above 1e-10 fails the whole test.
 
