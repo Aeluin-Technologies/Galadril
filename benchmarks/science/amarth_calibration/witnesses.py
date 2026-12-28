@@ -301,6 +301,7 @@ def _randomized_panel(
     )
     raw: list[float] = []
     estimates: list[float] = []
+    assigned = np.empty(_SIZE, dtype=np.bool_)
     for _ in range(_REPLICATES):
         x = rng.permutation(levels)
         u = rng.standard_normal(_SIZE)
@@ -309,8 +310,12 @@ def _randomized_panel(
         y = (0.1 if stream == 8 else 1.0) * m + v
         if stream == 9:
             y -= x
-        treated = y.compress(x == request.intervention)
-        control = y.compress(x == request.control)
+        np.equal(x, request.intervention, out=assigned)
+        treated = y.compress(assigned)
+        np.equal(x, request.control, out=assigned)
+        control = y.compress(assigned)
+        if treated.size != _SIZE // 2 or control.size != _SIZE // 2:
+            raise ValueError("Unbalanced randomized cohort")
         result = stats.ttest_ind(
             treated, control, equal_var=True, alternative="two-sided"
         )
