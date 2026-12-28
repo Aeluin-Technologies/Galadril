@@ -36,8 +36,9 @@ def _independent_grid(
         for unit in plan.independent_units
     }
     rows: deque[dict[str, float]] = deque(maxlen=plan.max_samples)
+    positions: deque[int] = deque(maxlen=plan.max_samples)
     seen: set[str] = set()
-    for observation in window.observations:
+    for ordinal, observation in enumerate(window.observations):
         if observation.observation_type != kind or (
             first.node is not None
             and first.node
@@ -49,16 +50,21 @@ def _independent_grid(
             continue
         scalars = observation.scalar_values
         claimed = False
-        for binding in fields.values():
+        for unit, binding in enumerate(fields.values()):
             if all(key in scalars for key in binding.values()):
                 if plan.modifier is not None and not claimed:
                     _claim_record(seen, observation.observation_id)
                     claimed = True
+                # Preserve both original axes even after missingness and tail capping.
+                positions.append(ordinal * len(fields) + unit)
                 rows.append(
                     {name: scalars[key] for name, key in binding.items()}
                 )
     return pd.DataFrame(
-        list(rows), columns=[v.name for v in plan.variables], dtype=float
+        list(rows),
+        index=pd.Index(list(positions), dtype="int64"),
+        columns=[v.name for v in plan.variables],
+        dtype=float,
     )
 
 

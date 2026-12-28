@@ -17,6 +17,8 @@ from pydantic import (
     model_validator,
 )
 
+from amarth.dossier import Digest, Dossier, assemble
+
 type Name = Annotated[str, Field(pattern=r"^[a-zA-Z][a-zA-Z0-9_]{0,62}$")]
 type Scale = Annotated[StrictInt, Field(ge=1, le=96)]
 type Status = Literal[
@@ -250,15 +252,29 @@ class Record(_Contract):
         return self
 
 
-class Report(_Contract):
-    """Archive the complete experiment, evidence identity and versioned results."""
+class Projection(_Contract):
+    """Keep the original v1 analytic projection readable as historical evidence."""
 
     version: Literal[1] = 1
     plan: Investigation
     methods: tuple[Method, ...]
-    evidence: str
-    bucket_seconds: float
+    evidence: Digest
+    bucket_seconds: float = Field(gt=0)
     records: Annotated[tuple[Record, ...], Field(min_length=1, max_length=512)]
+
+
+class Report(Projection):
+    """Require the full proposal set before accepting a study for revision."""
+
+    dossier: Dossier
+
+    @model_validator(mode="after")
+    def check_proposals(self) -> Self:
+        """Recover the independent verdicts and references from archived evidence."""
+        cohorts = tuple(p.cohort for p in self.dossier.proposals)
+        if self.dossier != assemble(self, self.dossier, cohorts):
+            raise ValueError("Inconsistent scientific dossier")
+        return self
 
 
 @dataclass(frozen=True, slots=True)
