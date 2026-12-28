@@ -53,8 +53,8 @@ impl<'a, A: Authority> Study<'a, A> {
         execution: &'a ExecutionCommand,
         cache: Commitment,
     ) -> Result<Self, Refused> {
-        if command.scope.tenant.as_str() != execution.publication().tenant_id()
-            || command.request != activation_request(execution, cache)?
+        if command.scope.tenant.as_str() != execution.publication().tenant_id() ||
+            command.request != activation_request(execution, cache)?
         {
             return Err(Refused);
         }
