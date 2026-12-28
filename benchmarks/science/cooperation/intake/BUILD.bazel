@@ -1,0 +1,50 @@
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
+load("//benchmarks/science:worker.bzl", "REFERENCE_WORKER")
+
+py_library(
+    name = "oracles",
+    testonly = True,
+    srcs = ["equivalence.py", "identification.py"],
+    imports = ["../../.."],
+)
+
+py_test(
+    name = "contract_test",
+    size = "small",
+    srcs = ["contract_test.py"],
+    legacy_create_init = False,
+    deps = [":oracles"],
+)
+
+py_library(
+    name = "providers",
+    testonly = True,
+    srcs = ["providers.py"],
+    imports = ["../../.."],
+    deps = [
+        "//platform/amarth/src/amarth/discovery:static_provider",
+        "//platform/amarth/tests/static_panel:panel",
+        "@pip//numpy",
+    ],
+)
+
+py_test(
+    name = "development",
+    size = "large",
+    srcs = ["development.py"],
+    env = {
+        "MKL_NUM_THREADS": "1",
+        "OMP_NUM_THREADS": "1",
+        "OPENBLAS_NUM_THREADS": "1",
+    },
+    exec_properties = REFERENCE_WORKER,
+    legacy_create_init = False,
+    tags = ["manual"],
+    deps = [
+        ":oracles",
+        ":providers",
+        "//benchmarks/science:evidence",
+        "//benchmarks/science/allocation:generator",
+        "//platform/amarth/tests/static_panel:panel",
+    ],
+)

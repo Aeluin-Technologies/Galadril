@@ -4,7 +4,10 @@ py_library(
     name = "static_provider",
     srcs = ["constraint.py"],
     imports = ["../.."],
-    visibility = ["//platform/amarth:__subpackages__"],
+    visibility = [
+        "//benchmarks/science/cooperation/intake:__pkg__",
+        "//platform/amarth:__subpackages__",
+    ],
     deps = [
         "@pip//causal_learn",  # keep
         "@pip//numpy",
