@@ -13,8 +13,15 @@ class OrdersTest(unittest.TestCase):
         self.assertEqual(
             orders.edges(1023),
             (
-                [("B", "X"), ("C", "X"), ("D", "X"), ("B", "Y"),
-                 ("C", "Y"), ("D", "Y"), ("X", "Y")],
+                [
+                    ("B", "X"),
+                    ("C", "X"),
+                    ("D", "X"),
+                    ("B", "Y"),
+                    ("C", "Y"),
+                    ("D", "Y"),
+                    ("X", "Y"),
+                ],
                 [("B", "D"), ("C", "D"), ("X", "Y")],
             ),
         )
