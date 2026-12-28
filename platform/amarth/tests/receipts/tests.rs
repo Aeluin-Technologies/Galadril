@@ -43,3 +43,17 @@ fn a_common_destination_name_does_not_imply_a_common_flow() -> Result<(), Error>
         Ok(())
     })
 }
+
+#[test]
+fn estimate_cannot_reuse_the_identification_seal() -> Result<(), Error> {
+    refuses_splice(|run, evidence| {
+        run.seal_override = Some(
+            Sha256::new()
+                .chain_update("Identification")
+                .chain_update(evidence.canonical()?)
+                .finalize()
+                .into(),
+        );
+        Ok(())
+    })
+}
