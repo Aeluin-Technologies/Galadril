@@ -136,3 +136,32 @@ with 0.606 for persistence and 0.712 for AR(3). See the ledger for per-channel
 RMSE and absolute errors. Do not pool incompatible units. No probabilistic
 forecast was produced, so calibration is unavailable. These short overlapping
 windows cannot establish generalization or a ranking across basins.
+
+## Linux replay of the five frozen pilot roles
+
+From a BuildBuddy Linux runner on the historical source tree use
+
+```sh
+bazel test --config=ci --config=ci-test --nocache_test_results \
+  --spawn_strategy=remote --strategy=Genrule=remote --strategy=TestRunner=remote \
+  --noremote_local_fallback --keep_going \
+  //benchmarks/science/pilot:ledger_test //benchmarks/science/pilot:linux_replay
+```
+
+The two locked public archives and six pinned CausalRivers method and
+scorer files require HTTPS in three dedicated fetch actions. All other
+stages request network-disabled Firecracker workers. Each predictor's only
+data input is one prepared stream. Raw archives, the grader, other methods'
+streams and historical outputs stay outside its action. This isolation
+depends on separate remote execution roots. Do not execute locally.
+Each grade recomputes its trial inputs, verifies the complete prediction
+stream and retains missing inputs and refused fits.
+
+The final test checks all 13 river projection, preprocessing and VAR hashes,
+ten request and response stream hashes and all five graded JSON archives
+byte-for-byte. The graded reports remain in the test outputs on mismatch.
+An earlier failed integrity check can withhold the downstream reports.
+A difference in BLAS output still fails exact reproduction. No adjustment
+of the stored reference is allowed. Use a fresh action cache namespace or
+disable remote cache reads for an independent cold rerun. The upstream
+causRCA reference controls are a separate comparison.
