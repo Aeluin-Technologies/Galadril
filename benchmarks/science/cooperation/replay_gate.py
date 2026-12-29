@@ -5,9 +5,9 @@ from hashlib import sha256
 
 from pydantic import TypeAdapter
 from science.cooperation.linker import prepare
+from science.cooperation.matched.scores import Scores, compare
 from science.cooperation.projection import Projected
 from science.cooperation.seal import Block
-from science.cooperation.verification.receipt import verify
 from science.registers.flat import Flat, train_flat
 from science.registers.provider import Provider, train
 from science.registers.triad_reader import Evidence, requests
@@ -41,7 +41,7 @@ class Inspector:
         block: Block,
         receipt: bytes,
         wires: dict[str, bytes],
-    ) -> None:
+    ) -> dict[str, Scores]:
         """Check each occurrence, including duplicate draws, before grading.
 
         The caller already bound block order to the sealed input. A complete
@@ -68,11 +68,15 @@ class Inspector:
             k: tuple(self.flat.predict(row)[1] for row in roster)
             for k, roster in rosters.items()
         }
+        matched: dict[str, Scores] = {}
         for arm, records in evidence.items():
             roster = rosters[arm.removesuffix("L")]
-            verify(wires[arm], requests(roster, self.model), records)
-            scores[arm] = tuple(r.frequencies()[0] for r in records)
+            result = compare(wires[arm], requests(roster, self.model), records)
+            scores[arm] = result.empirical
+            if arm != "challengeL":
+                matched[arm.removesuffix("L")] = result
             if arm == "AGEL":
-                scores["exact"] = tuple(sum(r.exact[:2]) for r in records)
+                scores["exact"] = result.exact
         if scores != block.scores:
             raise ValueError("Decisions disagree with the verified scores")
+        return matched

@@ -21,6 +21,7 @@ from science.allocation.generator import (
     grade,
     oracle_contrast,
 )
+from science.cooperation.axes import selectors
 from science.cooperation.custody import coordinates
 from science.cooperation.factorial import ARMS, lower_bound, paired
 from science.cooperation.projection import Projected
@@ -75,9 +76,13 @@ def _read(path: Path, limit: int) -> bytes:
     return raw
 
 
+type Choices = dict[str, tuple[float, ...]]
+
+
 def _retain(
     home: Path, decisions: tuple[Block, ...], frames: list[bytes]
-) -> None:
+) -> tuple[Choices, ...]:
+    views: list[Choices] = []
     models: dict[str, bytes] = {}
     for name in ("model.json", "flat.json", "linking.json"):
         models[name] = _read(home / name, 65536)
@@ -86,6 +91,7 @@ def _retain(
     with create("wires.bin") as archive, create("receipts.jsonl") as entries:
         for block, frame in zip(decisions, frames, strict=True):
             if not block.scores:
+                views.append({})
                 continue
             digests: dict[str, str] = {}
             wires: dict[str, bytes] = {}
@@ -97,14 +103,20 @@ def _retain(
                 archive.write(len(raw).to_bytes(4, "big") + raw)
                 digests[arm] = sha256(raw).hexdigest()
             evidence = _read(home / f"{block.source}.json", 1024 * 1024)
-            inspector.inspect(
+            extra = inspector.inspect(
                 _FRAME.validate_json(frame, strict=True), block, evidence, wires
             )
+            views.append(selectors(block, extra))
             header = json.dumps([block.source, digests]).encode()
             entries.write(b"[" + header + b"," + evidence + b"]\n")
 
+    return tuple(views)
 
-def _freeze(trials: tuple[Trial, ...]) -> tuple[Block, ...]:
+
+def freeze(
+    trials: tuple[Trial, ...],
+) -> tuple[tuple[Block, ...], tuple[Choices, ...]]:
+    """Bind the full worker and counterfactual selectors before any fit."""
     frames = [_FRAME.dump_json(Projected.blind(t.visible)) for t in trials]
     sources = tuple(sha256(frame).hexdigest() for frame in frames)
     wire = b"".join(frame + b"\n" for frame in frames)
@@ -130,9 +142,9 @@ def _freeze(trials: tuple[Trial, ...]) -> tuple[Block, ...]:
         raw = _read(home / "decisions.jsonl", 32_768 * len(trials))
         blocks = read_blocks(raw, sources)
         publish("decisions.jsonl", raw)
-        _retain(home, blocks, frames)
+        views = _retain(home, blocks, frames)
         print("DECISION_SHA256", sha256(raw).hexdigest(), flush=True)
-        return blocks
+        return blocks, views
 
 
 def _estimate(
@@ -152,11 +164,12 @@ def _estimate(
     return estimates
 
 
-def _score(
+def original_records(
     trials: tuple[Trial, ...],
     blocks: tuple[Block, ...],
     estimates: list[dict[str, Finding]],
 ) -> list[dict[str, Record]]:
+    """Preserve the original signed roster order and grading bytes."""
     rows: list[dict[str, Record]] = []
     with create("grading.jsonl") as stream:
         for i, (trial, block, fits) in enumerate(
@@ -190,9 +203,10 @@ def _score(
     return rows
 
 
-def _aggregate(
+def aggregate(
     rows: list[dict[str, Record]], trials: tuple[Trial, ...]
 ) -> dict[str, object]:
+    """Compute the original signed contrasts without filtering by support."""
     losses = [{name: row[name].loss for name in ARMS} for row in rows]
     gains = [r["matched"].loss - r["AGEL"].loss for r in rows]
     references = {
@@ -236,13 +250,13 @@ def _evaluate(
 ) -> tuple[
     tuple[Block, ...], list[dict[str, Finding]], list[dict[str, Record]]
 ]:
-    blocks = _freeze(trials)
+    blocks, _ = freeze(trials)
     with create("trials.jsonl") as stream:
         serializer = TypeAdapter(Trial)
         for trial in trials:
             stream.write(serializer.dump_json(trial) + b"\n")
     estimates = _estimate(trials, blocks)
-    rows = _score(trials, blocks, estimates)
+    rows = original_records(trials, blocks, estimates)
     return blocks, estimates, rows
 
 
@@ -289,7 +303,7 @@ def main(label: str) -> None:
     before = sample()
     trials = tuple(generate(key, split, i) for i in range(size))
     blocks, estimates, rows = _evaluate(trials)
-    report_data = _aggregate(rows, trials)
+    report_data = aggregate(rows, trials)
     publish("results.json", json.dumps(report_data, allow_nan=False).encode())
     _counters(blocks, before, start)
     print(split, size, report_data["contrasts"], flush=True)

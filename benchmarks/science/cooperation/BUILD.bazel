@@ -83,7 +83,7 @@ py_library(
         ":linker",
         ":projection",
         ":seal",
-        "//benchmarks/science/cooperation/verification:receipt",
+        "//benchmarks/science/cooperation/matched:scores",
         "//benchmarks/science/registers:collective",
         "//benchmarks/science/registers:provider",
         "//benchmarks/science/registers:triads",
@@ -167,6 +167,7 @@ py_library(
     srcs = ["study.py"],
     imports = ["../.."],
     deps = [
+        ":axes",
         ":custody",
         ":factorial",
         ":projection",
@@ -240,6 +241,7 @@ py_test(
         main = "study.py",
         tags = ["manual", "benchmark"],
         deps = [
+            ":axes",
             ":custody",
             ":factorial",
             ":projection",
@@ -314,3 +316,33 @@ py_test(
         "//benchmarks/science/cooperation/matched:scores",
     ],
 )
+
+[
+    py_test(
+        name = "replay_" + name,
+        size = "enormous",
+        srcs = ["paired_replay.py"],
+        args = [count],
+        data = [":isolated_fit", ":worker"] + (["validation.seed"] if name == "validation" else []),
+        env = _ENV,
+        exec_properties = _PRIVATE,
+        legacy_create_init = False,
+        main = "paired_replay.py",
+        tags = ["manual", "benchmark"],
+        deps = [
+            ":axes",
+            ":custody",
+            ":factorial",
+            ":isolation",
+            ":seal",
+            ":study",
+            "//benchmarks/eskg/capacity:resources",
+            "//benchmarks/science:evidence",
+            "//benchmarks/science/allocation:generator",
+            "//benchmarks/science/cooperation/statistics:quality",
+            "//benchmarks/science/metrics",
+            "@pip//pydantic",
+        ],
+    )
+    for name, count in [("development", "100"), ("validation", "validation")]
+]
