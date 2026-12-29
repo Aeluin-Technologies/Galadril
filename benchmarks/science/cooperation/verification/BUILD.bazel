@@ -1,0 +1,26 @@
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
+
+py_library(
+    name = "receipt",
+    testonly = True,
+    srcs = ["receipt.py"],
+    imports = ["../../.."],
+    visibility = ["//benchmarks/science/cooperation:__pkg__"],
+    deps = [
+        "//benchmarks/science/registers:collective",
+        "//benchmarks/science/registers:provider",
+    ],
+)
+
+py_test(
+    name = "receipt_test",
+    size = "small",
+    srcs = ["receipt_test.py"],
+    data = ["smoke.b64"],
+    legacy_create_init = False,
+    deps = [
+        ":receipt",
+        "//benchmarks/science/registers:collective",
+        "//benchmarks/science/registers:provider",
+    ],
+)
