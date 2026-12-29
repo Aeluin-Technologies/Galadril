@@ -169,3 +169,155 @@ One scenario per subsystem cannot separate subsystem, noise and scenario
 effects. The diagnosis horizon is supplied, so detection latency and false
 alarms per hour remain unmeasured. No ESKG persistence, intervention,
 production authorization or Vision integration is exercised.
+
+## Which single channel should an independent inspector check?
+
+The offline `industry_replay` also evaluates a conditional diagnostic question
+on the same 14 exposed prefixes. Each active alarm supplies the set of its
+direct non-alarm predecessors in the full expert graph. Include predecessors
+without a current reading. Retain every inclusion-minimal set of up to three
+channels that intersects every such set. The bound fixes the hypothesis
+class before grading. A shared parent can explain two alarms alone while a
+pair of other parents remains a distinct rival. Larger redundant supersets
+do not qualify. This applies the hitting-set construction from
+[Reiter (1987)](https://doi.org/10.1016/0004-3702(87)90062-2) under an
+explicit assumption that each active alarm has a manipulated direct parent.
+The graph alone cannot establish that assumption. Common upstream commands,
+telemetry errors, omitted edges and nonminimal faults may violate it.
+
+For each candidate inspection, split the rivals according to whether the
+channel belongs to the fault set. Choose a channel minimizing the larger
+branch, as in [generalized binary search](https://arxiv.org/abs/0910.4397).
+This optimizes one equal-cost, error-free binary inspection. Keep every tie
+and use the first lexicographic alias for deterministic evaluation. Conflicting
+final alarm states at a tied publication time, no active alarm, an uncovered
+alarm, a cover beyond budget and a unique cover all withhold a check. A unique
+cover still depends on the assumptions. No timing comparison, probability,
+repair decision or intervention follows.
+
+The networkless `freeze_checks` action receives only anonymous expert test
+prefixes and edges. It writes `checks.jsonl` with prefix and canonical graph
+digests, status, rivals and tied inspections. The grader independently
+regenerates all inputs from the pinned release and requires exact plan replay
+before opening the manipulated sets. The same planner runs on both sides.
+This detects substitutions under trusted execution. The independent small
+graph oracle in `investigation_test` enumerates Cartesian choices instead
+of replaying the planner.
+
+Compare no inspection, inspecting the first official expert lead and the
+minimax policy. Use the same family of rivals in all three. The private
+grader simulates a perfect answer from the manipulated set. No actual
+instrument was queried. Keep `check_grades.jsonl` and `check_summary.json`
+private alongside the previous artifacts. Count exact fault sets retained,
+mean per-run fraction of manipulated channels represented, false rivals
+remaining, empty families, inspections and the sum of worst branch sizes.
+Empty families contribute zero recall and zero exact hits. A reduction in
+false rivals can therefore accompany total loss of support. Evaluate these
+figures together and keep the original ranking metrics separate.
+
+The exact-set measure is model coverage. A truthful answer can never remove
+the true set when it was initially represented. For that reason a secondary
+review requested two more outcomes, a surviving singleton equal to truth
+and a surviving singleton different from truth. Both use all 14 cases as
+their denominator. A correct singleton can predate an inspection. Compare
+against the no-inspection arm to determine what changed. A policy may
+abstain and leave its one-inspection allowance unused.
+
+### Input compatibility and model limits
+
+The [initial replay](https://app.buildbuddy.io/invocation/bda39fb5-a6fd-4d36-8389-b1c3d24fe955)
+refused the expert graph before grading. The first adapter had imposed a
+simple-graph requirement on the published edge rows. The revised adapter
+validates every endpoint and commits to the complete sorted multiset.
+It reports repeated rows and self-loops in each plan. Each alarm's set of
+direct non-alarm parents counts a repeated predecessor once. A self-loop
+cannot connect a non-alarm parent to an alarm. The official graph input,
+rankings and grading conventions are unchanged.
+
+### Measured minimal-cover regression
+
+[BuildBuddy](https://app.buildbuddy.io/invocation/6b372e3c-d80b-4b46-9fe2-857c4597c425)
+ran the executable changes from `dee85dcd610734f04be6ffb71b96ac0bae992a02`
+in combined tree `dda45b40f12c052f81c246c2bf4c20cd61214d7c`. Both
+`investigation_test` and `industry_replay` passed. The full graph contained
+104 rows with two repetitions and no self-loops. Official autonomous
+Top-1/Top-3 any-hit stayed at 3/14 and 6/14. Expert any-hit stayed at 8/14
+and 13/14. These rankings and the simulated inspections answer different
+questions.
+
+| Policy across 14 runs | Checks | Exact set retained | Mean channel recall | Sum of worst branch sizes | False rivals | Empty | Unique correct | Unique wrong |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| No check | 0 | 6 | 92.86% | 28 | 22 | 1 | 6 | 2 |
+| Expert first lead | 14 | 6 | 78.57% | 24 | 13 | 3 | 6 | 1 |
+| Minimax | 5 | 6 | 75.00% | 23 | 7 | 1 | 6 | 7 |
+
+**Reject automatic diagnosis.** Minimax inspected only the five probe runs.
+Before inspection every manipulated probe channel occurred in some rival,
+but the joint truth appeared in none. The simulated check reduced 20 false
+rivals to five, leaving a uniquely wrong answer on every probe run. Even an
+error-free inspection cannot repair a missing hypothesis. The other nine
+cases supplied one empty family and eight singletons with two wrong. No
+policy increased uniquely correct outcomes. The supplied diagnosis horizon,
+three exposed scenarios and simulated answers preclude a field performance
+claim or an estimate of inspection reliability.
+
+### Exploratory sensitivity to minimality
+
+After recording the primary failures in `06ce074b84a6d7471c71b7c83381c3965cd1ac4a`,
+we tested one alternative assumption on the same exposed cases. A manipulated
+channel may be redundant for explaining the alarm pattern. Keep every cover
+of at most three distinct non-alarm direct parents of active alarms. Every
+finite cover contains a minimal one. Generate supersets within that parent
+universe, then deduplicate. A channel associated only with an inactive alarm
+cannot enter the set. No ground truth expands the graph.
+
+The same networkless action freezes the second profile in
+`sensitivity.jsonl`. Replay exactly the original inspections, including
+the decision to skip a check. Minimax continues to refer to the primary
+profile. The broader profile can remain unresolved even before requesting
+an inspection. Verify every plan and the equality of inspection choices
+before opening the manipulated sets. Keep `sensitivity_grades.jsonl` and
+`sensitivity_summary.json` private alongside the original results. The
+number of possible sets can rise to the sum of the first three positive
+binomial coefficients for the candidate count. The profile keeps the
+same inspection budget while increasing enumeration and storage costs.
+No automatic diagnosis follows, even with one surviving set. Independent
+support for the hypothesis family remains necessary.
+
+[BuildBuddy replay](https://app.buildbuddy.io/invocation/506124f6-85b1-45c7-917d-fbd91c3b1610)
+used the executable changes from `79a7286449dfd4b15e1b210281346fa0bf4e529e`
+in combined tree `f9155af2e16353c827e66a9078af8b681e2e6ceb`. The 12 original
+inspection summaries, four Top-k counts and graph inventory matched the
+primary replay. All 14 graph and prefix commitments and 42 policy choices
+matched across the two profiles.
+
+| Broader model across 14 runs | Checks | Exact set retained | Mean channel recall | Sum of worst branch sizes | False rivals | Empty | Unique correct | Unique wrong |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| No check | 0 | 10 | 92.86% | 74 | 64 | 1 | 6 | 2 |
+| Expert first lead | 14 | 10 | 78.57% | 46 | 25 | 3 | 6 | 1 |
+| Original minimax check | 5 | 10 | 92.86% | 42 | 30 | 1 | 6 | 2 |
+
+All five incorrect probe singletons became unresolved. Four now contained
+the true joint fault set. One still lacked it despite full channel recall.
+At fixed inspection choices, dropping minimality recovered four candidate
+sets while increasing the total number of false rivals from 7 to 30. The
+number of uniquely correct sets stayed at six. Two incorrect singletons
+remained outside the probe scenario. Withhold a mechanism claim even when
+the surviving explanation appears unique. A separate assignment record,
+independent physical measurements and validation of the alarm model would
+be required to proceed. These five probe cases share one exposed scenario.
+They cannot establish a statistically generalizable improvement.
+
+The private summary SHA-256 digests are
+`1507159bc2c91bdbad011294162c3af8983e8b284c2026bc48f1276c27b0a4b1`
+for `check_summary.json` and
+`9a9da2e23e9568fd2499c6d89c8d077be61eee348e3ee7b77dbf88ce58d47e3a`
+for `sensitivity_summary.json`. The pinned upstream ranking and deterministic
+alias order require no additional random seed.
+
+## Imperfect inspections
+
+The separate [open inspection protocol](OPEN_INSPECTION.md) and
+[results](OPEN_INSPECTION_RESULTS.md) preserve both controls above, compare
+matched noisy readings and keep omitted mechanisms visible. Two incorrect
+readings out of three overturned all 13 supported membership determinations.
