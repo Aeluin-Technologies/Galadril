@@ -95,3 +95,19 @@ would require a different explicit model and independent evidence. It
 remains outside the cut tested here. An Amarth challenge only proposes
 new evidence to acquire. An outcome or its descendants cannot serve as a
 fresh identity measurement.
+
+## Exposure log and interpretation
+
+The signed pilot protocol `c1694e2c3` amended the older design before
+execution. It promotes the matched comparison over the original ablation
+diagonal and varies two complete linkage pipelines. It cannot attribute a
+contrast to equality constraints alone. This pilot has a historical audit
+and one target cohort. It has no earlier treatment cohort.
+
+The first [smoke execution](https://app.buildbuddy.io/invocation/a6fceb9c-dffc-4bd7-9825-71ea47090a3a)
+used indices 0 **and 1**, as recorded in the signed BUILD target at
+`55baa0e77`. The prose above incorrectly named only index 0. Two blocks
+are required for the paired intervals. Both belong to the public development
+set and both remain in its denominator. No decision or scoring rule was
+changed between the smoke and development jobs. This exposure precludes
+a confirmatory interpretation of either run.

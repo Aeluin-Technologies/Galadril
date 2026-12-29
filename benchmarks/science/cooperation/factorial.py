@@ -37,7 +37,7 @@ def lower_bound(differences: Sequence[float]) -> float:
     """One-sided 95% empirical Bernstein bound for independent paired gains.
 
     Apply Maurer and Pontil (2009), Theorem 11 to (1 - gain) / 2.
-    This is for the single registered diagonal comparison only.
+    This is for the single registered matched comparison only.
     """
     n = len(differences)
     if n < 2 or not all(-1 <= v <= 1 for v in differences):
