@@ -1,4 +1,11 @@
-"""Reproduce the pre-outcome pilot projection from five pinned artifacts."""
+"""Reproduce the pre-outcome pilot projection from five pinned artifacts.
+
+From the checkout root with the pinned environment and a physical input path:
+
+    PYTHONPATH=benchmarks uv run --offline --no-sync python -m \
+        science.cooperation.audits.pilot "$PILOT_DEVELOPMENT" | \
+        cmp - benchmarks/science/cooperation/audits/pilot.jsonl
+"""
 
 import sys
 from dataclasses import dataclass
@@ -6,7 +13,9 @@ from hashlib import sha256
 from pathlib import Path
 
 from pydantic import TypeAdapter
+from science.files import regular_reader
 
+_MAX_ARTIFACT_BYTES = 6_000_000
 _DIGESTS = {
     "decisions.jsonl": "198f16f1044263222bcc879360d86fc0b8c6f920e4a90b9ed57695b8cae0a15a",
     "flat.json": "8d595a6eee455eeb7a467525b2202f08c502c99cb34dc16dc01154ebe7ea1422",
@@ -52,15 +61,23 @@ class Logistic:
 
 
 def _artifact(root: Path, name: str) -> bytes:
-    with (root / name).open("rb") as stream:
-        raw = stream.read(6_000_001)
+    if name not in _DIGESTS:
+        raise ValueError("Unknown pilot artifact")
+    with regular_reader(root / name) as stream:
+        raw = stream.read(_MAX_ARTIFACT_BYTES + 1)
+    if len(raw) > _MAX_ARTIFACT_BYTES:
+        raise ValueError("Pilot artifact exceeds size limit")
     if sha256(raw).hexdigest() != _DIGESTS[name]:
         raise ValueError("Unexpected pilot artifact")
     return raw
 
 
 def export(root: Path) -> bytes:
-    """Rebuild the compact fixture without accessing responses or labels."""
+    """Rebuild the compact fixture without accessing responses or labels.
+
+    The caller selects a local directory. Parent steps, symbolic links,
+    non-regular files, oversized inputs and digest mismatches are rejected.
+    """
     receipt = TypeAdapter(
         tuple[tuple[str, dict[str, str]], dict[str, tuple[_Receipt, ...]]]
     )
