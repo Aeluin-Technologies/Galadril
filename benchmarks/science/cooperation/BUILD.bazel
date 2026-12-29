@@ -446,3 +446,52 @@ py_library(
         ("replication", ["replication.seed"]),
     ]
 ]
+
+py_test(
+    name = "admission_test",
+    size = "small",
+    srcs = ["admission_test.py"],
+    deps = [":admission"],
+    imports = ["../.."],
+    legacy_create_init = False,
+)
+
+py_library(
+    name = "admission",
+    testonly = True,
+    srcs = ["admission.py"],
+    imports = ["../.."],
+)
+
+[
+    py_test(
+        name = "admission_" + series,
+        size = "enormous",
+        srcs = ["admission_study.py"],
+        args = [series],
+        data = [":worker"] + inputs,
+        env = _ENV,
+        exec_properties = _PRIVATE,
+        legacy_create_init = False,
+        main = "admission_study.py",
+        tags = ["manual", "benchmark"],
+        deps = [
+            ":admission",
+            ":custody",
+            ":isolation",
+            ":measurement",
+            ":measurement_gate",
+            ":study",
+            "//benchmarks/eskg/capacity:resources",
+            "//benchmarks/science:evidence",
+            "//benchmarks/science/allocation:generator",
+            "//benchmarks/science/cooperation/audits:risk",
+            "@pip//pydantic",
+        ],
+    )
+    for series, inputs in [
+        ("development", []),
+        ("validation", ["validation.seed"]),
+        ("replication", ["replication.seed"]),
+    ]
+]
