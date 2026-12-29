@@ -233,6 +233,11 @@ def test_snapshot_requires_unambiguous_identity_and_integer_counts(
         (False, "missing_owner"),
         (False, "prior_relation"),
         (False, "prior_clearance"),
+        (False, "lost_first_grant"),
+        (False, "lost_second_grant"),
+        (False, "rollback"),
+        (False, "late_commit"),
+        (False, "lost_row"),
     ],
 )
 def test_retrieval_lifecycle_binds_hits_to_the_uploaded_observations(
@@ -298,6 +303,8 @@ def test_retrieval_lifecycle_binds_hits_to_the_uploaded_observations(
             )
         )
     baseline = public, relations.copy()
+    inserts = 0
+    pending = False
 
     class Authority(SpiceDBProbe):
         def __init__(self) -> None:
@@ -360,22 +367,70 @@ def test_retrieval_lifecycle_binds_hits_to_the_uploaded_observations(
             return self._rows[0] if self._rows else None
 
     class Connection:
+        def __init__(self) -> None:
+            self.grant = False
+            self.locked = False
+            self.fresh = False
+            self.bounded = False
+
         async def __aenter__(self) -> "Connection":
             return self
 
         async def __aexit__(self, *_: object) -> None:
-            pass
+            nonlocal public, pending
+            if self.grant and failure == "late_commit":
+                pending, public = True, False
+                raise RuntimeError("Late clearance commit")
+            if self.grant and failure == "rollback":
+                public = False
+                raise RuntimeError("Clearance rolled back")
+            if self.grant and (failure, inserts) in {
+                ("lost_first_grant", 1),
+                ("lost_second_grant", 2),
+            }:
+                raise RuntimeError("Lost clearance acknowledgement")
 
         async def execute(
-            self, query: str, parameters: tuple[str, ...]
+            self, query: str, parameters: tuple[str, ...] = ()
         ) -> Cursor:
-            nonlocal public
+            nonlocal public, inserts, pending
+            if query == "SET TRANSACTION ISOLATION LEVEL READ COMMITTED":
+                self.fresh = True
+                return Cursor([])
+            if query == "SET LOCAL lock_timeout = '15s'":
+                self.bounded = True
+                return Cursor([])
+            if (
+                query
+                == "SELECT pg_advisory_xact_lock(hashtext(%s), hashtext(%s))"
+            ):
+                assert (
+                    parameters == (tenant, actor)
+                    and self.fresh
+                    and self.bounded
+                )
+                self.locked = True
+                if pending:
+                    pending, public = False, True
+                return Cursor([(None,)])
             if "iam_ifc_clearances" in query:
                 assert parameters == (tenant, actor)
                 if query.startswith("SELECT"):
                     return Cursor([(1,)] if public else [])
                 assert "ARRAY[]::TEXT[]" in query
+                if failure == "late_commit" and query.startswith("INSERT"):
+                    assert self.locked
+                if pending and query.startswith("DELETE"):
+                    return Cursor([])
+                if query.startswith("DELETE") and failure in (
+                    "rollback",
+                    "lost_row",
+                ):
+                    public = False
+                    return Cursor([])
                 assert query.startswith("DELETE" if public else "INSERT")
+                self.grant = not public
+                inserts += int(self.grant)
                 public = not public
                 return Cursor([(1,)])
             if "COUNT(" in query.upper():
@@ -616,9 +671,25 @@ def test_retrieval_lifecycle_binds_hits_to_the_uploaded_observations(
         return
 
     if failure:
-        error = RuntimeError if failure == "outage" else AssertionError
+        error = (
+            RuntimeError
+            if failure
+            in (
+                "outage",
+                "lost_first_grant",
+                "lost_second_grant",
+                "rollback",
+                "late_commit",
+            )
+            else AssertionError
+        )
         messages = {
             "outage": "fixture outage",
+            "rollback": "Clearance rolled back",
+            "late_commit": "Late clearance commit",
+            "lost_row": "Unexpected reader clearance count",
+            "lost_first_grant": "Lost clearance acknowledgement",
+            "lost_second_grant": "Lost clearance acknowledgement",
             "leak": "Expected zero foreign hits",
             "partial": "Refusal returned a page",
             "owner_206": "Unexpected search status",
@@ -635,7 +706,7 @@ def test_retrieval_lifecycle_binds_hits_to_the_uploaded_observations(
                     Gateway(), data, authority=authority
                 )
             )
-        assert (public, relations) == baseline
+        assert (public, relations) == baseline and not pending
         assert uploaded == deleted == source_ids
         assert not (tmp_path / "retrieval-benchmark.json").exists()
         return
