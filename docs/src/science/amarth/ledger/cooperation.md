@@ -965,3 +965,86 @@ has SHA-256 `3e74a59deda295df2d92bf97b6fb8ef8734065a7063e3b494fc7ccba2135a1f3`.
 A clean reproduction verified 42 input digests and rebuilt seven
 identical outputs. The 396 cohort and profile rows have SHA-256
 `3b0cb971fd852a44ee60f2a383ebc87b2310c075e4e428e4f51adcabda391deb`.
+
+### Live service assertions on the assembled tree
+
+BuildBuddy used signed revision
+`5ffb5b34134ecc4c57fe0d7b214e96da505859b1`, tree
+`29c06bc969b483abd82b1f59f1f081e9449d61a0`, against
+`c345fd7f4982dc25aa1fd5205266506acf365d3b`. The transport patch
+SHA-256 was
+`1d9278fecf6901ce5227e488aba5d3a184c37dc28538931bc6cb3cbfb4abfaa7`.
+The [study pair](https://app.buildbuddy.io/invocation/a82e73be-bf89-47ed-ac5c-73cdd472f326)
+disabled Bazel test-result reuse. Supplementary service commands
+allow automatic result reuse. The scenario clocks below exclude
+preparation but include communication and waits. The study inputs
+are synthetic. The numerical targets describe assertions, without
+archived estimates available for independent rescoring here.
+
+| Check | Scenario seconds | Observation |
+|---|---:|---|
+| Adjusted study | 543.60 | On 30 observations, direct, indirect and total estimates were within .05 of +1.50, −1.25 and +.25. A hidden-cause case abstained. Another authenticated actor could not reuse the snapshot. |
+| Study recovery | 268.25 | The Vision resolution handler reported unavailability after ten completed resolutions, before causal execution, restart or withdrawal. The failing operation and internal cause cannot be uniquely identified from these counters. |
+| [Heterogeneous effects](https://app.buildbuddy.io/invocation/732b0cac-155c-4e44-912e-71c4cb6d2b61) | 908.46 | The supplied graph and 160 rows used the DoWhy and LinearDML path. Total and slope had to be within .55 of 2 and 3. Coverage was not assessed. |
+| [Decision discovery](https://app.buildbuddy.io/invocation/8e95a7f8-f043-4338-9fc6-9219c21caad7) | 81.74 | Opposing node effects cancel. Both cohorts use the same assignment of effects to detected nodes. Revision and miscalibration assertions passed. |
+| [Distribution shift](https://app.buildbuddy.io/invocation/97a1aa35-52da-4688-a871-f035e4390c8a) | 163.16 | Two findings opened, resolved and reopened. This does not establish mechanism discovery, unknown break location or false-alarm control. |
+| [Scenario methods](https://app.buildbuddy.io/invocation/434e2a94-1d9f-43ee-afc8-44d779ce817b) | 91.89 | Intervention and queue simulation kept distinct labels. A pilot missing an outcome abstained. |
+| [Partition inference](https://app.buildbuddy.io/invocation/8e95a7f8-f043-4338-9fc6-9219c21caad7) | 81.84 | Aggregation across overlapping groups preserved the declared lineage and access checks. No LI-ESKG posterior was evaluated. |
+
+The [three authority scenarios](https://app.buildbuddy.io/invocation/df923286-1da9-4235-96d9-f9f9813a4c05)
+passed. They cover event correction and visibility, an explicitly
+reviewed activation with a duplicate submission, and withdrawal of
+access to a saved proof and a completed temporary answer. The second
+authorization refusal in one publication control uses a callback.
+The [authentication and policy controls](https://app.buildbuddy.io/invocation/30098335-f3ef-4e8f-92bc-93591c9100f2)
+exercise tenant routing, expiry and administrator withdrawal. The
+previous [worker recovery success](https://app.buildbuddy.io/invocation/958e98dd-07b3-4d27-a389-0348715793cb)
+belongs to a different tree. None establishes withdrawal for a
+specific previously admitted study reader while preserving membership.
+The Vision study and v2 authority examples still concern distinct
+dossiers. Same-study independent admission, fencing of delivery in
+flight and transitive revocation remain open.
+
+The [empirical smoke](https://app.buildbuddy.io/invocation/fb781838-15d1-484a-b667-d8f39b5e75c7)
+passed in 2,114.14 scenario seconds, 2,795.55 including preparation. It
+checked a 24-record contrast on a supplied graph with Amarth and DoWhy
+in the test process. The renewed reader initially received a refusal.
+Public clearance alone was insufficient. Adding four SpiceDB library
+relations admitted the query with no foreign hits. Removing Public
+restored denial, reinstating it yielded an empty page again and removing
+the library grants restored denial. Owner checks and the retail identity
+map and state and embedding counts passed. These comparisons do not
+establish unchanged event properties. Library reads imply resource
+transfer here, without write access. Clearances were direct disposable
+SQL fixtures. The earlier [startup failure](https://app.buildbuddy.io/invocation/4fe903a0-a3ff-45b4-a5f4-67c30c13f201)
+on a different tree never exercised that reader. Adding ESKG to
+HippoRAG 2 changed recall at five from .6250 to .6667 on eight queries,
+one additional relevant retrieval out of 24 opportunities. No improvement
+in downstream causal decisions is established by this check.
+
+### Joint verification on 5ffb5b34134ecc4c57fe0d7b214e96da505859b1
+
+The [full workspace](https://app.buildbuddy.io/invocation/a1b75818-603b-4ae1-ac92-9162b8f4fff5)
+lost its runner after an hour. Of 702 targets, 671 had passed and
+31 had only built. With supplementary service evidence on the same
+source, 698 passed, three failed (ontology lifecycle, assistant and
+pleading projection), and the JVM source scenario still lacked a
+verdict at the end of the [Quarkus group](https://app.buildbuddy.io/invocation/ced18afd-1c69-4712-ab23-7de9d4e74db1).
+Only that missing verdict was requested again. No manual investigation
+is counted towards the workspace. A later receipt cannot turn this
+into a successful workspace command.
+
+The [specialist run](https://app.buildbuddy.io/invocation/45cd1fc2-1d20-49ab-8c3d-633c7443d742)
+passed 59/61. Both earlier adverse reference checks remain.
+[Engineering checks](https://app.buildbuddy.io/invocation/60cc2310-e21c-4127-91cc-d9e2b91ba795)
+retained 158 existing BasedPyright diagnostics, with none in the changed
+files. The [coverage tests](https://app.buildbuddy.io/invocation/d3135560-97e9-4c17-b8bc-8fce1031e9ee)
+passed 630/630 but the [gate](https://app.buildbuddy.io/invocation/e035c0e7-a041-451a-9206-067779291ada)
+failed with 547 CRAP blockers and 1,595 missing entries. Relative to
+main, 102 strict findings appeared and 143 departed. No waiver.
+
+Reproduction archives (SHA-256) for the phase separation and the
+conditional decomposition, respectively, are
+`1719d608bcc2a68ad2f0b56e5ddf0163ac65a13e93f09621b2267de1c156a67f`
+and `3e74a59deda295df2d92bf97b6fb8ef8734065a7063e3b494fc7ccba2135a1f3`.
+No production path or benchmark protocol changed.
