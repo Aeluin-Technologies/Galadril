@@ -1,7 +1,6 @@
 """Split-register custodian. Seal all decisions before releasing responses."""
 
 import json
-import os
 import resource
 import subprocess
 import sys
@@ -9,7 +8,6 @@ from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
 from statistics import fmean
-from tempfile import TemporaryDirectory
 from time import perf_counter_ns
 
 from eskg.capacity.resources import percentiles, sample
@@ -26,7 +24,7 @@ from science.cooperation.projection import Projected
 from science.cooperation.seal import NAMES, Block, read_blocks
 from science.cooperation.statistics.quality import Record, report
 from science.evidence import create, publish
-from science.files import regular_reader
+from science.files import directory, regular_reader, worker_scratch
 from science.metrics import Comparison
 from science.metrics import paired as resample
 from science.registers.decisions import choice
@@ -99,23 +97,27 @@ def _freeze(trials: tuple[Trial, ...]) -> tuple[Block, ...]:
     wire = b"".join(frame + b"\n" for frame in frames)
     publish("projected.jsonl", wire)
     worker = Path.cwd() / "benchmarks/science/cooperation/worker"
-    with TemporaryDirectory(dir=os.environ["TEST_TMPDIR"]) as scratch:
-        subprocess.run(
-            [str(worker)],
-            input=wire,
-            env={
-                "TEST_TMPDIR": scratch,
-                "TMPDIR": scratch,
-                "PATH": "/usr/bin:/bin",
-                "LC_ALL": "C.UTF-8",
-                "OPENBLAS_NUM_THREADS": "1",
-                "MKL_NUM_THREADS": "1",
-                "OMP_NUM_THREADS": "1",
-            },
-            check=True,
-            timeout=1800,
-        )
+    with worker_scratch() as scratch:
         home = Path(scratch) / "blind"
+        home.mkdir(mode=0o700)
+        with directory(home) as descriptor:
+            subprocess.run(
+                [str(worker)],
+                input=wire,
+                pass_fds=(descriptor,),
+                env={
+                    "GALADRIL_WORKER_FD": str(descriptor),
+                    "TEST_TMPDIR": scratch,
+                    "TMPDIR": scratch,
+                    "PATH": "/usr/bin:/bin",
+                    "LC_ALL": "C.UTF-8",
+                    "OPENBLAS_NUM_THREADS": "1",
+                    "MKL_NUM_THREADS": "1",
+                    "OMP_NUM_THREADS": "1",
+                },
+                check=True,
+                timeout=1800,
+            )
         raw = _read(home / "decisions.jsonl", 32_768 * len(trials))
         blocks = read_blocks(raw, sources)
         publish("decisions.jsonl", raw)

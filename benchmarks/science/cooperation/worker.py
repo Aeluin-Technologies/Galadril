@@ -1,18 +1,16 @@
 """Networkless linker entry point with no generator, responses or truth."""
 
-import os
 import resource
 import subprocess
 import sys
 from hashlib import sha256
-from pathlib import Path
 from time import perf_counter_ns
 
 from pydantic import TypeAdapter
 from science.cooperation.linker import decide, prepare
 from science.cooperation.projection import Projected
 from science.cooperation.seal import NAMES, Block
-from science.files import exclusive_writer
+from science.files import worker_descriptor, worker_writer
 from science.registers.flat import Flat, train_flat
 from science.registers.provider import Provider, train
 from science.registers.triad_reader import Evidence
@@ -21,7 +19,7 @@ _FRAME = TypeAdapter(Projected)
 _RECEIPTS = TypeAdapter(dict[str, tuple[Evidence, ...]])
 
 
-def _one(raw: bytes, model: Provider, flat: Flat, home: Path) -> Block:
+def _one(raw: bytes, model: Provider, flat: Flat, home: int) -> Block:
     data = _FRAME.validate_json(raw, strict=True)
     if _FRAME.dump_json(data) != raw:
         raise ValueError("Invalid projected frame")
@@ -42,9 +40,9 @@ def _one(raw: bytes, model: Provider, flat: Flat, home: Path) -> Block:
     context = perf_counter_ns() - start
     decisions = decide(frozen, model, flat)
     for name, wire in decisions.wires.items():
-        with exclusive_writer(home / f"{source}-{name}.bin") as stream:
+        with worker_writer(home, f"{source}-{name}.bin") as stream:
             stream.write(wire)
-    with exclusive_writer(home / f"{source}.json") as stream:
+    with worker_writer(home, f"{source}.json") as stream:
         stream.write(_RECEIPTS.dump_json(decisions.evidence))
     return Block(
         source,
@@ -59,16 +57,16 @@ def _one(raw: bytes, model: Provider, flat: Flat, home: Path) -> Block:
 
 def main() -> None:
     """Consume only bounded comparison frames and emit sealed private evidence."""
-    root = Path(os.environ["TEST_TMPDIR"]) / "blind"
+    root = worker_descriptor()
     start = perf_counter_ns()
     model = train()
     flat = train_flat()
     training = perf_counter_ns() - start
-    with exclusive_writer(root / "model.json") as output:
+    with worker_writer(root, "model.json") as output:
         output.write(model.artifact)
-    with exclusive_writer(root / "flat.json") as output:
+    with worker_writer(root, "flat.json") as output:
         output.write(TypeAdapter(Flat).dump_json(flat))
-    with exclusive_writer(root / "decisions.jsonl") as stream:
+    with worker_writer(root, "decisions.jsonl") as stream:
         for i, row in enumerate(
             iter(lambda: sys.stdin.buffer.readline(65537), b"")
         ):
@@ -83,7 +81,7 @@ def main() -> None:
         "largest_child_rss_kib": children.ru_maxrss,
         "worker_rss_kib": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
     }
-    with exclusive_writer(root / "linking.json") as output:
+    with worker_writer(root, "linking.json") as output:
         output.write(TypeAdapter(dict[str, int]).dump_json(counters))
 
 

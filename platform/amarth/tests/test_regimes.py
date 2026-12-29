@@ -5,6 +5,7 @@ import unittest
 from itertools import pairwise
 from math import exp, fsum, log, log1p, pi
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 import numpy as np
@@ -17,6 +18,7 @@ from amarth.discovery.regimes import (
 from amarth.discovery.temporal import Sample
 from numpy.typing import NDArray
 from pydantic import TypeAdapter
+from science.evidence import publish
 from tigramite.data_processing import DataFrame
 from tigramite.independence_tests.parcorr import ParCorr
 from tigramite.rpcmci import RPCMCI
@@ -116,6 +118,49 @@ def _fitted(rows: Sample) -> float:
     return -n * (1 + log(2 * pi) + 0.5 * log(determinant))
 
 
+def _publish_breaks(archive: list[str]) -> None:
+    if os.environ.get("TEST_UNDECLARED_OUTPUTS_DIR"):
+        publish("breaks.csv", ("\n".join(archive) + "\n").encode("ascii"))
+
+
+class BreakArchiveTest(unittest.TestCase):
+    def test_reject_foreign_directory(self) -> None:
+        """A writable directory cannot replace this target's evidence tree."""
+        with TemporaryDirectory() as work:
+            with patch.dict(os.environ, {"TEST_UNDECLARED_OUTPUTS_DIR": work}):
+                with self.assertRaises(ValueError):
+                    _publish_breaks(["rejected"])
+            self.assertEqual(list(Path(work).iterdir()), [])
+
+    def test_preserve_first_archive(self) -> None:
+        """Use an isolated runfiles layout so the real scan owns its output."""
+        with TemporaryDirectory() as work:
+            config = Path(work).resolve() / "bazel-out" / "config"
+            workspace = config / "bin" / "scan.runfiles" / "_main"
+            target = config / "testlogs" / "scan" / "test.outputs"
+            target.mkdir(parents=True)
+            with (
+                patch.object(Path, "cwd", return_value=workspace),
+                patch.dict(
+                    os.environ, {"TEST_UNDECLARED_OUTPUTS_DIR": str(target)}
+                ),
+            ):
+                _publish_breaks(["slope,seed", "0.2,0"])
+                with self.assertRaises(FileExistsError):
+                    _publish_breaks(["replacement"])
+                self.assertEqual(
+                    (target / "breaks.csv").read_bytes(), b"slope,seed\n0.2,0\n"
+                )
+
+    def test_optional_archive(self) -> None:
+        """Without a destination even serialization should be skipped."""
+        with patch.dict(os.environ):
+            os.environ.pop("TEST_UNDECLARED_OUTPUTS_DIR", None)
+            _publish_breaks(["é"])
+            os.environ["TEST_UNDECLARED_OUTPUTS_DIR"] = ""
+            _publish_breaks(["é"])
+
+
 class BreakTest(unittest.TestCase):
     def test_density_normalization(self) -> None:
         """Check normalization, segment boundaries, mixture and date inversion."""
@@ -184,11 +229,7 @@ class BreakTest(unittest.TestCase):
             if not slope:
                 self.assertLessEqual(alerts, 100)
 
-        output = os.environ.get("TEST_UNDECLARED_OUTPUTS_DIR")
-        if output:
-            (Path(output) / "breaks.csv").write_text(
-                "\n".join(archive) + "\n", encoding="ascii"
-            )
+        _publish_breaks(archive)
 
     def test_exposed_switches(self) -> None:
         """Replay the historical sign and direction fixtures separately."""
