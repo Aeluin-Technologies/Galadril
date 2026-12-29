@@ -1,6 +1,9 @@
 # Evidence register for controlled causal cooperation
 
-The full pipeline misses the registered gain criterion in both cohorts.
+The full pipeline misses the registered gain criterion in the two
+original cohorts and the [independent replication](DECISION_RESULTS.md).
+The separate decision test found a reproducible benefit of reviewing
+source quality before estimation in both the flat and LI pipelines.
 Keep the donor family closed. No result here authorizes a live change.
 
 ## Scope and trust boundary
