@@ -1176,7 +1176,11 @@ class CausalSkipped(AssertionError):
     """Carry the bound lookup key internally without printing it."""
 
     def __init__(self, cache_key: str, reason: str) -> None:
-        if reason not in ("empty_slice", "unsupported_target"):
+        if reason not in (
+            "empty_slice",
+            "insufficient_temporal_support",
+            "unsupported_target",
+        ):
             raise AssertionError("Unexpected Amarth skip reason")
         super().__init__(f"Amarth causal run did not succeed: skipped {reason}")
         self.cache_key = cache_key
@@ -1285,7 +1289,7 @@ async def read_causal_state(
         run: tuple[object, ...] | None = await run_cursor.fetchone()
     if run is None:
         return None
-    if run[0] == "skipped" and exact_command and scope.revision is not None:
+    if run[0] == "skipped" and exact_command:
         envelope = require_mapping(run[1], "Amarth skip envelope")
         signed = require_mapping(envelope.get("gol_value"), "Amarth skip value")
         reason = signed.get("reason")
@@ -1304,6 +1308,13 @@ async def read_causal_state(
         raise CausalSkipped(cache_key, reason)
     if run[0] != "success":
         raise AssertionError(f"Amarth causal run did not succeed: {run[0]}")
+    # A later success can replace a skipped row under the same cache key.
+    # Only an explicit cache hit authorizes reusing that success here.
+    if (
+        analysis.get("status") == "skipped"
+        and analysis.get("reason") != "cache_hit"
+    ):
+        raise AssertionError("Amarth abstention conflicts with cached success")
     envelope = require_mapping(run[1], "Amarth causal result envelope")
     signed = require_mapping(
         envelope.get("gol_value"), "signed Amarth causal result"

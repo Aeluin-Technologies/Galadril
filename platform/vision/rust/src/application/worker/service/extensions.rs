@@ -337,6 +337,7 @@ enum CausalReceipt<'a> {
 enum SkipReason {
     CacheHit,
     EmptySlice,
+    InsufficientTemporalSupport,
     UnsupportedTarget,
 }
 
@@ -355,6 +356,7 @@ pub(super) fn validate_causal_receipt(
         CausalReceipt::Skipped { cache_key, reason } => match reason {
             SkipReason::CacheHit |
             SkipReason::EmptySlice |
+            SkipReason::InsufficientTemporalSupport |
             SkipReason::UnsupportedTarget => {
                 (cache_key, CausalStatus::Completed)
             },

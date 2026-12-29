@@ -107,6 +107,13 @@ packed vectors. A window that cannot support PCMCI yields a skipped run with
 `insufficient_temporal_support` if no other window qualifies. A tested
 window with no selected link remains a successful analysis.
 
+On recovery, a committed temporal abstention is a terminal response. The
+worker must preserve the exact skipped receipt and cache key through
+checkpointing, without running the estimator again. Completion of that
+command says nothing about identification or estimated effects. An
+investigation requiring an estimate must still reject the abstention.
+Unknown reasons, extra fields and noncanonical keys remain invalid.
+
 Revision 13 publishes a signed CausalRun summary only. The legacy
 `causal_links` column counts descriptive candidates. The confidence column
 repeats the fraction of supporting windows. P and q are local to a single

@@ -2050,18 +2050,30 @@ async fn discovery_replays_only_proven_investigations_and_always_stores()
 #[tokio::test]
 async fn scheduled_causal_failure_requires_exact_handoff_and_terminal_receipt()
 -> Result<(), TestError> {
-    for (rejected, causal_receipt) in [
-        (true, CausalReceiptTiming::BeforeDispatch),
-        (false, CausalReceiptTiming::BeforeDispatch),
-        (false, CausalReceiptTiming::BeforeReplyLoss),
-        (false, CausalReceiptTiming::Absent),
+    for (rejected, causal_receipt, skipped) in [
+        (true, CausalReceiptTiming::BeforeDispatch, false),
+        (false, CausalReceiptTiming::BeforeDispatch, false),
+        (false, CausalReceiptTiming::BeforeReplyLoss, false),
+        (false, CausalReceiptTiming::Absent, false),
+        (false, CausalReceiptTiming::BeforeDispatch, true),
     ] {
         let fixture = Fixture {
             causal_receipt,
             ..Fixture::default()
         };
         fixture.reject_scheduled.store(rejected, Ordering::Relaxed);
-        if causal_receipt == CausalReceiptTiming::BeforeDispatch {
+        let temporal_skip = json!({
+            "status":"skipped",
+            "cache_key":"a".repeat(64),
+            "reason":"insufficient_temporal_support"
+        });
+        if skipped {
+            let mut state = fixture.state()?;
+            state.sink_effect_committed = true;
+            state.effect_result = Some(
+                temporal_skip.as_object().ok_or("missing receipt")?.clone(),
+            );
+        } else if causal_receipt == CausalReceiptTiming::BeforeDispatch {
             fixture.state()?.record_causal_failure();
         }
         with_test_gateway(&fixture, |gate| async {
@@ -2103,6 +2115,12 @@ async fn scheduled_causal_failure_requires_exact_handoff_and_terminal_receipt()
                 assert!(matches!(outcome, Err(WorkerServiceError::Authorization(_))));
                 assert_eq!(state.calls, ["strict_resume"]);
                 assert!(state.published.is_empty());
+            } else if skipped {
+                assert_eq!(outcome?, DeliveryOutcome::Completed);
+                assert!(!state.causal_failed);
+                let (wire, _) = state.completed.as_ref().ok_or("missing signed abstention")?;
+                let body: Value = serde_json::from_str(wire)?;
+                assert_eq!(body.pointer("/output/data"), Some(&temporal_skip));
             } else if causal_receipt == CausalReceiptTiming::Absent {
                 assert!(matches!(outcome, Err(WorkerServiceError::CessationUnconfirmed)));
                 assert!(!state.causal_failed);
