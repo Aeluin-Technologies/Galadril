@@ -73,3 +73,31 @@ py_test(
         "@pip//pydantic",
     ],
 )
+
+py_test(
+    name = "risk_test",
+    size = "small",
+    srcs = ["risk_test.py"],
+    env = {
+        "MKL_NUM_THREADS": "1",
+        "OMP_NUM_THREADS": "1",
+        "OPENBLAS_NUM_THREADS": "1",
+    },
+    legacy_create_init = False,
+    deps = [
+        ":design",
+        ":risk",
+    ],
+)
+
+py_library(
+    name = "risk",
+    testonly = True,
+    srcs = ["risk.py"],
+    imports = ["../../.."],
+    visibility = ["//benchmarks/science/cooperation:__pkg__"],
+    deps = [
+        ":design",
+        "@pip//numpy",
+    ],
+)
