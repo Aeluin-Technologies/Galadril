@@ -76,3 +76,16 @@ py_library(
         "@pip//tigramite",
     ],
 )
+
+py_library(
+    name = "conditional_provider",
+    testonly = True,
+    srcs = ["conditional.py"],
+    imports = ["../.."],
+    visibility = ["//platform/amarth/tests/conditional_break:__pkg__"],
+    deps = [
+        ":regime_provider",
+        ":temporal_provider",
+        "@pip//numpy",
+    ],
+)
