@@ -113,3 +113,38 @@ def project(
     return Question(names, matrix, scope, prices, budget).evaluate(
         parse(data), parse(reviews)
     )
+
+
+class Review:
+    """Hold only a single reauthorized projection during a private review."""
+
+    def __init__(self) -> None:
+        self._previous: tuple[Question, Decision] | None = None
+
+    def clear(self) -> None:
+        """Drop all prior evidence on denial or at the end of the session."""
+        self._previous = None
+
+    def refresh(
+        self, question: Question, rows: Snapshot, pins: Snapshot
+    ) -> tuple[Decision, bool]:
+        """Reuse only after comparing a new complete and authorized selection.
+
+        Clear before computing to avoid fallback on exceptions. The caller must
+        also clear on denial before this method, including reader failures.
+        """
+        previous = self._previous
+        self.clear()
+        evidence, reviewed = question.select(rows, pins)
+        if previous is not None:
+            old, result = previous
+            if (
+                old == question
+                and result.evidence == evidence
+                and result.reviewed == reviewed
+            ):
+                self._previous = previous
+                return result, True
+        result = question.evaluate(evidence, reviewed)
+        self._previous = question, result
+        return result, False

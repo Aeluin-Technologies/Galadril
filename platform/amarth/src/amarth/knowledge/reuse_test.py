@@ -3,7 +3,8 @@
 import unittest
 from itertools import permutations
 
-from amarth.knowledge.reuse import Decision, project
+from amarth.knowledge.records import Scope, parse
+from amarth.knowledge.reuse import Decision, Question, Review, project
 
 _PATH = ((0, -1, 0), (-1, 0, -1), (0, -1, 0))
 _NAMES = ("x", "m", "y")
@@ -24,6 +25,29 @@ def _query(data: bytes, pins: bytes = _BASE, budget: int = 2) -> Decision:
 
 class ReuseTest(unittest.TestCase):
     """A trusted direction may narrow a class conditionally, never certify it."""
+
+    def test_refresh_requires_all_current_members_and_new_pins(self) -> None:
+        question = Question(
+            _NAMES,
+            _PATH,
+            Scope(target="line", origin="lab", profile="pump"),
+            _PRICES,
+            2,
+        )
+        session = Review()
+        pins = parse(_BASE)
+        self.assertFalse(session.refresh(question, pins, pins)[1])
+        self.assertTrue(session.refresh(question, pins, pins)[1])
+        for rows, manifest in (
+            (pins, ()),
+            (parse(_BASE + _DENY), pins),
+            ((), pins),
+        ):
+            result, reused = session.refresh(question, rows, manifest)
+            self.assertFalse(reused)
+            self.assertIsNone(result.adjustment)
+        session.clear()
+        self.assertFalse(session.refresh(question, (), pins)[1])
 
     def test_graph_and_scope_need_separate_complete_pins(self) -> None:
         for missing in (_EDGE, _LINK, _STABLE):
