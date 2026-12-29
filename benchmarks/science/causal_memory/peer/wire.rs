@@ -40,11 +40,11 @@ fn fields<const N: usize>(raw: &str) -> Result<[&str; N], Error> {
 }
 
 fn token(raw: &str) -> Result<&str, Error> {
-    if raw.len() > 32
-        || !raw.starts_with(|c: char| c.is_ascii_lowercase())
-        || !raw
-            .bytes()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
+    if raw.len() > 32 ||
+        !raw.starts_with(|c: char| c.is_ascii_lowercase()) ||
+        !raw.bytes().all(|c| {
+            c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_'
+        })
     {
         return Err(Error::InvalidKey);
     }

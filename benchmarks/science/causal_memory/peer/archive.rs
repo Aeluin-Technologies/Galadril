@@ -61,8 +61,8 @@ fn append(
     entries: &mut Vec<Entry>,
     proofs: &mut Vec<Justification>,
 ) -> Result<(), Error> {
-    if previous.is_none() != (row.generation == 1)
-        || previous.is_some_and(|p| p.retired)
+    if previous.is_none() != (row.generation == 1) ||
+        previous.is_some_and(|p| p.retired)
     {
         return Err(Error::Conflict);
     }
@@ -139,9 +139,9 @@ pub(super) fn deliver(batch: &Batch<'_>) -> Result<String, Error> {
         if let Some(selected) = authority::read(&archive, batch, row.key)? {
             let live =
                 archive.rows.get(&selected).ok_or(Error::Unavailable)?;
-            if live.retired
-                || live.key != row.key
-                || live.generation > batch.cut
+            if live.retired ||
+                live.key != row.key ||
+                live.generation > batch.cut
             {
                 return Err(Error::Denied);
             }

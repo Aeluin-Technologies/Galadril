@@ -65,10 +65,10 @@ impl HistoryAuthority for Guard<'_> {
         Self: 'a;
 
     fn admit(&self, context: HistoryContext<'_>) -> Result<(), Error> {
-        if !std::ptr::eq(context.journal, &raw const self.archive.journal)
-            || !std::ptr::eq(context.provenance, &raw const self.archive.graph)
-            || !std::ptr::eq(context.request, &raw const self.request)
-            || context.journal.scope() != (TENANT, DOMAIN)
+        if !std::ptr::eq(context.journal, &raw const self.archive.journal) ||
+            !std::ptr::eq(context.provenance, &raw const self.archive.graph) ||
+            !std::ptr::eq(context.request, &raw const self.request) ||
+            context.journal.scope() != (TENANT, DOMAIN)
         {
             return Err(Error::Denied);
         }
@@ -111,9 +111,9 @@ impl HistoryFence for &Guard<'_> {
                         .rows
                         .get(reference)
                         .ok_or(Error::Unavailable)?;
-                    if !drop.retired
-                        || (at == RightsAt::Current
-                            && self.denied == Some(drop.source))
+                    if !drop.retired ||
+                        (at == RightsAt::Current &&
+                            self.denied == Some(drop.source))
                     {
                         return Err(Error::Denied);
                     }
@@ -125,19 +125,19 @@ impl HistoryFence for &Guard<'_> {
                 let active = selected
                     .extent()
                     .is_some_and(|extent| self.request.filter.matches(extent));
-                if selected.reference().stable() != &self.request.line
-                    || active != matched
+                if selected.reference().stable() != &self.request.line ||
+                    active != matched
                 {
                     return Err(Error::Denied);
                 }
                 selected.reference()
             },
         };
-        if target.tenant() != TENANT
-            || target.issuer() != DOMAIN
-            || (at == RightsAt::Current
-                && target.kind() == Kind::Source
-                && self.denied == Some(target.key()))
+        if target.tenant() != TENANT ||
+            target.issuer() != DOMAIN ||
+            (at == RightsAt::Current &&
+                target.kind() == Kind::Source &&
+                self.denied == Some(target.key()))
         {
             return Err(Error::Denied);
         }
