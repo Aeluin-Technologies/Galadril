@@ -1729,11 +1729,9 @@ mod tests {
             );
             let result = service.capabilities("tenant_a", "user_a").await;
             if active {
-                ensure!(
-                    result?.capabilities.first().is_some_and(
-                        |item| item.id == "survey.algorithm.timeline"
-                    )
-                );
+                ensure!(result?.capabilities.first().is_some_and(|item| {
+                    item.id == "survey.algorithm.timeline"
+                }));
             } else {
                 ensure!(matches!(result, Err(DiscoveryError::Forbidden)));
             }

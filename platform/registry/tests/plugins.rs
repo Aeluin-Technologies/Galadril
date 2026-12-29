@@ -27,18 +27,12 @@ const SOURCES: &[(&str, &str)] = &[
         "communication.mail.gol",
         include_str!(env!("CONTRACT_MAIL_GOL")),
     ),
-    (
-        "law.socle.gol",
-        include_str!(env!("CONTRACT_SOCLE_GOL")),
-    ),
+    ("law.socle.gol", include_str!(env!("CONTRACT_SOCLE_GOL"))),
     (
         "law.ecritures.gol",
         include_str!(env!("CONTRACT_ECRITURES_GOL")),
     ),
-    (
-        "law.moyens.gol",
-        include_str!(env!("CONTRACT_MOYENS_GOL")),
-    ),
+    ("law.moyens.gol", include_str!(env!("CONTRACT_MOYENS_GOL"))),
     (
         "law.preuves.gol",
         include_str!(env!("CONTRACT_PREUVES_GOL")),
@@ -55,10 +49,7 @@ const SOURCES: &[(&str, &str)] = &[
         "law.judiciaire.gol",
         include_str!(env!("CONTRACT_JUDICIAIRE_GOL")),
     ),
-    (
-        "law.penal.gol",
-        include_str!(env!("CONTRACT_PENAL_GOL")),
-    ),
+    ("law.penal.gol", include_str!(env!("CONTRACT_PENAL_GOL"))),
 ];
 
 fn registry_with_deployment_approval()
@@ -602,8 +593,7 @@ fn common_law_extension_compiles_without_french_plugins() -> Result<()> {
         },
         GolFile {
             path: "socle.gol".into(),
-            text: include_str!(env!("CONTRACT_SOCLE_GOL"))
-            .into(),
+            text: include_str!(env!("CONTRACT_SOCLE_GOL")).into(),
         },
     ];
     let types = registered_external_types()?;
