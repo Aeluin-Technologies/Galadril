@@ -856,3 +856,44 @@ A fresh extraction passed the preflight, retrospective comparisons,
 independent kernel, loss, rank and aggregate checks and reproduced the
 interactive tables. The archive authenticates no service by itself.
 Keep all operational changes disabled and the donor family closed.
+
+### Accounting for the two sources of variation together
+
+This retrospective accounting is recorded after the separate outcomes
+above and before crossing them. The original qualification, decision
+rules and failure stand. It uses only the three externally pinned inputs
+in [FINITE.md](../../../../../benchmarks/science/cooperation/FINITE.md)
+and its archived panel file and retained products with SHA-256
+`1b9b06ec91f3cd2e786bf4527412f8426db0cf5cd4dc3507c5e4a60cb45f333e`
+and `67d7895849a1fc8d0510c393f585fedf54beab0f07d8a56f2ac7468a45beb462`.
+No new sample, action, selector, threshold, hypothesis test or interval.
+
+Hold the true assignments, effects, identifier measurements and scores
+fixed. For each of the eight arms and two source reviews, cross original
+versus idealized finite streams with original versus integrated baseline
+responses. Use the same signed Gaussian development and folded Gaussian
+validation and replication laws as the
+[conditional accounting](../../../../../benchmarks/science/cooperation/RESULTS.md).
+Assume independent response and linkage randomness conditional on the
+fixed inputs. For each supported mask integrate the original capped error
+at its observed group sizes and true exposure imbalance. Keep tie and
+empty-group costs at one. Use the same retained weights without
+renormalizing, charge no invented outcomes to the omitted mass, and
+bound the resulting error by that mass apart from numerical roundoff.
+Retain exhaustive probabilities as a separate reference for both
+response columns. For a non-L selector all stream columns coincide.
+
+For each panel, cohort and predefined profile, report the four losses,
+the seven factorial contrasts and the five existing comparisons of
+full versus A, full versus AGE, each source review and LI versus flat
+after review. For any gain write its realized value as the sum of
+
+1. the mean under both idealizations,
+2. the change from restoring recorded draws alone,
+3. the change from restoring recorded responses alone,
+4. the remaining difference of differences.
+
+The last term can include cancellation and model discrepancy. It is
+not the interaction of two engines. Check against an independent
+integration within 1e-9 per row, retaining any discrepancies and
+refusing an inconsistent accounting. Separate cohorts throughout.
