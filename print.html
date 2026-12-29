@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "light";
-            window.path_to_searchindex_js = "searchindex-863e5334.js";
+            window.path_to_searchindex_js = "searchindex-e1e567fa.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-a206963c.js"></script>
@@ -4697,233 +4697,9 @@ context is required. Docker tests use the existing BuildBuddy Firecracker
 execution profile in CI and the local Docker engine on macOS.</p>
 <div style="break-before: page; page-break-before: always;"></div>
 <h1 id="mail-collection-and-communication-records"><a class="header" href="#mail-collection-and-communication-records">Mail collection and communication records</a></h1>
-<p>The optional Utils plugin collects messages and attachments from IMAP.
-Its <code>utils.input.email</code> release owns the <code>communication.mail</code> ontology,
-the versioned email record and the declarative mailbox settings. The
-standard Studio image serves every tenant. The mailbox interface appears
-when Gateway authorizes the active release for the current user.</p>
-<h2 id="approve-and-install"><a class="header" href="#approve-and-install">Approve and install</a></h2>
-<ol>
-<li>Build the Utils worker image on BuildBuddy. Pin the reviewed image by digest.</li>
-<li>Generate and review the Registry catalogue. The release includes the source
-artifact digest, its self-contained Avro schema, the declarative Studio
-descriptor and the operator-reviewed marketplace metadata.</li>
-<li>Apply the Utils deployment overlay and reload the operator catalogue in
-Registry. A tenant administrator reviews the marketplace entry and confirms
-activation of the exact approved release. The activation uses the existing
-<code>setExecutableCapabilityActivation</code> operation. Pin <code>expectedReleaseSha256</code>
-to the reviewed catalog entry. The optional <code>deployment_name</code> is a public
-installation label. Never enter an account or secret in that input.
-Subsequent changes use the current activation revision.</li>
-<li>Publish version 1.2.0 of the <code>communication.mail</code> package from Utils 1.1.0.
-Provision the workspace, source, resource grants, Mailbox clearance and vault
-policies described in the <a href="../../plugins/utils/src/galadril_plugins/utils/ontologies/README.html">communication model</a>.
-Follow the <a href="../../plugins/utils/README.html">managed worker configuration</a>.</li>
-<li>Verify the mailbox panel from an authorized user session. Deactivation
-withdraws discovery and denies new operations without changing historical
-records or deleting connections.</li>
-</ol>
-<p>Generate the full Registry catalogue from the reviewed image digest. Set
-<code>UTILS_WORKER_DIGEST</code> to the OCI manifest digest including its <code>sha256:</code>
-prefix. Omit <code>--existing-catalog</code> when provisioning an empty catalogue.</p>
-<pre><code class="language-sh">uv run --package galadril-plugin-utils python plugins/utils/deploy/approval.py \
-  --image-digest "$UTILS_WORKER_DIGEST" \
-  --existing-catalog &lt; /operator/executable-capabilities.json \
-  &gt; /release/executable-capabilities.json
-</code></pre>
-<p>For isolated proposals add <code>--proposal-image-digest "$UTILS_PROPOSAL_DIGEST"</code>
-with the independently reviewed worker image digest. Approve and activate
-<code>utils.algorithm.message_observation</code> and <code>utils.algorithm.attachment_observation</code>
-separately. Their inputs are restricted to the corresponding versioned metadata
-projections. Omitting this option leaves existing approvals untouched and adds
-only the source release. The collector digest never selects a proposal image.</p>
-<p>Review the generated JSON before installation. If an already approved version
-needs a different artifact or descriptor, publish a new release. Saved pipeline
-and ontology revisions retain their history. To move a pipeline from an
-unmanaged source to the approved Utils release, save and explicitly publish
-a new revision with the active source selected. An older publication keeps
-its original release reference and may fail current admission checks.</p>
-<p>The Compose overlay is <code>infrastructure/docker/utils-email.yaml</code>. Set
-<code>GALADRIL_EXECUTABLE_CAPABILITY_CATALOG</code> to the approved Registry catalogue,
-<code>GALADRIL_EXTENSION_SERVICES_FILE</code> to the operator-owned Gateway bridge
-file and <code>GALADRIL_UTILS_IMAGE</code> to the worker image reference.</p>
-<p>For Kubernetes, use <code>plugins/utils/deploy</code>. Supply the
-<code>galadril-executable-capabilities</code> ConfigMap with the
-<code>executable-capabilities.json</code> key and the <code>galadril-extension-services</code>
-ConfigMap with the <code>extension-services.json</code> key. The plugin descriptor and
-Avro schema mounts belong to the overlay. Keep the worker disabled until its
-credentials and activation are in place. Recreate or roll Registry and
-Gateway after replacing their startup configuration.</p>
-<h2 id="scope-the-callback-identity"><a class="header" href="#scope-the-callback-identity">Scope the callback identity</a></h2>
-<p>The bridge file is a versioned operator allowlist. Gateway reads it from
-<code>EXTENSION_SERVICES_FILE</code>. Each entry pins the endpoint, credential file,
-capability, version, resource, input group, issuer and callback actor.
-An empty services list leaves the private bridge disabled. Review every
-action when deploying a new version. Studio can request only the subset
-in <code>read_actions</code> automatically when mounting a view. A missing grant
-hides the affected release. The service must still check the authenticated
-caller’s rights for each account and operation.</p>
-<pre><code class="language-json">{
-  "version": 1,
-  "services": [
-    {
-      "url": "http://127.0.0.1:8095",
-      "key_slot": 0,
-      "binding": {
-        "protocol": 1,
-        "capability": "utils.input.email",
-        "version": "1.1.0",
-        "resource": "mailbox",
-        "group": "email",
-        "issuer": "service:utils",
-        "read_actions": ["consent_providers", "resource_options", "settings_accounts", "settings_account_grants"],
-        "allowed_actions": [
-          "consent_providers",
-          "consent_begin",
-          "consent_complete",
-          "resource_options",
-          "settings_accounts",
-          "settings_discover",
-          "settings_validate",
-          "settings_create",
-          "settings_update_identity",
-          "settings_update_servers",
-          "settings_update_collection",
-          "settings_rotate",
-          "settings_test",
-          "settings_sync",
-          "settings_reveal_login",
-          "settings_account_grants",
-          "settings_grant",
-          "settings_delete"
-        ],
-        "actor": { "tenant": "configured-tenant", "user": "configured-user" }
-      }
-    }
-  ]
-}
-</code></pre>
-<p>This example uses the Compose endpoint and mount path. The Kubernetes overlay
-uses the service URL <code>http://utils-email:8095</code>. Replace each former <code>key_file</code>
-with a numeric <code>key_slot</code> from 0 through 31. Mount its key read-only at
-<code>/run/galadril-extension-keys/&lt;slot&gt;/service-key</code> in Gateway and set
-<code>EXTENSION_SERVICE_ORIGIN_&lt;slot&gt;</code> independently to the exact approved URL.
-Both overlays provision slot 0. Keep the parent directories operator-owned. The bridge credential selects a single
-configured callback identity. The actor must be a live tenant member with
-the intended ingestion permissions. Align the worker’s ingestion configuration
-with that actor. Gateway rejects a callback for any other principal. Studio
-actions use the authenticated user and the bridge selected for the exact
-tenant and release. The worker checks account permissions.</p>
-<p>Generate the private worker configuration once with <code>//plugins:utils_init</code>
-in an authorized environment. Keep the service key and encryption keyring
-private and mount them read-only with access limited to the intended service
-identity. Give mailbox SQLite a separate persistent data directory.</p>
-<p>The Kubernetes overlay uses <code>utils-email-private</code> for worker secrets and
-<code>utils-email-service-key</code> for the scoped service key. Gateway and Scribe
-receive the service key for the private bridge callbacks and document parser.
-Only the worker receives its mailbox encryption keyring. Standalone accounts
-still use it for credentials. The <a href="../../plugins/utils/README.html#managed-deployment">managed deployment</a>
-uses a dedicated database and authenticates a password account with the
-central vault. The operator pins the GOL owner, mailbox, installation,
-activation and workspace. The owner enrolls a JSON login object in the
-credential slot using the private SDK. A plain password string is invalid.
-Keep the credential bridge key separate from the extension service key.</p>
-<div class="table-wrapper">
-<table>
-<thead>
-<tr><th>Setting</th><th>Purpose</th></tr>
-</thead>
-<tbody>
-<tr><td><code>UTILS_DATABASE_PATH</code></td><td>Persistent mailbox SQLite database</td></tr>
-<tr><td><code>UTILS_MAILBOX_FILE</code></td><td>Optional private managed account deployment descriptor</td></tr>
-<tr><td><code>UTILS_KEYRING_FILE</code></td><td>Private encryption keyring</td></tr>
-<tr><td><code>UTILS_SERVICE_KEY_FILE</code></td><td>Private service authentication key</td></tr>
-<tr><td><code>UTILS_GATEWAY_URL</code></td><td>Internal Gateway origin for live authorization</td></tr>
-<tr><td><code>UTILS_SCRIBE_URL</code></td><td>Private Scribe document parser</td></tr>
-<tr><td><code>UTILS_OAUTH_CLIENTS_FILE</code></td><td>Optional private provider application settings</td></tr>
-<tr><td><code>UTILS_INGESTION_FILE</code></td><td>Optional private tenant ingestion configuration</td></tr>
-<tr><td><code>UTILS_INGESTION_STORAGE_ORIGINS</code></td><td>Allowed origins for Gateway-issued storage uploads</td></tr>
-<tr><td><code>UTILS_ALLOWED_NETWORKS</code></td><td>Optional specific network ranges approved by the operator</td></tr>
-</tbody>
-</table>
-</div>
-<h2 id="connect-a-standalone-mailbox"><a class="header" href="#connect-a-standalone-mailbox">Connect a standalone mailbox</a></h2>
-<ol>
-<li>Open <strong>Plugin catalog → Installed plugins → Utils → Open configuration</strong> and select <strong>Connect an email account</strong>.
-The wizard discovers candidate servers from the address, then lets you
-confirm the IMAP endpoint and optional SMTP settings. It validates the
-endpoints before the credential step. Enter a provider-supported password
-or app password in the Studio credential prompt, or use an OAuth consent
-option when the operator has configured it.</li>
-<li>Select the connection to configure identity, rotate credentials, test
-the connection or grant account access. Studio shows the actions allowed
-for that account. The worker rechecks those rights on every request.
-SMTP endpoint configuration supports connection settings. This release
-collects mail and attachments over IMAP.</li>
-<li>Select folders and choose either all available messages or new messages
-only. The worker opens folders read-only and uses <code>BODY.PEEK</code>. Removing a
-local connection leaves the provider’s messages in place.</li>
-<li>Configure the pipeline source as described below, publish the pipeline
-and enable pipeline collection in the mailbox settings.</li>
-</ol>
-<p>Passwords and refresh tokens are write-only. The account audit records
-access to the username and authentication method. Pipeline definitions
-carry only the non-secret connection identifier. OAuth
-provider configuration stays in <code>UTILS_OAUTH_CLIENTS_FILE</code>. In Compose,
-set <code>GALADRIL_UTILS_OAUTH_CLIENTS_FILE</code> to the mounted container path, such as
-<code>/run/galadril-utils/oauth-clients.json</code>. In Kubernetes, mount the file in
-<code>utils-email-private</code> and set <code>UTILS_OAUTH_CLIENTS_FILE</code> in
-<code>utils-email-settings</code>, for example to <code>/run/utils-private/oauth-clients.json</code>.
-Register the exact redirect URI <code>https://&lt;dashboard-host&gt;/settings/email</code>
-on the provider application. To enable the trusted consent controls,
-set the public Studio runtime variable <code>NUXT_PUBLIC_EXTENSION_CONSENT</code>
-(in Kubernetes, the optional <code>galadril-studio-runtime</code> ConfigMap).
-Use the exact provider client ID and scope registered on the worker.</p>
-<pre><code class="language-json">[{"capabilityId":"utils.input.email","version":"1.1.0","route":"/settings/email","provider":"google","clientId":"PUBLIC_CLIENT_ID","scope":"https://mail.google.com/"}]
-</code></pre>
-<p>Never include the private client secret. Without a matching pin Studio
-suppresses the provider controls. For Microsoft use <code>microsoft</code> and
-<code>offline_access https://outlook.office.com/IMAP.AccessAsUser.All</code>.
-Studio reconstructs the provider request, checks the single-use return
-against the tenant, user, entry and activation, and clears the query
-before submitting the code. IMAP requires verified TLS and validates the endpoint against
-the operator’s network policy. Google OAuth uses its IMAP mail scope.
-Microsoft uses delegated IMAP and offline access. Verify provider and
-organization requirements before adding an account.</p>
-<p>The first observed UID boundary determines which messages are historical.
-A change in <code>UIDVALIDITY</code> opens a new collection window. Explicitly enable
-historical ingestion to include messages collected before the initial boundary.
-The worker finalizes each authorized attachment before publishing the primary
-message envelope. Use Intake and pipeline status to verify Kafka delivery and
-downstream persistence separately from mailbox synchronization.</p>
-<h2 id="publish-a-mailbox-source-with-attachments"><a class="header" href="#publish-a-mailbox-source-with-attachments">Publish a mailbox source with attachments</a></h2>
-<p>Generate one source for the account ID displayed by the connector. Use the
-32 lowercase hexadecimal digits of the mailbox ID and the name of the
-first consuming step. The generator reads the installed Utils manifest and
-writes only a source declaration. It needs no mailbox credential.</p>
-<pre><code class="language-sh">uv run --package galadril-plugin-utils python plugins/utils/deploy/ingestion.py \
-  --mailbox "$MAILBOX_ID" --consumer message
-</code></pre>
-<p>In the pipeline definition, use the result as one entry in <code>sources</code>.
-The consumer named <code>message</code> must include <code>mail</code> in <code>input_from</code> and use
-<code>communication.mail::Message</code> as its <code>gol_transfer_symbol_key</code>. Bind that
-symbol on the consuming block in the approved <code>communication.mail</code> package.
-Review and publish the resulting revision. Keep a single matching active
-route per mailbox. Regenerate both matchers when changing accounts. A
-pipeline with only the primary matcher cannot ingest attached messages.</p>
-<p>The primary JSON envelope is limited to 768 KiB. Only this object can
-trigger the pipeline. The secondary contract accepts up to 32 separately
-inspected parts per message, each at most 12 MiB, named with the mailbox,
-occurrence and a zero-based ordinal. The supported part formats are plain
-text, CSV, PDF, PNG, JPEG and WebP. An unsupported part stops delivery of
-that occurrence before the collector advances its checkpoint. The
-declaration belongs to the pipeline revision and leaves the Utils 1.1.0
-approval and package identity unchanged.</p>
-<p>When authorizing secondary document extraction, the operator must populate
-<code>related_resource_bindings</code> and <code>ingress_floors</code> in the Gateway GOL runtime
-profile for the exact tenant and group. The binding selects the trusted issuer
-<code>service:utils</code> and the approved target <code>documents.attachments::Attachment</code>.
-An absent binding fails closed. See the <a href="../plugins/email-pipelines.html">pipeline source contract</a>.</p>
+<p>The <a href="https://github.com/Aeluin-Technologies/plugins/blob/d1119500d0db2c7cb33c297aa92eb5229941c138/docs/src/operations/utils_email.md">maintained operator guide</a> ships with the independent distribution.
+Review the documentation matching the installed version and its approved digest.
+An update to this guide does not change deployed workers or tenant grants.</p>
 <div style="break-before: page; page-break-before: always;"></div>
 <h1 id="internal-architecture"><a class="header" href="#internal-architecture">Internal Architecture</a></h1>
 <p>Galadril is divided into three distinct operational layers (Medaillon
@@ -5669,7 +5445,7 @@ invoke the other chat tools and expire after Gateway restarts.</p>
 Build <code>//services/mcp:images</code> on BuildBuddy. The normal Compose configuration
 includes the read-only unprivileged Workspace MCP service through
 <code>infrastructure/docker/mcp.yaml</code>. To serve Law, deploy its reviewed MCP image
-and the optional <code>infrastructure/docker/law-provider.yaml</code> overlay. Configure
+and the optional <a href="https://github.com/Aeluin-Technologies/plugins/blob/d1119500d0db2c7cb33c297aa92eb5229941c138/plugins/recours_contentieux_administratif/deploy/compose/law-provider.yaml">law-provider.yaml</a> overlay. Configure
 each enabled namespace with its existing path and registered OAuth audience.
 The <code>/law/mcp</code> namespace requires the Law provider and its authorization
 configuration.
@@ -7606,9 +7382,9 @@ the required GOL modules. Tenants then activate specific releases.</p>
 <tbody>
 <tr><td><code>galadril-plugin-sdk</code></td><td>Typed manifests, schemas, extension bindings and resource provenance contracts.</td><td>Shared dependency of plugins and hosts.</td></tr>
 <tr><td><code>galadril-plugin-runtime</code></td><td>Discovery and validation, factory loading, generic worker lifecycle and ingestion support.</td><td>Shared host infrastructure. An empty inventory is valid.</td></tr>
-<tr><td><a href="../../plugins/law/src/galadril_plugins/law/README.html">Law</a></td><td>Legal vocabulary, neutral case opening and case records.</td><td>Independent foundation. An optional correspondence module uses Utils.</td></tr>
-<tr><td><a href="../../plugins/recours_contentieux_administratif/src/galadril_plugins/recours_contentieux_administratif/README.html">Administrative litigation</a></td><td>French procedure, evidence proposals, research provider, specialist teams, pleadings and templates.</td><td>Install alongside Law. Load the provider only on a host intended for legal research.</td></tr>
-<tr><td><a href="../../plugins/contentieux_judiciaire/src/galadril_plugins/contentieux_judiciaire/ontologies/README.html">Civil and criminal litigation</a></td><td>Separate judicial and criminal modules and isolated review contexts.</td><td>Install alongside Law, independently of administrative litigation.</td></tr>
+<tr><td><a href="https://github.com/Aeluin-Technologies/plugins/blob/d1119500d0db2c7cb33c297aa92eb5229941c138/plugins/law/src/galadril_plugins/law/README.md">Law</a></td><td>Legal vocabulary, neutral case opening and case records.</td><td>Independent foundation. An optional correspondence module uses Utils.</td></tr>
+<tr><td><a href="https://github.com/Aeluin-Technologies/plugins/blob/d1119500d0db2c7cb33c297aa92eb5229941c138/plugins/recours_contentieux_administratif/src/galadril_plugins/recours_contentieux_administratif/README.md">Administrative litigation</a></td><td>French procedure, evidence proposals, research provider, specialist teams, pleadings and templates.</td><td>Install alongside Law. Load the provider only on a host intended for legal research.</td></tr>
+<tr><td><a href="https://github.com/Aeluin-Technologies/plugins/blob/d1119500d0db2c7cb33c297aa92eb5229941c138/plugins/contentieux_judiciaire/src/galadril_plugins/contentieux_judiciaire/ontologies/README.md">Civil and criminal litigation</a></td><td>Separate judicial and criminal modules and isolated review contexts.</td><td>Install alongside Law, independently of administrative litigation.</td></tr>
 <tr><td><a href="#mail-collection-and-communication-records">Utils</a></td><td>Mailbox configuration, connectors, message and attachment records, delivery and mail ontology.</td><td>Activate the descriptor and deploy the reviewed worker with its own credential authority.</td></tr>
 <tr><td><a href="../../integrations/chatgpt">ChatGPT client</a></td><td>Portable connection to the deployed workspace and its authorized tools.</td><td>Build separately from the server and from application distributions.</td></tr>
 </tbody>
@@ -7637,9 +7413,9 @@ with a model requires a separate user decision and transfer approval.
 Recheck document and retrieval permissions before returning any result.</li>
 </ul>
 <h3 id="installing-a-specialization"><a class="header" href="#installing-a-specialization">Installing a specialization</a></h3>
-<p>Review the image digests from BuildBuddy. Run <code>//plugins:law_approval</code> with
+<p>In the <a href="https://github.com/Aeluin-Technologies/plugins/blob/d1119500d0db2c7cb33c297aa92eb5229941c138/README.md">distributions repository</a>, review the BuildBuddy image digests. Run <code>//:law_approval</code> with
 <code>--image-digest</code> and the neutral proposal digest. Pass the resulting catalog
-on standard input to <code>//plugins:administrative_approval</code> with
+on standard input to <code>//:administrative_approval</code> with
 <code>--existing-catalog</code> and its own <code>--image-digest</code>. Both commands generate
 operator review material only. Review the merged catalog and deploy it using
 Registry’s ordinary approval configuration. Keep existing releases needed for
@@ -10079,7 +9855,7 @@ event records the underlying document, the observed instant when known and
 the recording instant. Notifications carry separate dispatch and receipt
 evidence. Deadline assessments keep their assumptions and the verified
 versions of normative sources. The administrative plugin uses
-<a href="../../plugins/law/src/galadril_plugins/law/ontologies/README.html">law.socle 0.7.0</a>
+<a href="https://github.com/Aeluin-Technologies/plugins/blob/d1119500d0db2c7cb33c297aa92eb5229941c138/plugins/law/src/galadril_plugins/law/ontologies/README.md">law.socle 0.7.0</a>
 as its Studio workspace. Invariants check positive filing revisions and
 nonempty evidence spans on positive page numbers. Representation belongs to
 a participation in a particular proceeding.</p>
@@ -10765,7 +10541,7 @@ Use <strong>GOL-defined occurrences with named roles, separate statements and in
 <p>Paths below refer to Galadril unless prefixed with GOL. Inspect <a href="https://github.com/Aeluin-Technologies/GOL/tree/aebe92f9320ba064c392c303b94651576a4e4e52">GOL at the actual pin</a>, shared by <code>Cargo.toml:29</code>, <code>build/modules/core.MODULE.bazel:156</code> and <code>platform/ontology/pyproject.toml:42</code>. Some older language links in <code>docs/src/architecture/gol_semantics.md:5</code> and <code>gol_ifc.md:5</code> still refer to the extraction release.</p>
 <ol>
 <li><strong>Source and publication.</strong> Compare <code>docs/src/architecture/ontology.md:32–54</code> at <code>e65946c105d59f60f5dcc1e2cce217903c3198d6</code> with <a href="architecture/ontology.html">current ownership</a>. The former JSON resource graph, inheritance slices and semantic merges were retired. Retain immutable source commits and pipeline bindings. Registry <code>platform/registry/src/application/gol/service.rs:71–193,819–975,1017–1188</code> separates draft save from approved imports, compiler checks, IFC floors and archive compilation. Module ownership defaults to the module itself. Publication checks dependencies, stages provenance, provisions metadata and activates by expected generation (538–635). A publication cycle fails even where a business relationship cycle is legal. Deletion spans catalog and artifact stores (648–726). Preserve retry state. Never substitute a later generation on replay.</li>
-<li><strong>Packages.</strong> <code>platform/plugin_sdk/src/galadril_plugin_sdk/ontologies.py:34–105</code> bounds source paths and manifests. The 16 tracked GOL files comprise 11 plugin sources, ingestion, a scientific model and three E2E fixtures. See <code>plugins/law/src/galadril_plugins/law/ontologies/socle.gol:168–216</code> for Appearance and multi-role case relationships. Preserve their domain-specific evidence. <code>plugins/utils/src/galadril_plugins/utils/ontologies/mail.gol:265–270</code> uses companion imports mapped in <code>infrastructure/gol/authorities.json:459–474</code>. <code>infrastructure/gol/ingestion.gol:2–48</code> describes document targets. <code>benchmarks/science/models/measurements.gol:1–55</code> models ObservationEdge and ObservationState as proposal entities. None establishes a universal ESKG ontology.</li>
+<li><strong>Packages.</strong> <code>platform/plugin_sdk/src/galadril_plugin_sdk/ontologies.py:34–105</code> bounds source paths and manifests. The original survey counted 16 files. The 11 business sources now live in <a href="https://github.com/Aeluin-Technologies/plugins/blob/d1119500d0db2c7cb33c297aa92eb5229941c138/README.md">the distributions repository</a>. The following two package paths refer to that revision. See <code>plugins/law/src/galadril_plugins/law/ontologies/socle.gol:168–216</code> for Appearance and multi-role case relationships. Preserve their domain-specific evidence. <code>plugins/utils/src/galadril_plugins/utils/ontologies/mail.gol:265–270</code> uses companion imports mapped in <code>infrastructure/gol/authorities.json:459–474</code>. <code>infrastructure/gol/ingestion.gol:2–48</code> describes document targets. <code>benchmarks/science/models/measurements.gol:1–55</code> models ObservationEdge and ObservationState as proposal entities. None establishes a universal ESKG ontology.</li>
 <li><strong>Projections.</strong> Registry <code>platform/registry/src/application/gol/bindings.rs:65–171,344–448</code> pins source and generation to pipeline origins. Gateway <code>services/gateway/src/adapters/inbound/graphql/schema.rs:313–370,2449–2490</code> separates graph references from authorized symbols and schema. In <code>platform/vision/src/galadril_vision/</code>, <code>common/eskg.py:34–158</code> derives references from a live lease and constrains edge directions. <code>compute/tasks.py:1546–1638</code> prepares effects and requires receipts before writing. Retain the tenant, ontology ID, module version, source revision, generation ID, symbol key and kind together. Also pin the owning package, archive digest, import set and deployed origin for reproduction. Companion module identity can differ from package identity.</li>
 <li><strong>Graph reads.</strong> Under <code>services/gateway/src/</code>, <code>application/ports/relations_store.rs:63–147</code> checks lexical provenance. Entity, Event and LatentIdentity take entity symbols. State and CausalVariable take fields. Inference, Decision and Metric have no mapping. <code>adapters/outbound/database/relations_age.rs:212–233,348–444</code> bounds traversal before <code>application/usecases/explore.rs:150–310</code> checks nodes and retains edges incident to a visible Event. Tenant management controls properties and references here. This path alone does not demonstrate live symbol admission or noninterference. A hidden neighbor could consume a limit or affect reachability. Authorize the read universe before expansion, ordering, scoring, counts and limits. Compare paired runs differing only in hidden data.</li>
 <li><strong>Business instances.</strong> In Gateway <code>application/usecases/</code>, <code>gol/instances/schema.rs:32–64,105–162</code> obtains approved roles and a definition pin including archive digest. <code>instances/read.rs:149–193,279–348</code> separates knowledge and reference requests and checks participant types, scope and live reads, with up to 64 distinct references per checked row. GOL <code>rust/src/instance/check.rs:50–104,177–223</code> validates fields, invariants, role cardinalities and unique IDs per role, allowing at most 32 supplied role names and 128 total references. Keep the tighter host limits. Reuse this relationship contract without granting graph rights through a plugin.</li>
@@ -11544,7 +11320,7 @@ has been published. A different pipeline revision cannot borrow it.</p>
 entry point. Set the block’s <code>params.gol_transfer_symbol_key</code> to the
 declared symbol. Another consumer of
 the same topic does not inherit the upload. For an existing Utils mailbox,
-use the generator in <code>plugins/utils/deploy/ingestion.py</code>, bind the resulting
+use the <a href="https://github.com/Aeluin-Technologies/plugins/blob/d1119500d0db2c7cb33c297aa92eb5229941c138/plugins/utils/deploy/ingestion.py">distribution generator</a>, bind the resulting
 source to the approved consumer and republish. An installation grant on
 <code>gol-authoring/&lt;installation&gt;</code> permits editor operations only. Physical
 objects require their own journal entries and resource permissions.</p>
