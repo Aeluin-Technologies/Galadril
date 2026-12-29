@@ -615,3 +615,115 @@ py_test(
         "@pip//pydantic",
     ],
 )
+
+py_library(
+    name = "adapt_input",
+    testonly = True,
+    srcs = ["adapt_input.py"],
+    imports = ["../.."],
+    deps = [":projection", "//benchmarks/science/allocation:panel"],
+)
+
+py_test(
+    name = "adapt_input_test",
+    size = "small",
+    srcs = ["adapt_input_test.py"],
+    legacy_create_init = False,
+    deps = [":adapt_input"],
+)
+
+py_library(
+    name = "adapt_policy",
+    testonly = True,
+    srcs = ["adapt_policy.py"],
+    imports = ["../.."],
+)
+
+py_test(
+    name = "adapt_policy_test",
+    size = "small",
+    srcs = ["adapt_policy_test.py"],
+    legacy_create_init = False,
+    deps = [":adapt_policy"],
+)
+
+py_library(
+    name = "adapt_link",
+    testonly = True,
+    srcs = ["adapt_link.py"],
+    imports = ["../.."],
+    deps = [
+        ":linker",
+        ":projection",
+        "//benchmarks/science/cooperation/verification:receipt",
+        "//benchmarks/science/registers:collective",
+        "//benchmarks/science/registers:provider",
+        "//benchmarks/science/registers:triads",
+    ],
+)
+
+py_test(
+    name = "adapt_link_test",
+    size = "medium",
+    srcs = ["adapt_link_test.py"],
+    env = _ENV,
+    exec_properties = _PRIVATE,
+    legacy_create_init = False,
+    tags = ["manual", "integration"],
+    deps = [
+        ":adapt_link",
+        ":linker",
+        ":projection",
+        "//benchmarks/science/allocation:panel",
+        "//benchmarks/science/registers:collective",
+        "//benchmarks/science/registers:provider",
+        "//benchmarks/science/registers:triads",
+    ],
+)
+
+_ADAPT_BLIND = [
+    ":adapt_input",
+    ":adapt_link",
+    "//benchmarks/science:evidence",
+    "//benchmarks/science/registers:provider",
+    "//benchmarks/science/registers:triads",
+    "@pip//pydantic",
+    "@pip//scikit_learn",
+]
+
+py_test(
+    name = "adapt_blind_test",
+    size = "small",
+    srcs = ["adapt_blind.py", "adapt_blind_test.py"],
+    main = "adapt_blind_test.py",
+    imports = ["../.."],
+    legacy_create_init = False,
+    deps = _ADAPT_BLIND,
+)
+
+py_test(
+    name = "adapt_fit_test",
+    size = "small",
+    srcs = ["adapt_fit.py", "adapt_fit_test.py"],
+    main = "adapt_fit_test.py",
+    imports = ["../.."],
+    legacy_create_init = False,
+    deps = ["//platform/amarth/tests/paired:paired_effect", "//benchmarks/science:evidence"],
+)
+
+[py_test(
+    name = "adapt_" + phase,
+    size = "enormous",
+    timeout = "eternal",
+    srcs = ["adapt_" + phase + ".py"],
+    data = glob(["adapt_" + phase + ".input"], allow_empty = True),
+    env = _ENV,
+    exec_properties = _PRIVATE,
+    imports = ["../.."],
+    legacy_create_init = False,
+    tags = ["manual", "integration"],
+    deps = phase_deps,
+) for phase, phase_deps in [
+    ("blind", _ADAPT_BLIND),
+    ("fit", ["//platform/amarth/tests/paired:paired_effect", "//benchmarks/science:evidence"]),
+]]

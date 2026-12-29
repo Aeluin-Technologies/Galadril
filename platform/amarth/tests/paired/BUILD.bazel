@@ -1,0 +1,18 @@
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
+
+py_library(
+    name = "paired_effect",
+    testonly = True,
+    srcs = ["paired_effect.py"],
+    imports = ["."],
+    visibility = ["//benchmarks/science/cooperation:__pkg__"],
+    deps = ["@pip//numpy"],
+)
+
+py_test(
+    name = "paired_effect_test",
+    size = "small",
+    srcs = ["paired_effect_test.py"],
+    legacy_create_init = False,
+    deps = [":paired_effect"],
+)
