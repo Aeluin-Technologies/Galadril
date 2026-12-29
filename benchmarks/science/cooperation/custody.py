@@ -4,6 +4,7 @@ import re
 from hashlib import sha256
 from pathlib import Path
 
+_DEVELOPMENT = b"public development tests only!!!"
 _COMMITMENT = "dc851c8e2bedcd59bf84a401df644e9f02bf59672499421877f0a49e8b542d79"
 
 
@@ -17,10 +18,15 @@ def read_seed(line: bytes, digest: str) -> bytes:
     return key
 
 
+def smoke_coordinates() -> tuple[str, int, bytes]:
+    """Return the single public split, index and key without a size option."""
+    return "development", 0, _DEVELOPMENT
+
+
 def coordinates(label: str) -> tuple[str, int, bytes]:
-    """Admit only the two development jobs or the full validation series."""
-    if label in ("2", "100"):
-        return "development", int(label), b"public development tests only!!!"
+    """Admit only complete statistical series, never an integration sample."""
+    if label == "100":
+        return "development", 100, _DEVELOPMENT
     if label != "validation":
         raise ValueError("Unregistered release")
     fixture = Path("benchmarks/science/cooperation/validation.seed")
