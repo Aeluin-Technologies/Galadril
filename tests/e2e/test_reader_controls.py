@@ -4,14 +4,23 @@ import asyncio
 import json
 import sys
 from collections import Counter
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from uuid import UUID
 
 import httpx
 import pytest
+import study_trial
 import test_study_reader as probe
-from clients import ONTOLOGY_ID, TENANT_ID, UPLOADER_ID, RelationshipSpec
+from clients import (
+    ONTOLOGY_ID,
+    TENANT_ID,
+    UPLOADER_ID,
+    CausalScope,
+    RelationshipSpec,
+    WorkerRequest,
+)
 from study_evidence import STUDY_QUERY, study_definition
 
 _ADMIN = RelationshipSpec(
@@ -187,6 +196,121 @@ def test_reader_transitions(
     assert state.checks == {
         phase: 12 if phase == 4 else 10 for phase in [0, *phases]
     }
+
+
+class _ReachedProjection(Exception):
+    """Stop the disposable probe before it opens a database connection."""
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "tenantId",
+        "pipelineId",
+        "blockId",
+        "sourceObjectId",
+        "operation",
+        "target",
+        "destination",
+        "purpose",
+        "recipient",
+        "denied",
+        "duplicate",
+        "repeated",
+        "valid",
+    ],
+)
+def test_dispatch_scope(monkeypatch: pytest.MonkeyPatch, change: str) -> None:
+    """Reject another transfer before asking Gateway to issue a permit."""
+    calls: list[str] = []
+    scope = CausalScope()
+
+    class Trial(_Fixture):
+        def __init__(self) -> None:
+            super().__init__(0)
+            self.environment: Trial = self
+
+        async def worker_request(
+            self, phase: str, body: Mapping[str, object]
+        ) -> dict[str, object]:
+            """Report a single isolated authorization attempt."""
+            calls.append(phase)
+            return {
+                "allowed": change != "denied",
+                "receipts": ["proof"] * (2 if change == "duplicate" else 1),
+            }
+
+    @asynccontextmanager
+    async def scenario() -> AsyncGenerator[Trial]:
+        yield Trial()
+
+    async def publish(_actor: Trial, *, definition: dict[str, object]) -> None:
+        assert definition
+
+    async def cohort(
+        gateway: Trial,
+        db: Trial,
+        token: str,
+        dispatch: WorkerRequest,
+        *,
+        evidence: Callable[[int], dict[str, float]],
+    ) -> tuple[str, dict[str, object]]:
+        assert gateway is db and token == gateway.uploader_token
+        assert set(evidence(0)) == {"x", "y", "z"}
+        recipient = {
+            "commandId": str(UUID(int=1)),
+            "blockId": "foreign" if change == "recipient" else scope.step,
+        }
+        effect: dict[str, object] = {
+            "operation": "transfer",
+            "target": scope.target,
+            "destination": "kafka",
+            "purpose": "pipeline_dispatch",
+            "handoff": recipient,
+        }
+        body: dict[str, object] = {
+            "tenantId": scope.tenant,
+            "pipelineId": scope.pipeline,
+            "pipelineRevisionId": "rev",
+            "blockId": scope.step,
+            "sourceObjectId": f"raw:{TENANT_ID}/input",
+            "effects": [effect],
+        }
+        if change in body:
+            body[change] = "foreign"
+        if change in effect:
+            effect[change] = "foreign"
+        _ = await dispatch("effect", body)
+        calls.append("returned")
+        if change == "repeated":
+            _ = await dispatch("effect", body)
+        return "entity", {"cache_key": "run"}
+
+    async def stop(
+        _actor: Trial, entity: str, signed: dict[str, object]
+    ) -> None:
+        assert (entity, signed) == ("entity", {"cache_key": "run"})
+        raise _ReachedProjection
+
+    monkeypatch.setattr(probe, "gateway_scenario", scenario)
+    monkeypatch.setattr(study_trial, "start_streaming_pipeline", publish)
+    monkeypatch.setattr(study_trial, "run_causal_cohort", cohort)
+    monkeypatch.setattr(study_trial, "project_study", stop)
+    exercise = probe.test_member_loses_read_on_selected_study()
+    if change == "valid":
+        with pytest.raises(_ReachedProjection):
+            asyncio.run(exercise)
+    elif change == "duplicate":
+        with pytest.raises(ValueError):
+            asyncio.run(exercise)
+    else:
+        with pytest.raises(AssertionError, match="Unexpected causal handoff"):
+            asyncio.run(exercise)
+    if change in {"valid", "duplicate", "repeated"}:
+        # The transfer owner must receive even a malformed grant for settlement.
+        assert calls == ["effect", "returned"]
+    else:
+        assert calls == (["effect"] if change == "denied" else [])
 
 
 if __name__ == "__main__":
