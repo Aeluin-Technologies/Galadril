@@ -67,6 +67,20 @@
         "paired/forecasts.jsonl": "d702a76a4dfd43175408c7c6ab08f32ef7e90d8e541c95abd49e3b1d2859d94b",
         "paired/weights.jsonl": "f5f2e11ddb9a80b5d1096ef757d54ceffa14fe5686b0d89041e5322768d77be7"
       }
+    },
+    {
+      "phase": "responses",
+      "sha256": {
+        "adapt-fit-0.patch": "27b506df54b74bebbdf8cc69538b944ac9432fe26dd77fa10a57b90f61842619",
+        "adapt-fit-1.patch": "89c15b98c735485440f0eb08513516eaf0ac4b817a4bf0b8286a878850ca4587",
+        "adapt-fit-2.patch": "294ee38ae734eb9f432eac6f31e7fad3fb4c2775cfd0341faafccdcd7faf5975",
+        "adapt-fit-3.patch": "013bbcfc08fa69a3517fb949c641714ed1b50fa1cb81de36c024524ebf9f5121",
+        "paired/fit-0.raw": "8aea3a7c4c81d722ca12fb6008f3b11f1d8f7a51318e495e457123e4aec141c4",
+        "paired/fit-1.raw": "f37bd73b5775abddecb6d479a6e4bedddc426e230b6ef8fd2b8629da50ecdb4f",
+        "paired/fit-2.raw": "39b390fc6c5be225303b5efce8bebbc39a44521c1329fb27d05f62dc0713603d",
+        "paired/fit-3.raw": "3eee700bfdf9082d00405a8b0279865ad482f03cfd23176013c0e46939c2ae33",
+        "paired/fit-check.json": "201323629790d8e346f61990377c8e5b9f28613e661680da12d957622e3794c6"
+      }
     }
   ]
 }
