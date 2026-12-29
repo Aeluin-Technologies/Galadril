@@ -346,11 +346,11 @@ py_test(
 
 [
     py_test(
-        name = "replay_" + name,
+        name = name,
         size = "enormous",
         srcs = ["paired_replay.py"],
         args = [count],
-        data = [":isolated_fit", ":worker"] + (["validation.seed"] if name == "validation" else []),
+        data = [":isolated_fit", ":worker"] + inputs,
         env = _ENV,
         exec_properties = _PRIVATE,
         legacy_create_init = False,
@@ -373,5 +373,9 @@ py_test(
             "@pip//pydantic",
         ],
     )
-    for name, count in [("development", "100"), ("validation", "validation")]
+    for name, count, inputs in [
+        ("replay_development", "100", []),
+        ("replay_validation", "validation", ["validation.seed"]),
+        ("replicate_validation", "replicate_validation", ["replication.seed"]),
+    ]
 ]

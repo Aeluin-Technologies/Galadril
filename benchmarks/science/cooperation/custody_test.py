@@ -3,7 +3,7 @@
 import unittest
 from hashlib import sha256
 
-from science.cooperation.custody import coordinates, read_seed
+from science.cooperation.custody import coordinates, read_seed, replication
 
 
 class CustodyTest(unittest.TestCase):
@@ -21,6 +21,14 @@ class CustodyTest(unittest.TestCase):
         ):
             with self.assertRaises(ValueError):
                 read_seed(substituted, digest)
+
+    def test_replication_rejects_reuse_and_noncanonical_seeds(self) -> None:
+        """Keep the original runner closed and reject any uncommitted panel."""
+        with self.assertRaises(ValueError):
+            coordinates("replicate_validation")
+        for raw in (b"", b"0" * 64 + b"\n", b"a" * 64 + b"\n\n"):
+            with self.subTest(raw=raw), self.assertRaises(ValueError):
+                replication(raw)
 
     def test_smoke_is_unavailable_to_the_interval_runner(self) -> None:
         for label in ("1", "2", "smoke", "01", " 1", "2\n"):

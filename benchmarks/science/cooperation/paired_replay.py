@@ -1,16 +1,17 @@
-"""Budget-matched replay of the two already disclosed register cohorts."""
+"""Budget-matched replay and one separately committed validation replication."""
 
 import json
 import subprocess
 import sys
 from hashlib import file_digest, sha256
+from pathlib import Path
 from time import perf_counter_ns
 
 from eskg.capacity.resources import sample
 from pydantic import TypeAdapter
 from science.allocation.generator import Trial, generate, grade
 from science.cooperation.axes import BATCHES, EXPERIMENT, GRID, verify_order
-from science.cooperation.custody import coordinates
+from science.cooperation.custody import coordinates, replication
 from science.cooperation.factorial import ARMS, paired
 from science.cooperation.isolation import Batch, Panel
 from science.cooperation.projection import Projected
@@ -58,6 +59,32 @@ def _verify(split: str, *, graded: bool) -> None:
         with (output_directory() / name).open("rb") as stream:
             if file_digest(stream, "sha256").hexdigest() != digest:
                 raise ValueError(f"Original {name} has changed")
+
+
+def _seal_replication(*, graded: bool) -> None:
+    """Verify fixed surfaces and record independent, previously unseen inputs."""
+    names = (
+        ("grading.jsonl",)
+        if graded
+        else (
+            "model.json",
+            "flat.json",
+            "projected.jsonl",
+            "decisions.jsonl",
+            "receipts.jsonl",
+            "wires.bin",
+        )
+    )
+    digests: dict[str, str] = {}
+    for name in names:
+        with (output_directory() / name).open("rb") as stream:
+            digests[name] = file_digest(stream, "sha256").hexdigest()
+    if not graded:
+        for name in ("model.json", "flat.json"):
+            if digests[name] != _PINS["validation"][name]:
+                raise ValueError(f"Changed replication surface {name}")
+    phase = "grades" if graded else "exposures"
+    publish(f"replication-{phase}.json", json.dumps(digests).encode())
 
 
 def _dispatch(
@@ -196,13 +223,22 @@ def _diagnostics(rows: list[dict[str, Record]]) -> dict[str, object]:
 
 
 def main(label: str) -> None:
-    """Reproduce the original grading and separately retain every diagnostic."""
-    split, size, key = coordinates(label)
+    """Keep replay commitments separate from the independent manual series."""
+    repeating = label == "replicate_validation"
+    if repeating:
+        path = Path("benchmarks/science/cooperation/replication.seed")
+        with path.open("rb") as stream:
+            split, size, key = replication(stream.read(66))
+    else:
+        split, size, key = coordinates(label)
     start = perf_counter_ns()
     before = sample()
     trials = tuple(generate(key, split, i) for i in range(size))
     blocks, views = freeze(trials)
-    _verify(split, graded=False)
+    if repeating:
+        _seal_replication(graded=False)
+    else:
+        _verify(split, graded=False)
     panels = tuple(
         Panel(
             b.source,
@@ -216,7 +252,10 @@ def main(label: str) -> None:
     preparation = perf_counter_ns() - start
     batches = _execute(panels)
     original = original_records(trials, blocks, _reference(batches))
-    _verify(split, graded=True)
+    if repeating:
+        _seal_replication(graded=True)
+    else:
+        _verify(split, graded=True)
     records = _grade(trials, panels, batches)
     publish(
         "results.json",
