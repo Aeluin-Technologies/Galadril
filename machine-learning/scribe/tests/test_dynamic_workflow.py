@@ -8,11 +8,7 @@ from collections.abc import AsyncIterator
 from unittest.mock import patch
 
 import httpx
-from galadril_plugins.recours_contentieux_administratif.litigation.instruction import (
-    Decomposition,
-    Ground,
-    instruct,
-)
+from galadril_plugins.environmental_observatory.tools import Survey, observe
 from galadril_scribe.builtin import PolicyFailure, Progress, SecretPolicy
 from galadril_scribe.contracts import (
     HistoryMessage,
@@ -171,14 +167,7 @@ class DynamicWorkflowTest(unittest.IsolatedAsyncioTestCase):
     async def test_additional_evidence_never_widens_the_authorized_source_scope(
         self,
     ) -> None:
-        ground = Ground(
-            id="m0",
-            question="Question",
-            cause="legalite_externe",
-            branches=("procedure",),
-            passages=("Original",),
-        )
-        research_roles = {"normes", "jurisprudence", "preuves", "objections"}
+        research_roles = {"temperature", "humidity", "pressure", "light"}
 
         async def storage(key: str, value: JsonValue | None) -> JsonValue:
             return None
@@ -189,8 +178,8 @@ class DynamicWorkflowTest(unittest.IsolatedAsyncioTestCase):
             limits: UsageLimits,
             usage: RunUsage,
         ) -> str:
-            if spec.id.endswith("-decomposition"):
-                return Decomposition(grounds=(ground,)).model_dump_json()
+            if spec.id == "plan":
+                return Survey(points=("Point 0",)).model_dump_json()
             if spec.role not in research_roles:
                 return "Fixture text for an independent task"
             if spec.evidence:
@@ -206,16 +195,8 @@ class DynamicWorkflowTest(unittest.IsolatedAsyncioTestCase):
         denied = TaskGraph(
             execute, storage, RunUsage(), UsageLimits(request_limit=100)
         )
-        with self.assertRaises(ExceptionGroup) as error:
-            await instruct(denied, "Original", (), (), refinements=1)
-        self.assertIsNotNone(
-            error.exception.subgroup(
-                lambda item: (
-                    isinstance(item, ValueError)
-                    and "source authorization" in str(item)
-                )
-            )
-        )
+        with self.assertRaisesRegex(ValueError, "source authorization"):
+            await observe(denied, "Original", (), refinements=1)
         denied_research = [
             spec
             for spec in denied.specs.values()
@@ -227,7 +208,7 @@ class DynamicWorkflowTest(unittest.IsolatedAsyncioTestCase):
         authorized = TaskGraph(
             execute, storage, RunUsage(), UsageLimits(request_limit=100)
         )
-        result = await instruct(authorized, "Original", (0,), (), refinements=1)
+        result = await observe(authorized, "Original", (0,), refinements=1)
         self.assertEqual(result["status"], "human_validation_required")
         research = [
             spec
@@ -269,56 +250,37 @@ class DynamicWorkflowTest(unittest.IsolatedAsyncioTestCase):
             context = str(messages)
             tools = {item.name for item in info.function_tools}
             if "Task role:" in instructions:
-                self.assertIn("Raisonnement et vocabulaire", instructions)
+                self.assertIn("Survey vocabulary", instructions)
                 self.assertNotIn("PRIVATE_HISTORY", context)
                 self.assertNotIn("PRIVATE_PROJECT", context)
-                self.assertNotIn("instruct_litigation", " ".join(tools))
-                if "Identifie exclusivement les moyens" in context:
+                self.assertNotIn("inspect_survey", " ".join(tools))
+                if "List survey points:" in context:
+                    survey = Survey(
+                        points=tuple(f"Point {i}" for i in range(3))
+                    )
                     return ModelResponse(
-                        parts=[
-                            TextPart(
-                                json.dumps(
-                                    {
-                                        "grounds": [
-                                            {
-                                                "id": f"m{i}",
-                                                "question": f"Question {i}",
-                                                "cause": "legalite_externe",
-                                                "branches": ["procedure"],
-                                                "passages": ["Texte original."],
-                                                "evidence": [],
-                                            }
-                                            for i in range(3)
-                                        ]
-                                    }
-                                )
-                            )
-                        ]
+                        parts=[TextPart(survey.model_dump_json())]
                     )
                 role = instructions.split("Task role: ")[1].split("\n")[0]
                 seen.append(role)
-                if role in {"procedure", "sources", "rejet"}:
+                if role in {"method", "sources", "bias"}:
                     self.assertIn("DRAFT_PUBLIC", context)
                     self.assertNotIn("PRIVATE_REPORT", context)
                     self.assertIn("web_search", tools)
-                    self.assertIn("search_official_law", tools)
+                    self.assertIn("search_archive", tools)
                     self.assertNotIn("document_search", tools)
                     self.assertNotIn("search_conversation_history", tools)
                     return ModelResponse(
                         parts=[TextPart("Independent defense")]
                     )
-                if "Rédaction contentieuse" in instructions:
+                if "Writer survey notes" in instructions:
                     return ModelResponse(parts=[TextPart("DRAFT_PUBLIC")])
-                if "Vérification finale distincte" in context:
+                if "Review the released sample" in context:
                     return ModelResponse(
                         parts=[TextPart("Human validation required")]
                     )
                 self.assertNotIn("PRIVATE_REPORT", context)
-                if (
-                    refine
-                    and role == "normes"
-                    and "Question actuelle : Question 0" in context
-                ):
+                if refine and role == "temperature" and "Point 0" in context:
                     return ModelResponse(
                         parts=[
                             TextPart(
@@ -335,7 +297,7 @@ class DynamicWorkflowTest(unittest.IsolatedAsyncioTestCase):
                     parts=[TextPart(json.dumps({"analysis": "PRIVATE_REPORT"}))]
                 )
             self.assertIn("PRIVATE_HISTORY", context)
-            tool = "recours_contentieux_c966e1489825_instruct_litigation"
+            tool = "environmental_obser_5eb817447f66_inspect_survey"
             self.assertIn(tool, tools)
             if "human_validation_required" in context:
                 return ModelResponse(
@@ -346,7 +308,7 @@ class DynamicWorkflowTest(unittest.IsolatedAsyncioTestCase):
                     ToolCallPart(
                         tool,
                         {
-                            "memorandum": "Texte original.",
+                            "sample": "Raw observation",
                             "refinements": int(refine),
                         },
                     )
@@ -392,26 +354,26 @@ class DynamicWorkflowTest(unittest.IsolatedAsyncioTestCase):
             )
             replayable = runtime.extensions.replayable(
                 (
-                    "recours_contentieux_administratif.algorithm.dossier",
-                    "recours_contentieux_administratif.mcp.research",
+                    "environmental_observatory.algorithm.report",
+                    "environmental_observatory.mcp.research",
                 )
             )
             self.assertIn(
-                "recours_contentieux_7f577edfeb94_search_official_law",
+                "environmental_obser_e3a331108ddd_search_archive",
                 replayable,
             )
             self.assertIn(
-                "recours_contentieux_c966e1489825_instruct_litigation",
+                "environmental_obser_5eb817447f66_inspect_survey",
                 replayable,
             )
             self.assertNotIn(
-                "recours_contentieux_7f577edfeb94_delete_document", replayable
+                "environmental_obser_e3a331108ddd_delete_document", replayable
             )
             pending = [
                 ModelResponse(
                     parts=[
                         ToolCallPart(
-                            "recours_contentieux_7f577edfeb94_search_official_law",
+                            "environmental_obser_e3a331108ddd_search_archive",
                             {},
                         )
                     ]
@@ -422,27 +384,27 @@ class DynamicWorkflowTest(unittest.IsolatedAsyncioTestCase):
                 safe_to_replay(pending, replayable_tools=replayable)
             )
             request = RunRequest(
-                prompt="Instruis ce mémoire",
+                prompt="Report on the observations",
                 capability=SecretStr("a" * 64),
                 execution_mode="research",
-                execution_context="recours_contentieux_administratif.administratif",
+                execution_context="environmental_observatory.observations",
                 web_search=True,
                 tool_ids=(
-                    "recours_contentieux_administratif.algorithm.dossier",
-                    "recours_contentieux_administratif.mcp.research",
+                    "environmental_observatory.algorithm.report",
+                    "environmental_observatory.mcp.research",
                 ),
                 history=[
                     HistoryMessage(role="user", content="PRIVATE_HISTORY")
                 ],
                 team=TeamDefinition(
                     id="user.team.case",
-                    name="Law",
+                    name="Survey",
                     agents=(
                         AgentDefinition(
                             id="selected",
                             mission="PRIVATE_PROJECT",
                             skill_ids=(
-                                "recours_contentieux_administratif.skill.faits",
+                                "environmental_observatory.skill.record",
                             ),
                         ),
                     ),
@@ -465,14 +427,14 @@ class DynamicWorkflowTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(chunks[-1].kind, "completed")
         self.assertEqual(
             sum(
-                role in {"normes", "jurisprudence", "preuves", "objections"}
+                role in {"temperature", "humidity", "pressure", "light"}
                 for role in seen
             ),
             16 if refine else 12,
         )
         self.assertEqual(
-            set(seen) & {"procedure", "sources", "rejet"},
-            {"procedure", "sources", "rejet"},
+            set(seen) & {"method", "sources", "bias"},
+            {"method", "sources", "bias"},
         )
 
 

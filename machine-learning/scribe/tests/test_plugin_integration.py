@@ -414,14 +414,14 @@ if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__]))
 
 
-_LAW_TEAM = {
-    "id": "user.team.test-law",
-    "name": "Legal team",
+_SURVEY_TEAM = {
+    "id": "user.team.test-survey",
+    "name": "Survey team",
     "agents": [
         {
             "id": "facts",
             "mission": "Review the exhibits.",
-            "skill_ids": ["recours_contentieux_administratif.skill.faits"],
+            "skill_ids": ["environmental_observatory.skill.record"],
         }
     ],
 }
@@ -432,13 +432,13 @@ _LAW_TEAM = {
     ("context", "selected"),
     [
         (None, False),
-        ("contentieux_judiciaire.judiciaire", False),
-        ("contentieux_judiciaire.penal", False),
-        ("recours_contentieux_administratif.administratif", False),
-        ("recours_contentieux_administratif.administratif", True),
+        ("mapping.land", False),
+        ("mapping.ocean", False),
+        ("environmental_observatory.observations", False),
+        ("environmental_observatory.observations", True),
     ],
 )
-async def test_only_the_administrative_context_can_select_french_legal_research(
+async def test_only_the_observation_context_can_select_the_survey_archive(
     context: str | None,
     selected: bool,
 ) -> None:
@@ -457,20 +457,20 @@ async def test_only_the_administrative_context_can_select_french_legal_research(
         yield "Ready."
 
     async with httpx.AsyncClient() as client:
-        research = "recours_contentieux_administratif.mcp.research"
+        research = "environmental_observatory.mcp.research"
         configured = settings().model_copy(
-            update={"legacy_chat_mcp": {research: "0.4.0"}}
+            update={"legacy_chat_mcp": {research: "1.0.0"}}
         )
         runtime = Runtime(
             configured, client, model=FunctionModel(stream_function=respond)
         )
         request = RunRequest(
-            prompt="Find the relevant public law.",
+            prompt="Find the relevant observations.",
             capability=SecretStr("a" * 64),
             execution_context=context,
             tool_ids=(research,) if selected else (),
         )
-        if context != "recours_contentieux_administratif.administratif":
+        if context != "environmental_observatory.observations":
             with pytest.raises(ValueError, match="execution context"):
                 runtime.select_model(
                     request.model_copy(update={"tool_ids": (research,)})
@@ -478,27 +478,27 @@ async def test_only_the_administrative_context_can_select_french_legal_research(
         assert (research in runtime.chat_tool_ids(request)) is selected
         chunks = [chunk async for chunk in runtime.stream(request)]
     assert chunks[-1].kind == "completed"
-    legal_tools = {
-        "recours_contentieux_7f577edfeb94_search_decisions",
-        "recours_contentieux_7f577edfeb94_get_decision",
-        "recours_contentieux_7f577edfeb94_search_norms",
-        "recours_contentieux_7f577edfeb94_get_norm",
-        "recours_contentieux_7f577edfeb94_search_official_law",
-        "recours_contentieux_7f577edfeb94_consult_official_law",
-        "recours_contentieux_7f577edfeb94_verify_official_citation",
+    survey_tools = {
+        "environmental_obser_e3a331108ddd_search_observations",
+        "environmental_obser_e3a331108ddd_get_observation",
+        "environmental_obser_e3a331108ddd_search_maps",
+        "environmental_obser_e3a331108ddd_get_map",
+        "environmental_obser_e3a331108ddd_search_archive",
+        "environmental_obser_e3a331108ddd_consult_archive",
+        "environmental_obser_e3a331108ddd_verify_sample",
     }
-    assert all(len(name) <= 64 for name in legal_tools)
+    assert all(len(name) <= 64 for name in survey_tools)
     assert {
-        name for name in offered if name.startswith("recours_contentieux_")
-    } == (legal_tools if selected else set())
+        name for name in offered if name.startswith("environmental_obser_")
+    } == (survey_tools if selected else set())
     assert {
         "search_contacts",
         "search_emails",
         "read_email",
         "propose_email",
-        "utils_mcp_email_email",
+        "recorder_mcp_samples_lookup",
     }.isdisjoint(offered)
-    assert "recours_contentieux_c966e1489825_validate_dossier" not in offered
+    assert "environmental_obser_5eb817447f66_validate_report" not in offered
 
 
 @pytest.mark.anyio
@@ -510,7 +510,7 @@ async def test_only_the_administrative_context_can_select_french_legal_research(
         ("text", "text/plain"),
     ],
 )
-async def test_private_law_context_refuses_originals_before_model_or_pdf_fetch(
+async def test_private_survey_context_refuses_originals_before_model_or_pdf_fetch(
     kind: str, media_type: str
 ) -> None:
     from galadril_scribe.contracts import RunRequest
@@ -540,11 +540,11 @@ async def test_private_law_context_refuses_originals_before_model_or_pdf_fetch(
             {
                 "prompt": "PRIVATE_IDENTITY",
                 "capability": "a" * 64,
-                "execution_context": "recours_contentieux_administratif.administratif",
-                "team": _LAW_TEAM,
+                "execution_context": "environmental_observatory.observations",
+                "team": _SURVEY_TEAM,
                 "tool_ids": [
-                    "recours_contentieux_administratif.algorithm.dossier",
-                    "recours_contentieux_administratif.mcp.research",
+                    "environmental_observatory.algorithm.report",
+                    "environmental_observatory.mcp.research",
                 ],
                 "attachments": [attachment],
                 "history": [{"role": "user", "content": "PRIVATE_HISTORY"}],
@@ -622,11 +622,11 @@ async def test_private_chat_projects_provider_context_before_generation(
         request = RunRequest.model_validate(
             {
                 "capability": "a" * 64,
-                "execution_context": "recours_contentieux_administratif.administratif",
-                "team": _LAW_TEAM,
+                "execution_context": "environmental_observatory.observations",
+                "team": _SURVEY_TEAM,
                 "tool_ids": [
-                    "recours_contentieux_administratif.algorithm.dossier",
-                    "recours_contentieux_administratif.mcp.research",
+                    "environmental_observatory.algorithm.report",
+                    "environmental_observatory.mcp.research",
                 ],
                 "prompt": "User prompt remains intact.",
                 "library_enabled": True,
@@ -657,11 +657,11 @@ async def test_private_chat_projects_provider_context_before_generation(
         assert "PRIVATE_SIGNATURE" not in repr(calls)
         assert "PDF exhibit: M. T." in repr(calls)
         assert "read_file" not in tools
-        assert "instruct_litigation" in repr(calls)
-        assert "Raisonnement et vocabulaire" in repr(calls)
+        assert "inspect_survey" in repr(calls)
+        assert "Survey vocabulary" in repr(calls)
         assert "document_search" in tools
         assert "redact_document" in tools
-        assert any(tool.endswith("validate_dossier") for tool in tools)
+        assert any(tool.endswith("validate_report") for tool in tools)
         assert "User prompt remains intact." in repr(calls)
 
         async def unavailable(

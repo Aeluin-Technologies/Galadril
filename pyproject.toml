@@ -206,6 +206,7 @@ extraPaths = [
     "machine-learning/galadril-inference/src",
     "machine-learning/scribe/python",
     "machine-learning/scribe/tests",
+    "machine-learning/scribe/tests/extensions",
     "platform/amarth/src",
     "platform/mcp/src",
     "platform/ontology/src",
