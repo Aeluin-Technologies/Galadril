@@ -821,3 +821,38 @@ policy, identity rule, industrial alternative, change detector, mediation
 or adaptive portfolio. Keep the donor family closed. There is no
 prospective demonstration of general superiority or approval for
 production use.
+
+## Split custody and finite-chain attribution, 29 December 2026
+
+The [split custody check](../../../../../benchmarks/science/cooperation/SEPARATION_RESULTS.md)
+used `61f3a9b5413ed40c06d721b519ee380b34ff8844` plus one explicit input
+per action. Two linkage actions finished before the
+[checkpoint](cooperation-release.json) signed at `ef5ae395`. Both later fit
+commands identify the same checkpoint. All 9,600 slots agree with both
+historical series, including 1,314 without overlap and 63 ties. The
+scores and supported estimates match exactly. The new controller sums
+were 219.166 and 327.461 seconds against 99.999 and 207.703 originally.
+The execution boundary changed. These observations cannot isolate a
+cause for the additional cost. No new environment was opened.
+
+The [finite-chain calculation](../../../../../benchmarks/science/cooperation/FINITE_RESULTS.md)
+uses the published T1 summaries of all three series, with no new
+provider action. The sensitivity plan at `6aa1eb0c` preserves the old
+thresholds and outcomes. In replication the AGEL gain over matched AGE
+is +.00281 with exhaustive probabilities, −.00777 averaging over
+idealized sampler streams and +.00647 for the original 128 worlds.
+Even the E × L interaction on loss changes sign from +.00511 observed
+to −.00338 in the idealization. Against A the corresponding complete
+pipeline gains remain positive in replication but are negative in
+validation. Source review helps both pipelines when reliability reverses.
+It also produced more false rejections in development and validation.
+The earlier registered decision stands. Neither the finite approximation
+nor a new causal method is responsible for a demonstrated advantage.
+
+The standalone evidence archive `Galadril-separation.zip` has 482
+checksummed entries and SHA-256
+`1719d608bcc2a68ad2f0b56e5ddf0163ac65a13e93f09621b2267de1c156a67f`.
+A fresh extraction passed the preflight, retrospective comparisons,
+independent kernel, loss, rank and aggregate checks and reproduced the
+interactive tables. The archive authenticates no service by itself.
+Keep all operational changes disabled and the donor family closed.
