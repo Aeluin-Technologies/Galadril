@@ -21,6 +21,7 @@ from science.allocation.generator import (
     grade,
     oracle_contrast,
 )
+from science.cooperation.custody import coordinates
 from science.cooperation.factorial import ARMS, lower_bound, paired
 from science.cooperation.projection import Projected
 from science.cooperation.seal import NAMES, Block, read_blocks
@@ -33,7 +34,6 @@ from science.registers.decisions import choice
 from science.registers.estimation import fit
 
 _SEED = 20261228
-_KEY = b"public development tests only!!!"
 _FRAME = TypeAdapter(Projected)
 _COMPARISONS = TypeAdapter(dict[str, Comparison])
 
@@ -196,6 +196,7 @@ def _aggregate(
             ("sampling", "AGEL", "exact"),
             ("challenge_flat", "AGE", "challenge"),
             ("challenge_joint", "AGEL", "challengeL"),
+            ("challenge_matched", "challenge", "challengeL"),
         )
     }
     by_profile: dict[str, object] = {}
@@ -219,14 +220,17 @@ def _aggregate(
     }
 
 
-def main(size: int) -> None:
-    """Run only the public development family, without opening a holdout."""
-    if size not in (2, 100):
-        raise ValueError("Unregistered development size")
+def main(label: str) -> None:
+    """Seal the registered sample once and release synthetic evidence."""
+    split, size, key = coordinates(label)
     start = perf_counter_ns()
     before = sample()
-    trials = tuple(generate(_KEY, "development", i) for i in range(size))
+    trials = tuple(generate(key, split, i) for i in range(size))
     blocks = _freeze(trials)
+    with create("trials.jsonl") as stream:
+        serializer = TypeAdapter(Trial)
+        for trial in trials:
+            stream.write(serializer.dump_json(trial) + b"\n")
     estimates = _estimate(trials, blocks)
     rows = _score(trials, blocks, estimates)
     report_data = _aggregate(rows, trials)
@@ -247,7 +251,7 @@ def main(size: int) -> None:
         ).ru_maxrss,
     }
     publish("worker.json", json.dumps(counters, allow_nan=False).encode())
-    print("DEVELOPMENT", size, report_data["contrasts"], flush=True)
+    print(split, size, report_data["contrasts"], flush=True)
     if any(b.refusals for b in blocks) or any(
         item.status == "estimation_error"
         for row in estimates
@@ -257,4 +261,4 @@ def main(size: int) -> None:
 
 
 if __name__ == "__main__":
-    main(int(sys.argv[1]))
+    main(sys.argv[1])

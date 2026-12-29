@@ -19,7 +19,10 @@ py_test(
 
 py_library(
     name = "projection",
-    visibility = ["//benchmarks/science/cooperation/batching:__pkg__"],
+    visibility = [
+        "//benchmarks/science/cooperation/audits:__pkg__",
+        "//benchmarks/science/cooperation/batching:__pkg__",
+    ],
     testonly = True,
     srcs = ["projection.py"],
     imports = ["../.."],
@@ -122,19 +125,35 @@ py_binary(
     ],
 )
 
+py_library(
+    name = "custody",
+    testonly = True,
+    srcs = ["custody.py"],
+    imports = ["../.."],
+)
+
+py_test(
+    name = "custody_test",
+    size = "small",
+    srcs = ["custody_test.py"],
+    legacy_create_init = False,
+    deps = [":custody"],
+)
+
 [
     py_test(
         name = name,
         size = "enormous",
         srcs = ["study.py"],
         args = [count],
-        data = [":worker"],
+        data = [":worker"] + (glob(["validation.seed"], allow_empty = True) if name == "validation" else []),
         env = _ENV,
         exec_properties = _PRIVATE,
         legacy_create_init = False,
         main = "study.py",
         tags = ["manual", "benchmark"],
         deps = [
+            ":custody",
             ":factorial",
             ":projection",
             ":seal",
@@ -149,5 +168,5 @@ py_binary(
             "@pip//pydantic",
         ],
     )
-    for name, count in [("smoke", "2"), ("development", "100")]
+    for name, count in [("smoke", "2"), ("development", "100"), ("validation", "validation")]
 ]
