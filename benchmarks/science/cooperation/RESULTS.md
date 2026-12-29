@@ -352,3 +352,207 @@ The optimized replay still requires byte agreement. Independent
 matched all 100 public trial fingerprints. Only two reproduced exactly
 on macOS, where the normal transforms differed despite identical uniforms.
 Do not publish cross-platform byte equivalence.
+
+## What remains after averaging over outcome noise
+
+**Post-exposure diagnostic only.** This section explains the existing
+loss on the same panels. It does not change the estimand, the signed
+protocols or either qualification decision. It does not introduce
+another arm, synthetic sample, training label, outcome-dependent link,
+selected threshold or new confirmation claim.
+
+### Replays on the assembled trees
+
+The [development](https://app.buildbuddy.io/invocation/fa18facf-554c-4356-a516-b2fb7ae82b40)
+and [validation](https://app.buildbuddy.io/invocation/ef7fcea4-d70a-428f-9dfb-37095b497a5c)
+targets ran at `12e2edfa313c74a3ee710454f93009d9d005f7d6`.
+After integrating main `c345fd7f4982dc25aa1fd5205266506acf365d3b`,
+[development](https://app.buildbuddy.io/invocation/718295a6-45dc-4e3a-a0a5-8cca15f944e6)
+and [validation](https://app.buildbuddy.io/invocation/a45bdc33-38a3-403f-90f1-6d071ce61873)
+ran at `7e47c0eac1b57cbfae29ffb8b9c52b1593369e64`, tree
+`2587e6020a5c6177671564684fe68d7a5039a10d`.
+Independent review checked both pairs against the rotating execution.
+All 9,600 selector decisions and 86 reported contrasts agree in each
+replay, including refusals. The latest manifest SHA-256 digests are
+`8b81ba4f2bbfe3f450c9140b4229efe6e19d5372e9aedeee0be5545327cf9218`
+and `0dfba55e3b14de6f483c54ca8ca3d49cf7498878c764e907dd42e2000259ef90`.
+A disagreement in resource use is not a disagreement in predictions.
+
+| Cohort | Wall seconds before → after main update | Sum of estimator CPU seconds before → after | Largest child RSS after, KiB |
+|---|---:|---:|---:|
+| Development | 128.692 → 118.832 | 381.166 → 275.357 | 332,996 |
+| Validation | 209.503 → 254.293 | 271.175 → 435.511 | 360,896 |
+
+Each estimator process stayed within its caps. Its CPU counter includes
+imports and parsing. These are child measurements, without a claim about
+peak VM use. Resource use varied between executions. The differences
+cannot isolate plugin, account or scheduling effects. No live throughput
+inference follows.
+
+### Conditional law and reproducible calculation
+
+For a fixed effect τ, true allocation Z and pre-outcome predictions D, let
+m be the number of positive predictions, n = 24 − m. Keep their order.
+Under the [allocation generator](../allocation/generator.py), Y = Y₀ + τZ.
+Both collider placements give the same marginal law for the baseline
+signal. In terms of independent standard normals G and H, Y₀ is G + H/2
+in development and G + |H|/2 in validation. This uses the intended
+independent-stream model, conditional on the allocation and predicted
+exposures. Do not condition on realized responses, the baseline draws,
+the fitted effect or the random seed. Real linkage errors need not be
+independent of potential outcomes.
+
+On a supported table Amarth and its direct check return the difference of
+the predicted-group means. The signed error equals the contrast of the
+two untreated means plus
+
+`b = −τ (FP/m + FN/n)`.
+
+Thus an imbalanced table can lose precision even with small bias.
+The conditional variance is `Var(Y₀) (1/m + 1/n)`. Averaging this variance
+and squared bias alone would omit the registered cap. Instead use the
+[Fourier inversion formula](https://dlmf.nist.gov/1.14) on the compact
+function `max(0, 1 − x²)`. If ψ is the characteristic function of Y₀,
+
+```text
+φ(t) = exp(i t b) ψ(t/m)^m ψ(−t/n)^n
+K(t) = 4 (sin t − t cos t) / t³,   K(0) = 4/3
+R    = 1 − integral from 0 to infinity of K(t) Re(φ(t)) dt / π
+```
+
+The development ψ is `exp(−5t²/8)`. In validation it is
+`exp(−t²/2) [exp(−t²/8) + 2i F(t/√8)/√π]`, with
+[Dawson's integral F](https://dlmf.nist.gov/7.7).
+The absolute tail from 28 is bounded by
+`(4/(3π)) (6/28) exp(−28²/12)`, using m+n=24 and the independent Gaussian
+innovation. Two deterministic quadratures and direct integration of the
+Gaussian density agreed within 6 × 10⁻¹⁵ in the observed checks.
+An independent calculation with Gaussian smoothing and half-normal
+moments through order 59 agreed within 3 × 10⁻¹⁵ across 9,600 rows.
+Those are observed numerical discrepancies. Refusals always cost one.
+
+### Attribution under this model
+
+Let R₀ be the expectation with the true assignment. For a response,
+first change the group sizes at b=0, then apply the actual signed b at
+those sizes. For a refusal, add 1 − R₀ directly. Add the realized loss
+minus its expectation to recover the observed score. Every entry below
+uses the full validation denominator of 200. This accounting order matters.
+
+| Policy | True groups | Size change | Composition | No overlap | Ties | Expected | Realization | Observed |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| A | .18271 | .05903 | .03849 | .09401 | 0 | .37425 | −.01645 | .35780 |
+| Matched AGE | .18271 | .05167 | .04183 | .07766 | 0 | .35388 | −.00430 | .34958 |
+| AGEL | .18271 | .02972 | .02538 | .13907 | .01631 | .39320 | +.00308 | .39628 |
+| Challenged HGB | .18271 | .04787 | .02858 | .06533 | 0 | .32449 | −.02382 | .30067 |
+| Challenged LI | .18271 | .02382 | .01044 | .12672 | .01235 | .35604 | −.02132 | .33472 |
+
+The true-group contrast has observed loss .18088. It uses private grading
+labels. It is neither an admissible comparator nor a universal lower bound.
+Across policies, different refusals change the sets contributing size
+and composition terms. On the 161 panels where both matched and AGEL
+answer, the composition contribution favors AGEL by .00295, but the
+size term costs .00531. Their net expected contribution is −.00236 using
+the full denominator. The remaining −.03696 comes from panels where
+response status differs. These numbers average over outcomes. They should
+not be added to the observed decomposition above.
+
+| Paired gain | Development observed | Development expected | Validation observed | Validation expected |
+|---|---:|---:|---:|---:|
+| AGEL over matched | −.00786 | −.02269 | −.04669 | −.03932 |
+| AGEL over A | −.00596 | −.00437 | −.03848 | −.01895 |
+| Source check with HGB | +.02634 | +.01493 | +.04891 | +.02939 |
+| Source check with LI | +.03140 | +.02344 | +.06156 | +.03715 |
+| LI over HGB after checking | −.00279 | −.01419 | −.03405 | −.03155 |
+
+On the 42 stale validation panels, expected gains from rechecking are
++.11688 for HGB and +.15387 for LI. On the 48 fully ambiguous panels
+both gain +.02017. In the latter group no linkage signal is available.
+A source check can restore a nonempty group by coincidence and incur less
+penalty. It cannot certify treatment identity.
+
+As an additional exploratory calculation, apply the original factorial
+signs to the same accounting identity. E×L moves from +.01496 expected
+in development to −.00295 in validation. The validation size and
+composition terms contribute +.01139 and missing responses contribute
+−.01434. The realized remainder is −.00869, yielding −.01164 observed.
+G×E×L in validation has +.00487 expected and +.02294 from realization,
+yielding +.02781 observed. The average G gain has the same direction in
+both expected comparisons (+.02129 and +.01536). With the same roles
+and audit choice, the flat and typed projections yielded identical scores
+under the same policy. This evidence
+supports checking source relevance and measuring missing overlap. It
+does not identify a new causal mechanism or a reliable synergy.
+
+### Where the expected loss changes
+
+The same calculation on the existing intermediate controls gives the
+following sequential gains. These conditional differences are descriptive
+and follow the order of the original observed decomposition.
+
+| Transition at the same G and E settings | Development expected | Validation expected | Validation responses before → after |
+|---|---:|---:|---:|
+| Nine-bit HGB to direct logistic | −.01709 | −.03675 | 181 → 164 |
+| Add bridge comparisons and five-state law | +.00621 | +.00497 | 164 → 163 |
+| Analytic to exhaustive LI | 0 | 0 | 163 → 163 |
+| Exhaustive to 128 retained worlds | −.01181 | −.00754 | 163 → 162 |
+
+The first step loses 17 net responses in validation, all in the ambiguous
+profile. In addition two stale panels exchanged response status, one
+gained and one lost. The step changes both the model and the information
+it uses.
+The exhaustive solver cannot explain the difference. Even eliminating
+the finite-draw discrepancy on these cases would leave a deficit.
+
+### Can a loss advantage occur without informative identity evidence?
+
+Yes. This second post-exposure check uses the ambiguous profile **only**.
+Both sources redraw every receipt independently of the right-hand person.
+Each edge has a separate latent bundle. The left person on edge 12 depends
+on assignment, but the two possible left records have the same law, and
+the two sources repeat the same chosen left record. Their joint law is
+independent of which person was chosen. The bridge cannot restore erased
+evidence. Neither the independent aliases nor the earlier audits provide
+assignment information. Therefore, under the intended independent-stream
+model, all pre-outcome scores are jointly independent of assignment on
+this profile. This argument would fail for shared fields across edges
+or flows that let responses influence identities.
+
+Keep the sealed scores and effect fixed. In addition to averaging over
+responses, integrate over the independent fair allocations. This check
+differs from the preceding conditional calculation. The treated counts
+in the two predicted groups have independent binomial laws with sizes
+m and n and probability 1/2. For a supported estimate replace exp(i t b)
+in the previous formula by
+
+```text
+exp(−i t τ) cos(t τ/(2m))^m cos(t τ/(2n))^n .
+```
+
+Include the entirely untreated and entirely treated allocations. Keep
+the unit charge for every refused estimate. A separate summation with
+binomial weights and Hermite integration verified all 64 rows covering
+both cohorts and all selectors, within 2 × 10⁻¹⁵ on reported quantities.
+
+| Ambiguous profile | Responses, matched / AGEL | Expected loss, matched / AGEL | Contribution to full matched − AGEL | Observed contribution |
+|---|---:|---:|---:|---:|
+| Development, 15 of 100 | 7 / 5 | .83000 / .87897 | −.00735 | 0 |
+| Validation, 48 of 200 | 30 / 13 | .77343 / .90342 | −.03120 | −.03186 |
+
+A response has some chance of scoring below one even when the predicted
+groups contain no information about assignment. In validation the two
+policies predict 45 and 19 positives on these 1,152 bookings. The expected
+numbers of correct positives are 22.5 and 9.5 under random assignment.
+The expected Brier score equals .25 plus the mean squared distance from
+.5. Here it is .46221 and .45820 respectively. Both are poorly calibrated
+for these ambiguous validation panels. Under independent assignment,
+rechecking the source improves the expected effect loss by .01633 for each
+method on these 48 panels, despite having no access to informative links.
+The corresponding gain on the 15 development panels is zero.
+
+These calculations explain a lack of specificity of the aggregate
+score for identity recovery. They do not replace the registered score,
+value a refusal in a deployment, establish that every refusal is warranted
+or identify effects from outcomes alone. No effect estimate should certify
+its own assignment. A release decision still requires independent linkage
+evidence, calibration and review of unsupported estimates.
