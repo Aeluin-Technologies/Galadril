@@ -897,3 +897,71 @@ The last term can include cancellation and model discrepancy. It is
 not the interaction of two engines. Check against an independent
 integration within 1e-9 per row, retaining any discrepancies and
 refusing an inconsistent accounting. Separate cohorts throughout.
+
+### What survives both averages?
+
+The accounting signed at `b473451ad41f241c778e48143c50205ebc3aaed2`
+resolves an ambiguity between the conditional and finite-stream reports.
+The two earlier residuals overlap. They cannot both be subtracted from
+the realized gain. At fixed true exposure and effect τ, a supported
+grouping with m declared exposures and n controls shifts the estimation
+error by −τ(FP/m + FN/n). The reading integrates the capped error at
+this shift **before** averaging across the groupings. This preserves
+the unit charge on each refusal and the nonlinear loss.
+
+| AGE loss minus AGEL loss | Average over both | Restore draws only, change | Restore responses only, change | Remaining joint term | Observed |
+|---|---:|---:|---:|---:|---:|
+| Development | −.021512 | −.001177 | +.015914 | −.001080 | −.007856 |
+| Validation | −.039412 | +.000094 | −.005056 | −.002320 | −.046694 |
+| Replication | −.018280 | +.010437 | +.010510 | +.003799 | +.006467 |
+
+Rounding is applied after summation. The two single-restoration
+comparisons on replication are −.007842 and −.007770, reproducing the
+previous diagnostics. The complete system beats A descriptively by
++.01136 in the joint average on this cohort, but loses to AGE in every
+cohort. Even exhaustive marginals give −.01087, −.03178 and −.00660
+relative to AGE on integrated responses. Finite approximation explains
+only part of the deficit. The corresponding whole-pipeline comparisons
+still confound scoring and use of the partition law.
+
+| Joint average loss gain | Development | Validation | Replication |
+|---|---:|---:|---:|
+| AGEL versus A | −.00320 | −.01904 | +.01136 |
+| G | +.01709 | +.01573 | +.02550 |
+| E | +.00103 | −.00475 | −.00112 |
+| L | −.02110 | −.02982 | −.01515 |
+| G × E | +.00161 | +.00338 | −.00470 |
+| G × L | −.00445 | −.01065 | −.00631 |
+| E × L | +.00406 | −.00811 | −.00422 |
+| G × E × L | −.00086 | −.00083 | +.00853 |
+| Source review on AGE | +.01493 | +.02939 | +.03332 |
+| Source review on AGEL | +.02308 | +.03593 | +.03987 |
+| LI versus flat after review | −.01336 | −.03286 | −.01173 |
+
+G stays positive in all four aggregate readings for each series.
+On completely ambiguous panels its mean over both laws is negative
+in each series. On replication the E contrast goes from +.07305 on
+35 stable panels to −.08740 on 45 stale panels. The E × L contrast
+also changes from +.01056 to −.02131. The largest review gains occur
+when reliability reverses, +.13822 for AGE and +.17621 for AGEL
+on those 45 panels. These are descriptive conditional comparisons.
+The mean over modeled randomness cannot extend a deployment claim,
+test a new population or replace the failed primary. No positive
+interaction is qualified.
+
+The independent fixed-grid integration and the adaptive integration
+share the inversion identity and the baseline assumptions. They
+agree to 2.92e-15 across all 10,000 rows. Independent successive
+differences verified all 216 contrasts within 2.02e-15. All 648
+checks against the earlier columns agreed within 2.23e-16.
+For one integrated-sampler cell the omitted-mass allowance is below
+1e-10 per arm and 3.95e-10 per linear contrast, excluding quadrature
+and floating-point effects. Differences of two such cells can use
+twice the respective allowance. The calculation still presumes a
+successful hypothetical fit when supported. No new fits were run.
+
+The independently reviewed companion `Galadril-incertitudes.zip`
+has SHA-256 `3e74a59deda295df2d92bf97b6fb8ef8734065a7063e3b494fc7ccba2135a1f3`.
+A clean reproduction verified 42 input digests and rebuilt seven
+identical outputs. The 396 cohort and profile rows have SHA-256
+`3b0cb971fd852a44ee60f2a383ebc87b2310c075e4e428e4f51adcabda391deb`.
