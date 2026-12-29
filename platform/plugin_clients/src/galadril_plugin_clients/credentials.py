@@ -80,6 +80,13 @@ def _endpoint(origin: str) -> str:
     return f"https://{parsed.netloc}/internal/extensions/v1/credential"
 
 
+def _verified_context(context: ssl.SSLContext) -> ssl.SSLContext:
+    """Check mutable transport policy at configuration and before each use."""
+    if not context.check_hostname or context.verify_mode != ssl.CERT_REQUIRED:
+        raise CredentialError("Gateway certificate verification is required")
+    return context
+
+
 class CredentialClient:
     """Private, synchronous client for an approved connector's login adapter."""
 
@@ -97,7 +104,7 @@ class CredentialClient:
         ):
             raise CredentialError("Invalid workload key")
         self._key = key
-        self._tls = tls or ssl.create_default_context()
+        self._tls = _verified_context(tls or ssl.create_default_context())
 
     def authenticate(
         self,
@@ -138,16 +145,13 @@ class CredentialClient:
         raise CredentialError("Credential unavailable")
 
     def _send(self, body: bytes, proof: str) -> bytes:
-        if (
-            not self._tls.check_hostname
-            or self._tls.verify_mode != ssl.CERT_REQUIRED
-        ):
-            raise CredentialError()
         deadline = time.monotonic() + 10
         with (
             httpx.Client(
                 timeout=5,
-                verify=self._tls,
+                transport=httpx.HTTPTransport(
+                    verify=_verified_context(self._tls), trust_env=False
+                ),
                 trust_env=False,
                 follow_redirects=False,
             ) as client,
