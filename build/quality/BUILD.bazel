@@ -67,9 +67,12 @@ filegroup(
 
 py_binary(
     name = "python_check",
+    testonly = True,
     srcs = ["main.py"],
     main = "main.py",
     deps = [
+        "//tests/compatibility:applications",
+        "//tests/compatibility:mail_fixture",
         ":policy",
         "@dryer",
         "@pip//basedpyright",

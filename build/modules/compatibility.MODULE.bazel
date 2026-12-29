@@ -9,3 +9,39 @@ _fixture(
     sha256 = "85b9dc520fe51cbdf936debc989b90deda3973fa7a62757860825cd93b2607e7",
     build_file = "//tests/compatibility:contracts.BUILD.bazel",
 )
+
+_fixture(
+    name = "application_contentieux_judiciaire",
+    dev_dependency = True,
+    urls = [_baseline + "galadril_plugin_contentieux_judiciaire-0.4.0-py3-none-any.whl"],
+    sha256 = "5501dfe3dc7b0e85483309f3924b98ec68876537fccbdf221604ab9e475051de",
+    type = "zip",
+    build_file = "//tests/compatibility:wheel.BUILD.bazel",
+)
+
+_fixture(
+    name = "application_law",
+    dev_dependency = True,
+    urls = [_baseline + "galadril_plugin_law-0.4.0-py3-none-any.whl"],
+    sha256 = "62b4e0f6e7f99accb3e39a54f7f6af0a9433910e8210d6651432b0d70aeef693",
+    type = "zip",
+    build_file = "//tests/compatibility:wheel.BUILD.bazel",
+)
+
+_fixture(
+    name = "application_recours_contentieux_administratif",
+    dev_dependency = True,
+    urls = [_baseline + "galadril_plugin_recours_contentieux_administratif-0.4.0-py3-none-any.whl"],
+    sha256 = "630cf2e5863a433e534fb6ef65f7cf7b857ab6595e5b7969dd69721dfa7eeab3",
+    type = "zip",
+    build_file = "//tests/compatibility:wheel.BUILD.bazel",
+)
+
+_fixture(
+    name = "application_utils",
+    dev_dependency = True,
+    urls = [_baseline + "galadril_plugin_utils-1.1.0-py3-none-any.whl"],
+    sha256 = "65aa040279e6bb06885b616db2e3f7a676eb9d948e71d8aa9245e41f4db6e6c4",
+    type = "zip",
+    build_file = "//tests/compatibility:wheel.BUILD.bazel",
+)

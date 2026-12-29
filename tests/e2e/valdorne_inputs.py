@@ -16,8 +16,7 @@ from benchmark_mail import Collection, collect_accounts
 from galadril_plugins.utils.connectors.mime import parse_message
 from galadril_plugins.utils.models import MailMessage
 from galadril_plugins.utils.sync.envelope import attachment_bytes
-
-from plugins.tests.mail_fixture import LocalAccount
+from mail_fixture import LocalAccount
 
 _MANIFEST = "42789ba16bda2adaf56f5cf1672d4e80caa5b04c4915833294b8b40e45fe5776"
 
