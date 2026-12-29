@@ -83,3 +83,5 @@ archive is exported on dispatch or verification failure.
 Framing is specific to the frozen archive. A future valid binary payload
 containing a subsequent header marker could be refused. Generalization
 requires offsets from the original reader.
+
+[Measured successful runs and limitations](RESULTS.md)
