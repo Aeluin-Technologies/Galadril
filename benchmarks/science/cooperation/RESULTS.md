@@ -243,8 +243,9 @@ zero by the required delivery equivalence. The L contrast there measures
 only the finite approximation. It has the interval in the fourth row.
 There is no change in the causal identification procedure at any step.
 
-The generator independently redraws every current identifier in the
-ambiguous profile. In those 48 validation environments the true assigned
+In the ambiguous profile the generator independently redraws the current
+receipt codes. The two sources share the intake fields for each edge.
+In those 48 validation environments the true assigned
 fraction is 0.5095 across 1,152 bookings. The mean matched, direct and
 exhaustive scores are 0.0651, 0.0739 and 0.0673. Respectively 18, 35 and
 36 of those 48 panels classify *every* booking as negative. The sampled
