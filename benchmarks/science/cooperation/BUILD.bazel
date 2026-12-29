@@ -161,13 +161,79 @@ py_test(
     deps = [":custody"],
 )
 
+py_library(
+    name = "study",
+    testonly = True,
+    srcs = ["study.py"],
+    imports = ["../.."],
+    deps = [
+        ":custody",
+        ":factorial",
+        ":projection",
+        ":replay_gate",
+        ":seal",
+        "//benchmarks/eskg/capacity:resources",
+        "//benchmarks/science:evidence",
+        "//benchmarks/science:files",
+        "//benchmarks/science/allocation:generator",
+        "//benchmarks/science/cooperation/statistics:quality",
+        "//benchmarks/science/metrics",
+        "//benchmarks/science/registers:decisions",
+        "//benchmarks/science/registers:estimation",
+        "@pip//pydantic",
+    ],
+)
+
+_SMOKE_DEPS = [
+    ":custody",
+    ":factorial",
+    ":seal",
+    ":study",
+    "//benchmarks/science:evidence",
+    "//benchmarks/science/allocation:generator",
+    "//benchmarks/science/cooperation/statistics:quality",
+]
+
+py_library(
+    name = "smoke_lib",
+    testonly = True,
+    srcs = ["smoke.py"],
+    imports = ["../.."],
+    deps = _SMOKE_DEPS,
+)
+
+py_test(
+    name = "smoke_test",
+    size = "small",
+    srcs = ["smoke_test.py"],
+    legacy_create_init = False,
+    deps = [
+        ":seal",
+        ":smoke_lib",
+        "//benchmarks/science/allocation:generator",
+        "//benchmarks/science/cooperation/statistics:quality",
+    ],
+)
+
+py_test(
+    name = "smoke",
+    size = "medium",
+    srcs = ["smoke.py"],
+    data = [":worker"],
+    env = _ENV,
+    exec_properties = _PRIVATE,
+    legacy_create_init = False,
+    tags = ["manual", "integration"],
+    deps = _SMOKE_DEPS,
+)
+
 [
     py_test(
         name = name,
         size = "enormous",
         srcs = ["study.py"],
         args = [count],
-        data = [":worker"] + (glob(["validation.seed"], allow_empty = True) if name == "validation" else []),
+        data = [":worker"] + (["validation.seed"] if name == "validation" else []),
         env = _ENV,
         exec_properties = _PRIVATE,
         legacy_create_init = False,
@@ -190,5 +256,5 @@ py_test(
             "@pip//pydantic",
         ],
     )
-    for name, count in [("smoke", "2"), ("development", "100"), ("validation", "validation")]
+    for name, count in [("development", "100"), ("validation", "validation")]
 ]

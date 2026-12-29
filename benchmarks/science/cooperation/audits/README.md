@@ -28,8 +28,11 @@ scorers screened identically, abstaining from linkage below 25 agreements
 across the selected 216 comparisons and using p = 0.5 for estimation.
 This exploratory cutoff targets complete independent uniform redraw only.
 The null sum of three independent binomials of size 72 with rates 1/8,
-1/16 and 1/32 has tail 0.01422 or less there, allowing two candidate sources.
-No independence between sources is assumed. Passing cannot certify calibration.
+1/16 and 1/32 has tail 0.014212 for one fixed source. The union bound
+for two sources is 0.028423 without assuming independence. After the sign
+challenge the paired independent redraw model gives 0.019189. This review
+correction changes no threshold, roster or score. Passing cannot certify
+calibration.
 
 After sealing, for each index i seed Python Random with the SHA-256 digest
 of ASCII galadril/six/v1/ followed by decimal i without padding. Sample six

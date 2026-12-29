@@ -231,12 +231,11 @@ def _aggregate(
     }
 
 
-def main(label: str) -> None:
-    """Seal the registered sample once and release synthetic evidence."""
-    split, size, key = coordinates(label)
-    start = perf_counter_ns()
-    before = sample()
-    trials = tuple(generate(key, split, i) for i in range(size))
+def _evaluate(
+    trials: tuple[Trial, ...],
+) -> tuple[
+    tuple[Block, ...], list[dict[str, Finding]], list[dict[str, Record]]
+]:
     blocks = _freeze(trials)
     with create("trials.jsonl") as stream:
         serializer = TypeAdapter(Trial)
@@ -244,8 +243,12 @@ def main(label: str) -> None:
             stream.write(serializer.dump_json(trial) + b"\n")
     estimates = _estimate(trials, blocks)
     rows = _score(trials, blocks, estimates)
-    report_data = _aggregate(rows, trials)
-    publish("results.json", json.dumps(report_data, allow_nan=False).encode())
+    return blocks, estimates, rows
+
+
+def _counters(
+    blocks: tuple[Block, ...], before: dict[str, object], start: int
+) -> None:
     timings = {
         key: percentiles([b.costs[key] for b in blocks if key in b.costs])
         for key in sorted({k for b in blocks for k in b.costs})
@@ -253,7 +256,7 @@ def main(label: str) -> None:
     counters = {
         "before": before,
         "after": sample(),
-        "n": size,
+        "n": len(blocks),
         "duration_ns": perf_counter_ns() - start,
         "challenges": sum(b.challenged for b in blocks),
         "phase_ns": timings,
@@ -262,6 +265,33 @@ def main(label: str) -> None:
         ).ru_maxrss,
     }
     publish("worker.json", json.dumps(counters, allow_nan=False).encode())
+
+
+def evaluate(
+    trials: tuple[Trial, ...],
+) -> tuple[
+    tuple[Block, ...], list[dict[str, Finding]], list[dict[str, Record]]
+]:
+    """Run the singleton check without constructing sampling intervals."""
+    if len(trials) != 1:
+        raise ValueError("Expected the registered singleton")
+    start = perf_counter_ns()
+    before = sample()
+    result = _evaluate(trials)
+    _counters(result[0], before, start)
+    return result
+
+
+def main(label: str) -> None:
+    """Seal the registered sample once and release synthetic evidence."""
+    split, size, key = coordinates(label)
+    start = perf_counter_ns()
+    before = sample()
+    trials = tuple(generate(key, split, i) for i in range(size))
+    blocks, estimates, rows = _evaluate(trials)
+    report_data = _aggregate(rows, trials)
+    publish("results.json", json.dumps(report_data, allow_nan=False).encode())
+    _counters(blocks, before, start)
     print(split, size, report_data["contrasts"], flush=True)
     if any(b.refusals for b in blocks) or any(
         item.status == "estimation_error"

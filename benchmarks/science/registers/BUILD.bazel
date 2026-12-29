@@ -37,6 +37,7 @@ py_library(
         "//benchmarks/science/cooperation:__pkg__",
         "//benchmarks/science/cooperation/audits:__pkg__",
         "//benchmarks/science/cooperation/batching:__pkg__",
+        "//benchmarks/science/cooperation/matched:__pkg__",
         "//benchmarks/science/cooperation/verification:__pkg__",
     ],
     deps = [
@@ -138,6 +139,7 @@ py_library(
     visibility = [
         "//benchmarks/science/cooperation:__pkg__",
         "//benchmarks/science/cooperation/batching:__pkg__",
+        "//benchmarks/science/cooperation/matched:__pkg__",
         "//benchmarks/science/cooperation/verification:__pkg__",
     ],
     deps = [":decisions", ":estimation", ":exchange", ":provider", ":triads"],

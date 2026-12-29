@@ -5,7 +5,10 @@ py_library(
     testonly = True,
     srcs = ["receipt.py"],
     imports = ["../../.."],
-    visibility = ["//benchmarks/science/cooperation:__pkg__"],
+    visibility = [
+        "//benchmarks/science/cooperation:__pkg__",
+        "//benchmarks/science/cooperation/matched:__pkg__",
+    ],
     deps = [
         "//benchmarks/science/registers:collective",
         "//benchmarks/science/registers:provider",
