@@ -3430,51 +3430,8 @@ def _stub_collector_log(
     monkeypatch.setattr(e2e_environment, "_run", copy_log)
 
 
-@pytest.mark.parametrize(
-    ("case", "expected"),
-    [
-        ("expired", "begin live_binding expired"),
-        ("timeout", "begin live_binding timeout"),
-        ("private", "begin live_binding unknown"),
-        ("wrong_trace", "gateway_only"),
-        ("wrong_span", "gateway_only"),
-        ("unknown_phase", "unknown_phase"),
-        ("two_phases", "ambiguous_phase"),
-        ("two_owners", "ambiguous_gateway"),
-        ("no_span", "span_missing"),
-        ("wrong_service", "gateway_missing"),
-        ("wrong_code", "gateway_missing"),
-        ("wrong_occurrence", "gateway_missing"),
-        ("empty", "gateway_missing"),
-        ("copy_failed", "collector_missing"),
-        ("prior", "begin live_binding expired"),
-        ("partial_copy", "collector_missing"),
-        ("truncated", "collector_invalid"),
-        ("duplicate_json", "collector_invalid"),
-        ("corrupt_batch", "collector_invalid"),
-        ("duplicate_attribute", "collector_invalid"),
-        ("duplicate_typed_attribute", "collector_invalid"),
-        ("oversize", "collector_limit"),
-        ("no_delimiter", "collector_invalid"),
-        ("two_rows", "ambiguous_ledger"),
-        ("invalid", "ledger_missing"),
-        ("probe_failure", "probe_failed"),
-    ],
-)
-def test_resolve_failure_matches_only_the_late_gateway_span(
-    monkeypatch: pytest.MonkeyPatch, case: str, expected: str
-) -> None:
-    """Preserve the original snapshot and never publish private fields."""
-    occurrence = str(uuid4())
-    progress = {
-        "executions": [
-            {
-                "step": "resolve",
-                "status": "failed",
-                "count": 2 if case == "two_rows" else 1,
-            }
-        ]
-    }
+def _resolution_batch(case: str, occurrence: str) -> dict[str, object]:
+    """Build the Gateway records and any conflicting correlation evidence."""
     owner: dict[str, object] = {
         "eventName": "galadril.gol.worker.failed",
         "traceId": "ab" * 16,
@@ -3528,10 +3485,78 @@ def test_resolve_failure_matches_only_the_late_gateway_span(
     if case == "two_owners":
         records.append({**owner, "spanId": "03" * 8})
     service = "other" if case == "wrong_service" else "galadril-gateway"
-    batch = {
+    return {
         "resource": {"attributes": _attributes({"service.name": service})},
         "scopeLogs": [{"logRecords": records}],
     }
+
+
+def _resolution_copy(
+    batch: Mapping[str, object], case: str, copies: int
+) -> str:
+    """Render one collector snapshot, including delayed or damaged output."""
+    payload = json.dumps({"resourceLogs": [batch]}) + "\n"
+    if (copies == 1 and case != "prior") or case == "empty":
+        payload = ""
+    elif case == "truncated":
+        payload += payload[:-4]
+    elif case == "duplicate_json":
+        payload += '{"resourceLogs": [],"resourceLogs": []}\n'
+    elif case == "corrupt_batch":
+        payload += '{"resourceLogs": [null]}\n'
+    elif case == "oversize":
+        payload += " " * (4 * 1024 * 1024) + "\n"
+    elif case == "no_delimiter":
+        payload = payload.rstrip()
+    return payload
+
+
+@pytest.mark.parametrize(
+    ("case", "expected"),
+    [
+        ("expired", "begin live_binding expired"),
+        ("timeout", "begin live_binding timeout"),
+        ("private", "begin live_binding unknown"),
+        ("wrong_trace", "gateway_only"),
+        ("wrong_span", "gateway_only"),
+        ("unknown_phase", "unknown_phase"),
+        ("two_phases", "ambiguous_phase"),
+        ("two_owners", "ambiguous_gateway"),
+        ("no_span", "span_missing"),
+        ("wrong_service", "gateway_missing"),
+        ("wrong_code", "gateway_missing"),
+        ("wrong_occurrence", "gateway_missing"),
+        ("empty", "gateway_missing"),
+        ("copy_failed", "collector_missing"),
+        ("prior", "begin live_binding expired"),
+        ("partial_copy", "collector_missing"),
+        ("truncated", "collector_invalid"),
+        ("duplicate_json", "collector_invalid"),
+        ("corrupt_batch", "collector_invalid"),
+        ("duplicate_attribute", "collector_invalid"),
+        ("duplicate_typed_attribute", "collector_invalid"),
+        ("oversize", "collector_limit"),
+        ("no_delimiter", "collector_invalid"),
+        ("two_rows", "ambiguous_ledger"),
+        ("invalid", "ledger_missing"),
+        ("probe_failure", "probe_failed"),
+    ],
+)
+def test_resolve_failure_matches_only_the_late_gateway_span(
+    monkeypatch: pytest.MonkeyPatch, case: str, expected: str
+) -> None:
+    """Preserve the original snapshot and never publish private fields."""
+    occurrence = str(uuid4())
+    progress = {
+        "executions": [
+            {
+                "step": "resolve",
+                "status": "failed",
+                "count": 2 if case == "two_rows" else 1,
+            }
+        ]
+    }
+    batch = _resolution_batch(case, occurrence)
     copies = 0
 
     async def diagnostics(
@@ -3550,19 +3575,7 @@ def test_resolve_failure_matches_only_the_late_gateway_span(
         path = Path(command[-1])
         if copies > 1 and case == "copy_failed":
             return ""
-        payload = json.dumps({"resourceLogs": [batch]}) + "\n"
-        if (copies == 1 and case != "prior") or case == "empty":
-            payload = ""
-        elif case == "truncated":
-            payload += payload[:-4]
-        elif case == "duplicate_json":
-            payload += '{"resourceLogs": [],"resourceLogs": []}\n'
-        elif case == "corrupt_batch":
-            payload += '{"resourceLogs": [null]}\n'
-        elif case == "oversize":
-            payload += " " * (4 * 1024 * 1024) + "\n"
-        elif case == "no_delimiter":
-            payload = payload.rstrip()
+        payload = _resolution_copy(batch, case, copies)
         path.write_text(payload, encoding="utf-8")
         if case == "partial_copy" and copies > 1 and options.get("check", True):
             raise CommandFailure("private")
