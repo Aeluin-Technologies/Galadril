@@ -88,3 +88,14 @@ py_test(
         "@pip//pydantic",
     ],
 )
+
+py_test(
+    name = "watch_test",
+    size = "small",
+    srcs = ["watch_test.py"],
+    legacy_create_init = False,
+    deps = [
+        ":watch",
+        "//benchmarks/science:files",
+    ],
+)
