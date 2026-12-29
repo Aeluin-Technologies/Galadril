@@ -32,6 +32,7 @@ class Decisions:
     evidence: dict[str, tuple[Evidence, ...]]
     wires: dict[str, bytes]
     cost_ns: dict[str, int]
+    refusals: dict[str, str]
 
 
 def _invoke(path: str, data: bytes) -> bytes:
@@ -64,6 +65,7 @@ def decide(prepared: Prepared, model: Provider, flat: Flat) -> Decisions:
     evidence: dict[str, tuple[Evidence, ...]] = {}
     wires: dict[str, bytes] = {}
     cost_ns: dict[str, int] = {}
+    refusals: dict[str, str] = {}
     for arm, roster in prepared.rosters.items():
         start = perf_counter_ns()
         scores[arm] = tuple(flat.predict(row)[1] for row in roster)
@@ -72,9 +74,18 @@ def decide(prepared: Prepared, model: Provider, flat: Flat) -> Decisions:
             continue
         scientific = arm + "L"
         start = perf_counter_ns()
-        result = link(requests(roster, model), roster)
+        try:
+            result = link(requests(roster, model), roster)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            cost_ns[scientific] = perf_counter_ns() - start
+            refusals[scientific] = "provider_error"
+            if scientific == "AGEL":
+                refusals["exact"] = "provider_error"
+            continue
         scores[scientific] = tuple(r.frequencies()[0] for r in result.evidence)
         cost_ns[scientific] = perf_counter_ns() - start
         evidence[scientific] = result.evidence
+        if scientific == "AGEL":
+            scores["exact"] = tuple(sum(r.exact[:2]) for r in result.evidence)
         wires[scientific] = result.wire
-    return Decisions(scores, evidence, wires, cost_ns)
+    return Decisions(scores, evidence, wires, cost_ns, refusals)

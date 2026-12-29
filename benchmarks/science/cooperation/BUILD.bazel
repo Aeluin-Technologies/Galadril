@@ -1,4 +1,4 @@
-load("@rules_python//python:defs.bzl", "py_library", "py_test")
+load("@rules_python//python:defs.bzl", "py_binary", "py_library", "py_test")
 load("//benchmarks/science:worker.bzl", "REFERENCE_WORKER")
 
 py_library(
@@ -86,3 +86,66 @@ py_test(
         "//benchmarks/science/registers:triads",
     ],
 )
+
+py_library(
+    name = "seal",
+    testonly = True,
+    srcs = ["seal.py"],
+    imports = ["../.."],
+    deps = [":factorial", "@pip//pydantic"],
+)
+
+py_test(
+    name = "study_test",
+    size = "small",
+    srcs = ["study_test.py"],
+    legacy_create_init = False,
+    deps = [":factorial", ":seal"],
+)
+
+py_binary(
+    name = "worker",
+    testonly = True,
+    srcs = ["worker.py"],
+    legacy_create_init = False,
+    deps = [
+        ":linker",
+        ":projection",
+        ":seal",
+        "//benchmarks/science:files",
+        "//benchmarks/science/registers:collective",
+        "//benchmarks/science/registers:provider",
+        "//benchmarks/science/registers:triads",
+        "@pip//pydantic",
+    ],
+)
+
+[
+    py_test(
+        name = name,
+        size = "enormous",
+        srcs = ["study.py"],
+        args = [count],
+        data = [":worker"],
+        env = _ENV,
+        exec_properties = _PRIVATE,
+        legacy_create_init = False,
+        main = "study.py",
+        tags = ["manual", "benchmark"],
+        deps = [
+            ":factorial",
+            ":projection",
+            ":seal",
+            "//benchmarks/eskg/capacity:resources",
+            "//benchmarks/science:evidence",
+            "//benchmarks/science:files",
+            "//benchmarks/science/allocation:generator",
+            "//benchmarks/science/cooperation/statistics:quality",
+            "//benchmarks/science/metrics",
+            "//benchmarks/science/registers:decisions",
+            "//benchmarks/science/registers:estimation",
+            "@pip//pydantic",
+        ],
+    )
+    for name, count in [("smoke", "2"), ("development", "100")]
+]
