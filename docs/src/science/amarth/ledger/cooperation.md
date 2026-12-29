@@ -821,3 +821,230 @@ policy, identity rule, industrial alternative, change detector, mediation
 or adaptive portfolio. Keep the donor family closed. There is no
 prospective demonstration of general superiority or approval for
 production use.
+
+## Split custody and finite-chain attribution, 29 December 2026
+
+The [split custody check](../../../../../benchmarks/science/cooperation/SEPARATION_RESULTS.md)
+used `61f3a9b5413ed40c06d721b519ee380b34ff8844` plus one explicit input
+per action. Two linkage actions finished before the
+[checkpoint](cooperation-release.json) signed at `ef5ae395`. Both later fit
+commands identify the same checkpoint. All 9,600 slots agree with both
+historical series, including 1,314 without overlap and 63 ties. The
+scores and supported estimates match exactly. The new controller sums
+were 219.166 and 327.461 seconds against 99.999 and 207.703 originally.
+The execution boundary changed. These observations cannot isolate a
+cause for the additional cost. No new environment was opened.
+
+The [finite-chain calculation](../../../../../benchmarks/science/cooperation/FINITE_RESULTS.md)
+uses the published T1 summaries of all three series, with no new
+provider action. The sensitivity plan at `6aa1eb0c` preserves the old
+thresholds and outcomes. In replication the AGEL gain over matched AGE
+is +.00281 with exhaustive probabilities, −.00777 averaging over
+idealized sampler streams and +.00647 for the original 128 worlds.
+Even the E × L interaction on loss changes sign from +.00511 observed
+to −.00338 in the idealization. Against A the corresponding complete
+pipeline gains remain positive in replication but are negative in
+validation. Source review helps both pipelines when reliability reverses.
+It also produced more false rejections in development and validation.
+The earlier registered decision stands. Neither the finite approximation
+nor a new causal method is responsible for a demonstrated advantage.
+
+The standalone evidence archive `Galadril-separation.zip` has 482
+checksummed entries and SHA-256
+`1719d608bcc2a68ad2f0b56e5ddf0163ac65a13e93f09621b2267de1c156a67f`.
+A fresh extraction passed the preflight, retrospective comparisons,
+independent kernel, loss, rank and aggregate checks and reproduced the
+interactive tables. The archive authenticates no service by itself.
+Keep all operational changes disabled and the donor family closed.
+
+### Accounting for the two sources of variation together
+
+This retrospective accounting is recorded after the separate outcomes
+above and before crossing them. The original qualification, decision
+rules and failure stand. It uses only the three externally pinned inputs
+in [FINITE.md](../../../../../benchmarks/science/cooperation/FINITE.md)
+and its archived panel file and retained products with SHA-256
+`1b9b06ec91f3cd2e786bf4527412f8426db0cf5cd4dc3507c5e4a60cb45f333e`
+and `67d7895849a1fc8d0510c393f585fedf54beab0f07d8a56f2ac7468a45beb462`.
+No new sample, action, selector, threshold, hypothesis test or interval.
+
+Hold the true assignments, effects, identifier measurements and scores
+fixed. For each of the eight arms and two source reviews, cross original
+versus idealized finite streams with original versus integrated baseline
+responses. Use the same signed Gaussian development and folded Gaussian
+validation and replication laws as the
+[conditional accounting](../../../../../benchmarks/science/cooperation/RESULTS.md).
+Assume independent response and linkage randomness conditional on the
+fixed inputs. For each supported mask integrate the original capped error
+at its observed group sizes and true exposure imbalance. Keep tie and
+empty-group costs at one. Use the same retained weights without
+renormalizing, charge no invented outcomes to the omitted mass, and
+bound the resulting error by that mass apart from numerical roundoff.
+Retain exhaustive probabilities as a separate reference for both
+response columns. For a non-L selector all stream columns coincide.
+
+For each panel, cohort and predefined profile, report the four losses,
+the seven factorial contrasts and the five existing comparisons of
+full versus A, full versus AGE, each source review and LI versus flat
+after review. For any gain write its realized value as the sum of
+
+1. the mean under both idealizations,
+2. the change from restoring recorded draws alone,
+3. the change from restoring recorded responses alone,
+4. the remaining difference of differences.
+
+The last term can include cancellation and model discrepancy. It is
+not the interaction of two engines. Check against an independent
+integration within 1e-9 per row, retaining any discrepancies and
+refusing an inconsistent accounting. Separate cohorts throughout.
+
+### What survives both averages?
+
+The accounting signed at `b473451ad41f241c778e48143c50205ebc3aaed2`
+resolves an ambiguity between the conditional and finite-stream reports.
+The two earlier residuals overlap. They cannot both be subtracted from
+the realized gain. At fixed true exposure and effect τ, a supported
+grouping with m declared exposures and n controls shifts the estimation
+error by −τ(FP/m + FN/n). The reading integrates the capped error at
+this shift **before** averaging across the groupings. This preserves
+the unit charge on each refusal and the nonlinear loss.
+
+| AGE loss minus AGEL loss | Average over both | Restore draws only, change | Restore responses only, change | Remaining joint term | Observed |
+|---|---:|---:|---:|---:|---:|
+| Development | −.021512 | −.001177 | +.015914 | −.001080 | −.007856 |
+| Validation | −.039412 | +.000094 | −.005056 | −.002320 | −.046694 |
+| Replication | −.018280 | +.010437 | +.010510 | +.003799 | +.006467 |
+
+Rounding is applied after summation. The two single-restoration
+comparisons on replication are −.007842 and −.007770, reproducing the
+previous diagnostics. The complete system beats A descriptively by
++.01136 in the joint average on this cohort, but loses to AGE in every
+cohort. Even exhaustive marginals give −.01087, −.03178 and −.00660
+relative to AGE on integrated responses. Finite approximation explains
+only part of the deficit. The corresponding whole-pipeline comparisons
+still confound scoring and use of the partition law.
+
+| Joint average loss gain | Development | Validation | Replication |
+|---|---:|---:|---:|
+| AGEL versus A | −.00320 | −.01904 | +.01136 |
+| G | +.01709 | +.01573 | +.02550 |
+| E | +.00103 | −.00475 | −.00112 |
+| L | −.02110 | −.02982 | −.01515 |
+| G × E | +.00161 | +.00338 | −.00470 |
+| G × L | −.00445 | −.01065 | −.00631 |
+| E × L | +.00406 | −.00811 | −.00422 |
+| G × E × L | −.00086 | −.00083 | +.00853 |
+| Source review on AGE | +.01493 | +.02939 | +.03332 |
+| Source review on AGEL | +.02308 | +.03593 | +.03987 |
+| LI versus flat after review | −.01336 | −.03286 | −.01173 |
+
+G stays positive in all four aggregate readings for each series.
+On completely ambiguous panels its mean over both laws is negative
+in each series. On replication the E contrast goes from +.07305 on
+35 stable panels to −.08740 on 45 stale panels. The E × L contrast
+also changes from +.01056 to −.02131. The largest review gains occur
+when reliability reverses, +.13822 for AGE and +.17621 for AGEL
+on those 45 panels. These are descriptive conditional comparisons.
+The mean over modeled randomness cannot extend a deployment claim,
+test a new population or replace the failed primary. No positive
+interaction is qualified.
+
+The independent fixed-grid integration and the adaptive integration
+share the inversion identity and the baseline assumptions. They
+agree to 2.92e-15 across all 10,000 rows. Independent successive
+differences verified all 216 contrasts within 2.02e-15. All 648
+checks against the earlier columns agreed within 2.23e-16.
+For one integrated-sampler cell the omitted-mass allowance is below
+1e-10 per arm and 3.95e-10 per linear contrast, excluding quadrature
+and floating-point effects. Differences of two such cells can use
+twice the respective allowance. The calculation still presumes a
+successful hypothetical fit when supported. No new fits were run.
+
+The independently reviewed companion `Galadril-incertitudes.zip`
+has SHA-256 `3e74a59deda295df2d92bf97b6fb8ef8734065a7063e3b494fc7ccba2135a1f3`.
+A clean reproduction verified 42 input digests and rebuilt seven
+identical outputs. The 396 cohort and profile rows have SHA-256
+`3b0cb971fd852a44ee60f2a383ebc87b2310c075e4e428e4f51adcabda391deb`.
+
+### Live service assertions on the assembled tree
+
+BuildBuddy used signed revision
+`5ffb5b34134ecc4c57fe0d7b214e96da505859b1`, tree
+`29c06bc969b483abd82b1f59f1f081e9449d61a0`, against
+`c345fd7f4982dc25aa1fd5205266506acf365d3b`. The transport patch
+SHA-256 was
+`1d9278fecf6901ce5227e488aba5d3a184c37dc28538931bc6cb3cbfb4abfaa7`.
+The [study pair](https://app.buildbuddy.io/invocation/a82e73be-bf89-47ed-ac5c-73cdd472f326)
+disabled Bazel test-result reuse. Supplementary service commands
+allow automatic result reuse. The scenario clocks below exclude
+preparation but include communication and waits. The study inputs
+are synthetic. The numerical targets describe assertions, without
+archived estimates available for independent rescoring here.
+
+| Check | Scenario seconds | Observation |
+|---|---:|---|
+| Adjusted study | 543.60 | On 30 observations, direct, indirect and total estimates were within .05 of +1.50, −1.25 and +.25. A hidden-cause case abstained. Another authenticated actor could not reuse the snapshot. |
+| Study recovery | 268.25 | The Vision resolution handler reported unavailability after ten completed resolutions, before causal execution, restart or withdrawal. The failing operation and internal cause cannot be uniquely identified from these counters. |
+| [Heterogeneous effects](https://app.buildbuddy.io/invocation/732b0cac-155c-4e44-912e-71c4cb6d2b61) | 908.46 | The supplied graph and 160 rows used the DoWhy and LinearDML path. Total and slope had to be within .55 of 2 and 3. Coverage was not assessed. |
+| [Decision discovery](https://app.buildbuddy.io/invocation/8e95a7f8-f043-4338-9fc6-9219c21caad7) | 81.74 | Opposing node effects cancel. Both cohorts use the same assignment of effects to detected nodes. Revision and miscalibration assertions passed. |
+| [Distribution shift](https://app.buildbuddy.io/invocation/97a1aa35-52da-4688-a871-f035e4390c8a) | 163.16 | Two findings opened, resolved and reopened. This does not establish mechanism discovery, unknown break location or false-alarm control. |
+| [Scenario methods](https://app.buildbuddy.io/invocation/434e2a94-1d9f-43ee-afc8-44d779ce817b) | 91.89 | Intervention and queue simulation kept distinct labels. A pilot missing an outcome abstained. |
+| [Partition inference](https://app.buildbuddy.io/invocation/8e95a7f8-f043-4338-9fc6-9219c21caad7) | 81.84 | Aggregation across overlapping groups preserved the declared lineage and access checks. No LI-ESKG posterior was evaluated. |
+
+The [three authority scenarios](https://app.buildbuddy.io/invocation/df923286-1da9-4235-96d9-f9f9813a4c05)
+passed. They cover event correction and visibility, an explicitly
+reviewed activation with a duplicate submission, and withdrawal of
+access to a saved proof and a completed temporary answer. The second
+authorization refusal in one publication control uses a callback.
+The [authentication and policy controls](https://app.buildbuddy.io/invocation/30098335-f3ef-4e8f-92bc-93591c9100f2)
+exercise tenant routing, expiry and administrator withdrawal. The
+previous [worker recovery success](https://app.buildbuddy.io/invocation/958e98dd-07b3-4d27-a389-0348715793cb)
+belongs to a different tree. None establishes withdrawal for a
+specific previously admitted study reader while preserving membership.
+The Vision study and v2 authority examples still concern distinct
+dossiers. Same-study independent admission, fencing of delivery in
+flight and transitive revocation remain open.
+
+The [empirical smoke](https://app.buildbuddy.io/invocation/fb781838-15d1-484a-b667-d8f39b5e75c7)
+passed in 2,114.14 scenario seconds, 2,795.55 including preparation. It
+checked a 24-record contrast on a supplied graph with Amarth and DoWhy
+in the test process. The renewed reader initially received a refusal.
+Public clearance alone was insufficient. Adding four SpiceDB library
+relations admitted the query with no foreign hits. Removing Public
+restored denial, reinstating it yielded an empty page again and removing
+the library grants restored denial. Owner checks and the retail identity
+map and state and embedding counts passed. These comparisons do not
+establish unchanged event properties. Library reads imply resource
+transfer here, without write access. Clearances were direct disposable
+SQL fixtures. The earlier [startup failure](https://app.buildbuddy.io/invocation/4fe903a0-a3ff-45b4-a5f4-67c30c13f201)
+on a different tree never exercised that reader. Adding ESKG to
+HippoRAG 2 changed recall at five from .6250 to .6667 on eight queries,
+one additional relevant retrieval out of 24 opportunities. No improvement
+in downstream causal decisions is established by this check.
+
+### Joint verification on 5ffb5b34134ecc4c57fe0d7b214e96da505859b1
+
+The [full workspace](https://app.buildbuddy.io/invocation/a1b75818-603b-4ae1-ac92-9162b8f4fff5)
+lost its runner after an hour. Of 702 targets, 671 had passed and
+31 had only built. With supplementary service evidence on the same
+source, 698 passed, three failed (ontology lifecycle, assistant and
+pleading projection), and the JVM source scenario still lacked a
+verdict at the end of the [Quarkus group](https://app.buildbuddy.io/invocation/ced18afd-1c69-4712-ab23-7de9d4e74db1).
+Only that missing verdict was requested again. No manual investigation
+is counted towards the workspace. A later receipt cannot turn this
+into a successful workspace command.
+
+The [specialist run](https://app.buildbuddy.io/invocation/45cd1fc2-1d20-49ab-8c3d-633c7443d742)
+passed 59/61. Both earlier adverse reference checks remain.
+[Engineering checks](https://app.buildbuddy.io/invocation/60cc2310-e21c-4127-91cc-d9e2b91ba795)
+retained 158 existing BasedPyright diagnostics, with none in the changed
+files. The [coverage tests](https://app.buildbuddy.io/invocation/d3135560-97e9-4c17-b8bc-8fce1031e9ee)
+passed 630/630 but the [gate](https://app.buildbuddy.io/invocation/e035c0e7-a041-451a-9206-067779291ada)
+failed with 547 CRAP blockers and 1,595 missing entries. Relative to
+main, 102 strict findings appeared and 143 departed. No waiver.
+
+Reproduction archives (SHA-256) for the phase separation and the
+conditional decomposition, respectively, are
+`1719d608bcc2a68ad2f0b56e5ddf0163ac65a13e93f09621b2267de1c156a67f`
+and `3e74a59deda295df2d92bf97b6fb8ef8734065a7063e3b494fc7ccba2135a1f3`.
+No production path or benchmark protocol changed.
