@@ -7,6 +7,8 @@ from dataclasses import replace
 from hashlib import sha256
 from unittest.mock import patch
 
+from pydantic import TypeAdapter
+from science.allocation.generator import generate
 from science.cooperation.isolation import (
     REPLY,
     Panel,
@@ -14,10 +16,96 @@ from science.cooperation.isolation import (
     Result,
     run,
     unpack,
+    validate_batch,
 )
+from science.cooperation.projection import Projected
 
 _EXPOSURES = (0.0, 1.0) * 12
 _OUTCOMES = (1.0, 4.0, 2.0, 3.0) * 6
+
+
+class FrameTest(unittest.TestCase):
+    """Bind the complete blind projection to the immutable common input."""
+
+    def setUp(self) -> None:
+        trial = generate(b"public development tests only!!!", "development", 0)
+        self.frame = replace(
+            Projected.blind(trial.visible), layout=1, audits=(3, 31)
+        )
+        self.raw = TypeAdapter(Projected).dump_json(self.frame)
+        self.source = sha256(self.raw).hexdigest()
+
+    def test_round_trip_complete_projection_and_legacy_null(self) -> None:
+        panel = Panel(self.source, {"A": _EXPOSURES}, _OUTCOMES, self.raw)
+        payload = panel.wire + b"\n"
+        self.assertEqual(unpack(payload, "A"), (panel,))
+        self.assertEqual(panel.projection, self.raw)
+        self.assertTrue(
+            panel.wire.endswith(
+                TypeAdapter(str).dump_json(self.raw.decode("utf-8")) + b"]"
+            )
+        )
+        legacy = Panel("a" * 64, {}, _OUTCOMES)
+        self.assertTrue(legacy.wire.endswith(b",null]"))
+        with self.assertRaises(ValueError):
+            unpack(payload + legacy.wire + b"\n", "A")
+
+    def test_scheduler_revalidates_digest_and_reply(self) -> None:
+        panel = Panel(self.source, {"A": _EXPOSURES}, _OUTCOMES, self.raw)
+        digest = sha256(panel.wire + b"\n").hexdigest()
+        result = Result(self.source, "conditional", 2.0, 2.0, 1, 1)
+        reply = Reply(digest, "A", (result,), 1, 1)
+        raw = REPLY.dump_json(reply)
+        batch = validate_batch((panel,), "A", digest, raw, 10)
+        self.assertEqual(
+            (batch.results, batch.digest, batch.wall_ns),
+            ((result,), digest, 10),
+        )
+        bad = replace(reply, digest="b" * 64)
+        forged = replace(
+            reply, results=(replace(result, estimate=3.0, direct=3.0),)
+        )
+        for supplied, wire, wall in (
+            (bad.digest, REPLY.dump_json(bad), 10),
+            (digest, REPLY.dump_json(forged), 10),
+            (digest, raw, 0),
+            (digest, raw, 300_000_000_001),
+            (digest, b" " * 65537, 10),
+        ):
+            with self.assertRaises(ValueError):
+                validate_batch((panel,), "A", supplied, wire, wall)
+
+    def test_reject_changed_layout_or_audit_under_same_source(self) -> None:
+        for frame in (
+            replace(self.frame, layout=0),
+            replace(self.frame, audits=(3, 30)),
+        ):
+            with self.assertRaises(ValueError):
+                Panel(
+                    self.source,
+                    {},
+                    _OUTCOMES,
+                    TypeAdapter(Projected).dump_json(frame),
+                )
+        panel = Panel(self.source, {}, _OUTCOMES, self.raw)
+        changed = panel.wire.replace(b"[3,31]", b"[3,30]")
+        self.assertNotEqual(changed, panel.wire)
+        with self.assertRaises(ValueError):
+            unpack(changed + b"\n", "A")
+
+    def test_reject_invalid_or_noncanonical_even_when_rehashed(self) -> None:
+        for raw in (
+            self.raw + b" ",
+            self.raw.replace(b'"layout":1', b'"layout":2'),
+            self.raw.replace(b'"layout":1', b'"layout":true'),
+            self.raw.replace(b"[3,31]", b"[3,33]"),
+            self.raw[:-1] + b',"responses":[]}',
+            self.raw[:-1] + b',"layout":1}',
+            b"\xff",
+        ):
+            self.assertNotEqual(raw, self.raw)
+            with self.assertRaises(ValueError):
+                Panel(sha256(raw).hexdigest(), {}, _OUTCOMES, raw)
 
 
 class IsolationTest(unittest.TestCase):
