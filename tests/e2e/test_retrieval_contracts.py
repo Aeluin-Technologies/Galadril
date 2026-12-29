@@ -4,7 +4,7 @@ import asyncio
 import csv
 import hashlib
 import sys
-from collections.abc import Mapping
+from collections.abc import Coroutine, Mapping
 from pathlib import Path
 from typing import Never
 
@@ -218,11 +218,54 @@ def test_snapshot_requires_unambiguous_identity_and_integer_counts(
         assert snapshot == ({(21, 1): "fixture-entity"}, counts)
 
 
+def _check_report_destination(
+    monkeypatch: pytest.MonkeyPatch,
+    root: Path,
+    report: Path,
+    failure: str,
+    exercise: Coroutine[object, object, None],
+) -> None:
+    """Only the runner-owned fresh artifact can receive a report."""
+    variable = "TEST_UNDECLARED_OUTPUTS_DIR"
+    outside = root / report.name
+    if failure == "no_output":
+        monkeypatch.delenv(variable)
+        asyncio.run(exercise)
+        assert not report.exists()
+    elif failure in {"foreign_output", "alias_output"}:
+        destination = (
+            root
+            if failure == "foreign_output"
+            else report.parent / ".." / "test.outputs"
+        )
+        monkeypatch.setenv(variable, str(destination))
+        with pytest.raises(ValueError):
+            asyncio.run(exercise)
+        assert not report.exists()
+    else:
+        if failure == "linked_output":
+            report.symlink_to(outside)
+        else:
+            report.write_bytes(b"earlier")
+        with pytest.raises(FileExistsError):
+            asyncio.run(exercise)
+        if failure == "linked_output":
+            assert report.is_symlink()
+        else:
+            assert report.read_bytes() == b"earlier"
+    assert not outside.exists()
+
+
 @pytest.mark.parametrize(
     ("wrong_event", "failure"),
     [
         (True, ""),
         (False, ""),
+        (False, "foreign_output"),
+        (False, "alias_output"),
+        (False, "existing_output"),
+        (False, "linked_output"),
+        (False, "no_output"),
         (False, "partial"),
         (False, "owner_206"),
         (False, "admitted_206"),
@@ -655,7 +698,25 @@ def test_retrieval_lifecycle_binds_hits_to_the_uploaded_observations(
     monkeypatch.setattr(lifecycle, "upload_pengolo_file", upload)
     monkeypatch.setattr(lifecycle, "execute_pengolo_mutation", mutation)
     monkeypatch.setattr(lifecycle, "_reference_reports", reports)
-    monkeypatch.setenv("TEST_UNDECLARED_OUTPUTS_DIR", str(tmp_path))
+    base = tmp_path.resolve() / "bazel-out" / "config"
+    work = base / "bin/tests/e2e/retrieval_contracts_test.runfiles/_main"
+    work.mkdir(parents=True)
+    monkeypatch.chdir(work)
+    outputs = base / "testlogs/tests/e2e/retrieval_contracts_test/test.outputs"
+    outputs.mkdir(parents=True)
+    path = outputs / "retrieval-benchmark.json"
+    monkeypatch.setenv("TEST_UNDECLARED_OUTPUTS_DIR", str(outputs))
+    if failure.endswith("_output"):
+        _check_report_destination(
+            monkeypatch,
+            tmp_path,
+            path,
+            failure,
+            lifecycle.exercise_retrieval(Gateway(), data, authority=authority),
+        )
+        assert (public, relations) == baseline and not pending
+        assert uploaded == deleted == source_ids
+        return
 
     if wrong_event:
         with pytest.raises(
@@ -708,7 +769,7 @@ def test_retrieval_lifecycle_binds_hits_to_the_uploaded_observations(
             )
         assert (public, relations) == baseline and not pending
         assert uploaded == deleted == source_ids
-        assert not (tmp_path / "retrieval-benchmark.json").exists()
+        assert not path.exists()
         return
 
     asyncio.run(
@@ -745,9 +806,7 @@ def test_retrieval_lifecycle_binds_hits_to_the_uploaded_observations(
             for document in expected
         ]
     report = require_mapping(
-        json_value.validate_json(
-            (tmp_path / "retrieval-benchmark.json").read_bytes()
-        ),
+        json_value.validate_json(path.read_bytes()),
         "retrieval report",
     )
     assert report.get("fixture_reference") is True

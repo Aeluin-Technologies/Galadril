@@ -128,6 +128,40 @@ class EngineeringGateTest(unittest.TestCase):
         self.assertTrue(weakens_lints("--rustc_flags=-A warnings"))
         self.assertFalse(weakens_lints("-Ctarget-feature=+crt-static"))
 
+    def test_rust_data_location_is_not_a_response_file(self) -> None:
+        """Accept a complete external data location only in the environment."""
+        location = "$(location @extension_contracts//:example_mail.gol)"
+
+        def targets(field: str, value: str) -> list[str]:
+            return checked_targets(
+                '<query><rule class="rust_test" name="//gateway:contract">'
+                f'<dict name="{field}"><pair><string value="CONTRACT"/>'
+                f'<string value="{value}"/></pair></dict></rule></query>'
+            )
+
+        self.assertEqual(targets("rustc_env", location), ["//gateway:contract"])
+        for value in (
+            "@flags",
+            "@$(location @repo//:args)",
+            "$" + location,
+            location + " -A warnings",
+            location + " @flags",
+            "$(location @repo//:args --cap-lints=allow)",
+        ):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                targets("rustc_env", value)
+        for field in ("rustc_flags", "clippy_flags"):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                targets(field, location)
+
+        key = (
+            '<query><rule class="rust_test" name="//gateway:contract">'
+            f'<dict name="rustc_env"><pair><string value="{location}"/>'
+            '<string value="input"/></pair></dict></rule></query>'
+        )
+        with self.assertRaises(ValueError):
+            checked_targets(key)
+
     def test_quality_cli_rejects_retired_advisory_commands(self) -> None:
         """A CI invocation cannot select a mode that accepts blocking findings."""
 

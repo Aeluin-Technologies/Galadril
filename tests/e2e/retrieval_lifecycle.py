@@ -6,7 +6,6 @@ import json
 import os
 from collections.abc import Sequence
 from contextlib import AsyncExitStack
-from pathlib import Path
 from typing import TypedDict
 
 import psycopg
@@ -23,6 +22,7 @@ from embedding_fixture import replay_profiles
 from pengolo_library import execute_pengolo_mutation, upload_pengolo_file
 from retrieval_admission import check_scoped_search
 from retrieval_benchmark import Benchmark, Document, recall_at
+from science.evidence import publish
 
 
 class _SearchSelection(TypedDict):
@@ -357,8 +357,8 @@ async def exercise_retrieval(
         assert (await read_eskg_snapshot()) == (identities, before), (
             "Document indexing polluted ESKG state or entity vectors"
         )
-        output = os.environ.get("TEST_UNDECLARED_OUTPUTS_DIR")
-        if output:
-            (Path(output) / "retrieval-benchmark.json").write_text(
-                json.dumps(report, indent=2) + "\n"
+        if os.environ.get("TEST_UNDECLARED_OUTPUTS_DIR"):
+            publish(
+                "retrieval-benchmark.json",
+                (json.dumps(report, indent=2) + "\n").encode("utf-8"),
             )
