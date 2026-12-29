@@ -83,20 +83,58 @@ async def _clearance_absent() -> None:
             raise AssertionError("Unexpected reader clearance")
 
 
-async def _public(enable: bool) -> None:
-    """Change one Public row of the exclusively owned disposable reader."""
+async def _serialize_reader(
+    db: psycopg.AsyncConnection[tuple[object, ...]],
+) -> None:
+    """Wait for a possibly unacknowledged grant transaction to finish.
+
+    Both mutations take the same transaction lock before their statement.
+    The separate DELETE needs a new snapshot after the wait. Lock timeout
+    is a fixture failure and requires disposal, never an authorization.
+    """
+    await db.execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+    await db.execute("SET LOCAL lock_timeout = '15s'")
+    await db.execute(
+        "SELECT pg_advisory_xact_lock(hashtext(%s), hashtext(%s))",
+        (TENANT_ID, _READER),
+    )
+
+
+async def _revoke_public(acknowledged: bool) -> None:
+    """Remove only the disposable reader's exact Public row after a possible commit."""
     async with await psycopg.AsyncConnection.connect(POSTGRES_DSN) as db:
-        if enable:
-            cursor = await db.execute(
-                "INSERT INTO iam_ifc_clearances (tenant_id, user_id, classification, compartments) VALUES (%s, %s, 0, ARRAY[]::TEXT[])",
-                (TENANT_ID, _READER),
-            )
-        else:
-            cursor = await db.execute(
-                "DELETE FROM iam_ifc_clearances WHERE tenant_id=%s AND user_id=%s AND classification=0 AND compartments=ARRAY[]::TEXT[]",
-                (TENANT_ID, _READER),
-            )
-        assert cursor.rowcount == 1
+        await _serialize_reader(db)
+        cursor = await db.execute(
+            "DELETE FROM iam_ifc_clearances WHERE tenant_id=%s AND user_id=%s AND classification=0 AND compartments=ARRAY[]::TEXT[]",
+            (TENANT_ID, _READER),
+        )
+        if cursor.rowcount != 1 and (acknowledged or cursor.rowcount != 0):
+            raise AssertionError("Unexpected reader clearance count")
+    await _clearance_absent()
+
+
+async def _grant_public(cleanup: AsyncExitStack) -> None:
+    """Arm compensation after successful insertion and before commit.
+
+    A conflicting insert must never register removal. After a successful
+    statement the commit response can be lost. Only this fixture owns the
+    reader until teardown, including on an ambiguous acknowledgement.
+    """
+    acknowledged = False
+
+    async def compensate() -> None:
+        await _revoke_public(acknowledged)
+
+    async with await psycopg.AsyncConnection.connect(POSTGRES_DSN) as db:
+        await _serialize_reader(db)
+        cursor = await db.execute(
+            "INSERT INTO iam_ifc_clearances (tenant_id, user_id, classification, compartments) VALUES (%s, %s, 0, ARRAY[]::TEXT[])",
+            (TENANT_ID, _READER),
+        )
+        if cursor.rowcount != 1:
+            raise AssertionError("Expected one new reader clearance")
+        cleanup.push_async_callback(compensate)
+    acknowledged = True
 
 
 async def check_scoped_search(
@@ -172,8 +210,7 @@ async def check_scoped_search(
     await _check_grants(authority, False)
     await refused("REQUEST_FAILED")
     async with AsyncExitStack() as public:
-        await _public(True)
-        public.push_async_callback(_public, False)
+        await _grant_public(public)
         await refused("DESTINATION_UNAVAILABLE")
         async with AsyncExitStack() as grants:
             grants.push_async_callback(_check_grants, authority, False)
@@ -184,8 +221,7 @@ async def check_scoped_search(
             await empty()
             await public.aclose()
             await refused("REQUEST_FAILED")
-            await _public(True)
-            public.push_async_callback(_public, False)
+            await _grant_public(public)
             await empty()
         await refused("DESTINATION_UNAVAILABLE")
     await _clearance_absent()
