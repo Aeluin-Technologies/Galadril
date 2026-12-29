@@ -35,7 +35,7 @@ def official_catalog() -> bytes:
     releases: list[dict[str, JsonValue]] = []
     parser = TypeAdapter(dict[str, list[dict[str, JsonValue]]])
     for name in ("law", "administrative", "utils"):
-        path = runfile(f"plugins/tests/{name}-approval.json")
+        path = runfile(f"tests/compatibility/{name}-approval.json")
         releases.extend(parser.validate_json(path.read_bytes())["capabilities"])
     return json.dumps({"capabilities": releases}).encode()
 

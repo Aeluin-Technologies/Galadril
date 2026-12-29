@@ -1,0 +1,36 @@
+# gazelle:ignore
+load("@rules_python//python:defs.bzl", "py_test")
+
+exports_files(["contracts.BUILD.bazel"])
+
+_CONSUMERS = [
+    "//platform/registry:passive_contract_consumers",
+    "//services/gateway:passive_contract_consumers",
+    "//platform/ingestion/bronze:passive_contract_consumers",
+]
+
+py_test(
+    name = "passive_contract_test",
+    srcs = ["test_boundary.py"],
+    args = ["$(rootpaths " + target + ")" for target in _CONSUMERS],
+    data = _CONSUMERS,
+    main = "test_boundary.py",
+)
+
+# Preserve workspace-relative resolution for isolated Docker fixture staging.
+[
+    genrule(
+        name = "stage_" + name,
+        srcs = ["@extension_contracts//:example_" + name],
+        outs = [name],
+        cmd = "cp \"$<\" \"$@\"",
+        testonly = True,
+        visibility = ["//tests/e2e:__pkg__"],
+    )
+    for name in [
+        "mail.gol",
+        "administrative-approval.json",
+        "law-approval.json",
+        "utils-approval.json",
+    ]
+]

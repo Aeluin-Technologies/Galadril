@@ -1,0 +1,11 @@
+# Immutable interoperability examples. No install or activation actions.
+_fixture = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
+_baseline = "https://raw.githubusercontent.com/Aeluin-Technologies/plugins/b10d217e1ee824842ef87f3889f17e40ef5da4c7/qualification/v1/"
+
+_fixture(
+    name = "extension_contracts",
+    dev_dependency = True,
+    urls = [_baseline + "contracts.zip"],
+    sha256 = "85b9dc520fe51cbdf936debc989b90deda3973fa7a62757860825cd93b2607e7",
+    build_file = "//tests/compatibility:contracts.BUILD.bazel",
+)

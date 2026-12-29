@@ -888,7 +888,7 @@ py_library(
     testonly = True,
     srcs = ["pipeline_authoring.py"],
     imports = ["."],
-    data = ["//plugins:mail_ontology_source"],
+    data = ["//tests/compatibility:stage_mail.gol"],
     deps = [":e2e_assertions", ":e2e_clients", ":e2e_environment", ":gol_authoring", "@pip//pytest"],
 )
 
@@ -1315,9 +1315,9 @@ py_library(
     imports = ["."],
     data = [
         "credential_probe.cjs",
-        "//plugins/tests:administrative_approval_fixture",
-        "//plugins/tests:law_approval_fixture",
-        "//plugins/tests:utils_approval_fixture",
+        "//tests/compatibility:stage_administrative-approval.json",
+        "//tests/compatibility:stage_law-approval.json",
+        "//tests/compatibility:stage_utils-approval.json",
     ],
     deps = [
         ":e2e_clients",

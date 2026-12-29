@@ -67,7 +67,14 @@ rust_test(
 rust_test(
     name = "utils_approval_test",
     srcs = ["tests/support/memory.rs", "tests/utils_approval.rs"],
-    data = ["//plugins/tests:utils_approval_fixture", "//plugins/tests:utils_ingestion_fixture"],
+    compile_data = [
+        "@extension_contracts//:example_utils-approval.json",
+        "@extension_contracts//:example_utils-ingestion.json",
+    ],
+    rustc_env = {
+        "CONTRACT_UTILS_APPROVAL_JSON": "$(location @extension_contracts//:example_utils-approval.json)",
+        "CONTRACT_UTILS_INGESTION_JSON": "$(location @extension_contracts//:example_utils-ingestion.json)",
+    },
     crate_root = "tests/utils_approval.rs",
     proc_macro_deps = all_crate_deps(proc_macro = True),
     deps = [":registry"] + all_crate_deps(normal = True, normal_dev = True),
@@ -168,11 +175,34 @@ rust_test(
     crate_root = "tests/plugins.rs",
     proc_macro_deps = all_crate_deps(proc_macro = True),
     compile_data = [
-        "//plugins:ontology_packages",
+        "@extension_contracts//:example_administratif.gol",
+        "@extension_contracts//:example_contentieux.gol",
+        "@extension_contracts//:example_correspondence.gol",
+        "@extension_contracts//:example_delivery.gol",
+        "@extension_contracts//:example_ecritures.gol",
+        "@extension_contracts//:example_judiciaire.gol",
+        "@extension_contracts//:example_mail.gol",
+        "@extension_contracts//:example_moyens.gol",
+        "@extension_contracts//:example_penal.gol",
+        "@extension_contracts//:example_preuves.gol",
+        "@extension_contracts//:example_socle.gol",
         "//infrastructure/gol:configuration",
         "//schemas/spicedb:spicedb_contract",
         "//tests/e2e/fixtures/prism:samples_gol",
     ],
+    rustc_env = {
+        "CONTRACT_ADMINISTRATIF_GOL": "$(location @extension_contracts//:example_administratif.gol)",
+        "CONTRACT_CONTENTIEUX_GOL": "$(location @extension_contracts//:example_contentieux.gol)",
+        "CONTRACT_CORRESPONDENCE_GOL": "$(location @extension_contracts//:example_correspondence.gol)",
+        "CONTRACT_DELIVERY_GOL": "$(location @extension_contracts//:example_delivery.gol)",
+        "CONTRACT_ECRITURES_GOL": "$(location @extension_contracts//:example_ecritures.gol)",
+        "CONTRACT_JUDICIAIRE_GOL": "$(location @extension_contracts//:example_judiciaire.gol)",
+        "CONTRACT_MAIL_GOL": "$(location @extension_contracts//:example_mail.gol)",
+        "CONTRACT_MOYENS_GOL": "$(location @extension_contracts//:example_moyens.gol)",
+        "CONTRACT_PENAL_GOL": "$(location @extension_contracts//:example_penal.gol)",
+        "CONTRACT_PREUVES_GOL": "$(location @extension_contracts//:example_preuves.gol)",
+        "CONTRACT_SOCLE_GOL": "$(location @extension_contracts//:example_socle.gol)",
+    },
     deps = [":registry"] + all_crate_deps(normal = True, normal_dev = True),
 )
 
@@ -220,3 +250,14 @@ filegroup(
 )
 
 engineering_rust_docs(["registry"])
+
+filegroup(
+    name = "passive_contract_consumers",
+    testonly = True,
+    srcs = [
+        "BUILD.bazel",
+        "tests/plugins.rs",
+        "tests/utils_approval.rs",
+    ],
+    visibility = ["//tests/compatibility:__pkg__"],
+)
