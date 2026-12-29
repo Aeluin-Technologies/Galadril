@@ -1,6 +1,7 @@
 //! Ephemeral database, RLS subject, counters and private evidence.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::{env, fs};
 
 use anyhow::{Result, ensure};
@@ -38,15 +39,73 @@ pub async fn start() -> Result<(ContainerAsync<GenericImage>, PgConnectOptions)>
     .await?;
     let host = container.get_host().await?.to_string();
     let port = container.get_host_port_ipv4(5432).await?;
-    let status =
-        tokio::process::Command::new("benchmarks/eskg/storage/provision")
-            .kill_on_drop(true)
-            .arg(&host)
-            .arg(port.to_string())
-            .status()
-            .await?;
-    ensure!(status.success(), "Vision provisioning failed");
+    provision(&host, port).await?;
     Ok((container, options(&host, port)))
+}
+
+// Each rules_python launcher writes both SQLite data and a fixed pylcov.dat.
+// Keep its working directory and source manifest intact for LCOV identities.
+async fn provision(host: &str, port: u16) -> Result<()> {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let mut command =
+        tokio::process::Command::new("benchmarks/eskg/storage/provision");
+    command.kill_on_drop(true).arg(host).arg(port.to_string());
+    let Some(root) = env::var_os("COVERAGE_DIR").filter(|p| !p.is_empty())
+    else {
+        ensure!(
+            command.status().await?.success(),
+            "Vision provisioning failed"
+        );
+        return Ok(());
+    };
+
+    let root = PathBuf::from(root);
+    let name = format!(
+        "provision-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    );
+    let private = root.join(&name);
+    fs::create_dir(&private)?;
+    let database = private.join(".coverage");
+    let status = command
+        .env("COVERAGE_DIR", &private)
+        .env("COVERAGE_FILE", &database)
+        .status()
+        .await?;
+    ensure!(status.success(), "Vision provisioning failed");
+
+    let report = private.join("pylcov.dat");
+    if report.try_exists()? {
+        let meta = fs::symlink_metadata(&report)?;
+        ensure!(
+            meta.is_file() && meta.len() > 0,
+            "Invalid provisioning LCOV"
+        );
+        fs::hard_link(&report, root.join(format!("{name}.dat")))?;
+        fs::remove_file(report)?;
+    } else {
+        // A Rust-only run can also provide COVERAGE_DIR. A configured
+        // Python collector or evidence of its execution requires LCOV.
+        let python_sources = env::var_os("COVERAGE_MANIFEST")
+            .filter(|p| !p.is_empty())
+            .map(fs::read_to_string)
+            .transpose()?
+            .is_some_and(|files| {
+                files.lines().any(|f| {
+                    Path::new(f.trim())
+                        .extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("py"))
+                })
+            });
+        ensure!(
+            !python_sources &&
+                !database.try_exists()? &&
+                env::var_os("PYTHON_COVERAGE").is_none_or(|v| v.is_empty()),
+            "Missing Python provisioning coverage"
+        );
+    }
+    Ok(())
 }
 
 /// Build credentials for a disposable database on the test worker.
