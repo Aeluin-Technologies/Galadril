@@ -1,4 +1,4 @@
-load("@rules_python//python:defs.bzl", "py_library")
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
 
 py_library(
     name = "proposal",
@@ -44,4 +44,11 @@ py_library(
         ":power",
         ":proposal",
     ],
+)
+
+py_test(
+    name = "power_test",
+    srcs = ["power_test.py"],
+    legacy_create_init = False,
+    deps = [":power"],
 )

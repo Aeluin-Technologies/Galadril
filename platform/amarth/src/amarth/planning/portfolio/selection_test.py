@@ -114,6 +114,20 @@ class PortfolioTest(unittest.TestCase):
             review_methods(blocked, blocked.digest()).reason, "budget"
         )
 
+    def test_no_substitute_when_no_requested_product_is_available(self) -> None:
+        """Ample budget cannot make PC or GES supply a PAG."""
+        mission = _static().model_copy(
+            update={
+                "goals": (Goal(evidence="pag", value=7),),
+                "prices": (("pc", 1), ("ges", 1)),
+            }
+        )
+        decision = review_methods(mission, mission.digest())
+        self.assertEqual(decision.reason, "no_relevant_evidence")
+        self.assertIsNone(decision.selected)
+        self.assertEqual(decision.inadmissible, ())
+        self.assertEqual(decision.options, ())
+
     def test_tied_goals_preserve_all_choices_without_voting(self) -> None:
         fixed = _static()
         goal = Goal(evidence="cpdag", value=2, required=True)
