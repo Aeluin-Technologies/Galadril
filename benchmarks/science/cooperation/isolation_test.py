@@ -1,11 +1,16 @@
 """Check the replay worker against independent arithmetic and fixed limits."""
 
 import math
+import resource
+import runpy
 import subprocess
 import unittest
 from dataclasses import replace
 from hashlib import sha256
-from unittest.mock import patch
+from io import BytesIO
+from socket import SHUT_WR, socketpair
+from types import SimpleNamespace
+from unittest.mock import call, patch
 
 from pydantic import TypeAdapter
 from science.allocation.generator import generate
@@ -22,6 +27,64 @@ from science.cooperation.projection import Projected
 
 _EXPOSURES = (0.0, 1.0) * 12
 _OUTCOMES = (1.0, 4.0, 2.0, 3.0) * 6
+
+
+class CommandTest(unittest.TestCase):
+    """Cover both the worker command and its channel under test instrumentation."""
+
+    def test_require_one_token_per_reply_and_set_limits(self) -> None:
+        panels = (
+            Panel("a" * 64, {"A": _EXPOSURES}, _OUTCOMES),
+            Panel("b" * 64, {}, _OUTCOMES),
+        )
+        packet = b"".join(panel.wire + b"\n" for panel in panels)
+        for tokens in (b"GG", b"GX", b"G", b""):
+            output = BytesIO()
+            parent, child = socketpair()
+            with (
+                self.subTest(tokens=tokens),
+                parent,
+                child,
+                patch("resource.setrlimit") as limits,
+                patch("sys.stdin", SimpleNamespace(buffer=BytesIO(packet))),
+                patch("sys.stdout", SimpleNamespace(buffer=output)),
+                patch("sys.argv", ["isolated_fit", "A", str(child.detach())]),
+            ):
+                parent.settimeout(2)
+                parent.sendall(tokens)
+                parent.shutdown(SHUT_WR)
+                if tokens == b"GG":
+                    runpy.run_module(
+                        "science.cooperation.isolated_fit", run_name="__main__"
+                    )
+                    batch = validate_batch(
+                        panels,
+                        "A",
+                        sha256(packet).hexdigest(),
+                        output.getvalue(),
+                        1,
+                    )
+                    self.assertEqual(
+                        tuple(r.status for r in batch.results),
+                        ("conditional", "provider_error"),
+                    )
+                else:
+                    with self.assertRaisesRegex(ValueError, "execution token"):
+                        runpy.run_module(
+                            "science.cooperation.isolated_fit",
+                            run_name="__main__",
+                        )
+                    self.assertFalse(output.getvalue())
+                for _ in range(tokens.count(b"G")):
+                    self.assertEqual(parent.recv(1), b"K")
+                self.assertEqual(parent.recv(1), b"")
+                self.assertEqual(
+                    limits.call_args_list,
+                    [
+                        call(resource.RLIMIT_CPU, (180, 180)),
+                        call(resource.RLIMIT_AS, (8 * 1024**3, 8 * 1024**3)),
+                    ],
+                )
 
 
 class FrameTest(unittest.TestCase):

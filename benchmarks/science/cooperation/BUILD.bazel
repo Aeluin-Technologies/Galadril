@@ -284,7 +284,8 @@ py_binary(
 py_test(
     name = "isolation_test",
     size = "medium",
-    srcs = ["isolation_test.py"],
+    srcs = ["isolated_fit.py", "isolation_test.py"],
+    main = "isolation_test.py",
     data = [":isolated_fit"],
     env = _ENV,
     exec_properties = _PRIVATE,
@@ -293,6 +294,8 @@ py_test(
         ":isolation",
         ":projection",
         "//benchmarks/science/allocation:generator",
+        "//benchmarks/science/registers:decisions",
+        "//benchmarks/science/registers:estimation",
         "@pip//pydantic",
     ],
 )
