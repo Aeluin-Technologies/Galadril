@@ -258,3 +258,59 @@ py_test(
     )
     for name, count in [("development", "100"), ("validation", "validation")]
 ]
+
+py_library(
+    name = "isolation",
+    testonly = True,
+    srcs = ["isolation.py"],
+    imports = ["../.."],
+    deps = ["@pip//pydantic"],
+)
+
+py_binary(
+    name = "isolated_fit",
+    testonly = True,
+    srcs = ["isolated_fit.py"],
+    legacy_create_init = False,
+    deps = [
+        ":isolation",
+        "//benchmarks/science/registers:decisions",
+        "//benchmarks/science/registers:estimation",
+    ],
+)
+
+py_test(
+    name = "isolation_test",
+    size = "medium",
+    srcs = ["isolation_test.py"],
+    data = [":isolated_fit"],
+    env = _ENV,
+    exec_properties = _PRIVATE,
+    legacy_create_init = False,
+    deps = [":isolation"],
+)
+
+py_library(
+    name = "axes",
+    testonly = True,
+    srcs = ["axes.py"],
+    imports = ["../.."],
+    deps = [
+        ":factorial",
+        ":seal",
+        "//benchmarks/science/cooperation/matched:scores",
+    ],
+)
+
+py_test(
+    name = "axes_test",
+    size = "small",
+    srcs = ["axes_test.py"],
+    legacy_create_init = False,
+    deps = [
+        ":axes",
+        ":factorial",
+        ":seal",
+        "//benchmarks/science/cooperation/matched:scores",
+    ],
+)
