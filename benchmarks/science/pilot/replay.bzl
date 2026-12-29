@@ -199,6 +199,7 @@ def upstream_controls():
     batches = []
     replies = []
     anonymous_test = []
+    expert_panels = []
     counts = [13, 6, 6, 33, 5, 3, 26, 3, 5]
     for i, count in enumerate(counts + counts):
         directory = "replay/batches/%s/" % i
@@ -212,6 +213,8 @@ def upstream_controls():
             anonymous_test.append(response)
             if i < len(counts):
                 anonymous_test.extend(cases)
+            else:
+                expert_panels.extend(cases)
         _stage(
             "official_prediction_%s" % i,
             cases,
@@ -233,6 +236,7 @@ def upstream_controls():
     # Keep the blinded replay and the custodian's archive in separate actions.
     for label, inputs in [
         ("diagnosis_rankings", anonymous_test),
+        ("diagnosis_panels", expert_panels),
         ("diagnosis_archive", [":fetch_causrca"]),
     ]:
         native.filegroup(

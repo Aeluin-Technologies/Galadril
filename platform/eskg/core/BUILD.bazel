@@ -1,3 +1,4 @@
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//build/quality:rust.bzl", "engineering_rust_docs")
 load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
 
@@ -16,3 +17,23 @@ rust_test(
 )
 
 engineering_rust_docs(["core"])
+
+sh_test(
+    name = "revision_verus_test",
+    size = "large",
+    timeout = "long",
+    srcs = ["proofs/runner.sh"],
+    data = [
+        "proofs/revision.rs",
+        "proofs/verify.sh",
+        "src/domain/invariants.rs",
+    ],
+    exec_properties = {
+        "test.EstimatedFreeDiskBytes": "20GB",
+        "test.EstimatedMemory": "6GB",
+        "test.container-image": "docker://mcr.microsoft.com/playwright:v1.64.1-noble@sha256:47b510dd9230bf0b9bfc9b20102241e577ea7a99334ab4c3ca19f19770e9b8ea",
+        "test.network": "external",
+        "test.workload-isolation-type": "firecracker",
+    },
+    tags = ["manual", "requires-network"],
+)

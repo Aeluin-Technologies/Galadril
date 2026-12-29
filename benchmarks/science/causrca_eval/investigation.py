@@ -1,5 +1,6 @@
 """Blinded diagnostic leads from existing rankings, never effect estimates."""
 
+import json
 from dataclasses import dataclass
 from decimal import Decimal
 from hashlib import sha256
@@ -7,6 +8,16 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
 
+from science.causrca_eval.checks import (
+    CheckPlan,
+    Graph,
+    Rivals,
+    active_alarms,
+    alarm_parents,
+    minimal_covers,
+    minimax_checks,
+    parent_supersets,
+)
 from science.causrca_eval.ranking import score
 from science.causrca_eval.runner import (
     bound_response,
@@ -166,4 +177,43 @@ def evaluate(
         causes.issubset(ranking[:k]),
         official.hit,
         official.ap,
+    )
+
+
+def plan_check(
+    prefix: bytes, edges: Graph, *, include_redundant: bool = False
+) -> CheckPlan:
+    """Plan a graph-conditional inspection before observing the fault labels."""
+    digest = sha256(prefix).hexdigest()
+    graph = sha256(json.dumps(sorted(edges)).encode()).hexdigest()
+    active = active_alarms(prefix)
+    parents = alarm_parents(active or frozenset(), edges)
+    rivals: Rivals = ()
+    if active is None:
+        status = "ambiguous_state"
+    elif not active:
+        status = "no_active_alarm"
+    elif not all(parents):
+        status = "uncovered_alarm"
+    else:
+        rivals = minimal_covers(parents)
+        if not rivals:
+            status = "beyond_budget"
+        elif len(rivals) == 1:
+            status = "single_cover"
+        else:
+            status = "check_available"
+    checks = minimax_checks(rivals)
+    if include_redundant:
+        rivals = parent_supersets(parents, rivals)
+        if len(rivals) > 1 and not checks:
+            status = "unresolved"
+    return CheckPlan(
+        prefix_sha256=digest,
+        graph_sha256=graph,
+        repeated_edges=len(edges) - len(set(edges)),
+        self_loops=sum(a == b for a, b in edges),
+        status=status,
+        rivals=rivals,
+        checks=checks,
     )

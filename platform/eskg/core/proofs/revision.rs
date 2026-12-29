@@ -101,3 +101,108 @@ fn custody_independent_of_checkpoint(prefix: usize, count: usize) {
         assert(count < prefix ==> replay.is_none());
     }
 }
+
+verus! {
+
+/// Every retained row has a unique position. Gaps between commits are legal.
+spec fn ordered(commits: Seq<u64>) -> bool {
+    forall |i:int, j:int| 0 <= i < j < commits.len() ==>
+        #[trigger] commits[i] < #[trigger] commits[j]
+}
+
+/// Specify the result of partition_point independently of the search order.
+spec fn closed_prefix(commits: Seq<u64>, cut: u64, end: int) -> bool {
+    0 <= end <= commits.len() &&
+    forall |i:int| 0 <= i < commits.len() ==>
+        (i < end <==> #[trigger] commits[i] <= cut)
+}
+
+/// Reference search using the production comparator. The cut may be absent.
+fn partition(commits: &[u64], cut: u64) -> (end: usize)
+    requires ordered(commits@),
+    ensures closed_prefix(commits@, cut, end as int),
+{
+    let mut lo: usize = 0;
+    let mut hi = commits.len();
+    while lo < hi
+        invariant
+            ordered(commits@),
+            lo <= hi <= commits.len(),
+            forall |i:int| 0 <= i < lo ==> #[trigger] commits@[i] <= cut,
+            forall |i:int| hi <= i < commits.len() ==> #[trigger] commits@[i] > cut,
+        decreases hi - lo,
+    {
+        let mid = lo + (hi - lo) / 2;
+        if recorded_by(commits[mid], cut) {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    lo
+}
+
+/// The mask says whether each row is live and matches the phenomenon filter.
+/// Tombstones and corrections outside the filter both set the bit to false.
+spec fn selection(mask: Seq<bool>, end: int) -> Option<int> {
+    if 0 < end <= mask.len() && mask[end - 1] { Some(end - 1) } else { None }
+}
+
+/// The commit interval of a replacement excludes every earlier row for
+/// every mask. An inapplicable replacement yields no answer at that cut.
+proof fn replacement_interval(
+    commits: Seq<u64>, mask: Seq<bool>, cut: u64, end: int, replacement: int,
+)
+    requires
+        closed_prefix(commits, cut, end),
+        commits.len() == mask.len(),
+        0 <= replacement < commits.len(),
+        commits[replacement] <= cut,
+        replacement + 1 == commits.len() || commits[replacement + 1] > cut,
+    ensures
+        end == replacement + 1,
+        selection(mask, end) == (if mask[replacement] { Some(replacement) } else { None }),
+{
+    assert(replacement < end);
+    if replacement + 1 < commits.len() {
+        assert(commits[replacement + 1] > cut);
+        assert(end <= replacement + 1);
+    }
+}
+
+/// A later history may append any number of rows after a pinned cut.
+/// The original line and its filter results must be immutable.
+proof fn stable_cut(
+    old: Seq<u64>, new: Seq<u64>, before: Seq<bool>, after: Seq<bool>,
+    cut: u64, old_end: int, new_end: int,
+)
+    requires
+        old.len() <= new.len(),
+        old.len() == before.len(),
+        new.len() == after.len(),
+        forall |i:int| 0 <= i < old.len() ==> #[trigger] new[i] == old[i],
+        forall |i:int| 0 <= i < old.len() ==> #[trigger] after[i] == before[i],
+        forall |i:int| old.len() <= i < new.len() ==> #[trigger] new[i] > cut,
+        closed_prefix(old, cut, old_end),
+        closed_prefix(new, cut, new_end),
+    ensures
+        old_end == new_end,
+        selection(before, old_end) == selection(after, new_end),
+{
+    if old_end < new_end {
+        assert(new[old_end] <= cut);
+        if old_end < old.len() {
+            assert(old[old_end] > cut);
+        }
+    }
+    if new_end < old_end {
+        assert(old[new_end] <= cut);
+        assert(new[new_end] > cut);
+    }
+    assert(old_end == new_end);
+    if old_end > 0 {
+        assert(after[old_end - 1] == before[old_end - 1]);
+    }
+}
+
+}

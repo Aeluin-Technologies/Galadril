@@ -52,22 +52,29 @@ py_binary(
 py_library(
     name = "investigation",
     testonly = True,
-    srcs = ["investigation.py"],
-    deps = [":causrca_eval", "@pip//pydantic"],
+    srcs = ["checks.py", "investigation.py"],
+    deps = [":causrca_eval", "//benchmarks/science/causrca", "@pip//pydantic"],
+)
+
+py_library(
+    name = "check_grades",
+    testonly = True,
+    srcs = ["check_grades.py"],
+    deps = [":investigation"],
 )
 
 py_test(
     name = "investigation_test",
     size = "small",
     srcs = ["investigation_test.py"],
-    deps = [":investigation"],
+    deps = [":causrca_eval", ":check_grades", ":investigation"],
 )
 
 py_binary(
     name = "blind",
     testonly = True,
     srcs = ["blind.py"],
-    deps = [":investigation", "//benchmarks/science:files"],
+    deps = [":causrca_eval", ":investigation"],
 )
 
 genrule(
@@ -91,11 +98,41 @@ genrule(
     tools = [":blind"],
 )
 
+py_binary(
+    name = "blind_checks",
+    testonly = True,
+    srcs = ["blind_checks.py"],
+    deps = [":causrca_eval", ":investigation"],
+)
+
+genrule(
+    name = "freeze_checks",
+    testonly = True,
+    srcs = ["//benchmarks/science/pilot:diagnosis_panels"],
+    outs = ["checks.jsonl", "sensitivity.jsonl"],
+    cmd = """
+        set -eu
+        tool="$$PWD/$(location :blind_checks)"
+        output="$$PWD/$(RULEDIR)"
+        cd "$(BINDIR)/benchmarks/science/pilot/replay/batches"
+        "$$tool" > "$$output/checks.jsonl"
+        "$$tool" --sensitivity > "$$output/sensitivity.jsonl"
+    """,
+    exec_properties = {
+        "container-image": LINUX_IMAGE,
+        "network": "off",
+        "workload-isolation-type": "firecracker",
+    },
+    tags = ["manual", "benchmark"],
+    tools = [":blind_checks"],
+)
+
 py_test(
     name = "industry_replay",
     size = "medium",
     srcs = ["industry_replay.py"],
     data = [
+        ":freeze_checks",
         ":freeze_diagnoses",
         "//benchmarks/science/pilot:diagnosis_archive",
         "//benchmarks/science/pilot:diagnosis_rankings",
@@ -108,7 +145,94 @@ py_test(
     tags = ["manual", "benchmark"],
     deps = [
         ":causrca_eval",
+        ":check_grades",
         ":investigation",
+        "//benchmarks/science:evidence",
+        "//benchmarks/science/causrca",
+    ],
+)
+
+py_test(
+    name = "open_inspection_test",
+    size = "small",
+    srcs = ["open_inspection_test.py"],
+    imports = ["../.."],
+    deps = [":open_inspection", ":open_cases", ":investigation"],
+)
+
+py_library(
+    name = "open_inspection",
+    testonly = True,
+    srcs = ["open_inspection.py"],
+    deps = [":investigation"],
+)
+
+py_library(
+    name = "open_cases",
+    testonly = True,
+    srcs = ["open_cases.py"],
+    deps = [
+        ":causrca_eval",
+        ":investigation",
+        ":open_inspection",
+        "@pip//pydantic",
+    ],
+)
+
+py_binary(
+    name = "blind_open_cases",
+    testonly = True,
+    srcs = ["open_cases.py"],
+    main = "open_cases.py",
+    deps = [
+        ":causrca_eval",
+        ":investigation",
+        ":open_inspection",
+        "@pip//pydantic",
+    ],
+)
+
+genrule(
+    name = "freeze_open_cases",
+    testonly = True,
+    srcs = [":freeze_checks"],
+    outs = ["open_cases.jsonl"],
+    cmd = """
+        set -eu
+        tool="$$PWD/$(location :blind_open_cases)"
+        output="$$PWD/$@"
+        cd "$(RULEDIR)"
+        "$$tool" > "$$output"
+    """,
+    exec_properties = {
+        "container-image": LINUX_IMAGE,
+        "network": "off",
+        "workload-isolation-type": "firecracker",
+    },
+    tags = ["manual", "benchmark"],
+    tools = [":blind_open_cases"],
+)
+
+py_test(
+    name = "open_replay",
+    size = "medium",
+    srcs = ["open_replay.py"],
+    data = [
+        ":freeze_open_cases",
+        "//benchmarks/science/pilot:diagnosis_archive",
+    ],
+    exec_properties = {
+        "test.container-image": LINUX_IMAGE,
+        "test.network": "off",
+        "test.workload-isolation-type": "firecracker",
+    },
+    tags = ["manual", "benchmark"],
+    deps = [
+        ":causrca_eval",
+        ":check_grades",
+        ":investigation",
+        ":open_cases",
+        ":open_inspection",
         "//benchmarks/science:evidence",
         "//benchmarks/science/causrca",
     ],

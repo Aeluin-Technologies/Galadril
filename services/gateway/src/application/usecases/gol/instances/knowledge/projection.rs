@@ -16,7 +16,9 @@ use serde::{Deserialize, Serialize};
 use super::custody::{Receipt, hash};
 use super::live::Live;
 use super::solve::{self, Admission, Gate};
-use crate::application::ports::instances::{CommitGuard, Origin, Projection};
+use crate::application::ports::instances::{
+    CommitGuard, Origin, Projection, ProjectionRecovery,
+};
 
 type Digest = [u8; 32];
 
@@ -122,7 +124,7 @@ impl Session<'_> {
         &self,
         state: &Arc<State>,
         predecessor: Digest,
-        recover: Option<Digest>,
+        recover: Option<ProjectionRecovery>,
     ) -> Result<Digest> {
         let projection = Projection {
             state: Arc::clone(state),
@@ -149,8 +151,17 @@ impl Session<'_> {
             cut,
             &URL_SAFE_NO_PAD.decode(&seal.certificate)?,
         ))?);
+        let recovery = if row == self.current {
+            ProjectionRecovery::Current(seal.anchor)
+        } else {
+            ensure!(
+                row.revision.checked_add(1) == Some(self.current.revision),
+                "Missing immediate predecessor"
+            );
+            ProjectionRecovery::Predecessor(seal.anchor)
+        };
         let actual = self
-            .commit(&state, seal.predecessor, Some(seal.anchor))
+            .commit(&state, seal.predecessor, Some(recovery))
             .await?;
         ensure!(actual == seal.anchor, "Wrong custody");
         Ok(state)

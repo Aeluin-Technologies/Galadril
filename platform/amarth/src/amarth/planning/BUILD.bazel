@@ -1,4 +1,4 @@
-load("@rules_python//python:defs.bzl", "py_library")
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
 
 py_library(
     name = "proposal",
@@ -7,6 +7,16 @@ py_library(
     deps = [
         "//platform/amarth/src/amarth",
         "@pip//pydantic",
+    ],
+)
+
+py_library(
+    name = "panel",
+    srcs = ["panel.py"],
+    imports = ["../.."],
+    deps = [
+        ":proposal",
+        "//platform/amarth/src/amarth",
     ],
 )
 
@@ -28,9 +38,18 @@ py_library(
     visibility = [
         "//benchmarks/science/amarth_calibration:__pkg__",
         "//platform/amarth/tests:__pkg__",
+        "//platform/amarth/tests/portfolio:__pkg__",
     ],
     deps = [
+        ":panel",
         ":power",
         ":proposal",
     ],
+)
+
+py_test(
+    name = "power_test",
+    srcs = ["power_test.py"],
+    legacy_create_init = False,
+    deps = [":power"],
 )

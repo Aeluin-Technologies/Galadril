@@ -1,9 +1,24 @@
 """Experimental read-only sizing for authorized Amarth investigations."""
 
+from amarth.planning.panel import PanelReview, review_panel
 from amarth.planning.power import independent_groups
-from amarth.planning.proposal import Basis, Review, propose_budget
+from amarth.planning.proposal import (
+    Basis,
+    MarginalDesign,
+    PanelBasis,
+    Review,
+    propose_budget,
+)
 
-__all__ = ["Basis", "Review", "review_budget"]
+__all__ = [
+    "Basis",
+    "MarginalDesign",
+    "PanelBasis",
+    "PanelReview",
+    "Review",
+    "review_budget",
+    "review_panel",
+]
 
 
 def review_budget(
