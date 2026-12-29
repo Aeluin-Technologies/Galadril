@@ -1,21 +1,20 @@
 """Budget-matched replay and one separately committed validation replication."""
 
 import json
-import subprocess
 import sys
-from hashlib import file_digest, sha256
+from hashlib import file_digest
 from pathlib import Path
 from time import perf_counter_ns
 
 from eskg.capacity.resources import sample
 from pydantic import TypeAdapter
 from science.allocation.generator import Trial, generate, grade
-from science.cooperation.axes import BATCHES, EXPERIMENT, GRID, verify_order
+from science.cooperation.axes import EXPERIMENT, GRID
 from science.cooperation.custody import coordinates, replication
+from science.cooperation.dispatch import execute
 from science.cooperation.factorial import ARMS, paired
 from science.cooperation.isolation import Batch, Panel
 from science.cooperation.projection import Projected
-from science.cooperation.rotation import rotating
 from science.cooperation.seal import NAMES
 from science.cooperation.statistics.quality import Record, report
 from science.cooperation.study import (
@@ -30,7 +29,6 @@ from science.metrics import paired as resample
 
 _SEED = 20261228
 _PAIRS = TypeAdapter(dict[str, Comparison])
-_BATCH = TypeAdapter(Batch)
 _FRAME = TypeAdapter(Projected)
 _PINS = {
     "development": {
@@ -85,60 +83,6 @@ def _seal_replication(*, graded: bool) -> None:
                 raise ValueError(f"Changed replication surface {name}")
     phase = "grades" if graded else "exposures"
     publish(f"replication-{phase}.json", json.dumps(digests).encode())
-
-
-def _dispatch(
-    panels: tuple[Panel, ...], group: tuple[str, ...], index: int, digest: str
-) -> dict[str, Batch]:
-    start = perf_counter_ns()
-    trace: list[tuple[int, str]] = []
-
-    def record(panel: int, selector: str) -> None:
-        trace.append((panel, selector))
-
-    try:
-        completed = rotating(panels, group, record=record)
-        verify_order(group, len(panels), trace)
-        if set(completed) != set(group) or any(
-            batch.digest != digest for batch in completed.values()
-        ):
-            raise ValueError("Changed inputs or roster")
-    except (
-        ValueError,
-        OSError,
-        subprocess.SubprocessError,
-        RuntimeError,
-    ) as exc:
-        publish(
-            "failure.json",
-            json.dumps(
-                {
-                    "group": group,
-                    "reason": type(exc).__name__,
-                    "elapsed_ns": perf_counter_ns() - start,
-                    "n": len(panels),
-                    "packet": digest,
-                    "completed": trace,
-                }
-            ).encode(),
-        )
-        raise
-    publish(f"order-{index}.json", json.dumps(trace).encode())
-    return completed
-
-
-def _execute(panels: tuple[Panel, ...]) -> dict[str, Batch]:
-    packet = b"".join(p.wire + b"\n" for p in panels)
-    digest = sha256(packet).hexdigest()
-    publish("packet.jsonl", packet)
-    batches: dict[str, Batch] = {}
-    for index, group in enumerate(BATCHES):
-        completed = _dispatch(panels, group, index, digest)
-        for selector in group:
-            batch = completed[selector]
-            publish(selector + ".json", _BATCH.dump_json(batch))
-            batches[selector] = batch
-    return batches
 
 
 def _grade(
@@ -250,7 +194,7 @@ def main(label: str) -> None:
     )
     prepared = sample()
     preparation = perf_counter_ns() - start
-    batches = _execute(panels)
+    batches = execute(panels)
     original = original_records(trials, blocks, _reference(batches))
     if repeating:
         _seal_replication(graded=True)
