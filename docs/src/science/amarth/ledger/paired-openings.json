@@ -59,6 +59,14 @@
         "paired/blind-receipts.json": "f3ccd952f98066e91c3b678aec07369e4961751134ad040d7f66f90079e4ef5f",
         "paired_join.py": "29549d4ad1c8c92d2572265c2ab83057690fec304d0e8fff11af4836451b4bb3"
       }
+    },
+    {
+      "phase": "forecasts",
+      "sha256": {
+        "paired/check-forecasts.json": "90e1cddf7347d07d06a38fc24913aed4ae94d50da785da26bc10660ca87f93ff",
+        "paired/forecasts.jsonl": "d702a76a4dfd43175408c7c6ab08f32ef7e90d8e541c95abd49e3b1d2859d94b",
+        "paired/weights.jsonl": "f5f2e11ddb9a80b5d1096ef757d54ceffa14fe5686b0d89041e5322768d77be7"
+      }
     }
   ]
 }
