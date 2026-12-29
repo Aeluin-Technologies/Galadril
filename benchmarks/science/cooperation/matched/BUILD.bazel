@@ -1,0 +1,27 @@
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
+
+py_library(
+    name = "scores",
+    testonly = True,
+    srcs = ["scores.py"],
+    imports = ["../../.."],
+    visibility = ["//benchmarks/science/cooperation:__pkg__"],
+    deps = [
+        "//benchmarks/science/cooperation/verification:receipt",
+        "//benchmarks/science/registers:collective",
+        "//benchmarks/science/registers:provider",
+    ],
+)
+
+py_test(
+    name = "scores_test",
+    size = "small",
+    srcs = ["scores_test.py"],
+    data = ["requests.b64", "wire.b64"],
+    legacy_create_init = False,
+    deps = [
+        ":scores",
+        "//benchmarks/science/registers:collective",
+        "@pip//pydantic",
+    ],
+)
