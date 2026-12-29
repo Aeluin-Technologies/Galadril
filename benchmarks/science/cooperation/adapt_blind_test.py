@@ -10,7 +10,9 @@ from science.cooperation.adapt_link import Scored, Scores
 
 
 def _wrap(body: bytes) -> bytes:
-    return sha256(body).hexdigest().encode() + b"\n" + body.hex().encode() + b"\n"
+    return (
+        sha256(body).hexdigest().encode() + b"\n" + body.hex().encode() + b"\n"
+    )
 
 
 def _records() -> bytes:
@@ -44,7 +46,9 @@ class BlindInputTest(unittest.TestCase):
                 self.subTest(index=index),
                 self.assertRaisesRegex(ValueError, "orientation"),
             ):
-                adapt_blind.envelope(_wrap(raw[:index] + b"\x01" + raw[index + 1 :]))
+                adapt_blind.envelope(
+                    _wrap(raw[:index] + b"\x01" + raw[index + 1 :])
+                )
         with self.assertRaisesRegex(ValueError, "identifier"):
             adapt_blind.envelope(_wrap(raw[:1039] + raw[:1039] + raw[2078:]))
         with self.assertRaises(ValueError):
@@ -93,7 +97,9 @@ class BlindInputTest(unittest.TestCase):
             patch.object(adapt_blind, "version", new=supported),
         ):
             self.assertEqual(adapt_blind.restricted(), (0.75,) * 64)
-            self.assertEqual(model.features, [(0, 1, 0, 0, 1, 0), (1, 0, 1, 1, 0, 1)])
+            self.assertEqual(
+                model.features, [(0, 1, 0, 0, 1, 0), (1, 0, 1, 1, 0, 1)]
+            )
             self.assertEqual(model.labels, [1, 0])
             self.assertEqual(model.parameters, (0, False))
             self.assertEqual(

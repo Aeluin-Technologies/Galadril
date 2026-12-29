@@ -28,7 +28,9 @@ def _frame(layout: int) -> Projected:
         a, b, c = codes
         return pair(i, a), pair(i + 1, b), pair(i + 2, c)
 
-    left = tuple(row(3 * i + 1, (2, 5, 6) if i < 12 else (5, 2, 1)) for i in range(24))
+    left = tuple(
+        row(3 * i + 1, (2, 5, 6) if i < 12 else (5, 2, 1)) for i in range(24)
+    )
     right = tuple(row(3 * i + 73, (7, 7, 7)) for i in range(24))
     return Projected(layout, (left, right), (3, 3))
 
@@ -57,7 +59,9 @@ class AdaptLinkTest(unittest.TestCase):
             result = adapt_link.score(data, self.model, self.flat, _TABLE)
         self.assertEqual(len(calls), 2)
         self.assertEqual((result.history, result.challenge), (0, 1))
-        self.assertEqual(result.left.limited, (_TABLE[27],) * 12 + (_TABLE[36],) * 12)
+        self.assertEqual(
+            result.left.limited, (_TABLE[27],) * 12 + (_TABLE[36],) * 12
+        )
         self.assertEqual(result.right.limited, (_TABLE[63],) * 24)
         self.assertEqual(
             result.left.flat,

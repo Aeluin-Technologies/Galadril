@@ -68,7 +68,9 @@ def envelope(raw: bytes) -> tuple[Frame, ...]:
         raise ValueError("Exposed audit orientation")
     if len({body[start : start + 16] for start in offsets}) != _COUNT:
         raise ValueError("Repeated environment identifier")
-    return tuple(decode(body[start : start + RECORD_BYTES]) for start in offsets)
+    return tuple(
+        decode(body[start : start + RECORD_BYTES]) for start in offsets
+    )
 
 
 @runtime_checkable
@@ -92,7 +94,9 @@ def restricted() -> tuple[float, ...]:
     library = import_module("sklearn.ensemble")
     if not isinstance(library, _Ensemble):
         raise TypeError("Missing ensemble provider")
-    model = library.HistGradientBoostingClassifier(random_state=0, early_stopping=False)
+    model = library.HistGradientBoostingClassifier(
+        random_state=0, early_stopping=False
+    )
     features, labels = training_panel()
     selected = [tuple(row[i] for i in _COLUMNS) for row in features]
     if (
@@ -179,7 +183,9 @@ def main() -> None:
     costs = {
         "sha256": raw[:64].decode("ascii"),
         "rows": len(frames),
-        "models": {name: sha256(data).hexdigest() for name, data in artifacts.items()},
+        "models": {
+            name: sha256(data).hexdigest() for name, data in artifacts.items()
+        },
         "provider": "scikit-learn/1.9.1",
         "restricted_columns": _COLUMNS,
         "training_cpu_ns": training_ns,

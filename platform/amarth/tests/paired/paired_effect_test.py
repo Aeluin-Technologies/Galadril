@@ -21,9 +21,15 @@ class PairedEffectTest(unittest.TestCase):
         for eta in _LEVELS:
             result = estimate(_CERTAIN, _DATA, eta)
             self.assertAlmostEqual(result.mean, reference.mean, places=11)
-            self.assertAlmostEqual(result.lower, reference.inv_cdf(0.025), places=10)
-            self.assertAlmostEqual(result.upper, reference.inv_cdf(0.975), places=10)
-            self.assertAlmostEqual(result.positive, 1 - reference.cdf(0), places=11)
+            self.assertAlmostEqual(
+                result.lower, reference.inv_cdf(0.025), places=10
+            )
+            self.assertAlmostEqual(
+                result.upper, reference.inv_cdf(0.975), places=10
+            )
+            self.assertAlmostEqual(
+                result.positive, 1 - reference.cdf(0), places=11
+            )
 
     def test_power_inside_integral(self) -> None:
         """Only one orientation varies, exposing the power and conditional variance."""
@@ -36,7 +42,9 @@ class PairedEffectTest(unittest.TestCase):
             weight = odds / (1 + odds)
             result = estimate(q, differences, eta)
             self.assertAlmostEqual(
-                result.mean, weight * high.mean + (1 - weight) * low.mean, places=11
+                result.mean,
+                weight * high.mean + (1 - weight) * low.mean,
+                places=11,
             )
             for point, expected in (
                 (result.lower, 0.025),
@@ -67,7 +75,9 @@ class PairedEffectTest(unittest.TestCase):
             self.assertAlmostEqual(opposite.mean, -ref.mean, places=11)
             self.assertAlmostEqual(opposite.lower, -ref.upper, places=10)
             self.assertAlmostEqual(opposite.upper, -ref.lower, places=10)
-            self.assertAlmostEqual(opposite.positive, 1 - ref.positive, places=11)
+            self.assertAlmostEqual(
+                opposite.positive, 1 - ref.positive, places=11
+            )
             for same in (
                 estimate(flipped, reversed_data, eta),
                 estimate(_Q[::-1], _DATA[::-1], eta),
