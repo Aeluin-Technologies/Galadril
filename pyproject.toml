@@ -209,6 +209,7 @@ extraPaths = [
     "platform/registry/python",
     "platform/vision/execution_adapter",
     "platform/vision/scientific_worker",
+    "platform/vision/science/live",
     "platform/vision/src",
     "platform/vision/tests/adapters",
     "platform/plugin_sdk/src",
