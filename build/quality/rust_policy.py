@@ -32,6 +32,26 @@ def weakens_lints(value: str) -> bool:
     )
 
 
+def _lint_input(field: ElementTree.Element, item: ElementTree.Element) -> bool:
+    """Distinguish a Bazel data path in rustc_env from a driver response file.
+
+    A single location expression expands to a path. Its repository marker
+    is part of the label. Mixed strings and all compiler options still use
+    the raw driver checks.
+    """
+    value = item.get("value", "")
+    if (
+        field.get("name") == "rustc_env"
+        and item in field.findall("pair/string[2]")
+        and re.fullmatch(
+            r"\$\(location @[a-zA-Z0-9_][a-zA-Z0-9_.-]*//:[a-zA-Z0-9_][a-zA-Z0-9_.-]*\)",
+            value,
+        )
+    ):
+        return False
+    return weakens_lints(value)
+
+
 def checked_targets(xml: str) -> list[str]:
     """Build the complete lint selection from Bazel's expanded rules."""
     labels: list[str] = []
@@ -54,7 +74,7 @@ def checked_targets(xml: str) -> list[str]:
                     "rustc_flags",
                     "clippy_flags",
                     "rustc_env",
-                } and weakens_lints(value):
+                } and _lint_input(field, item):
                     raise ValueError(f"{label}: lint override in {name}")
                 if name == "target_compatible_with" and value.endswith(
                     "//:incompatible"

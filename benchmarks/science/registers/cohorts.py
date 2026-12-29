@@ -1,6 +1,7 @@
 """Independent synthetic bookings, with disjoint allocation and outcome tapes."""
 
 import hmac
+import re
 from dataclasses import dataclass
 from hashlib import sha256
 from random import Random
@@ -27,6 +28,15 @@ class Comparison:
     alias: str
     intake: tuple[int, ...]
     receipt: tuple[int, ...]
+
+    def validate_measurement(self) -> None:
+        """Require one opaque observation and the registered categorical domains."""
+        if not re.fullmatch(r"[a-f0-9]{64}", self.alias):
+            raise ValueError("Invalid observation alias")
+        for record in (self.intake, self.receipt):
+            for value, size in zip(record, _ALPHABET, strict=True):
+                if type(value) is not int or not 0 <= value < size:
+                    raise ValueError("Invalid categorical observation")
 
     def fields(self) -> tuple[int, ...]:
         """One comparison per field, including accidental agreement."""

@@ -310,3 +310,94 @@ fn evidence_alias_cannot_hide_its_provenance() -> Result<(), Error> {
     assert!(graph.affected(&first, 32)?.contains(&b));
     Ok(())
 }
+
+#[test]
+fn recursive_seed_expands_once_but_remains_a_consumer() -> Result<(), Error> {
+    use DependencyRole as D;
+    let source = pin(Kind::Source, "capture")?;
+    let reading = pin(Kind::Observation, "reading")?;
+    let a = pin(Kind::Assertion, "a")?;
+    let b = pin(Kind::Assertion, "b")?;
+    let result = pin(Kind::Hypothesis, "result")?;
+    let graph = Provenance::new(
+        "t",
+        vec![
+            proof("obs", &reading, &[(D::Source, &source)])?,
+            proof("seed", &a, &[(D::Observation, &reading)])?,
+            proof("feedback", &a, &[(D::Premise, &b)])?,
+            proof("link", &b, &[(D::Premise, &a)])?,
+            proof("report", &result, &[(D::Premise, &b)])?,
+        ],
+        64,
+    )?;
+    // One seed and three edges, including the return edge to a.
+    let expected = BTreeSet::from([&a, &b, &result]);
+    assert_eq!(graph.affected(&a, 64)?, expected);
+    assert_eq!(graph.affected(&a, 3), Err(Error::Budget));
+    assert_eq!(graph.affected(&a, 4)?, expected);
+    Ok(())
+}
+
+#[test]
+fn line_invalidation_visits_each_revision_posting_once() -> Result<(), Error> {
+    use DependencyRole as D;
+    let source = pin(Kind::Source, "capture")?;
+    let claim = pin(Kind::Assertion, "claim")?;
+    let report = pin(Kind::Hypothesis, "report")?;
+    let revisions = (0..4)
+        .map(|v| {
+            Ref::new("t", "issuer", Kind::Observation, "x", &v.to_string())
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let last = revisions.last().ok_or(Error::Unavailable)?;
+
+    // All 64 chronological dependency graphs on four successive readings.
+    for mask in 0_u8..64 {
+        let mut rows = vec![
+            proof("claim", &claim, &[(D::Observation, last)])?,
+            proof("report", &report, &[(D::Premise, &claim)])?,
+        ];
+        let mut expected = BTreeSet::from([&claim, &report]);
+        let mut seeds = BTreeSet::from([last]);
+        let mut bit = 1_u8;
+        let mut edges = 2;
+        for (index, reading) in revisions.iter().enumerate() {
+            let mut roles = vec![(D::Source, &source)];
+            for prior in revisions.iter().take(index) {
+                if mask & bit != 0 {
+                    roles.push((D::Control, prior));
+                    seeds.insert(prior);
+                    expected.insert(reading);
+                    edges += 1;
+                }
+                bit <<= 1;
+            }
+            rows.push(proof(reading.revision(), reading, &roles)?);
+        }
+        let graph = Provenance::new("t", rows, 128)?;
+        let budget = seeds.len() + edges;
+        // A single revision must still expand other revisions on its line.
+        // Acyclicity excludes the empty path from the forward oracle.
+        for seed in &revisions {
+            let impacted = graph.affected(seed, budget)?;
+            for output in revisions.iter().chain([&claim, &report]) {
+                let witness = graph.witness(output, 128)?;
+                assert_eq!(
+                    impacted.contains(output),
+                    seed != output && witness.references().contains(seed)
+                );
+            }
+        }
+        assert_eq!(graph.affected_line(last.stable(), 128)?, expected);
+        assert_eq!(
+            graph.affected_line(last.stable(), budget - 1),
+            Err(Error::Budget)
+        );
+        assert_eq!(
+            graph.affected_line(last.stable(), budget),
+            Ok(expected),
+            "mask {mask}, budget {budget}"
+        );
+    }
+    Ok(())
+}

@@ -1,4 +1,4 @@
-load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
 load("//build/quality:rust.bzl", "engineering_rust_docs")
 
 rust_library(
@@ -26,3 +26,18 @@ rust_test(
 )
 
 engineering_rust_docs(["gol"])
+
+rust_binary(
+    name = "register_profile",
+    testonly = True,
+    srcs = ["register_profile.rs"],
+    edition = "2024",
+    visibility = ["//benchmarks/science/cooperation:__pkg__"],
+    deps = ["@crates//:galadril-ontology"],
+)
+
+rust_test(
+    name = "register_profile_test",
+    size = "small",
+    crate = ":register_profile",
+)
