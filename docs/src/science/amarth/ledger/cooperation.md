@@ -446,3 +446,156 @@ No target has both a failure and a pass. These include cached outcomes.
 The global invocation did not pass. This result applies to `6ba84100`
 and excludes subsequent documentation commits. The scientific acceptance
 criterion, authority requirements and strict engineering gates remain open.
+
+## Measurement error, recovered support and wrong decisions
+
+This entry supplements the existing controls without replacing a failed
+result. The [prospective primary comparison](../../../../../benchmarks/science/cooperation/DECISION_RESULTS.md)
+failed on 200 fresh environments. Reviewing the source before opening
+responses improved correct detections under reversed reliability with
+both linkage approaches. No incremental solver or safety claim followed.
+
+The [post-disclosure measurement study](../../../../../benchmarks/science/cooperation/MEASUREMENT_RESULTS.md)
+used signed assembly `36a76f6e14fda1a9435ee1f846adaa1aa6d7407f`, tree
+`59a8e7ce4df243b85d094de0ab2246c6073fe907` over the same upstream
+`c345fd7f4982dc25aa1fd5205266506acf365d3b`. The [plan](../../../../../benchmarks/science/cooperation/MEASUREMENT.md)
+preceded the new scores. It leaves the original tests and all thresholds
+unchanged. No protected family was opened. Every prior exposure, response
+and overlapping provider decision was checked. Independent numerical and
+decision readers validated all 500 opened commitments and 15,000 outcomes
+including abstentions. A test worker under one Linux VM provides controlled
+ordering, not an external timestamp authority.
+
+A common measurement reliability across 24 bookings improves Brier versus
+one independent reliability per booking by .02339, .02865 and .02555
+across the three cohorts. None of the corresponding paired loss intervals
+exclude zero. Benefits from GOL field selection overlap with those from the
+shared model. The same historical preference helps when source reliability
+persists and hurts when it reverses. The new likelihood attenuates that
+harm. It cannot confer current validity on an obsolete history.
+
+Changing from original exact LI masses to the entire shared model gains
+.02944 in capped loss on the replication panels. The 16 recovered answers
+contribute .02668. Every one arose on panels where the true assignment
+was independent of the measurements. False links rose from 32 to 165 and
+null rejections from two to four of 61. The initial validation had two
+wrong-direction rejections in the same ambiguous profile. Better
+probabilities do not qualify hard treatment decisions. Keep the entire
+measurement diagnostic out of the production graph. The additional
+assignment sensitivity module and test are excluded from Amarth wheels.
+
+### Independent checks and assembled replay
+
+The [engineering checks](https://app.buildbuddy.io/invocation/207c9fa5-b1b6-4c0a-a623-8240c64f1e84)
+passed for architecture, Gazelle manifest and the gate tests. Python
+analysis reported 158 errors across 1,311 files. The count equals the
+upstream baseline. There was no reported error on the 233 changed paths.
+The strict coverage gap documented above remains open. This comparison
+does not establish coverage, mutation adequacy or a clean monorepo.
+
+The [uncached specialist run](https://app.buildbuddy.io/invocation/00311e73-9af9-485f-9394-9a5c36336072)
+passed 50 of 52 targets. Two historical controls failed. The cross-platform
+pilot discrepancies recur in the same files as on the earlier Linux
+replay. All twelve compared outputs matched that earlier Linux run.
+The forecast MAE and RMSE differences against the frozen host are below
+8e−14. The probe graph gained eight directed pairs including six false
+ones. F1 changed from .17778 to .22642 and directed SHD from 36 to 40.
+Coolant autonomous MAP@3 changed from .38333 to .35333 and hydraulics
+from .17954 to .18360 in the aggregate. Preserve both failed controls.
+The separate forward replay reproduced its forecast digest. No inference
+about the true river mechanism follows.
+
+* The [inspection comparison](https://github.com/Aeluin-Technologies/Galadril/blob/36a76f6e14fda1a9435ee1f846adaa1aa6d7407f/benchmarks/science/causrca_eval/OPEN_INSPECTION_RESULTS.md)
+  reproduced the increase from two to seven wrong unique answers. The
+  open family retains five ambiguities, two wrong unique answers and six
+  correct ones at 39 readings, but retains 30 false sets against seven.
+  The coverage advantage precedes the readings. Neither strategy qualifies.
+* The [break screen](https://github.com/Aeluin-Technologies/Galadril/blob/36a76f6e14fda1a9435ee1f846adaa1aa6d7407f/platform/amarth/tests/conditional_break/RESULTS.md)
+  reproduced all 3,400 paired decisions after removing timing fields.
+  The canonical JSON list with sorted keys has SHA-256
+  `320905f5539a815897c6fe65ed677cbd9c9d7112c9a35677f796ac484a67531b`.
+  It finds 296 of 1,000 weak reversals while raising 115 alarms in
+  2,000 unchanged tapes against a ceiling of 100. All 21 noise-only
+  alarms peak after the change, at a median delay of 58 ticks. Here
+  conditional variance changes from .8 to 3.2 at fixed lag coefficient.
+  Neither that distribution change nor the observed alarm proves a
+  causal mechanism change.
+* The [mediation replay](https://github.com/Aeluin-Technologies/Galadril/blob/36a76f6e14fda1a9435ee1f846adaa1aa6d7407f/platform/amarth/tests/mediation/RESULTS.md)
+  reproduced the four family digests. The 100 exact and 19 near
+  cancellation declarations among 100 cases each depend on mediator
+  exchangeability. The hidden-cause equivalence control passed.
+* The [portfolio](https://github.com/Aeluin-Technologies/Galadril/blob/36a76f6e14fda1a9435ee1f846adaa1aa6d7407f/platform/amarth/tests/portfolio/RESULTS.md)
+  spent 896 against 936 credits, found 48 useful challenges against 54
+  of 120 and abstained 24 times in each approach. Keep acquisition off.
+* The Verus revision test discharged 15 obligations and rejected the
+  exclusive-cut mutation. This proof concerns the inclusive cut. It
+  does not establish distributed authorization or statistical validity.
+
+### Service admission, restart and withdrawal
+
+The [authority batch](https://app.buildbuddy.io/invocation/5d4b7f51-8527-4e76-9b31-d2c8db0384d3)
+passed the ESKG event authority, knowledge lifecycle and knowledge pipeline
+scenarios. The [causal investigation](https://app.buildbuddy.io/invocation/930f26fb-d223-408f-a46c-cd6044a7166d)
+also passed. These are separate service controls.
+
+A separate two-file diagnostic patch, SHA-256
+`fb820bc2f46443a6b51fcb6f89c84e838e5a3ce8165fab2b2e4cc17876f4116c`,
+ran on top of the signed assembly at tree
+`a97f8794b851ad31c7adab9b6ab3fb629e8513ec`. It changes only the test
+for study recovery and its evidence helper. It uses the original study,
+grants and timeouts. Neither diagnostic invocation enters the workspace
+count. The [first run](https://app.buildbuddy.io/invocation/cc24ab67-9a32-4ccc-88bf-795af299ea01)
+failed before publication on observation 15. Fourteen resolutions and
+14 sink operations had completed. The failure was reported as unavailable
+at the resolve handler. Neither a cause nor an authorization outcome can
+be inferred from that interruption.
+
+The [identical repeat](https://app.buildbuddy.io/invocation/ee868ac1-114b-494f-aff0-0bd607dcd018)
+passed in 1,363.8 seconds. The owner read the signed study projection and
+received the original global snapshot with no changed source on reuse.
+Ordinal zero of the nonempty causal source could not be selected for
+transfer. The unchanged snapshot survived a Gateway restart. Removing
+both fixture relations in SpiceDB denied tenant view, snapshot reuse,
+transfer in an open context and restoration. Restoring those relations
+returned the full original projection and the checked PostgreSQL fields.
+The two new owner denials required a single FORBIDDEN error on the named
+field and no result. That public code alone cannot identify the internal
+failure path. The historical outsider check does not establish absence
+of partial data.
+
+The repeated probe checks the historical Vision study journal. It does
+not supply a same-study dossier for mechanism, identification and
+estimation signed by independent authorities. The private v2 worker
+requires an active study before the first effect. A completed legacy
+row cannot be attached retroactively. A current and historical recovery
+authority, admission of the same study inside the v2 transaction, and
+distributed revocation through actual delivery remain open. No second
+Kafka delivery was attempted. Preserve both the failure and the pass.
+
+### Whole-workspace result on the measurement tree
+
+The [runner](https://app.buildbuddy.io/invocation/93347947-1beb-4d5c-b210-c18829aa6805)
+reached one hour. Its [Bazel child](https://app.buildbuddy.io/invocation/aedbbedc-1657-4313-8f24-a9026c9f0cb1)
+disconnected with 666 passes and 31 BUILT statuses among 697 targets.
+Separate supplemental actions used the same tree and patch. Test cache
+reuse was permitted in workspace and service batches. Five initial
+attempts produced no target verdict because Maven returned HTTP 429 on
+locked Quarkus dependencies. The [grouped retry](https://app.buildbuddy.io/invocation/c024fbbe-a1f8-4df3-b4f5-647516fd5133)
+recorded four successes and disconnected before the last result.
+The [standalone JVM run](https://app.buildbuddy.io/invocation/35fe7194-8dad-4a2a-aa44-7c508663ee2b)
+passed. Retaining every failure and counting each target once gives
+**693 passes without failure and four adverse results on 697 targets**.
+No contradictory verdict remains on this assembly. Earlier native
+failures remain adverse on their recorded trees. There is no successful
+single workspace invocation.
+
+| Unresolved scenario | Evidence |
+|---|---|
+| [GOL lifecycle](https://app.buildbuddy.io/invocation/822ce55f-7980-4119-91a9-fded59908727) | The expected catalog still required law.administratif. The observed catalog lacked it. |
+| [Pipeline assistant](https://app.buildbuddy.io/invocation/17b7abfb-0e3c-4567-9387-ae2f8018cead) | Explicit insufficient_temporal_support abstention where lagged links were required. No substitution of row order for event time. |
+| [Empirical pipeline](https://app.buildbuddy.io/invocation/090a694b-f943-4af0-acf0-4a2bf0cf2e2f) | The prior trial step completed. After retrieval grading the reader query returned a field error instead of an empty page. |
+| [Pleading projection](https://app.buildbuddy.io/invocation/e7e22e7c-16bc-4657-9972-3561188adb92) | The temporary projection did not arrive before the deadline. The final observed exception was ReadTimeout. |
+
+The manual specialist failures are separate. No decision threshold,
+expected catalog entry, required temporal link or denial contract was
+relaxed. Keep the candidate in draft and all unqualified profiles off.
