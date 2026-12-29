@@ -447,6 +447,7 @@ py_library(
         ":pengolo_library",
         ":retrieval_benchmark",
         ":upstream_retrieval",
+        "//benchmarks/science:evidence",
         "@pip//psycopg",
     ],
 )
