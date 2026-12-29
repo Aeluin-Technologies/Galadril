@@ -32,3 +32,13 @@ def coordinates(label: str) -> tuple[str, int, bytes]:
     fixture = Path("benchmarks/science/cooperation/validation.seed")
     with fixture.open("rb") as stream:
         return "validation", 200, read_seed(stream.read(66), _COMMITMENT)
+
+
+def replication(line: bytes) -> tuple[str, int, bytes]:
+    """Admit only the complete new validation series committed in REPLICATION.md.
+
+    Raises:
+        ValueError: If the synthetic fixture or its encoding differs.
+    """
+    digest = "7adfb8827d265bf62ec6109990f2fbb8512c1ce16033b3abb0a35c5510f9fdca"
+    return "validation", 200, read_seed(line, digest)
