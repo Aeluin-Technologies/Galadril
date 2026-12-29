@@ -314,7 +314,7 @@ mod tests {
         }
 
         fn user_catalog() -> FieldResult<Catalog> {
-            let metadata = serde_json::json!({"schema_version":1,"capabilities":[{"id":"user.skill.research","origin":"user","kind":"skill","execution":"declared","targets":["scribe"],"name":"Research","description":"Workflow","parameters_schema":{"type":"object"},"compatibility":{"allowed_models":["legal"],"requires":["law.mcp.research"]}}]});
+            let metadata = serde_json::json!({"schema_version":1,"capabilities":[{"id":"user.skill.research","origin":"user","kind":"skill","execution":"declared","targets":["scribe"],"name":"Research","description":"Workflow","parameters_schema":{"type":"object"},"compatibility":{"allowed_models":["legal"],"requires":["survey.mcp.research"]}}]});
             let catalog =
                 CapabilityCatalog::parse(&serde_json::to_vec(&metadata)?)?;
             project(
@@ -460,7 +460,7 @@ mod tests {
                     "/userCatalog/capabilities/0/compatibility/requires/0"
                 )
                 .and_then(serde_json::Value::as_str) ==
-                Some("law.mcp.research")
+                Some("survey.mcp.research")
         );
         Ok(())
     }

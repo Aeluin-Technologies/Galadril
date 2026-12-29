@@ -19,7 +19,6 @@ members = [
     "services/gateway/inspection",
     "services/registry",
     "services/document-compiler",
-    "plugins/utils/tracker",
 ]
 
 [workspace.package]

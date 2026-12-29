@@ -26,12 +26,8 @@ members = [
     "galadril-ontology",
     "galadril-pipeline",
     "galadril-plugin-clients",
-    "galadril-plugin-contentieux-judiciaire",
-    "galadril-plugin-law",
-    "galadril-plugin-recours-contentieux-administratif",
     "galadril-plugin-runtime",
     "galadril-plugin-sdk",
-    "galadril-plugin-utils",
     "galadril-proposal-worker",
     "galadril-registry-api",
     "galadril-scribe",
@@ -1989,74 +1985,6 @@ requires-dist = [
 provides-extras = ["credentials", "mcp"]
 
 [[package]]
-name = "galadril-plugin-contentieux-judiciaire"
-version = "0.4.0"
-source = { editable = "plugins/contentieux_judiciaire" }
-dependencies = [
-    { name = "galadril-plugin-law" },
-    { name = "galadril-plugin-sdk" },
-    { name = "pydantic" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "galadril-plugin-law", editable = "plugins/law" },
-    { name = "galadril-plugin-sdk", editable = "platform/plugin_sdk" },
-    { name = "pydantic", specifier = ">=2.13.4" },
-]
-
-[[package]]
-name = "galadril-plugin-law"
-version = "0.4.0"
-source = { editable = "plugins/law" }
-dependencies = [
-    { name = "galadril-plugin-sdk" },
-    { name = "pydantic" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "galadril-plugin-sdk", editable = "platform/plugin_sdk" },
-    { name = "pydantic", specifier = ">=2.13.4" },
-]
-
-[[package]]
-name = "galadril-plugin-recours-contentieux-administratif"
-version = "0.4.0"
-source = { editable = "plugins/recours_contentieux_administratif" }
-dependencies = [
-    { name = "galadril-mcp-core" },
-    { name = "galadril-pipeline" },
-    { name = "galadril-plugin-law" },
-    { name = "galadril-plugin-sdk" },
-    { name = "httpx" },
-    { name = "mcp" },
-    { name = "opentelemetry-api" },
-    { name = "pydantic" },
-    { name = "pydantic-ai-slim" },
-]
-
-[package.optional-dependencies]
-scribe = [
-    { name = "galadril-scribe" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "galadril-mcp-core", editable = "platform/mcp" },
-    { name = "galadril-pipeline", editable = "platform/pipeline" },
-    { name = "galadril-plugin-law", editable = "plugins/law" },
-    { name = "galadril-plugin-sdk", editable = "platform/plugin_sdk" },
-    { name = "galadril-scribe", marker = "extra == 'scribe'", editable = "machine-learning/scribe" },
-    { name = "httpx", specifier = ">=0.28.1" },
-    { name = "mcp", specifier = ">=2.3,<3" },
-    { name = "opentelemetry-api", specifier = ">=1.45.2,<2" },
-    { name = "pydantic", specifier = ">=2.13.4" },
-    { name = "pydantic-ai-slim", specifier = "==2.62.0" },
-]
-provides-extras = ["scribe"]
-
-[[package]]
 name = "galadril-plugin-runtime"
 version = "0.2.1"
 source = { editable = "platform/plugin_runtime" }
@@ -2112,41 +2040,6 @@ requires-dist = [
     { name = "pydantic-ai-slim", marker = "extra == 'scribe'", specifier = "==2.62.0" },
 ]
 provides-extras = ["scribe"]
-
-[[package]]
-name = "galadril-plugin-utils"
-version = "1.1.0"
-source = { editable = "plugins/utils" }
-dependencies = [
-    { name = "cryptography" },
-    { name = "dnspython" },
-    { name = "fastapi" },
-    { name = "galadril-pipeline" },
-    { name = "galadril-plugin-runtime" },
-    { name = "galadril-plugin-sdk" },
-    { name = "httpx" },
-    { name = "markdown-it-py" },
-    { name = "opentelemetry-api" },
-    { name = "pydantic" },
-    { name = "structlog" },
-    { name = "uvicorn" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "cryptography", specifier = ">=46.0.7" },
-    { name = "dnspython", specifier = ">=2.9.2,<3" },
-    { name = "fastapi", specifier = ">=0.115,<1" },
-    { name = "galadril-pipeline", editable = "platform/pipeline" },
-    { name = "galadril-plugin-runtime", editable = "platform/plugin_runtime" },
-    { name = "galadril-plugin-sdk", editable = "platform/plugin_sdk" },
-    { name = "httpx", specifier = ">=0.28.1" },
-    { name = "markdown-it-py", specifier = ">=4,<5" },
-    { name = "opentelemetry-api", specifier = ">=1.45.2,<2" },
-    { name = "pydantic", specifier = ">=2.13.4" },
-    { name = "structlog", specifier = ">=25.5.0" },
-    { name = "uvicorn", specifier = ">=0.34,<1" },
-]
 
 [[package]]
 name = "galadril-proposal-worker"

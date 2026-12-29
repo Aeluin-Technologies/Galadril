@@ -630,13 +630,13 @@ mod tests {
     #[test]
     fn specialized_agents_require_unique_bounded_skills_and_explicit_scope()
     -> anyhow::Result<()> {
-        let value = serde_json::json!({"name":"Administrative case law", "mission":"Find and verify French administrative court decisions", "projectId":null, "skillIds":["law.skill.research"]});
+        let value = serde_json::json!({"name":"Administrative case law", "mission":"Find and verify French administrative court decisions", "projectId":null, "skillIds":["survey.skill.research"]});
         assert!(super::AgentInput::parse(value.clone()).is_ok());
         for patch in [
             serde_json::json!({"mission":" "}),
-            serde_json::json!({"skillIds":["law.skill.research","law.skill.research"]}),
+            serde_json::json!({"skillIds":["survey.skill.research","survey.skill.research"]}),
             serde_json::json!({"skillIds":["not-namespaced"]}),
-            serde_json::json!({"implementationId":"law.agent.privileged"}),
+            serde_json::json!({"implementationId":"survey.agent.privileged"}),
             serde_json::json!({"projectId":"invalid"}),
         ] {
             let mut invalid = value.clone();

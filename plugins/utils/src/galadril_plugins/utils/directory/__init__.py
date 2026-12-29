@@ -1,1 +1,0 @@
-"""Authorized correspondent lookup."""
