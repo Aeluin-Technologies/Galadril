@@ -120,6 +120,23 @@ def _basis(stream: BytesIO, request: Request) -> tuple[float, ...]:
     return (log(2) + fsum(logits), *logits, 0.0)
 
 
+def _conditional_summary(stream: BytesIO, record: Evidence) -> None:
+    _expect(stream, b"\x03" + pack("<3d", *record.marginal) + b"\x03")
+    largest_tail = 0.0
+    for p, q in zip(record.marginal, _numbers(stream, 3), strict=True):
+        if not (sys.float_info.min <= p <= 1 and sys.float_info.min <= q <= 1):
+            raise ValueError("Invalid T1 tails")
+        _require_close(p + q, 1.0)
+        largest_tail = max(largest_tail, min(p, q))
+
+    # Each chain contributes at least (1 - 1e-10)/2 of the pooled mass.
+    # Allow for binary64 roundoff in LI's sums, ratios and final subtraction.
+    (gap,) = _numbers(stream, 1)
+    bound = 2 * largest_tail / (1 - 1e-10) + 1e-14
+    if not 0 <= gap <= min(1.0, bound):
+        raise ValueError("Invalid T1 chain gap")
+
+
 def _report(
     stream: BytesIO, record: Evidence, energies: tuple[float, ...]
 ) -> None:
@@ -135,14 +152,7 @@ def _report(
     for probability, energy in zip(record.exact, energies, strict=True):
         _require_close(log(probability) - log(record.exact[-1]), energy)
 
-    _expect(stream, b"\x03" + pack("<3d", *record.marginal) + b"\x03")
-    for p, q in zip(record.marginal, _numbers(stream, 3), strict=True):
-        if not (0 < p <= 1 and 0 < q <= 1):
-            raise ValueError("Invalid T1 tails")
-        _require_close(p + q, 1.0)
-    (gap,) = _numbers(stream, 1)
-    if not 0 <= gap <= 1:
-        raise ValueError("Invalid T1 chain gap")
+    _conditional_summary(stream, record)
     # Reserved 9,792 work units and 12,608 bytes, no unresolved or noisy rows.
     _expect(stream, b"\xc0L\xc0b\x00\x00" + bytes.fromhex(record.revision))
     if stream.read(1):

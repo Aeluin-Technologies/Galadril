@@ -1,9 +1,12 @@
 """Rehashed substitutions against the exposed two-booking regression."""
 
+import sys
 import unittest
 from base64 import decodebytes
 from dataclasses import replace
 from hashlib import sha256
+from itertools import product
+from math import nextafter
 from pathlib import Path
 from struct import pack
 from zlib import decompress
@@ -50,7 +53,44 @@ _WIRE = decompress(
 _SAMPLE = _WIRE[_WIRE.index(_SECOND.prefix()) :]
 
 
+def _check_summary(p: float, q: float, gap: float) -> None:
+    """Reissue the first tail pair and maximum gap in both representations."""
+    header, body = _SAMPLE.split(b"\n", 1)
+    fields = header.split(b"\t")
+    fields[13] = format(p, ".16e").replace("e+", "e").encode("ascii")
+    revised = (
+        body[:-95]
+        + pack("<d", p)
+        + body[-87:-70]
+        + pack("<d", q)
+        + body[-62:-46]
+        + pack("<d", gap)
+        + body[-38:]
+    )
+    wire = b"\t".join(fields) + b"\n" + revised
+    verify(wire, (_SECOND,), decode((_SECOND,), wire))
+
+
 class ReceiptTest(unittest.TestCase):
+    def test_both_integrated_tails_must_be_normal(self) -> None:
+        for value in (nextafter(0.0, 1.0), nextafter(sys.float_info.min, 0.0)):
+            for p, q in ((value, 1.0), (1.0, value)):
+                with self.subTest(p=p, q=q), self.assertRaises(ValueError):
+                    _check_summary(p, q, 0.0)
+        _check_summary(sys.float_info.min, 1.0, 0.0)
+        _check_summary(1.0, sys.float_info.min, 0.0)
+
+    def test_two_chain_disagreement_must_fit_at_least_one_pair(self) -> None:
+        for left, right in product((0.01, 0.125, 0.5, 0.875, 0.99), repeat=2):
+            mean = (left + right) / 2
+            _check_summary(mean, 1.0 - mean, abs(left - right))
+        # The third edge admits up to 0.26725, exceeding the first two.
+        _check_summary(0.1, 0.9, 0.26)
+        for p in (0.1, 0.9):
+            for gap in (0.27, 1.0):
+                with self.subTest(p=p, gap=gap), self.assertRaises(ValueError):
+                    _check_summary(p, 1.0 - p, gap)
+
     def test_pinned_smoke_includes_every_state_and_preserves_repeats(
         self,
     ) -> None:

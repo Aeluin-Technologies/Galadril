@@ -20,6 +20,16 @@ ordered 01, 02, 12 odds a, b, c, the five target weights are 2abc, a, b, c
 and 1. Check every sampled log weight and exhaustive log ratio against that
 law to an absolute tolerance of 1e-12. Preserve the full draw order.
 
+Both conditional tails must be positive, normal binary64 numbers. The
+[pinned solver](https://github.com/Aeluin-Technologies/LI-ESKG/blob/9be667c1c9b7663b34c7314ae267b2d8c70d5bf2/crates/li-inference/src/population.rs#L74-L96)
+requires each chain's total mass to differ from 128 by at most 1e-10 times
+that mass. With two chains each contributes at least (1 − 1e-10)/2 of the
+pooled mass. If their conditional estimates differ by d, the upper estimate
+is at least d and the lower estimate's complement is at least d.
+Consequently both pooled tails are at least d times the smaller chain share.
+The gate compares the reported maximum gap with the largest feasible bound
+across the three pairs, allowing 1e-14 for floating-point roundoff.
+
 ## Frozen bytes
 
 The public [smoke execution](https://app.buildbuddy.io/invocation/a6fceb9c-dffc-4bd7-9825-71ea47090a3a)
