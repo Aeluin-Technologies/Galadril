@@ -81,3 +81,11 @@ as descriptive only. Distinguish the unit effect of 1, the realized
 oracle-linked difference and the two reconstructed differences. Only
 the initial coin is randomized. The provider assumptions are conditional
 on each reconstruction, with no transfer of the randomization guarantee.
+
+## Later analyses on exposed triads
+
+The [support comparison](SUPPORT_RESULTS.md) found no overall gain in
+true assignment coverage from ranking a fixed number of tables by model
+mass. The [history diagnostic](HISTORY_RESULTS.md) reduced Brier loss
+under direct damage and raised false merges. Neither result qualifies
+automatic linkage. Both retain the [original evidence](CHECK_RESULTS.md).

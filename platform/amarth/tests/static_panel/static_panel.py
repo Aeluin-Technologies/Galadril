@@ -224,6 +224,9 @@ def _official(method: Method, data: Data) -> Matrix:
     return tuple(tuple(row) for row in native)
 
 
+official = _official
+
+
 @dataclass(frozen=True)
 class Trial:
     """Raw paired replay plus independent target and density control."""

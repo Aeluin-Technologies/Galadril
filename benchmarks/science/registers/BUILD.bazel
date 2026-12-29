@@ -286,3 +286,45 @@ py_test(
         "@pip//pydantic",
     ],
 )
+
+py_library(
+    name = "history",
+    testonly = True,
+    srcs = ["history.py"],
+    imports = ["../.."],
+    deps = [":support", ":triads"],
+)
+
+py_test(
+    name = "history_test",
+    size = "small",
+    srcs = ["history_test.py"],
+    legacy_create_init = False,
+    deps = [":history"],
+)
+
+py_test(
+    name = "history_study",
+    size = "enormous",
+    srcs = ["history_study.py"],
+    data = [_READER],
+    env = _ENV,
+    exec_properties = _PRIVATE,
+    legacy_create_init = False,
+    tags = ["manual", "benchmark"],
+    deps = [
+        ":collection",
+        ":collective",
+        ":decisions",
+        ":estimation",
+        ":grading",
+        ":history",
+        ":provider",
+        ":support",
+        ":triads",
+        "//benchmarks/eskg/capacity:resources",
+        "//benchmarks/science:evidence",
+        "//benchmarks/science/metrics",
+        "@pip//pydantic",
+    ],
+)

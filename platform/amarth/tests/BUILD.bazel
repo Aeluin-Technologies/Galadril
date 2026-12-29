@@ -319,6 +319,7 @@ py_test(
     srcs = ["test_regimes.py"],
     legacy_create_init = False,
     deps = [
+        "//benchmarks/science:evidence",
         "//platform/amarth/src/amarth/discovery:regime_provider",
         "//platform/amarth/src/amarth/discovery:temporal_provider",
         "@pip//numpy",
