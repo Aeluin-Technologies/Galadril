@@ -1,0 +1,23 @@
+load("@rules_python//python:defs.bzl", "py_test")
+
+py_test(
+    name = "test_study_offer",
+    size = "medium",
+    srcs = [
+        "scalar_offer.py",
+        "test_study_offer.py",
+    ],
+    env = {
+        "MKL_NUM_THREADS": "1",
+        "OMP_NUM_THREADS": "1",
+        "OPENBLAS_NUM_THREADS": "1",
+    },
+    imports = ["."],
+    legacy_create_init = False,
+    main = "test_study_offer.py",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//platform/amarth/src/amarth",
+        "//platform/vision/src/galadril_vision/causal",
+    ],
+)
