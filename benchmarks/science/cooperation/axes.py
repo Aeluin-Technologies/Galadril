@@ -6,7 +6,7 @@ from science.cooperation.factorial import ARMS
 from science.cooperation.matched.scores import Scores
 from science.cooperation.seal import NAMES, Block
 
-GRID = ("A", "AG", "AE", "AGE")
+GRID: tuple[str, ...] = ("A", "AG", "AE", "AGE")
 EXPERIMENT = (
     *NAMES,
     *(
@@ -19,7 +19,7 @@ EXPERIMENT = (
 
 
 def selectors(
-    block: Block, evidence: Mapping[str, Scores]
+    block: Block, evidence: Mapping[str, Scores], common: Mapping[str, Scores]
 ) -> dict[str, tuple[float, ...]]:
     """Bind all decisions to one panel with a flat same-law reference."""
     block.verify(block.source)
@@ -32,13 +32,11 @@ def selectors(
         result[name + "_direct"] = row.direct
         result[name + "_flat"] = row.flat
         result[name + "_exact"] = row.exact
-    if "AGE" in evidence:
-        if result.get("exact") != evidence["AGE"].exact:
-            raise ValueError("Altered exact reference")
-        for arm in ARMS:
-            result["same_" + arm] = (
-                evidence["AGE"].empirical
-                if arm.endswith("L")
-                else evidence["AGE"].flat
-            )
+    if set(common) != (set(GRID) if "AGE" in evidence else set()):
+        raise ValueError("Incomplete shared delivery")
+    for name, row in common.items():
+        if row != evidence["AGE"] or row.exact != result.get("exact"):
+            raise ValueError("Differences under identical information")
+        result["same_" + name] = row.flat
+        result["same_" + name + "L"] = row.empirical
     return result

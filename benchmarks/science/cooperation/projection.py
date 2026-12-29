@@ -134,3 +134,27 @@ def project(data: Projected, mandate: Mandate) -> dict[str, Roster]:
         "matched": matched,
         "challenge": other if challenged(past, other) else past,
     }
+
+
+def identical_inputs(data: Projected, mandate: Mandate) -> dict[str, Roster]:
+    """Cross typed and flat delivery while holding the facts constant.
+
+    All paths receive the complete field dictionary and both historical
+    counts. Only verified projections may share a sealed LI exchange.
+    """
+    typed_source = int(mandate.audits[1] < mandate.audits[0])
+    flat_source = min(range(2), key=data.audits.__getitem__)
+    flat_column = 3 if data.layout else 2
+    if (
+        mandate.layout != data.layout
+        or mandate.audits != data.audits
+        or mandate.birth != flat_column
+        or typed_source != flat_source
+    ):
+        raise ValueError("Flat and typed facts differ")
+    return {
+        "A": _roster(data.sources[flat_source], flat_column),
+        "AG": _roster(data.sources[flat_source], mandate.birth),
+        "AE": _roster(data.sources[typed_source], flat_column),
+        "AGE": _roster(data.sources[typed_source], mandate.birth),
+    }

@@ -141,6 +141,72 @@ class IsolationTest(unittest.TestCase):
             ):
                 run((panel,), "A")
 
+    def _reply(
+        self, panels: tuple[Panel, ...], results: tuple[Result, ...]
+    ) -> None:
+        packet = b"".join(panel.wire + b"\n" for panel in panels)
+        reply = Reply(sha256(packet).hexdigest(), "A", results, 1, 1)
+        child = subprocess.CompletedProcess(
+            ["worker"], 0, REPLY.dump_json(reply)
+        )
+        with patch("subprocess.run", return_value=child):
+            self.assertEqual(run(panels, "A").results, results)
+
+    def test_committed_reply_semantics(self) -> None:
+        source = "a" * 64
+        supported = Result(source, "conditional", 2.0, 2.0, 1, 1)
+        constant = Result(source, "no_overlap", None, None, 0, 0)
+        tied = replace(constant, status="unresolved")
+        absent = replace(constant, status="provider_error")
+        near = (math.nextafter(0.5, 0), math.nextafter(0.5, 1)) * 12
+        for scores, expected in (
+            ({"B": _EXPOSURES}, absent),
+            ({"A": (0.0,) * 24}, constant),
+            ({"A": (1.0,) * 24}, constant),
+            ({"A": (0.5,) + (1.0,) * 23}, tied),
+            ({"A": (*_EXPOSURES[:-1], 0.5)}, tied),
+            ({"A": near}, supported),
+        ):
+            panel = Panel(source, scores, _OUTCOMES)
+            self._reply((panel,), (expected,))
+            for other in (supported, constant, tied, absent):
+                if other != expected:
+                    with (
+                        self.subTest(
+                            expected=expected.status, actual=other.status
+                        ),
+                        self.assertRaises(ValueError),
+                    ):
+                        self._reply((panel,), (other,))
+
+    def test_unrepresentable_mean_invalidates_reply(self) -> None:
+        panel = Panel("a" * 64, {"A": _EXPOSURES}, (1e308,) * 24)
+        result = Result(panel.source, "conditional", 0.0, 0.0, 1, 1)
+        with self.assertRaisesRegex(ValueError, "Unrepresentable"):
+            self._reply((panel,), (result,))
+
+    def test_both_estimates_must_match_each_panel(self) -> None:
+        panels = (
+            Panel("a" * 64, {"A": _EXPOSURES}, _OUTCOMES),
+            Panel(
+                "b" * 64,
+                {"A": (1.0,) + (0.0,) * 23, "B": _EXPOSURES},
+                (7.0,) + (4.0,) * 23,
+            ),
+        )
+        first = Result(panels[0].source, "conditional", 2.0, 2.0, 1, 1)
+        second = Result(panels[1].source, "conditional", 3.0, 3.0, 1, 1)
+        self._reply(panels, (first, second))
+        for a, b in (
+            (2.0, 2.0),
+            (-3.0, -3.0),
+            (3.0 + 1.25e-9, 3.0 + 0.75e-9),
+            (3.0 + 0.75e-9, 3.0 + 1.25e-9),
+        ):
+            forged = replace(second, estimate=a, direct=b)
+            with self.subTest(a=a, b=b), self.assertRaises(ValueError):
+                self._reply(panels, (first, forged))
+
     def test_truncated_reply_invalidates_the_entire_selector(self) -> None:
         panel = Panel("a" * 64, {}, _OUTCOMES)
         with (

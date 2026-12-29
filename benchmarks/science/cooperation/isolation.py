@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from hashlib import sha256
 from math import isclose, isfinite
 from pathlib import Path
+from statistics import fmean
 from tempfile import TemporaryDirectory
 from time import perf_counter_ns
 
@@ -159,6 +160,37 @@ class Batch:
         }
 
 
+def _matches(panel: Panel, selector: str, result: Result) -> bool:
+    """Independently check the child decision against the committed cohort."""
+    if result.source != panel.source:
+        return False
+    scores = panel.scores.get(selector)
+    if scores is None:
+        return result.status == "provider_error"
+    if 0.5 in scores:
+        return result.status == "unresolved"
+
+    treated: list[float] = []
+    controls: list[float] = []
+    for score, response in zip(scores, panel.responses, strict=True):
+        group = treated if score > 0.5 else controls
+        group.append(response)
+    if not treated or not controls:
+        return result.status == "no_overlap"
+
+    try:
+        contrast = fmean(treated) - fmean(controls)
+    except OverflowError as error:
+        raise ValueError("Unrepresentable cohort mean") from error
+    return (
+        result.status == "conditional"
+        and result.estimate is not None
+        and result.direct is not None
+        and isclose(result.estimate, contrast, abs_tol=1e-9, rel_tol=0)
+        and isclose(result.direct, contrast, abs_tol=1e-9, rel_tol=0)
+    )
+
+
 def run(panels: tuple[Panel, ...], selector: str) -> Batch:
     """Run one frozen selector with no retry and reject incomplete replies.
 
@@ -204,9 +236,7 @@ def run(panels: tuple[Panel, ...], selector: str) -> Batch:
         or not 0 < reply.rss_kib <= 8 * 1024 * 1024
         or len(reply.results) != len(panels)
         or any(
-            result.source != panel.source
-            or (result.status == "provider_error")
-            != (selector not in panel.scores)
+            not _matches(panel, selector, result)
             for panel, result in zip(panels, reply.results, strict=True)
         )
     ):
