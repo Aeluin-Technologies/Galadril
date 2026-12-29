@@ -103,3 +103,39 @@ def inspect(
     else:
         follow_up = FollowUp.VERIFY_SCOPE
     return Decision(named, outside, membership, review, follow_up)
+
+
+class MembershipSource(StrEnum):
+    """Descriptive attribution for the original conditional determination."""
+
+    UNDETERMINED = "undetermined"
+    PRIOR_ONLY = "prior_only"
+    CORROBORATED = "prior_and_inspection"
+    INSPECTION = "inspection_only"
+
+
+def membership_source(
+    rivals: Rivals,
+    question: str | None,
+    readings: Readings,
+    *,
+    open_world: bool,
+) -> MembershipSource:
+    """Distinguish model support from a decisive panel without changing a grade.
+
+    Compare the frozen answer with the same model under complete nonresponse.
+    A corroboration requires both the model alone and the bounded error
+    constraint alone to imply the answer. A contradiction that eliminates
+    every named possibility in a closed family is still undetermined.
+    """
+    observed = inspect(rivals, question, readings, open_world=open_world)
+    if observed.membership is None:
+        return MembershipSource.UNDETERMINED
+    prior = inspect(
+        rivals, question, Readings(None, None, None), open_world=open_world
+    )
+    if prior.membership is None:
+        return MembershipSource.INSPECTION
+    if _compatible(readings) == (observed.membership,):
+        return MembershipSource.CORROBORATED
+    return MembershipSource.PRIOR_ONLY

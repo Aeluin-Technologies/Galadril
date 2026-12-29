@@ -97,3 +97,31 @@ The following SHA-256 digests identify the retained private replay outputs.
 | `open_cases.jsonl` | `8ebb757cfb57734d9243496c2098d37edebae423898f552e6fd7847c284e15e0` |
 | `open_grades.jsonl` | `610f08ac3e22c36b27b4b917d698bf80dfe7cdf6ac4ee2ed80cec7f475ce0f5b` |
 | `open_summary.json` | `caa14458993598d947961863675e938573b2896516b5e4b810d419f132a07548` |
+
+## Post hoc attribution of membership determinations
+
+For each of the 140 frozen grades, `membership_source` compares the original
+membership answer with the answer obtained by withholding all three readings
+while holding the question and rivals fixed. A panel alone supports an answer
+when at least two readings agree under the assumed one-error bound. The
+columns partition each schedule's 14 cases. The original outcomes and
+denominators above remain unchanged.
+
+| Schedule | Profile | Prior only | Prior and panel | Panel only | Undetermined |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Faithful or one error | Minimal | 0 | 8 | 5 | 1 |
+| Faithful or one error | Open | 0 | 0 | 13 | 1 |
+| Only wrong answer returned or two disagree | Minimal | 8 | 0 | 0 | 6 |
+| Only wrong answer returned or two disagree | Open | 0 | 0 | 0 | 14 |
+| Two errors | Minimal | 0 | 0 | 5 | 9 |
+| Two errors | Open | 0 | 0 | 13 | 1 |
+
+In each incomplete schedule, reading-supported coverage was **0/14** for
+both profiles. Conditional accuracy for that subset is undefined. Neither
+profile issued a review lead. Counting the eight closed-model answers as
+successful inspections would credit the panel for assumptions that survived
+even complete nonresponse. With faithful readings or one error the panel
+added only five minimal determinations and corroborated eight. Even correct
+membership did not establish the entire mechanism, as the four wrong minimal
+review leads show. When two readings failed, every surviving determination
+was wrong in both profiles.
