@@ -1,10 +1,12 @@
 //! Ephemeral database, RLS subject, counters and private evidence.
 
+use std::io::{ErrorKind, Write};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::{env, fs};
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 use sqlx::postgres::PgConnectOptions;
 use sqlx::{Connection, PgConnection, Postgres, Transaction};
@@ -59,14 +61,22 @@ async fn provision(host: &str, port: u16) -> Result<()> {
         return Ok(());
     };
 
-    let root = PathBuf::from(root);
+    let cwd = env::current_dir()?;
+    let root = Location::Coverage.checked(&cwd, Path::new(&root))?;
+    let manifest = env::var_os("COVERAGE_MANIFEST")
+        .filter(|p| !p.is_empty())
+        .map(|path| Location::Manifest.checked(&cwd, Path::new(&path)))
+        .transpose()?;
+    if let Some(path) = &manifest {
+        command.env("COVERAGE_MANIFEST", path);
+    }
     let name = format!(
         "provision-{}-{}",
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     );
     let private = root.join(&name);
-    fs::create_dir(&private)?;
+    fs::DirBuilder::new().mode(0o700).create(&private)?;
     let database = private.join(".coverage");
     let status = command
         .env("COVERAGE_DIR", &private)
@@ -75,37 +85,48 @@ async fn provision(host: &str, port: u16) -> Result<()> {
         .await?;
     ensure!(status.success(), "Vision provisioning failed");
 
+    collect(&root, &name, &private, manifest.as_deref())
+}
+
+// A Rust-only run can also provide COVERAGE_DIR. A configured Python
+// collector or evidence of its execution requires an actual LCOV file.
+fn collect(
+    root: &Path,
+    name: &str,
+    private: &Path,
+    manifest: Option<&Path>,
+) -> Result<()> {
+    ensure!(
+        fs::symlink_metadata(private)?.is_dir(),
+        "Invalid provisioning directory"
+    );
     let report = private.join("pylcov.dat");
-    if report.try_exists()? {
-        let meta = fs::symlink_metadata(&report)?;
-        ensure!(
-            meta.is_file() && meta.len() > 0,
-            "Invalid provisioning LCOV"
-        );
+    if has_report(&report)? {
         fs::hard_link(&report, root.join(format!("{name}.dat")))?;
         fs::remove_file(report)?;
     } else {
-        // A Rust-only run can also provide COVERAGE_DIR. A configured
-        // Python collector or evidence of its execution requires LCOV.
-        let python_sources = env::var_os("COVERAGE_MANIFEST")
-            .filter(|p| !p.is_empty())
-            .map(fs::read_to_string)
-            .transpose()?
-            .is_some_and(|files| {
-                files.lines().any(|f| {
-                    Path::new(f.trim())
-                        .extension()
-                        .is_some_and(|ext| ext.eq_ignore_ascii_case("py"))
-                })
-            });
+        let marker = fs::symlink_metadata(private.join(".coverage"));
         ensure!(
-            !python_sources &&
-                !database.try_exists()? &&
+            !python_instrumented(manifest)? &&
+                matches!(marker, Err(error) if error.kind() == ErrorKind::NotFound) &&
                 env::var_os("PYTHON_COVERAGE").is_none_or(|v| v.is_empty()),
             "Missing Python provisioning coverage"
         );
     }
     Ok(())
+}
+
+fn python_instrumented(manifest: Option<&Path>) -> Result<bool> {
+    Ok(manifest
+        .map(fs::read_to_string)
+        .transpose()?
+        .is_some_and(|files| {
+            files.lines().any(|f| {
+                Path::new(f.trim())
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("py"))
+            })
+        }))
 }
 
 /// Build credentials for a disposable database on the test worker.
@@ -237,10 +258,203 @@ pub fn report(mut evidence: Value) -> Result<()> {
         anyhow::anyhow!("storage diagnostics must be an object")
     })?;
     fields.insert("image".to_owned(), Value::from(IMAGE));
-    let directory = PathBuf::from(env::var("TEST_UNDECLARED_OUTPUTS_DIR")?);
-    fs::write(
-        directory.join("storage.json"),
-        serde_json::to_vec_pretty(&evidence)?,
+    let directory = Location::Evidence.checked(
+        &env::current_dir()?,
+        Path::new(&env::var("TEST_UNDECLARED_OUTPUTS_DIR")?),
+    )?;
+    write_evidence(
+        &directory.join("storage.json"),
+        &serde_json::to_vec_pretty(&evidence)?,
     )?;
     Ok(())
+}
+
+#[derive(Clone, Copy)]
+enum Location {
+    Coverage,
+    Manifest,
+    Evidence,
+}
+
+impl Location {
+    // The launcher controls cwd. Derive the target independently, then
+    // use the environment only as a consistency check. No sharded layout.
+    fn expected(self, cwd: &Path) -> Result<PathBuf> {
+        let runfiles = cwd.parent().context("Missing runfiles")?;
+        ensure!(
+            cwd.ends_with("_main") &&
+                runfiles.extension().is_some_and(|s| s == "runfiles"),
+            "Unexpected Bazel working directory"
+        );
+        Ok(match self {
+            Self::Manifest => runfiles.with_extension("instrumented_files"),
+            Self::Coverage => test_logs(runfiles)?.join("_coverage"),
+            Self::Evidence => test_logs(runfiles)?.join("test.outputs"),
+        })
+    }
+
+    fn checked(self, cwd: &Path, supplied: &Path) -> Result<PathBuf> {
+        let expected = self.expected(cwd)?;
+        ensure!(
+            expected.as_os_str() == supplied.as_os_str() &&
+                expected.canonicalize()? == expected,
+            "Unexpected storage fixture location"
+        );
+        let metadata = fs::symlink_metadata(&expected)?;
+        ensure!(
+            match self {
+                Self::Manifest => metadata.is_file(),
+                Self::Coverage | Self::Evidence => metadata.is_dir(),
+            },
+            "Invalid storage fixture file type"
+        );
+        Ok(expected)
+    }
+}
+
+fn test_logs(runfiles: &Path) -> Result<PathBuf> {
+    for ancestor in runfiles.ancestors() {
+        if ancestor.ends_with("bin") &&
+            let Some(cfg) = ancestor.parent() &&
+            cfg.parent().is_some_and(|p| p.ends_with("bazel-out"))
+        {
+            let target = runfiles.strip_prefix(ancestor)?.with_extension("");
+            return Ok(cfg.join("testlogs").join(target));
+        }
+    }
+    anyhow::bail!("Expected Bazel binary directory")
+}
+
+fn write_evidence(path: &Path, bytes: &[u8]) -> Result<()> {
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)?
+        .write_all(bytes)?;
+    Ok(())
+}
+
+fn has_report(report: &Path) -> Result<bool> {
+    let meta = match fs::symlink_metadata(report) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error.into()),
+    };
+    ensure!(
+        meta.is_file() && meta.len() > 0,
+        "Invalid provisioning LCOV"
+    );
+    Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::symlink;
+
+    use super::*;
+
+    #[test]
+    fn bind_the_actual_bazel_output_once() -> Result<()> {
+        ensure!(report(Value::Null).is_err());
+        report(serde_json::json!({"control": true}))?;
+        ensure!(report(serde_json::json!({"control": false})).is_err());
+        let target = Location::Evidence.expected(&env::current_dir()?)?;
+        let data = fs::read(target.join("storage.json"))?;
+        let original: Value = serde_json::from_slice(&data)?;
+        ensure!(original.get("control") == Some(&Value::Bool(true)));
+        Ok(())
+    }
+
+    #[test]
+    fn accept_only_the_physical_test_layout() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let root = home.path().canonicalize()?;
+        let cfg = root.join("bazel-out/k8-fastbuild");
+        let cwd = cfg.join("bin/pkg/test.runfiles/_main");
+        let logs = cfg.join("testlogs/pkg/test");
+        let coverage = logs.join("_coverage");
+        let outputs = logs.join("test.outputs");
+        let manifest = cfg.join("bin/pkg/test.instrumented_files");
+        for path in [&cwd, &coverage, &outputs] {
+            fs::create_dir_all(path)?;
+        }
+        fs::write(&manifest, "provision.py\n")?;
+        for (role, good) in [
+            (Location::Coverage, &coverage),
+            (Location::Manifest, &manifest),
+            (Location::Evidence, &outputs),
+        ] {
+            ensure!(role.checked(&cwd, good)? == *good);
+            ensure!(role.checked(&cwd, &root).is_err());
+            ensure!(role.checked(&root, good).is_err());
+        }
+        ensure!(Location::Coverage.checked(&cwd, &outputs).is_err());
+        ensure!(Location::Evidence.checked(&cwd, &coverage).is_err());
+        let traversal = outputs.join("../_coverage");
+        ensure!(Location::Coverage.checked(&cwd, &traversal).is_err());
+        let physical = root.join("actual");
+        fs::rename(&logs, &physical)?;
+        symlink(&physical, &logs)?;
+        ensure!(Location::Coverage.checked(&cwd, &coverage).is_err());
+        ensure!(Location::Evidence.checked(&cwd, &outputs).is_err());
+        fs::remove_file(&manifest)?;
+        symlink(&outputs, &manifest)?;
+        ensure!(Location::Manifest.checked(&cwd, &manifest).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn collect_only_complete_reports_without_replacement() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let root = home.path();
+        let private = root.join("first");
+        fs::create_dir(&private)?;
+        let manifest = root.join("manifest");
+        ensure!(!python_instrumented(None)?);
+        fs::write(&manifest, "worker.rs\n")?;
+        ensure!(!python_instrumented(Some(&manifest))?);
+        fs::write(&manifest, "provision.py\n")?;
+        ensure!(collect(root, "first", &private, Some(&manifest)).is_err());
+        let report = private.join("pylcov.dat");
+        let archive = root.join("first.dat");
+        fs::write(&report, "SF:provision.py\n")?;
+        collect(root, "first", &private, Some(&manifest))?;
+        ensure!(!report.try_exists()?);
+        fs::write(&report, "second")?;
+        ensure!(collect(root, "first", &private, Some(&manifest)).is_err());
+        ensure!(fs::read(archive)? == b"SF:provision.py\n");
+        ensure!(fs::read(report)? == b"second");
+        Ok(())
+    }
+
+    #[test]
+    fn reject_a_dangling_python_marker_without_lcov() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let root = home.path();
+        let private = root.join("private");
+        fs::create_dir(&private)?;
+        symlink(root.join("missing"), private.join(".coverage"))?;
+        ensure!(collect(root, "first", &private, None).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn preserve_evidence_and_reject_broken_coverage_links() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let path = home.path().join("storage.json");
+        write_evidence(&path, b"prior")?;
+        ensure!(write_evidence(&path, b"next").is_err());
+        ensure!(fs::read(path)? == b"prior");
+        let report = home.path().join("pylcov.dat");
+        ensure!(!has_report(&report)?);
+        symlink(home.path().join("missing"), &report)?;
+        ensure!(has_report(&report).is_err());
+        fs::remove_file(&report)?;
+        fs::write(&report, "")?;
+        ensure!(has_report(&report).is_err());
+        fs::write(&report, "SF:provision.py\n")?;
+        ensure!(has_report(&report)?);
+        Ok(())
+    }
 }
