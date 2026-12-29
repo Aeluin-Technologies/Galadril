@@ -1,6 +1,6 @@
 [project]
 name = "galadril-plugin-clients"
-version = "0.1.0"
+version = "0.1.1"
 requires-python = ">=3.13"
 dependencies = [
     "galadril-plugin-sdk>=0.2,<0.3",
@@ -12,7 +12,7 @@ dependencies = [
 
 [project.optional-dependencies]
 credentials = ["cryptography>=46.0.7"]
-mcp = ["galadril-mcp-core==0.1.0"]
+mcp = ["galadril-mcp-core>=0.1.1,<0.2"]
 
 [build-system]
 requires = ["hatchling"]
