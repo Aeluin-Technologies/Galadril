@@ -300,9 +300,11 @@ In development the same challenge switched 20/20 stale and 1/22 comparable
 panels. At validation it switched 41/42 stale, 1/44 comparable and 3/48
 ambiguous panels. It made no other changes. Applying it to both methods
 still favored the flat pipeline by 0.03405 in validation. The registered
-challenge-matched gain for LI was −0.03405 [−0.05751, −0.01401]. This detects a
-quality reversal between sources. There is no information about the date
-or origin of a causal change.
+challenge-matched gain for LI was −0.03405 [−0.05751, −0.01401]. The
+challenge detects disagreement in current source concordance. Only the
+grader knows that quality reversed on the 42 stale panels. The switches
+on three ambiguous panels and one comparable panel illustrate why a
+switch alone cannot establish a reversal, its date or a causal change.
 
 The following exploratory difference of differences asks whether
 challenging history helps LI *more* than it helps the matched comparator.
