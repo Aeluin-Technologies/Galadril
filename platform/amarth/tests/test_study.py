@@ -1,6 +1,7 @@
 """Recover known structural contrasts with the production scientific engines."""
 
 from datetime import UTC, datetime, timedelta
+from hashlib import sha256
 from itertools import combinations, permutations
 from pathlib import Path
 from random import Random
@@ -235,6 +236,108 @@ def test_equal_grids_preserve_distinct_authorized_sources() -> None:
     for proposal in new.dossier.proposals:
         assert proposal.next_step == "collect_complete_cases"
         assert proposal.verdicts[0].identification == "abstained"
+
+
+def test_selection_replays_each_graph_and_scale_without_fitting() -> None:
+    """Bind graph-specific missingness after elapsed lag and aggregation."""
+    from amarth.dossier import assemble
+    from amarth.study import verify_selection
+
+    window = _window(12)
+    sparse = tuple(
+        observation.model_copy(
+            update={
+                "scalar_values": {
+                    key: value
+                    for key, value in observation.scalar_values.items()
+                    if (index, key) not in ((3, "z"), (5, "m"))
+                }
+            }
+        )
+        for index, observation in enumerate(window.observations)
+        if index != 8
+    )
+    window = window.model_copy(update={"observations": sparse})
+    plan = _plan(
+        scales=[2, 1],
+        variables=[
+            {"name": name, "feature": f"sensor.{name}", "lag": int(name == "x")}
+            for name in "ymxz"
+        ],
+        graphs=[
+            {**_graph("hidden", "ux uy xy"), "latent": ["u"]},
+            _graph("mediated", "my xy"),
+            {**_graph("retired", "zy xy"), "status": "invalidated"},
+        ],
+    )
+    report = investigate(plan, window)
+    raw = report.model_dump_json()
+    restored = Report.model_validate_json(raw, strict=True)
+    with (
+        patch("amarth.study.association", side_effect=AssertionError),
+        patch("amarth.study._provider_records", side_effect=AssertionError),
+    ):
+        verify_selection(restored, window)
+    assert restored.model_dump_json() == raw
+
+    cohorts = tuple(p.cohort for p in restored.dossier.proposals)
+    base = (1, 2, 3, 4, 5, 6, 7, 10, 11)
+    expected = [(1, 2, 3, 4, 5)] * 3 + [
+        base,
+        tuple(t for t in base if t != 5),
+        tuple(t for t in base if t != 3),
+    ]
+    for cohort, ticks in zip(cohorts, expected, strict=True):
+        assert cohort.samples == len(ticks)
+        assert (
+            cohort.positions
+            == sha256(
+                b"".join(t.to_bytes(8, "little") for t in ticks)
+            ).hexdigest()
+        )
+
+    # Each altered projection gets a fresh commitment and passes Report validation.
+    last = cohorts[-1]
+    fewer = last.model_copy(update={"samples": last.samples - 1})
+    declarations = tuple(
+        r.model_copy(update={"samples": fewer.samples})
+        if r.graph == "retired" and r.scale == 1
+        else r
+        for r in restored.records
+    )
+    for projection, selection in (
+        (restored.model_copy(update={"evidence": "1" * 64}), cohorts),
+        (restored, (*cohorts[:-2], last, cohorts[-2])),
+        (
+            restored.model_copy(update={"records": declarations}),
+            (*cohorts[:-1], fewer),
+        ),
+    ):
+        dossier = assemble(projection, restored.dossier, selection)
+        altered = projection.model_copy(update={"dossier": dossier})
+        validated = Report.model_validate_json(
+            altered.model_dump_json(), strict=True
+        )
+        with pytest.raises(ValueError):
+            verify_selection(validated, window)
+
+
+def test_selection_rejects_source_or_schedule_changes_without_graphs() -> None:
+    """Bind the entire authorized roster and bounds even on a graphless run."""
+    from amarth.study import verify_selection
+
+    window = _window(18)
+    report = investigate(_plan(graphs=[], max_samples=16), window)
+    verify_selection(report, window)
+    first, second, *tail = window.observations
+    for candidate in (
+        window.model_copy(update={"observations": (second, first, *tail)}),
+        window.model_copy(update={"start": window.start - window.bucket}),
+        window.model_copy(update={"end": window.end + window.bucket}),
+        window.model_copy(update={"bucket": 2 * window.bucket}),
+    ):
+        with pytest.raises(ValueError):
+            verify_selection(report, candidate)
 
 
 def test_dossier_cannot_be_substituted_or_promoted_on_read() -> None:
@@ -679,10 +782,29 @@ def test_independent_units_are_paired_within_one_record() -> None:
         _plan(independent_units=keys, max_samples=127, **options),
         grouped.model_copy(update={"observations": (*samples[:-1], trimmed)}),
     )
+    from amarth.dossier import assemble
+    from amarth.study import verify_selection
+
+    partial = grouped.model_copy(
+        update={"observations": (*samples[:-1], trimmed)}
+    )
+    verify_selection(limited, grouped)
+    verify_selection(incomplete, partial)
+    with pytest.raises(ValueError):
+        verify_selection(limited, partial)
     initial = limited.dossier.proposals[0].cohort
     revised = incomplete.dossier.proposals[0].cohort
     assert initial.samples == revised.samples == 127
     assert initial.positions != revised.positions
+
+    # Recommit an equal-sized, displaced cohort against the unchanged source.
+    stale = assemble(incomplete, incomplete.dossier, (initial,))
+    substituted = incomplete.model_copy(update={"dossier": stale})
+    reopened = Report.model_validate_json(
+        substituted.model_dump_json(), strict=True
+    )
+    with pytest.raises(ValueError, match="graph cohort mismatch"):
+        verify_selection(reopened, partial)
     for invalid in (
         {"independent_units": ["u", "u"]},
         {"independent_units": keys, "discovery_lag": 1},
