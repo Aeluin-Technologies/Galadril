@@ -94,6 +94,21 @@
         "paired/fit-receipts.json": "54c91c26d6565a3448844056b1dab8eab39c279d829a54c5359becefa2d81285",
         "paired/results.jsonl": "1648beb37441a65c492fdbab0375113bd932d5e3288f7a53682ec77ee60b69d6"
       }
+    },
+    {
+      "phase": "grades",
+      "sha256": {
+        "paired/calibration.csv": "3f103eced01f3d71bb8a44b48311463e08d8f8642d4476b64711caf8b2ec41d9",
+        "paired/common_costs.csv": "d15cf1e6675f0c6cc109f046b7dd06b1e5c45890c3487334436e824ea0b61ff8",
+        "paired/contrasts.csv": "0bde2cb085f0375d5d7da3eb2b230be943d5a107e10011e80ad699c0e6471d0d",
+        "paired/costs.csv": "386e8b5271b288f65be174dd0cf3e0953e8c3eda333ec082b39d31eea5d0780e",
+        "paired/distances.csv": "bd893dbaa3f1567b3b4821148037e3695449c6474e8a4b7705c2cc6d92482770",
+        "paired/independent-grade.txt": "748c97731b42dba4b347de212a3b03e3946f9d56261e828bda74f661f17bcf78",
+        "paired/mean_weights.csv": "1d34035e55e50416f4a3b60fb96d5a066a622592e055ba8d1079f08250ac71e4",
+        "paired/panels.csv": "5420f1ce401f75f6fa98d9c76bb2281bb30a0d94761603ab571a6fa903e0f5e5",
+        "paired/summary.csv": "c9c297e523333f5db71a4c144367f296770a310c659fcc7078e5c5776e3cb9a9",
+        "paired/verdict.json": "582d31154f6699e1631f5fe6706e500fc050fff7fe9881d07019e76919bbd3f1"
+      }
     }
   ]
 }
