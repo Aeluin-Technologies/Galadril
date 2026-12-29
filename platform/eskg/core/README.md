@@ -60,14 +60,36 @@ Paired histories use 0 through 16 hidden installations with the same local
 key. They exercise a fixture admission port without testing production
 isolation, timing or release fences.
 
-From this directory the pinned Verus 0.2026.10.04.426d8b0 command is
-`verus proofs/revision.rs --no-cheating`. The six production predicates
-and five step lemmas cover predecessor checks with fresh identity, a
-two-row head replacement, split extension, checkpoint progress and the
-independent custody bound.
-The proof assumes exact equality, sorted commits, valid initialized
-prefixes and atomic storage. It does not verify Rust collections, the
-partition search algorithm, the host or a distributed execution.
+On BuildBuddy run `bazel test --config=ci --nocache_test_results --test_output=all //platform/eskg/core:revision_verus_test`.
+This manual target runs in an isolated Ubuntu 24.04 VM with network access
+to fetch [the pinned toolchain](https://github.com/Aeluin-Technologies/GOL/blob/e27d955f0ba812b97ff6047ca79a2f8abc5fe3ac/.github/workflows/verify.yml#L149-L176).
+The [runner](proofs/runner.sh) verifies the archive digests for rustup and
+Verus 0.2026.10.04.426d8b0. It relies on rustup for Rust 1.98.1 components.
+The [gate](proofs/verify.sh) checks the [revision harness](proofs/revision.rs)
+with `--no-cheating` and requires the verifier to reject an exclusive recording
+cut in a temporary copy. A missing verifier or compile failure fails the gate.
+
+The six production predicates and five step lemmas cover predecessor checks,
+two-row replacement, split extension, checkpoint progress and custody.
+An additional reference search calls the production `recorded_by` predicate
+on a strictly ordered line with arbitrary gaps. It proves that the prefix
+contains exactly those rows recorded by the pinned cut. Two lemmas apply
+to *any* search satisfying this partition contract.
+
+- Between a replacement and the next commit on that line, only the replacement
+  can match. A tombstone or a correction outside the phenomenon filter
+  returns no row, even when an earlier row matched.
+- Appending rows after that cut preserves the selected position or absence
+  if all earlier commits and their filter results are immutable.
+
+[History](src/domain/revision.rs) uses Rust's `partition_point` followed by
+`last` and a filter. [Journal](src/domain/journal.rs) also checks publication.
+The proof models the filter by one Boolean per row. It trusts the library
+partition contract, the mapping from rows to filter results, exact identity,
+valid initialized prefixes and atomic storage. It does not verify Rust
+collections, clock authentication, host authorization or a distributed
+execution. Reusing the same wall time after another publication can change
+the cut. Pin the position.
 
 A direct Rust mutation check altered ten conditions one at a time in
 temporary copies. The initial tests missed revision reuse, tenant checks

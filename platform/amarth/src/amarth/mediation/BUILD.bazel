@@ -1,0 +1,28 @@
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
+
+py_library(
+    name = "mediation",
+    testonly = True,
+    srcs = [
+        "binary.py",
+        "intervals.py",
+    ],
+    imports = ["../.."],
+    visibility = ["//platform/amarth/tests/mediation:__pkg__"],
+    deps = [
+        "//platform/amarth/src/amarth",
+        "@pip//numpy",
+        "@pip//scipy",  # keep: binomtest loaded through a runtime protocol
+    ],
+)
+
+py_test(
+    name = "mediation_test",
+    srcs = ["mediation_test.py"],
+    legacy_create_init = False,
+    deps = [
+        ":mediation",
+        "//platform/amarth/src/amarth",
+        "@pip//pandas",
+    ],
+)

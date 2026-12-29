@@ -6,6 +6,7 @@ from pathlib import Path
 from random import Random
 from statistics import mean, median
 from time import perf_counter
+from typing import TYPE_CHECKING
 from unittest.mock import patch
 
 import pytest
@@ -13,6 +14,9 @@ from amarth.experiment import Method, Record, Scope
 from amarth.observations import Observation, ObservationWindow
 from amarth.study import Investigation, Report, investigate
 from pydantic import ValidationError
+
+if TYPE_CHECKING:
+    from amarth.planning import PanelBasis
 
 _ASSUMPTIONS = ["causal_sufficiency", "linear_additive", "independent_errors"]
 
@@ -965,6 +969,256 @@ def test_one_budget_for_all_reviewed_rivals(
     )
     skipped = review_budget(key, old, new, observed, observed.digest())
     assert not skipped.follow_up.requests and skipped.quote is None
+
+
+def _panel_basis(
+    documents: tuple[str, str, str],
+    prices: tuple[tuple[str, int], ...],
+    available: int,
+) -> "PanelBasis":
+    from hashlib import sha256
+
+    from amarth.planning import PanelBasis
+
+    key, parent, child = documents
+    return PanelBasis(
+        profile="fixed_observational_panel_v1",
+        parent_run=key,
+        parent_sha256=sha256(parent.encode()).hexdigest(),
+        child_sha256=sha256(child.encode()).hexdigest(),
+        protocol_sha256="b" * 64,
+        prices=prices,
+        accounting_unit="credit",
+        available=available,
+    )
+
+
+def test_review_panel_keeps_every_cheapest_measurement() -> None:
+    """Compare every price ordering with the three pairwise sums."""
+    from itertools import product
+
+    from amarth.planning import review_panel
+
+    graphs = [_graph("common", "zx zm zy"), _graph("collider", "xz mz yz")]
+    docs = _transition(_plan(graphs=graphs))
+    for x, m, y in product((1, 2, 4), repeat=3):
+        costs = {("m", "x"): m + x, ("m", "y"): m + y, ("x", "y"): x + y}
+        prices = (("z", 1), ("x", x), ("m", m), ("y", y))
+        basis = _panel_basis(docs, prices, 5)
+        result = review_panel(*docs, basis, basis.digest())
+        assert result.follow_up.report.model_dump_json() == docs[2]
+        quote = result.quote
+        assert quote is not None and quote.requires_review
+        assert quote.cost == min(costs.values())
+        assert quote.shortfall == max(0, quote.cost - 5)
+        assert quote.panels == tuple(
+            panel for panel, price in costs.items() if price == quote.cost
+        )
+
+
+def test_review_panel_can_beat_the_union_of_pairwise_minima() -> None:
+    """The cheapest witness per pair overspends the shared budget."""
+    from amarth.planning import review_panel
+
+    graphs = [
+        _graph("a", "xy mz"),
+        _graph("b", "xz my"),
+        _graph("c", "xy xz mz"),
+    ]
+    docs = _transition(_plan(graphs=graphs))
+    prices = (("x", 1), ("m", 2), ("y", 4), ("z", 8))
+    basis = _panel_basis(docs, prices, 11)
+    result = review_panel(*docs, basis, basis.digest())
+    guide = result.follow_up.report.dossier.revision_plan
+    assert guide is not None
+    tariff = dict(prices)
+
+    def cost(columns: tuple[str, str]) -> int:
+        return sum(tariff[c] for c in columns)
+
+    greedy: set[str] = set()
+    for probe in guide.probes:
+        assert all(not w.given for w in probe.alternatives)
+        pairs = (w.variables for w in probe.alternatives)
+        greedy.update(min(pairs, key=cost))
+    assert sum(tariff[c] for c in greedy) == 13
+    quote = result.quote
+    assert quote is not None and quote.shortfall == 0
+    assert quote.panels == (("m", "x", "z"),) and quote.cost == 11
+
+
+def test_review_panel_shares_columns_without_erasing_unresolved_pairs() -> None:
+    """Cover every witnessed pair while retaining a randomized request."""
+    from amarth.planning import review_panel
+
+    graphs = [
+        _graph("common", "zx zm zy"),
+        _graph("collider", "xz mz yz"),
+        _graph("mixed", "xz mz zy"),
+        _graph("chain", "xz zm zy"),
+    ]
+    docs = _transition(_plan(graphs=graphs))
+    prices = (("x", 3), ("m", 2), ("y", 7), ("z", 1))
+    basis = _panel_basis(docs, prices, 11)
+    result = review_panel(*docs, basis, basis.digest())
+    (pending,) = result.follow_up.requests
+    assert (pending.no_path, pending.path_possible) == ("common", "chain")
+    quote = result.quote
+    assert quote is not None and quote.requires_review
+    assert quote.panels == (("m", "x", "y"),)
+    assert quote.cost == 12 and quote.shortfall == 1
+    funded = basis.model_copy(update={"available": 12})
+    complete = review_panel(*docs, funded, funded.digest()).quote
+    assert complete is not None and complete.shortfall == 0
+    assert complete.panels == quote.panels and complete.cost == quote.cost
+    with pytest.raises(ValueError, match="Unbound"):
+        review_panel(*docs, funded, basis.digest())
+    with pytest.raises(ValueError, match="Unbound"):
+        review_panel(docs[0], docs[1], docs[2] + " ", basis, basis.digest())
+
+
+def test_review_panel_prices_conditioners_and_checks_schedules() -> None:
+    from amarth.planning import review_panel
+
+    graphs = [_graph("chain", "xm my"), _graph("star", "xm xy")]
+    docs = _transition(_plan(graphs=graphs))
+    prices = (("x", 3), ("m", 2), ("y", 7), ("z", 1))
+    basis = _panel_basis(docs, prices, 12)
+    quote = review_panel(*docs, basis, basis.digest()).quote
+    assert quote is not None and quote.panels == (("m", "x", "y"),)
+    assert quote.cost == 12
+    for invalid in (
+        prices[:-1],
+        (*prices, ("z", 2)),
+        (*prices[:-1], ("hidden", 2)),
+        (*prices[:-1], ("z", 0)),
+        (*prices[:-1], ("z", True)),
+    ):
+        with pytest.raises(ValueError):
+            bad = _panel_basis(docs, invalid, 12)
+            review_panel(*docs, bad, bad.digest())
+    huge = _panel_basis(docs, (("x", 2**63 - 1), *prices[1:]), 12)
+    with pytest.raises(ValueError, match="accounting range"):
+        review_panel(*docs, huge, huge.digest())
+    multiple = _transition(_plan(graphs=graphs, scales=[1, 2]))
+    unsupported = _panel_basis(multiple, prices, 12)
+    with pytest.raises(ValueError, match="Unsupported observational panel"):
+        review_panel(*multiple, unsupported, unsupported.digest())
+    fork = _graph("fork", "mx my")
+    tied = _transition(_plan(graphs=[graphs[0], fork]))
+    uninformative = _panel_basis(tied, prices, 12)
+    result = review_panel(*tied, uninformative, uninformative.digest())
+    assert result.quote is None and len(result.follow_up.requests) == 1
+
+
+def test_panel_power_bounds_joint_error_before_pricing_any_tie() -> None:
+    """Check all three registered probes with exact binomial tails."""
+    from math import comb
+
+    from amarth.planning import MarginalDesign, review_panel
+
+    docs = _transition(
+        _plan(
+            graphs=[
+                _graph("common", "zx zm zy"),
+                _graph("collider", "xz mz yz"),
+            ]
+        )
+    )
+    prices = (("x", 1), ("m", 1), ("y", 1), ("z", 1))
+    fixed = _panel_basis(docs, prices, 2)
+    design = MarginalDesign(
+        profile="paired_concordance_v1", minimum_tau_bps=5000, subjects=448
+    )
+    basis = fixed.model_copy(update={"marginal": design})
+    quote = review_panel(*docs, basis, basis.digest()).quote
+    assert quote is not None and quote.power is not None
+    assert (
+        quote.panels
+        == quote.power.family
+        == (("m", "x"), ("m", "y"), ("x", "y"))
+    )
+    assert quote.power.required == 448 and quote.power.missing_units == 0
+    assert quote.meets_design and quote.requires_review
+    assert quote.power.critical_imbalance == 56
+    pairs = quote.power.required // 2
+
+    # A null concordance probability of 1/2 and alternatives 1/4 or 3/4.
+    # Sign reversal interchanges the two alternatives. The rejection region
+    # at tau=1/2 is |2K - pairs| >= pairs/4 for K concordant pairs.
+    false_rejections = missed = 0
+    weight = 1
+    for k in range(pairs + 1):
+        ways = comb(pairs, k)
+        if 4 * abs(2 * k - pairs) >= pairs:
+            false_rejections += ways
+        else:
+            missed += ways * weight
+        weight *= 3
+    assert 20 * 3 * false_rejections <= 1 << pairs
+    assert 5 * 3 * missed <= 1 << (2 * pairs)
+
+    for funds, subjects in ((1, 448), (2, 447)):
+        change = design.model_copy(update={"subjects": subjects})
+        limited = basis.model_copy(
+            update={"available": funds, "marginal": change}
+        )
+        with pytest.raises(ValueError, match="Unbound"):
+            review_panel(*docs, limited, basis.digest())
+        short = review_panel(*docs, limited, limited.digest()).quote
+        assert short is not None and short.power is not None
+        assert short.panels == quote.panels and not short.meets_design
+        assert short.shortfall == 2 - funds
+        assert short.power.missing_units == 448 - subjects
+        assert short.power.critical_imbalance == (
+            56 if subjects == 448 else None
+        )
+    weak = design.model_copy(update={"minimum_tau_bps": 1000})
+    weak_basis = basis.model_copy(update={"marginal": weak})
+    small = review_panel(*docs, weak_basis, weak_basis.digest()).quote
+    assert (
+        small is not None and small.power is not None and not small.meets_design
+    )
+    assert (
+        small.power.required == 11_200
+        and small.power.critical_imbalance is None
+    )
+    for invalid in (0, True, 10001):
+        wrong = design.model_copy(update={"minimum_tau_bps": invalid})
+        with pytest.raises(ValidationError):
+            basis.model_copy(update={"marginal": wrong}).digest()
+
+
+def test_panel_power_never_extends_to_conditional_witnesses() -> None:
+    from amarth.planning import MarginalDesign, review_panel
+
+    prices = (("x", 1), ("m", 1), ("y", 1), ("z", 1))
+    design = MarginalDesign(
+        profile="paired_concordance_v1", minimum_tau_bps=5000, subjects=448
+    )
+    chain = _graph("chain", "xm my")
+    docs = _transition(_plan(graphs=[chain, _graph("star", "xm xy")]))
+    fixed = _panel_basis(docs, prices, 3)
+    plain = review_panel(*docs, fixed, fixed.digest()).quote
+    assert plain is not None and plain.power is None and not plain.meets_design
+    basis = fixed.model_copy(update={"marginal": design})
+    with pytest.raises(ValueError, match="conditional"):
+        review_panel(*docs, basis, basis.digest())
+
+    # One physical (x, y) test occurs in two pairs of rival hypotheses.
+    marginal = _transition(
+        _plan(
+            graphs=[chain, _graph("fork", "mx my"), _graph("collider", "xm ym")]
+        )
+    )
+    reviewed = _panel_basis(marginal, prices, 3).model_copy(
+        update={"marginal": design}
+    )
+    result = review_panel(*marginal, reviewed, reviewed.digest())
+    assert result.quote is not None and result.quote.power is not None
+    assert result.quote.power.family == (("x", "y"),)
+    assert result.quote.power.required == 384
+    assert len(result.follow_up.requests) == 1
 
 
 def test_renaming_does_not_choose_the_next_observation() -> None:
