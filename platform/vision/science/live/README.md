@@ -30,3 +30,37 @@ that journal are still required. The separate Rothamsted fixture has a
 different tenant, purpose and study. Its receipts cannot authorize this run.
 No v2 publication, distributed commit, or production readiness follows from
 a successful probe.
+
+## Per-study reader withdrawal
+
+The manual `//tests/e2e:study_reader_scope_test` uses the same study setup
+as recovery. Run it in a different disposable environment. It checks the
+source, successful cache entry, symbol and instance together before
+changing any grant. The direct SQL check is a fixture observation and
+carries no authorization. All analytical requests go through Gateway.
+
+The original principal keeps tenant membership and ownership of the
+ontology. Remove tenant administration, establish the owner's baseline,
+then replace instance ownership with one explicit reader grant. Check
+that write is gone while the study remains readable. Remove only that
+grant. Effective access must now disappear. Both a complete query and
+one carrying the last snapshot must fail at the requested field with
+one explicit refusal and no partial page. Restore the grant and require
+the identical projection and unchanged delta. Restore the initial
+relationships in reverse order and check the final baseline. A service
+error, an expired token or a failed prerequisite is never evidence of
+withdrawal. Cleanup requires a live connection. Discard the isolated
+environment if interrupted.
+
+The reader edge also permits transfer. This scenario checks reads only.
+It does not compare two studies, remove all ontology rights, or attest
+the absence of in-flight deliveries. The private
+`//platform/vision/tests/causal/offer:test_study_offer` independently
+reconstructs a UTC one-state-per-tick selection on the adjusted profile.
+It rejects collisions, repeated identifiers, mixed entities, missing
+scalars, unsupported profiles, nonzero offsets and divergence from
+the native grid. A single local consumer may take the witness. The
+witness conveys no authority, cannot establish upstream custody and
+never authorizes publication to ESKG v2. The operational path still
+requires a verifier of the original evidence and a live authority
+for this exact study.

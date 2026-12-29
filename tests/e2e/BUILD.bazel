@@ -1054,6 +1054,7 @@ pipeline_e2e_test(
 py_library(
     name = "study_evidence",
     testonly = True,
+    visibility = ["//visibility:private"],
     srcs = ["study_evidence.py"],
     imports = ["."],
     deps = [":e2e_assertions", ":e2e_clients", ":gateway_scenario", "@pip//pytest"],
@@ -1637,14 +1638,64 @@ py_test(
     ],
 )
 
+py_library(
+    name = "study_trial",
+    testonly = True,
+    srcs = ["study_trial.py"],
+    imports = ["."],
+    visibility = ["//visibility:private"],
+    deps = _STUDY_DEPS + [
+        ":e2e_assertions",
+        "//platform/vision/science/live:checkpoint",
+    ],
+)
+
 pipeline_e2e_test(
     name = "study_recovery_authority_test",
     src = "//platform/vision/science/live:study_recovery_authority.py",
     intake = True,
     vision = True,
     tags = ["manual"],
-    deps = _STUDY_DEPS + [
+    deps = [
         ":e2e_assertions",
+        ":e2e_clients",
+        ":gateway_scenario",
+        ":study_trial",
+        "//platform/vision/science/live:checkpoint",
+        "@pip//psycopg",
+    ],
+)
+
+py_library(
+    name = "study_reader_contract",
+    testonly = True,
+    visibility = ["//visibility:private"],
+    srcs = ["reader_contract.py"],
+    imports = ["."],
+    deps = [":e2e_assertions"],
+)
+
+py_test(
+    name = "study_reader_contract_test",
+    srcs = ["test_reader_contract.py"],
+    main = "test_reader_contract.py",
+    deps = [":study_reader_contract", "@pip//pytest"],
+)
+
+pipeline_e2e_test(
+    name = "study_reader_scope_test",
+    src = "test_study_reader.py",
+    intake = True,
+    vision = True,
+    tags = ["manual"],
+    deps = [
+        ":e2e_assertions",
+        ":e2e_authentication",
+        ":e2e_clients",
+        ":gateway_scenario",
+        ":study_evidence",
+        ":study_reader_contract",
+        ":study_trial",
         "//platform/vision/science/live:checkpoint",
         "@pip//psycopg",
     ],
