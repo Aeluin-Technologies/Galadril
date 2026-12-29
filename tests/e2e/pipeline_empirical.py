@@ -35,5 +35,7 @@ async def run_empirical_scenarios(
     # Empirical waits can outlast the Gateway session.
     await login_user(UPLOADER_ID)
     await login_user(OUTSIDER_ID)
-    await exercise_retrieval(scenario.gateway, retrieval)
+    await exercise_retrieval(
+        scenario.gateway, retrieval, authority=scenario.spicedb
+    )
     return retail, trial

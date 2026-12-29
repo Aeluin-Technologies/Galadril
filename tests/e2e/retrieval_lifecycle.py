@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from collections.abc import Sequence
+from contextlib import AsyncExitStack
 from pathlib import Path
 from typing import TypedDict
 
@@ -15,10 +16,12 @@ from clients import (
     TENANT_ID,
     UPLOADER_ID,
     GatewayClient,
+    SpiceDBProbe,
     authenticated_token,
 )
 from embedding_fixture import replay_profiles
 from pengolo_library import execute_pengolo_mutation, upload_pengolo_file
+from retrieval_admission import check_scoped_search
 from retrieval_benchmark import Benchmark, Document, recall_at
 
 
@@ -149,7 +152,9 @@ async def _reference_reports(
     }
 
 
-async def exercise_retrieval(gateway: GatewayClient, data: Benchmark) -> None:
+async def exercise_retrieval(
+    gateway: GatewayClient, data: Benchmark, *, authority: SpiceDBProbe
+) -> None:
     """Compare retrieval modes while preserving the original ESKG observations."""
     preferred, _ = replay_profiles()
     identities, before = await read_eskg_snapshot()
@@ -334,36 +339,26 @@ async def exercise_retrieval(gateway: GatewayClient, data: Benchmark) -> None:
     assert totals["hipporag2"] + 1e-9 >= totals["semantic"], (
         "Associative retrieval regressed against the fixed dense baseline"
     )
-    outsider = await gateway.execute(
-        authenticated_token("e2e-sales-reader"),
-        "query($input:DocumentSearchInput!){documentSearch(input:$input){hits{sourceId}}}",
-        {
-            "input": {
-                "query": data.queries[0].text,
-                "mode": "hipporag2",
-                "fileIds": source_ids,
-            }
-        },
-    )
-    assert (
-        require_mapping(outsider.get("documentSearch"), "scoped search").get(
-            "hits"
-        )
-        == []
-    )
-    assert (await read_eskg_snapshot()) == (identities, before), (
-        "Document indexing polluted ESKG state or entity vectors"
-    )
-    output = os.environ.get("TEST_UNDECLARED_OUTPUTS_DIR")
-    if output:
-        (Path(output) / "retrieval-benchmark.json").write_text(
-            json.dumps(report, indent=2) + "\n"
-        )
 
-    for identifier in source_ids:
+    async def delete(identifier: str) -> None:
         assert (
             await execute_pengolo_mutation(
                 gateway, "deletePengoloFile", {"id": identifier}
             )
             is True
         )
+
+    async with AsyncExitStack() as cleanup:
+        for identifier in reversed(source_ids):
+            cleanup.push_async_callback(delete, identifier)
+        await check_scoped_search(
+            gateway, authority, data.queries[0].text, source_ids
+        )
+        assert (await read_eskg_snapshot()) == (identities, before), (
+            "Document indexing polluted ESKG state or entity vectors"
+        )
+        output = os.environ.get("TEST_UNDECLARED_OUTPUTS_DIR")
+        if output:
+            (Path(output) / "retrieval-benchmark.json").write_text(
+                json.dumps(report, indent=2) + "\n"
+            )
