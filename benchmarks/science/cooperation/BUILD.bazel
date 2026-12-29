@@ -74,6 +74,23 @@ py_library(
     ],
 )
 
+py_library(
+    name = "replay_gate",
+    testonly = True,
+    srcs = ["replay_gate.py"],
+    imports = ["../.."],
+    deps = [
+        ":linker",
+        ":projection",
+        ":seal",
+        "//benchmarks/science/cooperation/verification:receipt",
+        "//benchmarks/science/registers:collective",
+        "//benchmarks/science/registers:provider",
+        "//benchmarks/science/registers:triads",
+        "@pip//pydantic",
+    ],
+)
+
 py_test(
     name = "cooperation_test",
     size = "medium",
@@ -86,7 +103,11 @@ py_test(
         ":factorial",
         ":linker",
         ":projection",
+        ":replay_gate",
+        ":seal",
         "//benchmarks/science/allocation:generator",
+        "//benchmarks/science/registers:collective",
+        "@pip//pydantic",
         "//benchmarks/science/registers:provider",
         "//benchmarks/science/registers:triads",
     ],
@@ -156,6 +177,7 @@ py_test(
             ":custody",
             ":factorial",
             ":projection",
+            ":replay_gate",
             ":seal",
             "//benchmarks/eskg/capacity:resources",
             "//benchmarks/science:evidence",

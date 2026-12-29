@@ -24,6 +24,7 @@ from science.allocation.generator import (
 from science.cooperation.custody import coordinates
 from science.cooperation.factorial import ARMS, lower_bound, paired
 from science.cooperation.projection import Projected
+from science.cooperation.replay_gate import Inspector
 from science.cooperation.seal import NAMES, Block, read_blocks
 from science.cooperation.statistics.quality import Record, report
 from science.evidence import create, publish
@@ -74,21 +75,31 @@ def _read(path: Path, limit: int) -> bytes:
     return raw
 
 
-def _retain(home: Path, decisions: tuple[Block, ...]) -> None:
+def _retain(
+    home: Path, decisions: tuple[Block, ...], frames: list[bytes]
+) -> None:
+    models: dict[str, bytes] = {}
     for name in ("model.json", "flat.json", "linking.json"):
-        publish(name, _read(home / name, 65536))
+        models[name] = _read(home / name, 65536)
+        publish(name, models[name])
+    inspector = Inspector.refit(models["model.json"], models["flat.json"])
     with create("wires.bin") as archive, create("receipts.jsonl") as entries:
-        for block in decisions:
+        for block, frame in zip(decisions, frames, strict=True):
             if not block.scores:
                 continue
             digests: dict[str, str] = {}
+            wires: dict[str, bytes] = {}
             for arm in ("AL", "AGL", "AEL", "AGEL", "challengeL"):
                 if arm in block.refusals:
                     continue
                 raw = _read(home / f"{block.source}-{arm}.bin", 24 * 66560)
+                wires[arm] = raw
                 archive.write(len(raw).to_bytes(4, "big") + raw)
                 digests[arm] = sha256(raw).hexdigest()
             evidence = _read(home / f"{block.source}.json", 1024 * 1024)
+            inspector.inspect(
+                _FRAME.validate_json(frame, strict=True), block, evidence, wires
+            )
             header = json.dumps([block.source, digests]).encode()
             entries.write(b"[" + header + b"," + evidence + b"]\n")
 
@@ -119,7 +130,7 @@ def _freeze(trials: tuple[Trial, ...]) -> tuple[Block, ...]:
         raw = _read(home / "decisions.jsonl", 32_768 * len(trials))
         blocks = read_blocks(raw, sources)
         publish("decisions.jsonl", raw)
-        _retain(home, blocks)
+        _retain(home, blocks, frames)
         print("DECISION_SHA256", sha256(raw).hexdigest(), flush=True)
         return blocks
 
