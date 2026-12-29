@@ -1,0 +1,36 @@
+load("@rules_python//python:defs.bzl", "py_test")
+load("//benchmarks/science:worker.bzl", "REFERENCE_WORKER")
+
+py_test(
+    name = "calibration",
+    size = "large",
+    srcs = ["calibration.py"],
+    data = ["README.md"],
+    env = {
+        "MKL_NUM_THREADS": "1",
+        "OMP_NUM_THREADS": "1",
+        "OPENBLAS_NUM_THREADS": "1",
+    },
+    exec_properties = REFERENCE_WORKER,
+    legacy_create_init = False,
+    tags = ["manual", "benchmark"],
+    deps = [
+        "//benchmarks/eskg/capacity:resources",
+        "//benchmarks/science:evidence",
+        "//platform/amarth/src/amarth",
+        "//platform/amarth/src/amarth/mediation",
+        "@pip//numpy",
+        "@pip//pandas",
+    ],
+)
+
+py_test(
+    name = "falsification_test",
+    size = "medium",
+    srcs = ["falsification_test.py"],
+    legacy_create_init = False,
+    deps = [
+        "//platform/amarth/src/amarth",
+        "//platform/amarth/src/amarth/mediation",
+    ],
+)
