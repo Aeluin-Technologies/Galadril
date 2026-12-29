@@ -117,20 +117,12 @@ galadril-plugin-sdk = { workspace = true }
 galadril-plugin-clients = { workspace = true }
 galadril-proposal-worker = { workspace = true }
 galadril-plugin-runtime = { workspace = true }
-galadril-plugin-recours-contentieux-administratif = { workspace = true }
-galadril-plugin-contentieux-judiciaire = { workspace = true }
-galadril-plugin-law = { workspace = true }
-galadril-plugin-utils = { workspace = true }
 galadril-registry-api = { workspace = true }
 vision = { workspace = true }
 
 [tool.uv.workspace]
 members = [
-    "plugins/recours_contentieux_administratif",
-    "plugins/contentieux_judiciaire",
     "integrations/chatgpt",
-    "plugins/law",
-    "plugins/utils",
     "services/mcp",
     "third_party/hipporag",
     "machine-learning/scribe",
@@ -221,11 +213,7 @@ extraPaths = [
     "platform/plugin_clients/src",
     "platform/proposal_worker/src",
     "platform/plugin_runtime/src",
-    "plugins/recours_contentieux_administratif/src",
-    "plugins/contentieux_judiciaire/src",
     "integrations/chatgpt/src",
-    "plugins/law/src",
-    "plugins/utils/src",
     "services/document-compiler/tests",
     "services/mcp/src",
     "tests/e2e",

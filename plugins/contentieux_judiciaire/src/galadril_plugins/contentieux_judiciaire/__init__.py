@@ -1,1 +1,0 @@
-"""Packaged legal ontology definitions."""

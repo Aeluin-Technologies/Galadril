@@ -1,4 +1,5 @@
 exports_files([
+    "compatibility.MODULE.bazel",
     "core.MODULE.bazel",
     "infrastructure.MODULE.bazel",
     "js.MODULE.bazel",

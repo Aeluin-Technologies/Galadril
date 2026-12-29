@@ -8,7 +8,7 @@ _SDK_DISTRIBUTIONS = ["galadril_plugin_sdk", "galadril_plugin_runtime", "galadri
 
 def _concrete_plugin(file):
     path = "/" + file.short_path
-    if path.startswith("/plugins/") or "/galadril_plugins/" in path:
+    if path.startswith("/plugins/") or "/galadril_plugins/" in path or "+application_" in path or path.startswith("/../application_"):
         return True
     if file.extension == "whl":
         distribution = file.basename.split("-")[0].lower()
@@ -22,7 +22,7 @@ def _plugin_closure_impl(target, ctx):
         if _concrete_plugin(file)
     ]
     package = "/" + target.label.package + "/"
-    if package.startswith("/plugins/") or "/galadril_plugins/" in package:
+    if package.startswith("/plugins/") or "/galadril_plugins/" in package or package == "/tests/compatibility/":
         local_packages.append(str(target.label))
     dependencies = []
     for edge in _CLOSURE_EDGES:

@@ -92,7 +92,7 @@ single reference or an ordered list of up to 16 references. Put the optional
 The compatibility spelling `workspace+<capability>@<version>` is also
 accepted for one added provider.
 
-The [French research overlay](../../infrastructure/docker/law-provider.yaml)
+The [French research overlay](https://github.com/Aeluin-Technologies/plugins/blob/d1119500d0db2c7cb33c297aa92eb5229941c138/plugins/recours_contentieux_administratif/deploy/compose/law-provider.yaml)
 uses the single-provider spelling for compatibility. The equivalent root
 namespace uses this list.
 
@@ -243,7 +243,7 @@ LibreJustice concurrently. It returns up to five hits in each provider’s
 ranking and skips cross-provider duplicates identified by official document ID. LibreJustice uses its reranker
 for decisions and the requested version date for dated normative searches.
 Enable the separately built French administrative MCP image with
-`infrastructure/docker/law-provider.yaml` and its operator-owned MCP namespace
+[law-provider.yaml](https://github.com/Aeluin-Technologies/plugins/blob/d1119500d0db2c7cb33c297aa92eb5229941c138/plugins/recours_contentieux_administratif/deploy/compose/law-provider.yaml) and its operator-owned MCP namespace
 configuration. The development CLI action `mcp-keys` can add the LibreJustice
 and PISTE keys. For LibreJustice, set
 `LIBREJUSTICE_API_KEY_FILE` to a mounted private file or supply
@@ -295,9 +295,9 @@ without PISTE credentials so previously connected clients can recover
 gracefully. Missing, invalid or unavailable credentials produce a normal `status: unavailable` tool result, with no verified
 source or citation. Other tools and agent iterations remain available.
 
-Use `infrastructure/docker/law-mcp.yaml` after the provider overlay to mount
+Use [law-mcp.yaml](https://github.com/Aeluin-Technologies/plugins/blob/d1119500d0db2c7cb33c297aa92eb5229941c138/plugins/recours_contentieux_administratif/deploy/compose/law-mcp.yaml) after the provider overlay to mount
 the PISTE credential files read-only. Enable the separate
-`infrastructure/docker/law-scribe.yaml` overlay when Scribe must load the
+[law-scribe.yaml](https://github.com/Aeluin-Technologies/plugins/blob/d1119500d0db2c7cb33c297aa92eb5229941c138/plugins/recours_contentieux_administratif/deploy/compose/law-scribe.yaml) overlay when Scribe must load the
 reviewed Law foundation and `recours_contentieux_administratif` for local
 Skills, profiles and templates. The historical URLs, overlay names and
 credential variables remain stable for existing clients. The MCP overlay
@@ -312,13 +312,14 @@ PISTE errors never include credential details in the tool result.
 Run the fixture scenario and regression suites on BuildBuddy.
 
 ```sh
-bazel test //services/mcp/tests:workspace_test //services/mcp/tests:multi_provider_test \
-  //plugins/tests:law_mcp_test \
-  //plugins/tests:mcp_auth_test //plugins/tests:document_templates_test \
-  //plugins/tests:piste_test //plugins/tests:law_instruction_test
+# In Galadril
+bazel test --config=ci //services/mcp/tests:workspace_test //services/mcp/tests:multi_provider_test \
+  //plugins/tests:mcp_auth_test //plugins/tests:document_templates_test
+# In the independent distributions repository
+bazel test --config=ci //:test_law_mcp //:test_piste //:test_law_instruction //:test_workspace
 ```
 
-The scenario starts with opposing `solution` filters, reads a decision and a
+The distribution scenario starts with opposing `solution` filters, reads a decision and a
 historical norm, verifies the citation against an official-source fixture,
 then reads the `recoursadmin` template target, submits LaTeX, polls the
 compilation and receives a session-protected PDF link. LibreJustice, PISTE and

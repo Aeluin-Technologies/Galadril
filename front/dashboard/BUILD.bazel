@@ -44,12 +44,6 @@ js_test(
     entry_point = "tests/extension-ui.test.ts",
 )
 
-alias(
-    name = "email_test",
-    actual = "//plugins/tests:email_test",
-    testonly = True,
-)
-
 js_test(
     name = "marketplace_test",
     copy_data_to_bin = False,
@@ -354,7 +348,6 @@ js_test(
         "tests/dashboard-ui.spec.ts",
         "tests/analytics-ui.spec.ts",
         "tests/command-bar.spec.ts",
-        "//plugins:utils_manifest",
         "tests/extension-fixture.ts",
         "tests/extension-ui.spec.ts",
         "tests/models-ui.spec.ts",

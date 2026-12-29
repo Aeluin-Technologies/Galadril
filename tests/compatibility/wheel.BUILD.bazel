@@ -1,0 +1,10 @@
+# A verified wheel unpacked by the repository rule. No source build or install hook.
+load("@rules_python//python:defs.bzl", "py_library")
+
+py_library(
+    name = "distribution",
+    testonly = True,
+    data = glob(["galadril_plugins/**", "*.dist-info/**"]),
+    imports = ["."],
+    visibility = ["@//tests/compatibility:__pkg__"],
+)

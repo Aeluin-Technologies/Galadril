@@ -21,9 +21,9 @@ mod memory;
 #[tokio::test]
 async fn packaged_utils_approval_activates_the_source_and_frontend()
 -> Result<()> {
-    let catalog = ExecutableCapabilityCatalog::parse(&std::fs::read(
-        "plugins/tests/utils-approval.json",
-    )?)?;
+    let catalog = ExecutableCapabilityCatalog::parse(include_bytes!(env!(
+        "CONTRACT_UTILS_APPROVAL_JSON"
+    )))?;
     let registry = Registry::new(memory::MemoryStore::default())
         .with_executable_capability_catalog(catalog);
     registry.put_tenant("tenant_a").await?;
@@ -124,12 +124,12 @@ async fn packaged_utils_approval_activates_the_source_and_frontend()
 #[test]
 fn approved_email_source_keeps_attachments_out_of_intake() -> Result<()> {
     use galadril_registry::domain::ingestion::PublishedIngestion;
-    let source: Value = serde_json::from_slice(&std::fs::read(
-        "plugins/tests/utils-ingestion.json",
-    )?)?;
-    let catalog: Value = serde_json::from_slice(&std::fs::read(
-        "plugins/tests/utils-approval.json",
-    )?)?;
+    let source: Value = serde_json::from_slice(include_bytes!(env!(
+        "CONTRACT_UTILS_INGESTION_JSON"
+    )))?;
+    let catalog: Value = serde_json::from_slice(include_bytes!(env!(
+        "CONTRACT_UTILS_APPROVAL_JSON"
+    )))?;
     let approved = catalog
         .get("capabilities")
         .and_then(Value::as_array)

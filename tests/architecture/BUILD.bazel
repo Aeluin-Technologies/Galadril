@@ -90,11 +90,6 @@ _INVENTORY_IMAGES = [
     ("scribe", "//machine-learning/scribe/python/galadril_scribe:linux", "core"),
     ("vision", "//platform/vision/rust:local_linux", "core"),
     ("vision_ingress", "//platform/vision/rust:ingress_linux", "core"),
-    ("administrative", "//plugins:recours_contentieux_administratif_mcp_linux", "recours_contentieux_administratif"),
-    ("utils", "//plugins:service_linux", "utils"),
-    ("law_proposal", "//plugins:law_proposal_linux", "law_proposal"),
-    ("administrative_proposal", "//plugins:proposal_linux", "recours_contentieux_administratif_proposal"),
-    ("utils_proposal", "//plugins:utils_proposal_linux", "utils_proposal"),
 ]
 
 [
@@ -141,4 +136,10 @@ vision_plugin_closure_test(
     isolated_proposal = True,
     scientific = False,
     target_under_test = "//platform/proposal_worker:worker",
+)
+
+py_test(
+    name = "distribution_guard_test",
+    srcs = ["distribution_guard.py", "distribution_guard_test.py"],
+    main = "distribution_guard_test.py",
 )

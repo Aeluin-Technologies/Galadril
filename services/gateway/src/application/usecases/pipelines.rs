@@ -1714,7 +1714,7 @@ mod tests {
     #[tokio::test]
     async fn capabilities_require_active_membership_and_use_trusted_composition()
     -> Result<()> {
-        let metadata = serde_json::json!({"schema_version":1,"capabilities":[{"id":"law.algorithm.timeline","plugin_id":"law","plugin_version":"1.0.0","kind":"algorithm","targets":["pipeline","scribe"],"name":"Timeline","description":"Analyze chronology","parameters_schema":{"type":"object"}}]});
+        let metadata = serde_json::json!({"schema_version":1,"capabilities":[{"id":"survey.algorithm.timeline","plugin_id":"survey","plugin_version":"1.0.0","kind":"algorithm","targets":["pipeline","scribe"],"name":"Timeline","description":"Analyze chronology","parameters_schema":{"type":"object"}}]});
         let catalog = Arc::new(CapabilityCatalog::parse(
             &serde_json::to_vec(&metadata)?,
         )?);
@@ -1731,7 +1731,7 @@ mod tests {
             if active {
                 ensure!(
                     result?.capabilities.first().is_some_and(
-                        |item| item.id == "law.algorithm.timeline"
+                        |item| item.id == "survey.algorithm.timeline"
                     )
                 );
             } else {

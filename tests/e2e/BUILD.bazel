@@ -18,7 +18,7 @@ py_library(
     testonly = True,
     srcs = ["business_references.py", "benchmark_mail.py", "business_submission.py", "evidence_budget.py", "valdorne_inputs.py"],
     imports = ["."],
-    deps = ["//plugins:utils", "//plugins/tests:mail_fixture", "@pip//pydantic"],
+    deps = ["//tests/compatibility:utils", "//tests/compatibility:mail_fixture", "@pip//pydantic"],
 )
 
 py_library(
@@ -31,7 +31,7 @@ py_library(
         ":retrieval_benchmark",
         "//machine-learning/scribe/python/galadril_scribe",
         "//machine-learning/scribe/python/galadril_scribe:retrieval_benchmarks",
-        "//plugins:utils",
+        "//tests/compatibility:utils",
         "@pip//pydantic",
     ],
 )
@@ -47,8 +47,8 @@ py_test(
         ":business_retrieval",
         ":retrieval_benchmark",
         "//machine-learning/scribe/python/galadril_scribe",
-        "//plugins:utils",
-        "//plugins/tests:mail_fixture",
+        "//tests/compatibility:utils",
+        "//tests/compatibility:mail_fixture",
     ],
 )
 
@@ -888,7 +888,7 @@ py_library(
     testonly = True,
     srcs = ["pipeline_authoring.py"],
     imports = ["."],
-    data = ["//plugins:mail_ontology_source"],
+    data = ["//tests/compatibility:stage_mail.gol"],
     deps = [":e2e_assertions", ":e2e_clients", ":e2e_environment", ":gol_authoring", "@pip//pytest"],
 )
 
@@ -1179,8 +1179,6 @@ pipeline_e2e_test(
 )
 
 _PENGOLO_BROWSER_DATA = [
-    "//plugins:law",
-    "//plugins:recours_contentieux_administratif",
     "dashboard/live.spec.ts",
     "dashboard/wire.ts",
     "dashboard/package-lock.json",
@@ -1196,6 +1194,7 @@ pipeline_e2e_test(
     vision = True,
     tags = ["periodic"],
     deps = [
+        "//tests/compatibility:recours_contentieux_administratif",
         ":chatbot_support",
         ":empirical_scenario_support",
         ":gateway_scenario",
@@ -1215,6 +1214,7 @@ pipeline_e2e_test(
     vision = True,
     tags = ["benchmark", "manual"],
     deps = [
+        "//tests/compatibility:recours_contentieux_administratif",
         ":chatbot_support",
         ":empirical_scenario_support",
         ":gateway_scenario",
@@ -1245,7 +1245,6 @@ py_test(
         "//front/dashboard:tests/extension-ui.spec.ts",
         "//front/dashboard:tests/graphql-fixture.ts",
         "//front/dashboard:tests/marketplace.spec.ts",
-        "//plugins:utils_manifest",
     ],
     exec_properties = DOCKER_E2E_TEST_EXEC_PROPERTIES,
     legacy_create_init = False,
@@ -1262,11 +1261,8 @@ pipeline_e2e_test(
         "dashboard/gol-live.spec.ts",
         "dashboard/package-lock.json",
         "dashboard/package.json",
-        "//plugins:law",
-        "//plugins:recours_contentieux_administratif",
-        "//plugins:utils",
     ],
-    deps = [":e2e_assertions", ":e2e_authentication", ":e2e_browser", ":e2e_clients"],
+    deps = ["//tests/compatibility:recours_contentieux_administratif", "//tests/compatibility:utils", ":e2e_assertions", ":e2e_authentication", ":e2e_browser", ":e2e_clients"],
 )
 
 pipeline_e2e_test(
@@ -1316,9 +1312,9 @@ py_library(
     imports = ["."],
     data = [
         "credential_probe.cjs",
-        "//plugins/tests:administrative_approval_fixture",
-        "//plugins/tests:law_approval_fixture",
-        "//plugins/tests:utils_approval_fixture",
+        "//tests/compatibility:stage_administrative-approval.json",
+        "//tests/compatibility:stage_law-approval.json",
+        "//tests/compatibility:stage_utils-approval.json",
     ],
     deps = [
         ":e2e_clients",
@@ -1328,9 +1324,9 @@ py_library(
         ":plugin_application",
         "//platform/plugin_runtime:instances",
         "//platform/plugin_sdk",
-        "//plugins:law",
-        "//plugins:recours_contentieux_administratif",
-        "//plugins:utils",
+        "//tests/compatibility:law",
+        "//tests/compatibility:recours_contentieux_administratif",
+        "//tests/compatibility:utils",
         "@pip//httpx",
         "@pip//pydantic",
     ],
@@ -1350,8 +1346,8 @@ py_library(
         ":official_applications",
         ":pengolo_library",
         "//platform/plugin_sdk",
-        "//plugins:recours_contentieux_administratif",
-        "//plugins:utils",
+        "//tests/compatibility:recours_contentieux_administratif",
+        "//tests/compatibility:utils",
         "@pip//pydantic",
     ],
 )
@@ -1377,9 +1373,9 @@ pipeline_e2e_test(
         ":pengolo_library",
         ":pengolo_support",
         "//platform/plugin_runtime:instances",
-        "//plugins:law",
-        "//plugins:recours_contentieux_administratif",
-        "//plugins:utils",
+        "//tests/compatibility:law",
+        "//tests/compatibility:recours_contentieux_administratif",
+        "//tests/compatibility:utils",
         "@pip//httpx",
     ],
 )
@@ -1398,7 +1394,7 @@ pipeline_e2e_test(
         ":gateway_scenario",
         ":official_applications",
         ":pengolo_library",
-        "//plugins:recours_contentieux_administratif",
+        "//tests/compatibility:recours_contentieux_administratif",
         "//tests/e2e/law_document:native_pleading",
         "@pip//httpx",
     ],
@@ -1426,7 +1422,7 @@ pipeline_e2e_test(
         "//platform/plugin_runtime:instances",
         "//platform/plugin_sdk",
         "//platform/proposal_worker",
-        "//plugins:utils",
+        "//tests/compatibility:utils",
         "@pip//httpx",
         "@pip//pydantic",
     ],
@@ -1620,3 +1616,20 @@ pipeline_e2e_test(
 )
 
 scientific_tests()
+
+py_test(
+    name = "packaged_application_test",
+    srcs = ["test_packaged_application.py"],
+    main = "test_packaged_application.py",
+    legacy_create_init = False,
+    data = [
+        ":compose_runtime_configuration",
+        "//infrastructure/gol:configuration",
+        "//tests/e2e/fixtures:fixtures",
+    ],
+    deps = [
+        ":e2e_environment",
+        "//platform/plugin_sdk",
+        "//tests/compatibility:applications",
+    ],
+)
