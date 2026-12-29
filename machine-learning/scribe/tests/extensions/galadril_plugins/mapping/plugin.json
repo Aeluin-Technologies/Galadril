@@ -1,0 +1,66 @@
+{
+  "id": "mapping",
+  "version": "1.0.0",
+  "capabilities": [
+    {
+      "id": "mapping.skill.land",
+      "plugin_id": "mapping",
+      "plugin_version": "1.0.0",
+      "name": "Land",
+      "description": "Synthetic survey contract",
+      "parameters_schema": {
+        "type": "object"
+      },
+      "kind": "skill",
+      "targets": [
+        "scribe"
+      ],
+      "execution_profile": {
+        "contexts": [
+          {
+            "id": "mapping.land",
+            "name": "Land",
+            "privacy": "pseudonymized",
+            "instructions": "Use released survey measurements only."
+          }
+        ],
+        "requires_context": "mapping.land",
+        "isolation": "sealed"
+      }
+    },
+    {
+      "id": "mapping.skill.ocean",
+      "plugin_id": "mapping",
+      "plugin_version": "1.0.0",
+      "name": "Ocean",
+      "description": "Synthetic survey contract",
+      "parameters_schema": {
+        "type": "object"
+      },
+      "kind": "skill",
+      "targets": [
+        "scribe"
+      ],
+      "execution_profile": {
+        "contexts": [
+          {
+            "id": "mapping.ocean",
+            "name": "Ocean",
+            "privacy": "pseudonymized",
+            "instructions": "Use released survey measurements only."
+          }
+        ],
+        "requires_context": "mapping.ocean",
+        "isolation": "sealed"
+      }
+    }
+  ],
+  "bindings": {
+    "mapping.skill.land": {
+      "skill": "land.md"
+    },
+    "mapping.skill.ocean": {
+      "skill": "ocean.md"
+    }
+  }
+}

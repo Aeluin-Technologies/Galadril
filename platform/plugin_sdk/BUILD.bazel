@@ -3,7 +3,7 @@ load("@rules_python//python:defs.bzl", "py_library", "py_test")
 
 py_library(
     name = "plugin_sdk",
-    srcs = glob(["src/**/*.py"]),
+    srcs = glob(["src/**/*.py"], exclude = ["src/galadril_plugin_sdk/scribe.py"]),
     imports = ["src"],
     visibility = ["//visibility:public"],
     deps = [
@@ -22,4 +22,37 @@ py_test(
         ":plugin_sdk",
         "@pip//pydantic",
     ],
+)
+
+py_test(
+    name = "pipeline_test",
+    srcs = ["pipeline_test.py"],
+    deps = [
+        ":plugin_sdk",
+        "//platform/pipeline/src/galadril_pipeline",
+        "//platform/pipeline/src/galadril_pipeline/config",
+    ],
+)
+
+py_test(
+    name = "scribe_test",
+    srcs = ["scribe_test.py"],
+    deps = [":scribe", "@pip//pydantic_ai_slim"],
+)
+
+py_library(
+    name = "scribe",
+    srcs = ["src/galadril_plugin_sdk/scribe.py"],
+    imports = ["src"],
+    visibility = ["//visibility:public"],
+    deps = [":plugin_sdk", "@pip//httpx", "@pip//pydantic", "@pip//pydantic_ai_slim"],
+)
+
+exports_files(["manifest-v1.schema.json"])
+
+py_test(
+    name = "wire_schema_test",
+    srcs = ["wire_schema_test.py"],
+    data = ["manifest-v1.schema.json"],
+    deps = [":plugin_sdk", "@pip//pydantic"],
 )

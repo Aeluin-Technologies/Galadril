@@ -1,4 +1,4 @@
-"""An unavailable legal MCP cannot terminate the native agent's tool loop."""
+"""An unavailable survey MCP cannot terminate the native agent's tool loop."""
 
 import unittest
 from collections.abc import AsyncIterator
@@ -6,7 +6,7 @@ from collections.abc import AsyncIterator
 import httpx
 from galadril_pipeline.capabilities import Capability
 from galadril_plugin_runtime import PluginRegistry
-from galadril_plugins.recours_contentieux_administratif.research.piste_tools import (
+from galadril_plugins.environmental_observatory.tools import (
     research_tools,
 )
 from galadril_scribe.contracts import ModelConfig, RunRequest, Settings
@@ -21,7 +21,7 @@ class _GatewayRequest(BaseModel):
     operation: str
 
 
-class LegalAvailabilityTest(unittest.IsolatedAsyncioTestCase):
+class SurveyAvailabilityTest(unittest.IsolatedAsyncioTestCase):
     async def test_disabled_mcp_allows_web_fallback_and_a_completed_response(
         self,
     ) -> None:
@@ -35,7 +35,7 @@ class LegalAvailabilityTest(unittest.IsolatedAsyncioTestCase):
             if operation == "mcp_delegate":
                 return httpx.Response(503)
             return httpx.Response(
-                200, json={"content": "Public legal source", "sources": []}
+                200, json={"content": "Public survey source", "sources": []}
             )
 
         async def respond(
@@ -52,12 +52,12 @@ class LegalAvailabilityTest(unittest.IsolatedAsyncioTestCase):
                 name = next(
                     tool.name
                     for tool in info.function_tools
-                    if tool.name.endswith("search_official_law")
+                    if tool.name.endswith("search_archive")
                 )
                 yield {
                     0: DeltaToolCall(
                         name=name,
-                        json_args='{"provider":"legifrance","query":"vice de procédure"}',
+                        json_args='{"provider":"archive","query":"sampling"}',
                     )
                 }
             elif len(returned) == 1:
@@ -65,22 +65,22 @@ class LegalAvailabilityTest(unittest.IsolatedAsyncioTestCase):
                 yield {
                     0: DeltaToolCall(
                         name="web_search",
-                        json_args='{"query":"vice de procédure"}',
+                        json_args='{"query":"sampling"}',
                     )
                 }
             else:
-                self.assertIn("Public legal source", str(returned[-1].content))
-                yield "The legal API is unavailable. I continued using authorized public web research."
+                self.assertIn("Public survey source", str(returned[-1].content))
+                yield "The survey API is unavailable. I continued using authorized public web research."
 
         descriptor = Capability.model_validate(
             {
-                "id": "fixture.mcp.legal",
-                "plugin_id": "fixture",
+                "id": "environmental_observatory.mcp.research",
+                "plugin_id": "environmental_observatory",
                 "plugin_version": "1.0.0",
                 "kind": "mcp",
                 "targets": ["scribe"],
-                "name": "Official legal research",
-                "description": "Optional legal provider",
+                "name": "Official survey research",
+                "description": "Optional survey provider",
                 "parameters_schema": {"type": "object"},
             }
         )

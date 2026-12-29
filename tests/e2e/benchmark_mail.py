@@ -22,9 +22,8 @@ from galadril_plugins.utils.models import (
 )
 from galadril_plugins.utils.store import MailError, MailStore
 from galadril_plugins.utils.sync.collection import collect
+from mail_fixture import IMAPServer, LocalAccount, certificates
 from pydantic import SecretStr
-
-from plugins.tests.mail_fixture import IMAPServer, LocalAccount, certificates
 
 
 @dataclass(frozen=True)

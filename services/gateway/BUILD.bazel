@@ -267,6 +267,7 @@ rust_test(
     name = "gateway_test",
     size = "large",
     compile_data = glob(["tests/support/**/*.rs"]) + [
+        "@extension_contracts//:example_mail.gol",
         "//platform/eskg/postgres:schema.sql",
         "//platform/ingestion/catalog:catalog.json",
         "//platform/pipeline/tests:fixtures/embedding_profile.json",
@@ -277,7 +278,6 @@ rust_test(
         "//infrastructure/gol:configuration",
         "//platform/registry:tests/support/memory.rs",
         "//platform/vision/src/galadril_vision/connectors/postgres:sql/005_execution_lease_fence.sql",
-        "//plugins:mail_ontology_source",
         "//schemas:postgres_gateway_schema",
         "//schemas/spicedb:cedar_contextual_constraints",
         "//schemas/spicedb:spicedb_contract",
@@ -285,6 +285,9 @@ rust_test(
         "//tests/e2e/fixtures/prism:samples_gol",
         "tests/fixtures/saml-metadata.xml",
     ],
+    rustc_env = {
+        "CONTRACT_MAIL_GOL": "$(location @extension_contracts//:example_mail.gol)",
+    },
     crate = ":gateway",
     data = [":model_tls_peer"],
     exec_properties = DOCKER_TEST_EXEC_PROPERTIES,
@@ -391,4 +394,14 @@ filegroup(
     name = "execution_boundary_sources",
     srcs = ["src/adapters/outbound/inspection/quarantine.rs"],
     visibility = ["//tests/architecture:__pkg__"],
+)
+
+filegroup(
+    name = "passive_contract_consumers",
+    testonly = True,
+    srcs = [
+        "BUILD.bazel",
+        "tests/support/gol_effects/fixtures.rs",
+    ],
+    visibility = ["//tests/compatibility:__pkg__"],
 )

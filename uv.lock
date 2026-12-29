@@ -25,12 +25,10 @@ members = [
     "galadril-mcp-service",
     "galadril-ontology",
     "galadril-pipeline",
-    "galadril-plugin-contentieux-judiciaire",
-    "galadril-plugin-law",
-    "galadril-plugin-recours-contentieux-administratif",
+    "galadril-plugin-clients",
     "galadril-plugin-runtime",
     "galadril-plugin-sdk",
-    "galadril-plugin-utils",
+    "galadril-proposal-worker",
     "galadril-registry-api",
     "galadril-scribe",
     "vision",
@@ -1855,7 +1853,7 @@ dev = [
 
 [[package]]
 name = "galadril-mcp-core"
-version = "0.1.0"
+version = "0.1.1"
 source = { editable = "platform/mcp" }
 dependencies = [
     { name = "httpx" },
@@ -1878,7 +1876,7 @@ requires-dist = [
 
 [[package]]
 name = "galadril-mcp-service"
-version = "0.1.0"
+version = "0.2.1"
 source = { editable = "services/mcp" }
 dependencies = [
     { name = "galadril-mcp-core" },
@@ -1955,80 +1953,45 @@ requires-dist = [
 ]
 
 [[package]]
-name = "galadril-plugin-contentieux-judiciaire"
-version = "0.4.0"
-source = { editable = "plugins/contentieux_judiciaire" }
+name = "galadril-plugin-clients"
+version = "0.1.2"
+source = { editable = "platform/plugin_clients" }
 dependencies = [
-    { name = "galadril-plugin-law" },
-    { name = "galadril-plugin-sdk" },
-    { name = "pydantic" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "galadril-plugin-law", editable = "plugins/law" },
-    { name = "galadril-plugin-sdk", editable = "platform/plugin_sdk" },
-    { name = "pydantic", specifier = ">=2.13.4" },
-]
-
-[[package]]
-name = "galadril-plugin-law"
-version = "0.4.0"
-source = { editable = "plugins/law" }
-dependencies = [
-    { name = "galadril-plugin-sdk" },
-    { name = "pydantic" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "galadril-plugin-sdk", editable = "platform/plugin_sdk" },
-    { name = "pydantic", specifier = ">=2.13.4" },
-]
-
-[[package]]
-name = "galadril-plugin-recours-contentieux-administratif"
-version = "0.4.0"
-source = { editable = "plugins/recours_contentieux_administratif" }
-dependencies = [
-    { name = "galadril-mcp-core" },
     { name = "galadril-pipeline" },
-    { name = "galadril-plugin-law" },
     { name = "galadril-plugin-sdk" },
     { name = "httpx" },
-    { name = "mcp" },
     { name = "opentelemetry-api" },
     { name = "pydantic" },
-    { name = "pydantic-ai-slim" },
 ]
 
 [package.optional-dependencies]
-scribe = [
-    { name = "galadril-scribe" },
+credentials = [
+    { name = "cryptography" },
+]
+mcp = [
+    { name = "galadril-mcp-core" },
 ]
 
 [package.metadata]
 requires-dist = [
-    { name = "galadril-mcp-core", editable = "platform/mcp" },
+    { name = "cryptography", marker = "extra == 'credentials'", specifier = ">=46.0.7" },
+    { name = "galadril-mcp-core", marker = "extra == 'mcp'", editable = "platform/mcp" },
     { name = "galadril-pipeline", editable = "platform/pipeline" },
-    { name = "galadril-plugin-law", editable = "plugins/law" },
     { name = "galadril-plugin-sdk", editable = "platform/plugin_sdk" },
-    { name = "galadril-scribe", marker = "extra == 'scribe'", editable = "machine-learning/scribe" },
     { name = "httpx", specifier = ">=0.28.1" },
-    { name = "mcp", specifier = ">=2.3,<3" },
     { name = "opentelemetry-api", specifier = ">=1.45.2,<2" },
     { name = "pydantic", specifier = ">=2.13.4" },
-    { name = "pydantic-ai-slim", specifier = "==2.62.0" },
 ]
-provides-extras = ["scribe"]
+provides-extras = ["credentials", "mcp"]
 
 [[package]]
 name = "galadril-plugin-runtime"
-version = "0.1.0"
+version = "0.2.1"
 source = { editable = "platform/plugin_runtime" }
 dependencies = [
     { name = "cryptography" },
     { name = "galadril-pipeline" },
+    { name = "galadril-plugin-clients", extra = ["credentials"] },
     { name = "galadril-plugin-sdk" },
     { name = "httpx" },
     { name = "opentelemetry-api" },
@@ -2042,18 +2005,19 @@ dependencies = [
 requires-dist = [
     { name = "cryptography", specifier = ">=46.0.7" },
     { name = "galadril-pipeline", editable = "platform/pipeline" },
+    { name = "galadril-plugin-clients", extras = ["credentials"], editable = "platform/plugin_clients" },
     { name = "galadril-plugin-sdk", editable = "platform/plugin_sdk" },
     { name = "httpx", specifier = ">=0.28.1" },
     { name = "opentelemetry-api", specifier = ">=1.45.2,<2" },
-    { name = "opentelemetry-exporter-otlp-proto-grpc", specifier = ">=1.45.2,<2" },
-    { name = "opentelemetry-sdk", specifier = ">=1.45.2,<2" },
+    { name = "opentelemetry-exporter-otlp-proto-grpc", specifier = ">=1.45.2,<1.46" },
+    { name = "opentelemetry-sdk", specifier = ">=1.45.2,<1.46" },
     { name = "pydantic", specifier = ">=2.13.4" },
     { name = "structlog", specifier = ">=25.5.0" },
 ]
 
 [[package]]
 name = "galadril-plugin-sdk"
-version = "0.1.0"
+version = "0.2.1"
 source = { editable = "platform/plugin_sdk" }
 dependencies = [
     { name = "galadril-pipeline" },
@@ -2061,46 +2025,37 @@ dependencies = [
     { name = "pydantic" },
 ]
 
+[package.optional-dependencies]
+scribe = [
+    { name = "httpx" },
+    { name = "pydantic-ai-slim" },
+]
+
 [package.metadata]
 requires-dist = [
     { name = "galadril-pipeline", editable = "platform/pipeline" },
+    { name = "httpx", marker = "extra == 'scribe'", specifier = ">=0.28.1" },
     { name = "jsonschema", specifier = ">=4.26.0" },
     { name = "pydantic", specifier = ">=2.13.4" },
+    { name = "pydantic-ai-slim", marker = "extra == 'scribe'", specifier = "==2.62.0" },
 ]
+provides-extras = ["scribe"]
 
 [[package]]
-name = "galadril-plugin-utils"
-version = "1.1.0"
-source = { editable = "plugins/utils" }
+name = "galadril-proposal-worker"
+version = "0.1.1"
+source = { editable = "platform/proposal_worker" }
 dependencies = [
-    { name = "cryptography" },
-    { name = "dnspython" },
-    { name = "fastapi" },
     { name = "galadril-pipeline" },
     { name = "galadril-plugin-runtime" },
-    { name = "galadril-plugin-sdk" },
-    { name = "httpx" },
-    { name = "markdown-it-py" },
-    { name = "opentelemetry-api" },
     { name = "pydantic" },
-    { name = "structlog" },
-    { name = "uvicorn" },
 ]
 
 [package.metadata]
 requires-dist = [
-    { name = "cryptography", specifier = ">=46.0.7" },
-    { name = "dnspython", specifier = ">=2.9.2,<3" },
-    { name = "fastapi", specifier = ">=0.115,<1" },
     { name = "galadril-pipeline", editable = "platform/pipeline" },
     { name = "galadril-plugin-runtime", editable = "platform/plugin_runtime" },
-    { name = "galadril-plugin-sdk", editable = "platform/plugin_sdk" },
-    { name = "httpx", specifier = ">=0.28.1" },
-    { name = "markdown-it-py", specifier = ">=4,<5" },
-    { name = "opentelemetry-api", specifier = ">=1.45.2,<2" },
     { name = "pydantic", specifier = ">=2.13.4" },
-    { name = "structlog", specifier = ">=25.5.0" },
-    { name = "uvicorn", specifier = ">=0.34,<1" },
 ]
 
 [[package]]
@@ -2133,7 +2088,7 @@ dependencies = [
     { name = "galadril-ontology" },
     { name = "galadril-pipeline" },
     { name = "galadril-plugin-runtime" },
-    { name = "galadril-plugin-sdk" },
+    { name = "galadril-plugin-sdk", extra = ["scribe"] },
     { name = "google-re2" },
     { name = "httpx" },
     { name = "matplotlib" },
@@ -2166,7 +2121,7 @@ requires-dist = [
     { name = "galadril-ontology", editable = "platform/ontology" },
     { name = "galadril-pipeline", editable = "platform/pipeline" },
     { name = "galadril-plugin-runtime", editable = "platform/plugin_runtime" },
-    { name = "galadril-plugin-sdk", editable = "platform/plugin_sdk" },
+    { name = "galadril-plugin-sdk", extras = ["scribe"], editable = "platform/plugin_sdk" },
     { name = "google-re2", specifier = "==1.1.20251105" },
     { name = "httpx", specifier = ">=0.28,<1" },
     { name = "matplotlib", specifier = ">=3.11,<4" },

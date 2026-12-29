@@ -116,11 +116,11 @@ def skill() -> WorkflowSkill:
 
 
 @pytest.mark.anyio
-async def test_legal_workers_are_scoped_and_defense_sees_only_shared_exhibits() -> (
+async def test_survey_workers_are_scoped_and_defense_sees_only_shared_exhibits() -> (
     None
 ):
-    defense = "recours_contentieux_administratif.skill.partie-adverse"
-    civil = "law.judiciaire.skill.research"
+    defense = "environmental_observatory.skill.reviewer"
+    civil = "terrain.inland.skill.research"
     configured = TeamDefinition(
         id="user.team.case",
         name="Case review",
@@ -141,7 +141,7 @@ async def test_legal_workers_are_scoped_and_defense_sees_only_shared_exhibits() 
         instructions = info.instructions or ""
         context = str(messages) + instructions
         assert "FOREIGN_PERSONAL_CONTEXT" not in context
-        if "Voici la requête" in context:
+        if "Reviewer survey notes" in context:
             visited.add("defense")
             assert "COMMUNICATED_EXHIBIT" in context
             assert not info.function_tools
@@ -211,14 +211,14 @@ async def test_legal_workers_are_scoped_and_defense_sees_only_shared_exhibits() 
         capability=Capability.model_validate(
             {
                 "id": civil,
-                "plugin_id": "law",
+                "plugin_id": "terrain",
                 "execution_profile": {
-                    "requires_context": "law.judiciaire",
+                    "requires_context": "terrain.inland",
                     "contexts": [
                         {
-                            "id": "law.judiciaire",
-                            "name": "Contentieux judiciaire",
-                            "aliases": ["judiciaire"],
+                            "id": "terrain.inland",
+                            "name": "Terrain",
+                            "aliases": ["inland"],
                         }
                     ],
                 },
@@ -234,7 +234,7 @@ async def test_legal_workers_are_scoped_and_defense_sees_only_shared_exhibits() 
     )
     async with httpx.AsyncClient() as client:
         manifest = _JSON_OBJECT.validate_json(
-            files("galadril_plugins.recours_contentieux_administratif")
+            files("galadril_plugins.environmental_observatory")
             .joinpath("plugin.json")
             .read_bytes()
         )
@@ -247,7 +247,9 @@ async def test_legal_workers_are_scoped_and_defense_sees_only_shared_exhibits() 
                 context = _json_mapping(item)
                 context["privacy"] = "standard"
         foundation = _JSON_OBJECT.validate_json(
-            files("galadril_plugins.law").joinpath("plugin.json").read_bytes()
+            files("galadril_plugins.survey")
+            .joinpath("plugin.json")
+            .read_bytes()
         )
         registry = PluginRegistry.from_manifests([foundation, manifest])
         runtime = Runtime(
@@ -261,7 +263,7 @@ async def test_legal_workers_are_scoped_and_defense_sees_only_shared_exhibits() 
             {
                 "prompt": "PRIVATE_PROMPT",
                 "capability": "a" * 64,
-                "execution_context": "recours_contentieux_administratif.administratif",
+                "execution_context": "environmental_observatory.observations",
                 "team": configured,
                 "project_instructions": "PRIVATE_PROJECT",
                 "user_instructions": "FOREIGN_PERSONAL_CONTEXT",
@@ -273,7 +275,7 @@ async def test_legal_workers_are_scoped_and_defense_sees_only_shared_exhibits() 
                 "defense_attachment_indices": [0],
             }
         )
-        for branch in (None, "law.judiciaire", "law.penal"):
+        for branch in (None, "terrain.inland", "terrain.coast"):
             with pytest.raises(ValueError, match="execution context"):
                 runtime.select_model(
                     request.model_copy(update={"execution_context": branch})
@@ -303,7 +305,7 @@ def test_delegated_team_cannot_select_trusted_implementations() -> None:
     payload = _JSON_OBJECT.validate_json(team().model_dump_json())
     payload["id"] = "user.team.watch"
     agent = _json_mapping(_json_array(payload["agents"])[0])
-    agent["implementation_id"] = "law.agent.privileged"
+    agent["implementation_id"] = "terrain.agent.privileged"
     request_payload = {
         "prompt": "Watch",
         "capability": "a" * 64,
@@ -380,7 +382,7 @@ async def test_delegated_team_uses_registered_plugin_skills_without_registration
                     AgentDefinition(
                         id="legal",
                         mission="Research case law",
-                        skill_ids=("law.skill.missing",),
+                        skill_ids=("terrain.skill.missing",),
                     ),
                 )
             }
@@ -1073,7 +1075,11 @@ def test_team_definitions_bound_work_and_reject_authority_fields() -> None:
             TeamDefinition.model_validate(team().model_dump() | updates)
     with pytest.raises(ValidationError):
         AgentDefinition.model_validate(
-            {"id": "news", "mission": "Watch", "tool_ids": ("law.mcp.admin",)}
+            {
+                "id": "news",
+                "mission": "Watch",
+                "tool_ids": ("terrain.mcp.admin",),
+            }
         )
     with pytest.raises(ValidationError):
         WorkflowSkill(capability=skill().capability, instructions="x" * 32769)
@@ -1126,7 +1132,7 @@ async def test_plugin_native_agent_preserves_structured_output_and_validators() 
             AgentDefinition(
                 id="email",
                 mission="Extract email metadata",
-                implementation_id="utils.agent.email",
+                implementation_id="recorder.agent.email",
             ),
         ),
     )
@@ -1136,7 +1142,7 @@ async def test_plugin_native_agent_preserves_structured_output_and_validators() 
             client,
             model=scripted_model(response),
             teams=(configured,),
-            agent_bindings={"utils.agent.email": NativeAgentBinding(native)},
+            agent_bindings={"recorder.agent.email": NativeAgentBinding(native)},
         )
         chunks = [
             chunk
@@ -1304,7 +1310,7 @@ async def test_unknown_native_agent_binding_rejected_during_composition() -> (
             AgentDefinition(
                 id="email",
                 mission="Extract metadata",
-                implementation_id="utils.agent.missing",
+                implementation_id="recorder.agent.missing",
             ),
         ),
     )

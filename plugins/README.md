@@ -1,10 +1,8 @@
-# Official plugins
+# Extension contracts and generic launchers
 
-[Law](law/src/galadril_plugins/law/README.md),
-[French administrative litigation](recours_contentieux_administratif/src/galadril_plugins/recours_contentieux_administratif/README.md),
-[civil and criminal litigation](contentieux_judiciaire/src/galadril_plugins/contentieux_judiciaire/README.md)
-and [Utils](../docs/src/operations/utils_email.md)
-are independently buildable distributions. Each owns its manifest, implementations and domain resources.
+The host starts with an empty inventory. The [independent distributions](https://github.com/Aeluin-Technologies/plugins/blob/d1119500d0db2c7cb33c297aa92eb5229941c138/README.md)
+own their implementations, images, approvals and operator overlays.
+Select a reviewed release explicitly. A published release grants no tenant access.
 The [Plugin SDK](../platform/plugin_sdk) owns the shared contracts. The
 [plugin runtime](../platform/plugin_runtime) discovers installed
 `galadril_plugins/<id>/plugin.json` resources, validates the selected inventory
@@ -77,8 +75,8 @@ See [publication order and migration](../docs/src/architecture/plugin-ontologies
 
 A model contribution targeting Scribe uses a `model` binding whose factory takes
 its shared `httpx.AsyncClient` and returns
-`galadril_scribe.plugins.RegisteredModel(model, config)`. `model` is a native
-PydanticAI Model; `config` is a Scribe `ModelConfig` describing its provider and
+`galadril_plugin_sdk.scribe.RegisteredModel(model, config)`. `model` is a native
+PydanticAI Model; `config` is a `galadril_plugin_sdk.scribe.ModelConfig` describing its provider and
 public model name. Its capability ID becomes its unique Scribe model alias.
 Aliases cannot collide with configured models. Such models are available to
 conversations, document extraction and native SLM branch routing, including its
@@ -99,7 +97,7 @@ origin pipeline/revision while commands stay bound to the root execution.
 
 ## Authorized input delivery
 
-`galadril_plugin_runtime.ingestion.IngestionClient` provides the upload protocol
+`galadril_plugin_clients.ingestion.IngestionClient` provides the upload protocol
 for a connector. Construct it once with deployment-owned `IngestionSettings`, a
 shared HTTP client and an async token provider. The provider is called for each
 Gateway mutation to permit credential rotation. Supply the authenticated public
@@ -119,11 +117,11 @@ The source selector can also match content type.
 
 ## Deploying a worker
 
-Use BuildBuddy to build `//plugins:images` for the amd64 and arm64 Utils
-worker and `//plugins:recours_contentieux_administratif_mcp_images` for the optional French administrative MCP service.
-The corresponding publication targets are `//plugins:push_utils` and
-`//plugins:push_recours_contentieux_administratif_mcp`. Core image publication is independent. Install
-reviewed manifest and schema resources through the chosen plugin overlay.
+Build and verify worker images in the owning distribution. Keep the base
+deployment independent of their registry. For development, install selected
+overlays as private files under `.local` and declare them in `extensions.json`.
+Follow the [operator instructions](https://github.com/Aeluin-Technologies/plugins/blob/d1119500d0db2c7cb33c297aa92eb5229941c138/README.md#local-operator-overlays).
+The generic `//plugins:proposal_worker` launcher has no bundled applications.
 
 Run the following command on BuildBuddy to render an example deployment.
 
@@ -144,7 +142,7 @@ connector responsibilities.
 
 Use the Gateway endpoint approved for the connector's credentials. The
 standard public ingestion client uses Gateway's authenticated ingress.
-The optional Utils worker uses the pinned private extension bridge.
+Managed connectors can use the pinned private extension bridge.
 Configure outbound access to the intended service, storage and OTLP
 collector through the deployment network policy. Give the worker a
 narrowly scoped account and keep auth material outside the package.

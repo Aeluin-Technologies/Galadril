@@ -250,7 +250,7 @@ class ComposeModelTest(unittest.TestCase):
             pin,
         )
 
-    def test_utils_ui_reuses_studio_and_mounts_only_operator_configuration(
+    def test_extension_reuses_studio_and_mounts_only_operator_configuration(
         self,
     ) -> None:
         path = "infrastructure/docker/docker-compose.yaml"
@@ -264,11 +264,11 @@ class ComposeModelTest(unittest.TestCase):
             path,
             profiles=(),
             environment=environment,
-            overlays=("infrastructure/docker/utils-email.yaml",),
+            overlays=("infrastructure/docker/tests/extension-survey.yaml",),
         )
         self.assertEqual(installed["studio"]["image"], base["studio"]["image"])
-        self.assertNotIn("utils-email", base)
-        self.assertIn("utils-email", installed)
+        self.assertNotIn("survey", base)
+        self.assertIn("survey", installed)
         self.assertNotIn(
             "EXTENSION_TRUSTED_UI_DIR",
             mapping(installed["gateway"]["environment"]),
@@ -345,33 +345,12 @@ class ComposeModelTest(unittest.TestCase):
             bootstrap = Bootstrap(root)
             asyncio.run(bootstrap.initialize())
             environment = root / ".local/dev/compose.env"
-            tracking = root / ".local/dev/utils-email/private/tracking-key"
-            catalog = (
-                root / ".local/dev/utils-email/executable-capabilities.json"
-            )
-            self.assertFalse(tracking.exists())
-            self.assertFalse(catalog.exists())
-            bootstrap.update_environment({"GALADRIL_DEV_UTILS": "1"})
-            asyncio.run(bootstrap.initialize())
-            self.assertEqual(load_json(catalog), {"capabilities": []})
-            self.assertEqual(
-                load_json(catalog.parent / "extension-services.json"),
-                {"version": 1, "services": []},
-            )
-            operator_catalog = (
-                b'{"capabilities":[], "legacy_capabilities":[]}\n'
-            )
-            catalog.write_bytes(operator_catalog)
-            initial, tracking_key = (
-                environment.read_bytes(),
-                tracking.read_bytes(),
-            )
+            self.assertFalse((root / ".local/extensions.json").exists())
+            self.assertFalse((root / ".local/dev/utils-email").exists())
+            initial = environment.read_bytes()
             asyncio.run(bootstrap.initialize())
             self.assertEqual(environment.read_bytes(), initial)
-            self.assertEqual(tracking.read_bytes(), tracking_key)
-            self.assertEqual(catalog.read_bytes(), operator_catalog)
             self.assertEqual(environment.stat().st_mode & 0o777, 0o600)
-            self.assertEqual(tracking.stat().st_mode & 0o777, 0o600)
             deployment = _render_services(
                 "infrastructure/docker/docker-compose.yaml",
                 profiles=("local-auth",),

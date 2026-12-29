@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "id": "survey",
+  "version": "1.0.0",
+  "capabilities": [],
+  "bindings": {},
+  "ontologies": [
+    {
+      "id": "survey.core",
+      "name": "core",
+      "version": "1.0.0",
+      "files": [
+        "core.gol"
+      ],
+      "requires_plugins": {}
+    },
+    {
+      "id": "survey.measurements",
+      "name": "measurements",
+      "version": "1.0.0",
+      "files": [
+        "measurements.gol"
+      ],
+      "requires_plugins": {
+        "sensor": "1.0.0"
+      }
+    }
+  ]
+}

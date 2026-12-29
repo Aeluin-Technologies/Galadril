@@ -1,0 +1,24 @@
+# gazelle:ignore
+load("@rules_python//python:defs.bzl", "py_binary", "py_library")
+
+py_library(
+    name = "proposal_worker",
+    srcs = glob(["src/**/*.py"], exclude = ["src/galadril_proposal_worker/__main__.py"]),
+    imports = ["src"],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//platform/pipeline/src/galadril_pipeline",
+        "//platform/plugin_runtime",
+        "//platform/vision/execution_adapter/galadril_execution_adapter:execution_protocol",
+        "@pip//pydantic",
+    ],
+)
+
+py_binary(
+    name = "worker",
+    srcs = ["src/galadril_proposal_worker/__main__.py"],
+    main = "src/galadril_proposal_worker/__main__.py",
+    legacy_create_init = False,
+    visibility = ["//visibility:public"],
+    deps = [":proposal_worker"],
+)

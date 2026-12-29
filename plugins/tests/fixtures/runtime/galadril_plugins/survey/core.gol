@@ -1,0 +1,3 @@
+ontology survey.core version "1.0.0" {
+    entity Sample { field name: String; }
+}

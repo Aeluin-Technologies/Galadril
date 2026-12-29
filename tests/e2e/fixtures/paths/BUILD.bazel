@@ -19,7 +19,7 @@ py_library(
     deps = [
         "//platform/plugin_runtime",
         "//platform/plugin_sdk",
-        "//plugins:proposal_worker_lib",
+        "//platform/proposal_worker",
         "@pip//pydantic",
     ],
 )
