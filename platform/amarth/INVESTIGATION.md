@@ -65,8 +65,43 @@ establish overlap, exchangeability or the accuracy of numerical estimates.
 Apply the same checks to input bytes before signing and when reopening
 the predecessor under the current authority. Earlier projections including
 conditional profile 5 remain historical records. They lack the required
-joint set and must be recomputed to start a new checked chain. Only study
-cache keys advance to generation 20.
+joint set and must be recomputed to start a new checked chain.
+
+## Vision selection checks and cache reuse
+
+Before cache lookup, Vision rejects repeated names within a state's
+`scalar_names` and any scalar named `confidence` when the state already
+supplies that field at the top level. Both would let one reading overwrite
+another during projection. This check also applies to ordinary discovery.
+Separate observations may still contribute to the same time bucket.
+
+For a fresh investigation, Vision pins the ordered scalar roster before
+analysis. Before writing a successful run, `study_summary` checks the
+serialized report against that pin and the admitted request, then calls
+`amarth.study.verify_selection` on the validated report and the same window.
+It rechecks the window bounds, bucket duration and roster, rebuilds each
+unshifted grid in plan order and compares the combined evidence digest.
+After lag alignment it compares each proposal's scale, graph, sample count
+and ordered complete-case position digest, including invalidated graphs.
+Independent panels retain original record and unit positions through
+filtering and truncation. A mismatch raises `GolDenied` in Vision before
+publication, even if the report's own commitment was recomputed.
+
+Investigation cache keys advance from generation 20 to 21. Discovery keys
+stay at 19. A generation 20 success cannot satisfy a new investigation
+lookup. On a hit Vision reauthorizes the signed success for the current
+scope and key without refitting or replaying the stored selection. An
+explicit predecessor still follows its own admission checks. Neither a
+revision nor a cache key change rechecks the parent's original observations
+or upgrades historical records.
+
+The replay shares Amarth's projection code and checks the selection the
+plan requires. It cannot prove which rows a provider consumed or reproduce
+its estimates. The v1 Analytics projection and signed study remain on the
+existing Vision path. [ESKG v2 recovery](../vision/science/README.md)
+requires a separately verified dossier for the same study and tenant,
+the original execution binding and live authority over the journal.
+Selection verification alone grants no journal admission or write.
 
 ## Bounded planning on an authorized revision
 
