@@ -1620,3 +1620,16 @@ pipeline_e2e_test(
 )
 
 scientific_tests()
+
+pipeline_e2e_test(
+    name = "study_recovery_authority_test",
+    src = "//platform/vision/science/live:study_recovery_authority.py",
+    intake = True,
+    vision = True,
+    tags = ["manual"],
+    deps = _STUDY_DEPS + [
+        ":e2e_assertions",
+        "//platform/vision/science/live:checkpoint",
+        "@pip//psycopg",
+    ],
+)

@@ -1,0 +1,22 @@
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
+
+py_library(
+    name = "checkpoint",
+    testonly = True,
+    srcs = ["study_checkpoint.py"],
+    imports = ["."],
+    visibility = ["//tests/e2e:__pkg__"],
+)
+
+py_test(
+    name = "checkpoint_test",
+    size = "small",
+    srcs = ["checkpoint_test.py"],
+    legacy_create_init = False,
+    deps = [":checkpoint"],
+)
+
+exports_files(
+    ["study_recovery_authority.py"],
+    visibility = ["//tests/e2e:__pkg__"],
+)
