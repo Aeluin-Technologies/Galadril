@@ -22,6 +22,7 @@ py_library(
     visibility = [
         "//benchmarks/science/cooperation/audits:__pkg__",
         "//benchmarks/science/cooperation/batching:__pkg__",
+        "//benchmarks/science/cooperation/matched:__pkg__",
     ],
     testonly = True,
     srcs = ["projection.py"],

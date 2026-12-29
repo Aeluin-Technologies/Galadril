@@ -127,6 +127,7 @@ py_library(
     visibility = [
         "//benchmarks/science/cooperation:__pkg__",
         "//benchmarks/science/cooperation/audits:__pkg__",
+        "//benchmarks/science/cooperation/matched:__pkg__",
     ],
     deps = [":provider", "@pip//pydantic", "@pip//scikit_learn"],
 )
