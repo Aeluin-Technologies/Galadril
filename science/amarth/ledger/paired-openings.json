@@ -1,0 +1,114 @@
+{
+  "version": "paired-transcode/v1",
+  "source": "3fe2382473824a13385bb3214c2f9f3116e6c560",
+  "tree": "b16d4aa70d8df344e09a62639a1dd95a4339b712",
+  "ordered_openings": [
+    {
+      "phase": "protocol",
+      "sha256": {
+        "../bb/adapt-static.bbstatus": "6d5e87b1c22bef9d6f3842c08478cb591afd3a15a4988ecac11a2cc7480958ab",
+        "../bb/adapt-static/adapt_blind/digests.tsv": "6184de0248b35cac1ea9b7921d059a62875d8c42436a46c16d6286cafe98aef6",
+        "../bb/adapt-static/adapt_fit/digests.tsv": "9cc4adae4405aaa07fb7df9bb6d5a10578d5e44fa7f13aced01dc14a5123cae6",
+        "../integration/benchmarks/science/cooperation/ADAPTIVE.md": "f7243c3c7a4ead3ddbe1b735e7597ae603749d613f7a23b0b58dbe00537d7aaf",
+        "../integration/benchmarks/science/cooperation/adapt_policy.py": "633b668e9b4483e0a5f338f047822b3a3d8857c759018af16ec17df1ebd18580",
+        "adapt-control.py": "9ea28042638e7508d4f3b4de37fbbe02f796585a9f00ef6478dd0c47569bad60",
+        "adapt-generate/generate.py": "83fdf497a8a1cc6530054270e131ef5e201d38c2737df6adbe68b1a6e9da7987",
+        "adapt-generate/generate_test.py": "7d4b5450b5d7b2c953e6bf02e1e7112bffea361ebf665b88b2c1e0374c0e4beb",
+        "adapt-grade/check_release.py": "eaffe12fc04bca9d5f5d07a7770bb2c05bba01c8566619780e66dd4236e8b31c",
+        "adapt-grade/companion.py": "cd36ccca6d5344b720d8c29d526df8f58b0988a39a9f99177af4500ab52c6153",
+        "adapt-grade/companion_test.py": "71519ca25966e6a136ef7f8b2fae7b82f78ce6b3303e3bb702a2bc983656973f",
+        "adapt-grade/grade.py": "f4492e120076b5d4f641e65539f3599f6d9f1b38790896e51af1694a24c27e91",
+        "adapt-grade/grade_test.py": "d841314317b2622665383d8dbded3bf0a89182560f2cbc304d7df4f338294f1a",
+        "adapt-grade/release.py": "90310e52e7df6c1f074f05396bad41fa017d1ebdcff70792c5d3d4bb073cdd86",
+        "adapt-grade/release_test.py": "32c7c3deac6aae80ddad4c235a4dc6ecb77cac3e1ff0bb3f02d59c8c536ab111",
+        "adapt-grade/verify_grade.py": "758801d7c60bcc0bfe13939662adde1738ef244e57a3b5d083b38c03dc56c912",
+        "adapt-grade/verify_policy.py": "3547ce989308fa9514881f2224398f2d14e274f7214a69e4dd257e66105d4a8b",
+        "adapt-grade/verify_posterior.py": "d8a40bddbc17ea4df86eb7717c09e7477d7eaab3af2242d1f28c86b710acbdfe",
+        "paired/custody/seed": "28f594311d9a009add6e92852e21430b2131cdf3f4de256fe0e991f49ca4d2b4"
+      }
+    },
+    {
+      "phase": "inputs",
+      "sha256": {
+        "adapt-blind-0.patch": "f03bf5bbe341c65c52f430ca39cb45323f43b6d1c15c5d2f2ec0bea3ece405d3",
+        "adapt-blind-1.patch": "c1fa1e6ffa262a447063939544163e5ca67be922d388b1ed8f3ad9fb9b7fb8ac",
+        "adapt-blind-2.patch": "30472d1cefb0ebebea3f277edeec373108ddefe24a70c4119558362f9d1a098c",
+        "adapt-blind-3.patch": "ffb5affc4be7b802f5b1ac47d27179c86f3a11c008ca458e14167ae5203475bc",
+        "paired/blind-0.raw": "cfbbca4cdc1bffea4862f168266c8b257d4b924f414ab3fed0acb0d6d84c5598",
+        "paired/blind-1.raw": "b073d209bcd0ae1a4ac084ee7df4278cd216396cf09081aa8b2d2aa386849c8e",
+        "paired/blind-2.raw": "2e40f4e2c4434f407ed24f4ae7b9f774e67dbff48791e2556099905393342376",
+        "paired/blind-3.raw": "e63e06b337cab3186e583b569cbacb68474151967209eef741a6328e27c0d546",
+        "paired/blind-check.json": "1011ebbbf0f4198fa9eaffac469d12a372fdb319b2e4db892cb705c853baaad9",
+        "paired/custody/0.input": "654642393121cf5378795b7283b521833a27b825558d74a393fb6d45a6910bfe",
+        "paired/custody/1.input": "6cf319043be3e9eef196f310ac91b368e1015988b7a7e5461c19c1718396ef97",
+        "paired/custody/2.input": "adc86fc348192b5366376460c126b85951f6c02538ea433622519d7046c3d630",
+        "paired/custody/3.input": "beaaf376a9c5a84eb8b383989905565941ec9e4585cb70c25120ad084f7aa30e",
+        "paired/custody/responses.jsonl": "ff1829e0fee8f0402235d0222afa38273e6c6f7c03afb4c1473c024ba0a6a40b",
+        "paired/custody/truth.jsonl": "f3d65d8d6deedd4d17e5f97b6dfaf2be370c6fb0befd5d8919697bcb772cf910"
+      }
+    },
+    {
+      "phase": "scores",
+      "sha256": {
+        "../bb/adapt-blind-0/adapt_blind/digests.tsv": "982b0a6727ea57965d56866e8b3314b8cc42144599aabb27ba482e109e94e316",
+        "../bb/adapt-blind-1/adapt_blind/digests.tsv": "27b227cb1736644830c72384f1aaa792e6ff30aa6e1a5493b7bd0d03654bc038",
+        "../bb/adapt-blind-2/adapt_blind/digests.tsv": "9115eee633c2c3461b51b64b9aa7274ce08d83ee962490b3f2022f3c4e99cb1b",
+        "../bb/adapt-blind-3/adapt_blind/digests.tsv": "d1b1bbbc8dcb2286abbe1d5010843e28aaf64e968dfe19be206ac17440959ff9",
+        "adapt-grade-cost.py": "6321d7b46fe67c02030e3fa5c078dd554251662204bfbb62efb27024cb36ca5f",
+        "paired/all_scores.jsonl": "bd9b95a486f6fcd0aa868870a57cca43a9d11f73615e2343a2d4cbd735ccf14f",
+        "paired/blind-receipts.json": "f3ccd952f98066e91c3b678aec07369e4961751134ad040d7f66f90079e4ef5f",
+        "paired_join.py": "29549d4ad1c8c92d2572265c2ab83057690fec304d0e8fff11af4836451b4bb3"
+      }
+    },
+    {
+      "phase": "forecasts",
+      "sha256": {
+        "paired/check-forecasts.json": "90e1cddf7347d07d06a38fc24913aed4ae94d50da785da26bc10660ca87f93ff",
+        "paired/forecasts.jsonl": "d702a76a4dfd43175408c7c6ab08f32ef7e90d8e541c95abd49e3b1d2859d94b",
+        "paired/weights.jsonl": "f5f2e11ddb9a80b5d1096ef757d54ceffa14fe5686b0d89041e5322768d77be7"
+      }
+    },
+    {
+      "phase": "responses",
+      "sha256": {
+        "adapt-fit-0.patch": "27b506df54b74bebbdf8cc69538b944ac9432fe26dd77fa10a57b90f61842619",
+        "adapt-fit-1.patch": "89c15b98c735485440f0eb08513516eaf0ac4b817a4bf0b8286a878850ca4587",
+        "adapt-fit-2.patch": "294ee38ae734eb9f432eac6f31e7fad3fb4c2775cfd0341faafccdcd7faf5975",
+        "adapt-fit-3.patch": "013bbcfc08fa69a3517fb949c641714ed1b50fa1cb81de36c024524ebf9f5121",
+        "paired/fit-0.raw": "8aea3a7c4c81d722ca12fb6008f3b11f1d8f7a51318e495e457123e4aec141c4",
+        "paired/fit-1.raw": "f37bd73b5775abddecb6d479a6e4bedddc426e230b6ef8fd2b8629da50ecdb4f",
+        "paired/fit-2.raw": "39b390fc6c5be225303b5efce8bebbc39a44521c1329fb27d05f62dc0713603d",
+        "paired/fit-3.raw": "3eee700bfdf9082d00405a8b0279865ad482f03cfd23176013c0e46939c2ae33",
+        "paired/fit-check.json": "201323629790d8e346f61990377c8e5b9f28613e661680da12d957622e3794c6"
+      }
+    },
+    {
+      "phase": "estimates",
+      "sha256": {
+        "../bb/adapt-fit-0/adapt_fit/digests.tsv": "83b93f46d49b88a3f5fc248a9f811fe12f060fc55d007190e1cc2e9837be997b",
+        "../bb/adapt-fit-1/adapt_fit/digests.tsv": "18be81f6c7b0c4d0dfa9b850a0f897ee334ef673c2691c47dd5bdb65ea1ea043",
+        "../bb/adapt-fit-2/adapt_fit/digests.tsv": "b74617089ddae74bac1c1a3110f2d52235ad6fe6d30adca7e3fdd7368ebc0966",
+        "../bb/adapt-fit-3/adapt_fit/digests.tsv": "42842c1cfc3915fcbc8ddaadebfb0f1303ede7701a1f8bbf9259ef7cff5b92a3",
+        "paired/check-posteriors.json": "7b4fd208cb8cc3bf5e63151c4662f4520b2402d7a8e49462c851dd421e2d21d0",
+        "paired/cost-check.json": "c118f9a5c3d8f3ac78600126ca5f76f521f5c4565bff266e37b6e97d1489538b",
+        "paired/fit-receipts.json": "54c91c26d6565a3448844056b1dab8eab39c279d829a54c5359becefa2d81285",
+        "paired/results.jsonl": "1648beb37441a65c492fdbab0375113bd932d5e3288f7a53682ec77ee60b69d6"
+      }
+    },
+    {
+      "phase": "grades",
+      "sha256": {
+        "paired/calibration.csv": "3f103eced01f3d71bb8a44b48311463e08d8f8642d4476b64711caf8b2ec41d9",
+        "paired/common_costs.csv": "d15cf1e6675f0c6cc109f046b7dd06b1e5c45890c3487334436e824ea0b61ff8",
+        "paired/contrasts.csv": "0bde2cb085f0375d5d7da3eb2b230be943d5a107e10011e80ad699c0e6471d0d",
+        "paired/costs.csv": "386e8b5271b288f65be174dd0cf3e0953e8c3eda333ec082b39d31eea5d0780e",
+        "paired/distances.csv": "bd893dbaa3f1567b3b4821148037e3695449c6474e8a4b7705c2cc6d92482770",
+        "paired/independent-grade.txt": "748c97731b42dba4b347de212a3b03e3946f9d56261e828bda74f661f17bcf78",
+        "paired/mean_weights.csv": "1d34035e55e50416f4a3b60fb96d5a066a622592e055ba8d1079f08250ac71e4",
+        "paired/panels.csv": "5420f1ce401f75f6fa98d9c76bb2281bb30a0d94761603ab571a6fa903e0f5e5",
+        "paired/summary.csv": "c9c297e523333f5db71a4c144367f296770a310c659fcc7078e5c5776e3cb9a9",
+        "paired/verdict.json": "582d31154f6699e1631f5fe6706e500fc050fff7fe9881d07019e76919bbd3f1"
+      }
+    }
+  ]
+}
