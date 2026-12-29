@@ -1954,7 +1954,7 @@ requires-dist = [
 
 [[package]]
 name = "galadril-plugin-clients"
-version = "0.1.1"
+version = "0.1.2"
 source = { editable = "platform/plugin_clients" }
 dependencies = [
     { name = "galadril-pipeline" },
