@@ -50,6 +50,13 @@ class ScoresTest(unittest.TestCase):
             self.assertNotEqual(scores.empirical[i], scores.exact[i])
             self.assertNotEqual(scores.direct[i], scores.exact[i])
 
+    def test_parity_and_score_bounds_fail_closed(self) -> None:
+        scores = compare(_WIRE, _REQUESTS, _EVIDENCE)
+        with self.assertRaisesRegex(ValueError, "disagree"):
+            replace(scores, flat=scores.direct)
+        with self.assertRaisesRegex(ValueError, "Invalid"):
+            replace(scores, empirical=(float("nan"), *scores.empirical[1:]))
+
     def test_complete_ordered_batch_required(self) -> None:
         first = _WIRE[: _WIRE.index(_REQUESTS[1].prefix())]
         for wire, requests, evidence in (

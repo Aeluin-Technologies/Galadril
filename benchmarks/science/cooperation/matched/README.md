@@ -44,3 +44,22 @@ the fifth length-prefixed wire of the first environment. Require refusal
 on truncation, substitution, duplicate or reordered inputs, changed receipt
 data, nonfinite probabilities or wrong booking count. This is a fixed
 regression fixture, with no validation or test access.
+
+## Reproduction details
+
+The first line of projected.jsonl has SHA-256
+`972a9b57f9e02bd7df31b0ebd3311f969d2afa99308382ed1d40fc7fc9568667`
+without the line terminator. Use project with the verified pilot role
+dictionary and corresponding history from decisions.jsonl. For each
+challenge booking, use the three ordered comparison pins and the frozen
+triad_reader reference values in binary pattern order. Use the original
+model digest, booking pin and sampler tape as in triad_reader.requests.
+Serialize the request tuple with Pydantic TypeAdapter.dump_json.
+The wire is the raw fifth payload from wires.bin after its four-byte
+big-endian length. Both files store zlib-compressed bytes in base64.
+The regression pins the decompressed bytes separately before decoding.
+
+In that fixed example the maximum absolute difference between the flat
+polynomial and exhaustive LI was 2.23e−16 or smaller. The maximum absolute
+difference between empirical frequency and exhaustive LI was 0.027334
+rounded to six decimals. These are control observations only.
