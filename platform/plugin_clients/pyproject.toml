@@ -1,6 +1,6 @@
 [project]
 name = "galadril-plugin-clients"
-version = "0.1.1"
+version = "0.1.2"
 requires-python = ">=3.13"
 dependencies = [
     "galadril-plugin-sdk>=0.2,<0.3",

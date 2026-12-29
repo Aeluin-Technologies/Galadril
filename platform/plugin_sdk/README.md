@@ -280,3 +280,17 @@ and result contracts, toolset declarations and a structural interface to the
 host task graph. Scribe owns scheduling, accounting, checkpoints and execution.
 Ordering a task does not release its output. Supply explicit input IDs to share
 reviewed artifacts. Keep delegated credentials out of prompts and tool schemas.
+
+## Wire contract for manifest consumers
+
+[Manifest v1](manifest-v1.schema.json) is the Draft 2020-12 structural
+projection of `PluginManifest`. The projection is usable without importing
+Python or running a service. It describes the accepted JSON structure.
+Runtime checks for ownership, dependency resolution, scoped resources,
+policy and activation remain mandatory. A schema match grants no authority.
+
+Export the projection from the exact SDK version under review. Serialize
+`PluginManifest.model_json_schema()` as sorted, indented UTF-8 JSON.
+Review compatibility before changing the versioned projection and run
+`//platform/plugin_sdk:wire_schema_test` on BuildBuddy. Supply verified
+bytes to consumers together with the SDK wheel.

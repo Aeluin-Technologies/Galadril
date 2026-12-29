@@ -47,3 +47,12 @@ py_library(
     visibility = ["//visibility:public"],
     deps = [":plugin_sdk", "@pip//httpx", "@pip//pydantic", "@pip//pydantic_ai_slim"],
 )
+
+exports_files(["manifest-v1.schema.json"])
+
+py_test(
+    name = "wire_schema_test",
+    srcs = ["wire_schema_test.py"],
+    data = ["manifest-v1.schema.json"],
+    deps = [":plugin_sdk", "@pip//pydantic"],
+)
