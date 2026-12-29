@@ -21,43 +21,57 @@ def require_study_text(value: object) -> str:
     return value
 
 
+def _recipient(
+    scope: CausalScope, body: Mapping[str, object]
+) -> tuple[str, str, UUID]:
+    """Bind the one expected Kafka transfer before requesting a live permit."""
+    (entry,) = require_sequence(body["effects"], "dispatch effects")
+    effect = require_mapping(entry, "dispatch")
+    binding = require_mapping(effect["handoff"], "recipient")
+    source = require_study_text(body["sourceObjectId"])
+    if (
+        body["tenantId"] != scope.tenant
+        or body["pipelineId"] != scope.pipeline
+        or body["blockId"] != scope.step
+        or binding["blockId"] != scope.step
+        or not source.startswith(f"raw:{scope.tenant}/")
+        or effect["target"] != scope.target
+        or effect["operation"] != "transfer"
+        or effect["destination"] != "kafka"
+        or effect["purpose"] != "pipeline_dispatch"
+    ):
+        raise AssertionError("Unexpected causal handoff")
+    return (
+        require_study_text(body["pipelineRevisionId"]),
+        source,
+        UUID(require_study_text(binding["commandId"])),
+    )
+
+
 async def run_adjusted_study(
     scenario: GatewayScenario,
 ) -> tuple[Handoff, str, str]:
     """Return handoff, entity and cache key after verifying the signed projection."""
-    captured: list[Handoff] = []
+    scope = CausalScope()
+    requested = False
+    captured: list[tuple[str, str, UUID, object]] = []
 
     async def dispatch(
         phase: str, body: Mapping[str, object]
     ) -> Mapping[str, object]:
+        nonlocal requested
+        if phase != "effect" or "effects" not in body:
+            return await scenario.environment.worker_request(phase, body)
+        if requested:
+            raise AssertionError("Unexpected causal handoff")
+        revision, source, command = _recipient(scope, body)
+        requested = True
         reply = await scenario.environment.worker_request(phase, body)
-        if phase == "effect" and "effects" in body:
-            (entry,) = require_sequence(body["effects"], "dispatch effects")
-            effect = require_mapping(entry, "dispatch")
-            binding = require_mapping(effect["handoff"], "recipient")
-            (proof,) = require_sequence(reply.get("receipts"), "handoff")
-            scope = CausalScope()
-            if (
-                body["tenantId"] != scope.tenant
-                or body["pipelineId"] != scope.pipeline
-                or body["blockId"] != scope.step
-                or binding["blockId"] != scope.step
-                or effect["target"] != scope.target
-                or reply.get("allowed") is not True
-            ):
-                raise AssertionError("Unexpected causal handoff")
-            captured.append(
-                Handoff(
-                    scope.tenant,
-                    scope.pipeline,
-                    require_study_text(body["pipelineRevisionId"]),
-                    scope.step,
-                    require_study_text(body["sourceObjectId"]),
-                    scope.target,
-                    UUID(require_study_text(binding["commandId"])),
-                    require_study_text(proof),
-                )
-            )
+        if reply.get("allowed") is not True:
+            raise AssertionError("Unexpected causal handoff")
+        # The client owns settlement. Return even a malformed grant so its
+        # receipt check runs inside the client's permit cleanup block.
+        captured.append((revision, source, command, reply.get("receipts")))
         return reply
 
     def evidence(index: int) -> dict[str, float]:
@@ -106,6 +120,17 @@ async def run_adjusted_study(
         dispatch,
         evidence=evidence,
     )
-    (handoff,) = captured
+    ((revision, source, command, receipts),) = captured
+    (proof,) = require_sequence(receipts, "handoff")
+    handoff = Handoff(
+        scope.tenant,
+        scope.pipeline,
+        revision,
+        scope.step,
+        source,
+        scope.target,
+        command,
+        require_study_text(proof),
+    )
     await project_study(scenario, entity, signed)
     return handoff, entity, require_study_text(signed["cache_key"])
