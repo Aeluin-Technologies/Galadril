@@ -71,6 +71,16 @@ pub trait CommitGuard: Send + Sync {
     async fn recheck(&self, previous: Option<&Instance>) -> Result<()>;
 }
 
+/// The use case binds the independently authenticated checkpoint to
+/// its role in the active instance history.
+pub enum ProjectionRecovery {
+    /// Recover the current answer only at the settled publication frontier.
+    Current([u8; 32]),
+    /// Verify the prior cut as input to a correction. The historical
+    /// result cannot be released as the current answer.
+    Predecessor([u8; 32]),
+}
+
 /// Private, host-admitted projection. The principal is independent of the
 /// owner. A supplied anchor requires exact recovery, never recreation.
 pub struct Projection<'a> {
@@ -80,7 +90,7 @@ pub struct Projection<'a> {
     pub current: &'a Instance,
     pub authority: [u8; 32],
     pub predecessor: [u8; 32],
-    pub recover: Option<[u8; 32]>,
+    pub recover: Option<ProjectionRecovery>,
     pub state: std::sync::Arc<eskg_gol::maintenance::State>,
 }
 
