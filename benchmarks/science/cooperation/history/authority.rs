@@ -68,7 +68,7 @@ impl HistoryAuthority for Recipient<'_> {
 
     fn admit(&self, context: HistoryContext<'_>) -> Result<(), Error> {
         if context.journal.scope() != (TENANT, DOMAIN) ||
-            !std::ptr::eq(context.request, &self.request)
+            !std::ptr::eq(context.request, &raw const self.request)
         {
             return Err(Error::Denied);
         }
