@@ -106,7 +106,7 @@ def challenged(left: Roster, right: Roster) -> bool:
         wins += int(delta > 0)
         losses += int(delta < 0)
     n = wins + losses
-    return 20 * sum(comb(n, k) for k in range(wins, n + 1)) <= 2**n
+    return 20 * sum(comb(n, k) for k in range(wins, n + 1)) <= (1 << n)
 
 
 def project(data: Projected, mandate: Mandate) -> dict[str, Roster]:

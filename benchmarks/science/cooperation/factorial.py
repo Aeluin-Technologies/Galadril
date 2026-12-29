@@ -7,7 +7,7 @@ from statistics import fmean, variance
 from science.metrics import Comparison
 from science.metrics import paired as resample
 
-ARMS = ("A", "AG", "AE", "AL", "AGE", "AGL", "AEL", "AGEL")
+ARMS: tuple[str, ...] = ("A", "AG", "AE", "AL", "AGE", "AGL", "AEL", "AGEL")
 _CHANNELS = ("G", "E", "L", "GE", "GL", "EL", "GEL")
 
 
