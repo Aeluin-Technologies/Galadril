@@ -6,7 +6,7 @@ from hashlib import sha256
 from pydantic import TypeAdapter
 from science.cooperation.linker import prepare
 from science.cooperation.matched.scores import Scores, compare
-from science.cooperation.projection import Projected
+from science.cooperation.projection import Projected, identical_inputs
 from science.cooperation.seal import Block
 from science.registers.flat import Flat, train_flat
 from science.registers.provider import Provider, train
@@ -41,7 +41,7 @@ class Inspector:
         block: Block,
         receipt: bytes,
         wires: dict[str, bytes],
-    ) -> dict[str, Scores]:
+    ) -> tuple[dict[str, Scores], dict[str, Scores]]:
         """Check each occurrence, including duplicate draws, before grading.
 
         The caller already bound block order to the sealed input. A complete
@@ -79,4 +79,16 @@ class Inspector:
                 scores["exact"] = result.exact
         if scores != block.scores:
             raise ValueError("Decisions disagree with the verified scores")
-        return matched
+        common: dict[str, Scores] = {}
+        if "AGEL" in evidence:
+            for name, alternative in identical_inputs(
+                data, prepared.mandate
+            ).items():
+                if alternative != rosters["matched"]:
+                    raise ValueError("Different allowed booking roster")
+                common[name] = compare(
+                    wires["AGEL"],
+                    requests(alternative, self.model),
+                    evidence["AGEL"],
+                )
+        return matched, common

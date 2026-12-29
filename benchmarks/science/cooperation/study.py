@@ -103,10 +103,10 @@ def _retain(
                 archive.write(len(raw).to_bytes(4, "big") + raw)
                 digests[arm] = sha256(raw).hexdigest()
             evidence = _read(home / f"{block.source}.json", 1024 * 1024)
-            extra = inspector.inspect(
+            extra, common = inspector.inspect(
                 _FRAME.validate_json(frame, strict=True), block, evidence, wires
             )
-            views.append(selectors(block, extra))
+            views.append(selectors(block, extra, common))
             header = json.dumps([block.source, digests]).encode()
             entries.write(b"[" + header + b"," + evidence + b"]\n")
 

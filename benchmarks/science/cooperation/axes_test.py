@@ -16,7 +16,13 @@ class SelectorTest(unittest.TestCase):
         rows = {k: (sampled if k.endswith("L") else flat) for k in NAMES}
         block = Block("a" * 64, "b" * 64, "c" * 64, False, rows, {}, {})
         extra = {k: Scores((0.125,) * 24, flat, sampled, flat) for k in GRID}
-        views = selectors(block, extra)
+        common = dict.fromkeys(GRID, extra["AGE"])
+        with self.assertRaises(ValueError):
+            selectors(block, extra, {"AGE": extra["AGE"]})
+        changed = {**common, "AG": replace(extra["AGE"], direct=(0.375,) * 24)}
+        with self.assertRaises(ValueError):
+            selectors(block, extra, changed)
+        views = selectors(block, extra, common)
         self.assertEqual(set(views), set(EXPERIMENT))
         for arm in ARMS:
             self.assertEqual(views[arm], rows[arm])
@@ -31,14 +37,14 @@ class SelectorTest(unittest.TestCase):
             {**extra, "A": replace(extra["A"], empirical=flat)},
         ):
             with self.assertRaises(ValueError):
-                selectors(block, bad)
+                selectors(block, bad, common)
         missing = replace(
             block,
             scores={k: v for k, v in rows.items() if k != "AL"},
             refusals={"AL": "provider_error"},
         )
         rejected = selectors(
-            missing, {k: v for k, v in extra.items() if k != "A"}
+            missing, {k: v for k, v in extra.items() if k != "A"}, common
         )
         self.assertNotIn("AL", rejected)
         self.assertNotIn("A_exact", rejected)
