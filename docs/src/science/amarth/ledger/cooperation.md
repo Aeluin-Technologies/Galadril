@@ -1048,3 +1048,26 @@ conditional decomposition, respectively, are
 `1719d608bcc2a68ad2f0b56e5ddf0163ac65a13e93f09621b2267de1c156a67f`
 and `3e74a59deda295df2d92bf97b6fb8ef8734065a7063e3b494fc7ccba2135a1f3`.
 No production path or benchmark protocol changed.
+
+## Closing the paired policy study
+
+The last JVM service supplement on `5ffb5b34134ecc4c57fe0d7b214e96da505859b1`
+[passed](https://app.buildbuddy.io/invocation/f7024006-bcbb-421a-801d-05478e0cf663).
+The sealed multi-invocation inventory counts 699 passed and three adverse
+outcomes among 702 workspace labels. The original workspace did not
+complete successfully. The joint and technical receipts have SHA-256
+`f9fa8aac3eeaecbad414289730cfd103763409796d4616a965423d4a656f47b5`
+and `df020359505e7d7cd3d14ab4b6e9990156c53f443561ccc19afc69975320622e`.
+
+The [paired results](../../../../../benchmarks/science/cooperation/ADAPTIVE_RESULTS.md)
+close a different, single-use study of uncertain assignment in 4,000
+environments. [The seven releases](paired-openings.json) preserve the
+phase order. Two comparisons cleared .02 against the fixed historical
+rule. Their one-sided lower bounds were .053775 and .038473. Both
+candidates missed coverage and the adaptive candidate also fell below
+the calibration band for false declarations. Neither historical odds
+after current audit nor the incremental LI contribution cleared the
+margin. Better linkage calibration still increased capped effect loss.
+The apparent benefit concentrates in an audited reversal of source
+reliability. No memory of structural mechanisms was tested here.
+The policy family is closed. No activation or new holdout is justified.
