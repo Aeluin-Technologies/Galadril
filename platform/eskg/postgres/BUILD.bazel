@@ -4,7 +4,7 @@ load("//benchmarks/science:worker.bzl", "REFERENCE_WORKER")
 load("//build:testing.bzl", "DOCKER_TEST_EXEC_PROPERTIES")
 load("//build/quality:rust.bzl", "engineering_rust_docs")
 
-exports_files(["schema.sql"], visibility = ["//database:__pkg__", "//platform/vision/science:__pkg__"])
+exports_files(["schema.sql"], visibility = ["//database:__pkg__", "//platform/vision/science:__pkg__", "//services/gateway:__pkg__"])
 
 rust_library(
     name = "postgres",

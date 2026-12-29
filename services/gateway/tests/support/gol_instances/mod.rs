@@ -4,6 +4,7 @@ mod concurrency;
 mod fixture;
 mod imports;
 mod isolation;
+mod knowledge;
 mod migration;
 mod persistence;
 mod references;
