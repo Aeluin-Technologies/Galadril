@@ -314,3 +314,10 @@ for `check_summary.json` and
 `9a9da2e23e9568fd2499c6d89c8d077be61eee348e3ee7b77dbf88ce58d47e3a`
 for `sensitivity_summary.json`. The pinned upstream ranking and deterministic
 alias order require no additional random seed.
+
+## Imperfect inspections
+
+The separate [open inspection protocol](OPEN_INSPECTION.md) and
+[results](OPEN_INSPECTION_RESULTS.md) preserve both controls above, compare
+matched noisy readings and keep omitted mechanisms visible. Two incorrect
+readings out of three overturned all 13 supported membership determinations.
