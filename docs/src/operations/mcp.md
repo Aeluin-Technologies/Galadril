@@ -50,7 +50,7 @@ The root CI publication target includes `//services/mcp:push`.
 Build `//services/mcp:images` on BuildBuddy. The normal Compose configuration
 includes the read-only unprivileged Workspace MCP service through
 `infrastructure/docker/mcp.yaml`. To serve Law, deploy its reviewed MCP image
-and the optional `infrastructure/docker/law-provider.yaml` overlay. Configure
+and the optional [law-provider.yaml](https://github.com/Aeluin-Technologies/plugins/blob/d1119500d0db2c7cb33c297aa92eb5229941c138/plugins/recours_contentieux_administratif/deploy/compose/law-provider.yaml) overlay. Configure
 each enabled namespace with its existing path and registered OAuth audience.
 The `/law/mcp` namespace requires the Law provider and its authorization
 configuration.

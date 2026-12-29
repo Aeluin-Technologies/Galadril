@@ -18,6 +18,7 @@ py_library(
         "//machine-learning/galadril-inference/src/galadril_model_client",
         "//platform/plugin_runtime",
         "//platform/plugin_sdk",
+        "//platform/plugin_sdk:scribe",
         "//platform/mcp:galadril_mcp_core",
         "//platform/ontology/src/galadril_ontology",
         "@pip//cryptography",

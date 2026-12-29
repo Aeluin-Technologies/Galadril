@@ -1,0 +1,15 @@
+# Restrict every exported contract to a test-only target.
+[
+    filegroup(
+        name = "example_" + path,
+        srcs = [path],
+        testonly = True,
+        visibility = [
+            "@//platform/ingestion/bronze:__pkg__",
+            "@//platform/registry:__pkg__",
+            "@//services/gateway:__pkg__",
+            "@//tests/compatibility:__pkg__",
+        ],
+    )
+    for path in glob(["*.avsc", "*.gol", "*.json"])
+]

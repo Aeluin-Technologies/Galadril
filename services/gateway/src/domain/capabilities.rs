@@ -488,7 +488,7 @@ mod tests {
     #[test]
     fn capabilities_reject_duplicate_ids_unknown_fields_and_versions()
     -> Result<()> {
-        let item = json!({"id":"law.algorithm.timeline","plugin_id":"law","plugin_version":"1.0.0","kind":"algorithm","targets":["pipeline","scribe"],"name":"Timeline","description":"Analyze chronology","parameters_schema":{"type":"object"}});
+        let item = json!({"id":"survey.algorithm.timeline","plugin_id":"survey","plugin_version":"1.0.0","kind":"algorithm","targets":["pipeline","scribe"],"name":"Timeline","description":"Analyze chronology","parameters_schema":{"type":"object"}});
         let valid = json!({"schema_version":1,"capabilities":[item]});
         CapabilityCatalog::parse(&serde_json::to_vec(&valid)?)?;
         for invalid in [
@@ -539,7 +539,7 @@ mod contribution_tests {
     #[test]
     fn capabilities_user_skills_and_model_constraints_roundtrip() -> Result<()>
     {
-        let item = json!({"id":"user.skill.research","origin":"user","plugin_id":null,"plugin_version":null,"kind":"skill","execution":"declared","targets":["scribe"],"name":"Research","description":"Research workflow","parameters_schema":{"type":"object"},"compatibility":{"allowed_models":["legal"],"requires":["law.mcp.research"]}});
+        let item = json!({"id":"user.skill.research","origin":"user","plugin_id":null,"plugin_version":null,"kind":"skill","execution":"declared","targets":["scribe"],"name":"Research","description":"Research workflow","parameters_schema":{"type":"object"},"compatibility":{"allowed_models":["legal"],"requires":["survey.mcp.research"]}});
         let parse = |item: serde_json::Value| {
             CapabilityCatalog::parse(&serde_json::to_vec(
                 &json!({"schema_version":1,"capabilities":[item]}),
@@ -556,8 +556,8 @@ mod contribution_tests {
         parse(bound)?;
         for update in [
             json!({"origin":"plugin"}),
-            json!({"plugin_id":"law"}),
-            json!({"id":"law.skill.research"}),
+            json!({"plugin_id":"survey"}),
+            json!({"id":"survey.skill.research"}),
             json!({"compatibility":{"allowed_models":["legal","legal"]}}),
             json!({"compatibility":{"requires":["user.skill.research"]}}),
         ] {

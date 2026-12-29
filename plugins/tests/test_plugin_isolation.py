@@ -31,14 +31,14 @@ def ontology_identifiers(
 
 _ALLOWLIST_CASES: list[tuple[str, set[str]]] = [
     ("", set()),
-    ("law", {"law"}),
-    ("recours_contentieux_administratif", set()),
+    ("survey", {"survey"}),
+    ("analysis", set()),
     (
-        "law,recours_contentieux_administratif",
-        {"law", "recours_contentieux_administratif"},
+        "survey,analysis",
+        {"survey", "analysis"},
     ),
-    ("law,contentieux_judiciaire", {"law", "contentieux_judiciaire"}),
-    ("utils", {"utils"}),
+    ("survey,forecast", {"survey", "forecast"}),
+    ("sensor", {"sensor"}),
 ]
 
 
@@ -64,14 +64,14 @@ def test_a_misspelled_allowlist_fails_before_discovery(
         PluginRegistry.discover()
 
 
-def test_correspondence_contract_requires_utils_without_disabling_law(
+def test_measurement_contract_requires_sensor_without_disabling_survey(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    for selection, expected in (("law,utils", True), ("law", False)):
+    for selection, expected in (("survey,sensor", True), ("survey", False)):
         monkeypatch.setenv("GALADRIL_PLUGIN_ALLOWLIST", selection)
         available = ontology_identifiers(PluginRegistry.discover(), "id")
-        assert ("law.correspondence" in available) == expected
-        assert "law.socle" in available
+        assert ("survey.measurements" in available) == expected
+        assert "survey.core" in available
 
 
 def manifest(identifier: str, *, model: bool = False) -> PluginManifest:

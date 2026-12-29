@@ -86,7 +86,7 @@ Set `ingestion_block` to a direct streaming consumer with the default
 entry point. Set the block's `params.gol_transfer_symbol_key` to the
 declared symbol. Another consumer of
 the same topic does not inherit the upload. For an existing Utils mailbox,
-use the generator in `plugins/utils/deploy/ingestion.py`, bind the resulting
+use the [distribution generator](https://github.com/Aeluin-Technologies/plugins/blob/d1119500d0db2c7cb33c297aa92eb5229941c138/plugins/utils/deploy/ingestion.py), bind the resulting
 source to the approved consumer and republish. An installation grant on
 `gol-authoring/<installation>` permits editor operations only. Physical
 objects require their own journal entries and resource permissions.

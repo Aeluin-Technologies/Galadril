@@ -24,7 +24,11 @@ from pydantic import BaseModel, ConfigDict, SecretStr
 from .files import BootstrapError, locked, private_directory, read, write
 from .identity import WORKLOADS, certificates
 from .jwt import initialize, issue_token
-from .mcp_credentials import CREDENTIALS, private_file
+from .mcp_credentials import (
+    compose_overlays,
+    configured_credentials,
+    private_file,
+)
 
 _STATE_LOCK_FILENAME = ".initialize.lock"
 
@@ -264,7 +268,7 @@ class Bootstrap:
         env.update(preserved)
         tunnel = self.root / ".local/cloudflared-token"
         if tunnel.is_file():
-            env["GALADRIL_UTILS_TUNNEL_TOKEN_FILE"] = str(tunnel)
+            env["GALADRIL_TUNNEL_TOKEN_FILE"] = str(tunnel)
         for name in SECRET_NAMES:
             if preserved.get(name):
                 continue
@@ -374,8 +378,6 @@ class Bootstrap:
             private_directory(signer)
             read(signer / "signing-key.pem")
             read(signer / "jwks.json")
-        if env.get("GALADRIL_DEV_UTILS") == "1":
-            self._utils(env, preserved)
         self._connectors(env)
         self._envoy(env)
         self._compose(env)
@@ -446,26 +448,7 @@ class Bootstrap:
             str(self.root / "infrastructure/docker/docker-compose.yaml"),
             "-f",
             str(self.root / "infrastructure/docker/document-compiler.yaml"),
-            *(
-                (
-                    "-f",
-                    str(self.root / "infrastructure/docker/law-provider.yaml"),
-                )
-                if any(
-                    private_file(self.root / ".local" / credential.filename)
-                    is not None
-                    for credential in CREDENTIALS.values()
-                )
-                else ()
-            ),
-            *(
-                (
-                    "-f",
-                    str(self.root / "infrastructure/docker/utils-email.yaml"),
-                )
-                if self.environment().get("GALADRIL_DEV_UTILS") == "1"
-                else ()
-            ),
+            *compose_overlays(self.root / ".local"),
             *(
                 ("--profile", "tunnel")
                 if (self.root / ".local/cloudflared-token").is_file()
@@ -513,54 +496,6 @@ class Bootstrap:
                             read(old / name),
                             public=name != "key.pem",
                         )
-
-    def _utils(self, env: dict[str, str], preserved: dict[str, str]) -> None:
-        root = self.state / "utils-email"
-        for name in ("private", "data"):
-            private_directory(root / name)
-        catalog = root / "executable-capabilities.json"
-        if not catalog.exists():
-            write(catalog, b'{"capabilities":[]}\n', public=True)
-        services = root / "extension-services.json"
-        if not services.exists():
-            write(services, b'{"version":1,"services":[]}\n', public=True)
-        for name in ("service-key", "tracking-key"):
-            target = root / "private" / name
-            if not target.exists():
-                write(target, secrets.token_hex(32).encode() + b"\n")
-            else:
-                read(target)
-        keyring = root / "private/keyring.json"
-        if not keyring.exists():
-            write(
-                keyring,
-                json.dumps(
-                    {
-                        "active": "v1",
-                        "keys": {
-                            "v1": base64.b64encode(
-                                secrets.token_bytes(32)
-                            ).decode()
-                        },
-                    }
-                ).encode()
-                + b"\n",
-            )
-        uid = os.getuid() if hasattr(os, "getuid") else 1000
-        gid = os.getgid() if hasattr(os, "getgid") else 1000
-        if uid == 0:
-            uid = gid = 1000
-            for target in (root, *root.rglob("*")):
-                os.chown(target, uid, gid, follow_symlinks=False)
-        for key, value in {
-            "GALADRIL_UTILS_PRIVATE_DIR": str(root / "private"),
-            "GALADRIL_UTILS_DATA_DIR": str(root / "data"),
-            "GALADRIL_UTILS_UID": str(uid),
-            "GALADRIL_UTILS_GID": str(gid),
-            "GALADRIL_EXECUTABLE_CAPABILITY_CATALOG": str(catalog),
-            "GALADRIL_EXTENSION_SERVICES_FILE": str(services),
-        }.items():
-            env[key] = preserved.get(key) or value
 
     def _models(self, env: dict[str, str]) -> None:
         """Select managed defaults without relying on an included project's legacy dotenv."""
@@ -847,7 +782,7 @@ class Bootstrap:
         credentials: dict[str, str] = {}
         mounts: list[dict[str, object]] = []
         revisions: list[str] = []
-        for credential in CREDENTIALS.values():
+        for credential in configured_credentials(self.root / ".local").values():
             source = self.root / ".local" / credential.filename
             if (info := private_file(source)) is None:
                 continue

@@ -176,9 +176,7 @@ async fn publish(
     let source = if package == SAMPLE_PACKAGE {
         include_str!("../../../../../tests/e2e/fixtures/prism/galadril_plugins/prism/samples.gol").to_owned()
     } else if package == MAIL_PACKAGE {
-        include_str!(
-            "../../../../../plugins/utils/src/galadril_plugins/utils/ontologies/mail.gol"
-        )
+        include_str!(env!("CONTRACT_MAIL_GOL"))
         .to_owned()
     } else {
         source
