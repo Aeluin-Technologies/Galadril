@@ -599,3 +599,225 @@ single workspace invocation.
 The manual specialist failures are separate. No decision threshold,
 expected catalog entry, required temporal link or denial contract was
 relaxed. Keep the candidate in draft and all unqualified profiles off.
+
+## Assignment reliability and verified selection
+
+The [admission diagnostic](../../../../../benchmarks/science/cooperation/ADMISSION_RESULTS.md)
+at `0bdc7200c66060fefe646e8f82942d5b45f7fd27` follows disclosure of
+the 500 original environments. Its terms were fixed before computing
+the masks and expected risks. All eight arms, controls, refusals and
+source challenges remain separate. The original replication failed its
+matched primary criterion. The separate prospective result for source
+review stands. The diagnostic does not reopen either decision.
+
+* Without purchases, withholding AGEL results below the existing
+  agreement threshold loses .01688, .02298 and .01762 in the three
+  series. It cannot change an unsupported original into an answer.
+  Under the shared measurement model the veto removes both wrong signs
+  in validation, but also one correct rejection in replication.
+* At six hypothetical checks, the complete pipeline gains .03057
+  [+.00885, +.05225] over A in replication. G alone gains .03482.
+  At matched field roles and source, adding LI gains .00273
+  [−.00056, +.00625]. No interaction has a positive interval in both
+  validation and replication. The G × L contrast is negative in
+  validation and uncertain in replication. Exact marginalization and
+  changing the linkage likelihood answer different questions.
+* With stable measurement quality E lowers expected loss from .25271
+  to .17264 on the AGL roster. Under reversed reliability E raises it
+  from .29595 to .40087. Rechecking the source lowers it to .17442.
+  Neither an intervention nor a change of structural mechanism follows.
+* Conditional design means agree under all forecasts. Verification
+  variance accounts for changes in uncapped MSE at six checks. The
+  shared-law change affects both the likelihood and pooling across
+  observations. An exact integer audit checked the capped risks and
+  moments independently. No confirmation was acquired.
+
+The first signed assembly `65463cfd370a286bbe89dd9ac4ea9acec6ab6a9e`
+and assembled replay `80b2ae0181ff541f0e060ec678def4533c5259d1`
+agree on every scientific output. The replay tree is
+`623b37b478c3bc609d1ca070d505074caa103890` over `c345fd7f4`.
+The [development](https://app.buildbuddy.io/invocation/db8acc0e-58ec-442f-9a35-e3f6e0313c09),
+[validation](https://app.buildbuddy.io/invocation/cf6541a5-7d01-48c2-b693-b5a8c5189010)
+and [replication](https://app.buildbuddy.io/invocation/f07d2d53-3400-4065-bd60-cb51af7fdb74)
+controllers took 50.006, 73.329 and 79.795 seconds. Their maximum
+individual resident set was 463.84 MiB. Child memory is separate.
+
+### Independent checks and remaining failures
+
+The [assembled specialist run](https://app.buildbuddy.io/invocation/f837fcdc-7bed-4517-9a3c-edfe02b88d65)
+has 55 passes and the same two adverse historical pilot replays.
+Ten archived targets, including both failures, supplied 44 payloads
+per assembly. All were checked. Apart from timing, machine
+accounting and temporary paths the results are unchanged. The additional
+Probe edges explain a graph discrepancy. The autonomous rankings are
+computed before reading that graph. Their MAP@3 differences cannot be
+attributed to those edges. Retain the old controls and require the
+original per-case rankings, tie blocks and numerical traces for further
+attribution.
+
+The industrial policy increasing wrong singletons from two to seven
+stays disabled. Retaining alternatives recovers ambiguity but preserves
+30 false sets versus seven. The weak-change candidate still has 115
+false alarms per 2,000 null series against a limit of 100. Keep mediation
+and the portfolio off. The former detects only 19 of 100 near cancellations.
+The latter yields 48 useful controls versus 54. The Verus run verifies
+15 obligations and rejects its negative control within the bounded model.
+
+### Vision checks before storing a new study
+
+The [Amarth](https://app.buildbuddy.io/invocation/dfcae2e4-06ec-49f7-9cb7-fcfcefe60027)
+and [Vision](https://app.buildbuddy.io/invocation/b65db25b-6932-4d66-b43d-bf35f0be4916)
+red controls preceded the [five passing targets](https://app.buildbuddy.io/invocation/d52380e2-981c-4950-a223-3f3cf91a300c).
+The verifier reconstructs each selected grid and complete-case position
+commitment from the admitted window. Matching row counts are insufficient.
+The causal reader refuses duplicate names and confidence shadowing.
+Study cache generation 21 separates fresh lookups from generation 20.
+Reused successes and predecessors are not re-fitted. Agreement with the
+projection code does not establish the rows actually used by a provider.
+
+A separate [disposable live comparator](https://app.buildbuddy.io/invocation/c9cf2ad4-d305-4ab5-be14-e284b83b7dd6)
+ran on `65463cfd3` plus a scoped test patch, tree
+`5e6e7c17343520a2e974fa7fdb0b25ec4e01253f`. It checked 30 ordered
+states from the 36-input fixture, the adjusted one-second grid and
+its complete positions. It rejected seven perturbed in-memory copies.
+The fixture checked checkpoint restoration, tamper and tenant refusals,
+Gateway restart, role withdrawal through SpiceDB and restoration of
+access without changing the PostgreSQL row. This run used the earlier
+study key and its own comparator. It cannot verify the general
+implementation on its own.
+
+The [two uninstrumented actions](https://app.buildbuddy.io/invocation/958e98dd-07b3-4d27-a389-0348715793cb)
+on `80b2ae01` ran under [this runner](https://app.buildbuddy.io/invocation/97c9ab92-617f-4b32-87af-6dd73f9509b1)
+with test caching disabled. The investigation
+completed in 698.2 seconds. It required estimates on 30 synthetic
+observations within .05 of +1.50 direct, −1.25 indirect and +.25 total,
+an ordered total interval, abstention and no estimate on the hidden
+graph, and inspection in the browser. The assertions do not measure
+interval coverage or prove the underlying mechanism. The separate
+authority scenario took 1,323.8 seconds and exercised checkpoint
+recovery and permission withdrawal on the signed Vision path.
+That study has no numerical accuracy threshold.
+The [three authority and lifecycle scenarios](https://app.buildbuddy.io/invocation/c7af5648-904d-40d8-9dc8-11cfca816521)
+also passed under [a separate runner](https://app.buildbuddy.io/invocation/012db5c4-a74c-49a1-b2f9-74ec843df618).
+The successful `knowledge_lifecycle_test` is separate from the failed
+`gol_lifecycle_test` below. The [heterogeneity check](https://app.buildbuddy.io/invocation/0ae8f58c-86e6-437a-a2cb-9790169d6a54)
+used 160 units in 32 observations. Its total and interaction assertions
+allow .55 around 2 and 3. It also excludes direct, indirect and
+counterfactual outputs. These four supplemental results permit test
+cache reuse. A signed application cache hit remains possible independently
+of the Bazel setting. There is no receipt unifying
+those successful service actions into one scientific v2 admission.
+
+A verified mechanism, identification and estimate dossier for this
+study must precede the first effect. The historical lease and current
+recovery rights, original execution pin, first publication in the
+journal transaction, and revocation during delivery remain open.
+Do not attach a legacy success retroactively. No production switch.
+
+### Engineering controls
+
+The [assembly checks](https://app.buildbuddy.io/invocation/5b16879a-abac-4d21-ad7e-c3e7b18591db)
+report 158 Python errors across 1,316 files, none in the 244 changed
+paths. [Main](https://app.buildbuddy.io/invocation/02abc572-6637-4170-93dd-e2b6836381e6)
+also has 158 across 1,216 files. The unchanged total alone is insufficient
+evidence of diagnostic stability.
+
+[Strict collection on main](https://app.buildbuddy.io/invocation/bd3b5b92-ac7e-472c-ade3-0a277c4e634a)
+and [on the assembly](https://app.buildbuddy.io/invocation/3311210d-a42c-468e-9429-ed4571771197)
+both fail the engineering gate even though the coverage children pass
+585 and 627 targets. Comparing diagnostic logs by path, symbol and
+occurrence gives 570 → 547 CRAP blockers and 1,613 → 1,597 missing
+measurements. The decrease hides 104 additions to the blocking set.
+There are 103 new missing measurements and Gateway Session::prior rises
+from a warning to a block at complexity six and zero measured coverage.
+Two Vision tests change category from missing to CRAP blocks. Both
+were already blocking and are outside the 104 additions. The five paths
+changed for selection verification add no strict blocker, but there is
+a new warning for `verify_selection` at complexity 13. Five functions in
+admission_study.py lack measurements in the standard collection.
+The receipts and report hashes are recorded in the runner logs.
+
+The [supplemental collection](https://app.buildbuddy.io/invocation/08d93223-e9ad-4ae0-82fd-974d94e1729c)
+retains the standard suite and adds the replay, measurement and admission
+development targets. All three added actions ran out of remote storage
+while retaining the evidence bytes. The [request through a header](https://app.buildbuddy.io/invocation/ac33c3ed-02a7-4d24-9bec-0a251389e90d)
+did not resolve this failure. Neither attempt counts as a scientific
+replication or a passing engineering gate. A [development-only
+resource overlay](https://app.buildbuddy.io/invocation/30cef661-4f5e-4162-82e5-6921cc9c0871)
+set the [test disk property](https://www.buildbuddy.io/docs/rbe-platforms/)
+to 12 GB explicitly. All nine additional instrumented actions across the
+three attempts stopped with ENOSPC at the same observed output sizes,
+3,371,008 bytes for receipts and 31,042,818 bytes for the wire archive.
+The actual remote mount limit and whether a reservation applied to it are
+unverified. Do not truncate evidence or claim coverage from these runs.
+
+### Service failures and clock evidence
+
+| Scenario | Recorded result on the assembled tree |
+|---|---|
+| [GOL lifecycle](https://app.buildbuddy.io/invocation/5361647e-27bd-42b8-b672-dc91d8c24298) | The expected catalog still requires law.administratif. The observed one omits it. |
+| [Pleading projection](https://app.buildbuddy.io/invocation/527f8375-3ec6-4a97-af09-d3eaad505bcc) | Pengolo generation failed after two events. Earlier timeouts remain separate. |
+| [Empirical pipeline](https://app.buildbuddy.io/invocation/4cdd62b6-f8ef-4340-8993-7bced3470106) | The 24 observations and causal estimate completed in 488.8 s. The later scoped document search returned a field error where an empty list was required. The end-to-end assertion failed. |
+| [Pipeline assistant](https://app.buildbuddy.io/invocation/bdb9762d-6516-403c-b7bf-8578df4f8217) | The expected lagged links were unavailable. Amarth returned insufficient_temporal_support. |
+
+In a separate [post-skip diagnostic](https://app.buildbuddy.io/invocation/c4683c99-8f64-40d2-984d-97c1196a1e56)
+the same assertion **failed**. The disposable patch on `80b2ae01`
+had SHA-256 `7addbb830d5da569aa66a6dec2960edff7ea389e081d041ca88a76b5696aedf4`.
+It made a single read-only aggregate query after the existing refusal.
+All 30 distinct event IDs were inside the main window, in 30 different
+seconds. None fell on its right endpoint. There were 29 interior gaps
+and 551 absent seconds between the first and last occupied seconds.
+The longest run was one second. A complete group requires 30 consecutive
+one-second buckets in this case. This geometry is already sufficient to
+preclude a qualifying window, even assuming no missing scalar. The
+fixture encodes a lag by upload order and measures storage time. Neither
+observation establishes a physical one-second lag. The post-skip read
+is a later snapshot and cannot reconstruct the exact state at decision
+time or explain each earlier failure. No interpolation, relabeling or
+relaxation is justified.
+
+### Whole-workspace accounting
+
+The [earlier run](https://app.buildbuddy.io/invocation/24023284-27a4-4323-9c1b-bcc3010417c1)
+and the [assembled runner](https://app.buildbuddy.io/invocation/cfd94b18-87f2-484a-a34a-6cc2112f5ca7)
+each stopped after one hour. The [assembled Bazel child](https://app.buildbuddy.io/invocation/38e5c75a-bf7e-4526-bd25-807b0e2e5eeb)
+disconnected with 668 passes and 31 BUILT statuses among 699 labels.
+The earlier tree has its own receipts and the same counts. Neither
+run is a complete pass. All 694 original labels and the five additional
+labels were checked. No BUILT status receives credit. A recorded failure
+overrides any passing result for that label. Workspace and supplemental
+batches allowed cache reuse.
+
+A [Quarkus loading attempt](https://app.buildbuddy.io/invocation/0a8b9edc-f3a8-41b2-bb65-937b670d989b)
+returned HTTP 429 on Maven dependencies with no target verdict. A
+[second batch](https://app.buildbuddy.io/invocation/d1840d41-f1e9-4373-98c7-4df5016528b1)
+retained the same five labels and dependency locks. An
+[isolated invocation](https://app.buildbuddy.io/invocation/0d6eb8aa-c377-4353-97d8-6003e8c183de)
+covers the last JVM intake label separately.
+The second batch completed four tests before disconnecting. The
+[isolated JVM action](https://app.buildbuddy.io/invocation/d451f3e4-06b4-456d-8f96-27ad694de13a)
+passed.
+
+| Receipt scope on 80b2ae01 | Passed without failure | Adverse | Missing verdict |
+|---|---:|---:|---:|
+| Workspace alone | 668 | 0 | 31 |
+| Workspace and disjoint supplemental observations | 693 | 4 | 2 |
+| Including the uninstrumented study and isolated JVM action | 695 | 4 | 0 |
+
+The two additional passes are causal_investigation_test and
+intake_sources_jvm_test. The receipt inventory SHA-256 is
+`4faabb1dc3876b1b20dba1cc2e079a51250a57aacee830b6bf3bf97ceded67c6`.
+All 27 parents in this inventory are terminal. No label has conflicting
+pass and failure outcomes. The supplementary diagnostic inventory
+`959e762d8208fcab2311388a8f4529b5b6f8280e90b57bc5cce80a2e0fd25425`
+separately retains 22 earlier or technical actions, including the red
+controls and the manual coverage failures. The 627 standard targets
+passed under each extended collection. None of the three additional
+development targets is a workspace target. Neither the two historical
+pilot failures nor the engineering failures are cleared by this accounting.
+
+**Decision.** Leave all candidates in draft. Do not activate the source
+policy, identity rule, industrial alternative, change detector, mediation
+or adaptive portfolio. Keep the donor family closed. There is no
+prospective demonstration of general superiority or approval for
+production use.
