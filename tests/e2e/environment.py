@@ -36,6 +36,7 @@ from assertions import (
     is_json_object,
     iter_json_objects,
     require_mapping,
+    require_sequence,
 )
 from clients import (
     VISION_RUNTIME_READY_TIMEOUT_SECONDS,
@@ -187,6 +188,25 @@ SCIENCE_EXECUTION_PROGRESS = """
         LIMIT 96
     ) AS progress
 """
+# Restrict the in-memory join key to one terminal resolution in the fixture.
+# Never add this column to the published pipeline progress query.
+_RESOLUTION_OCCURRENCE = """
+    SELECT COALESCE(to_json(CASE WHEN COUNT(*) = 1 THEN
+        MAX(CASE WHEN failure->>'code' = 'unavailable'
+                 AND failure->>'phase' = 'handler'
+                 AND NOT retry_pending AND NOT sink_effect_committed
+                 AND failure->>'occurrence_id' ~ '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
+                 THEN failure->>'occurrence_id' END)
+    END), 'null'::json)
+    FROM (
+        SELECT CASE WHEN error IS JSON OBJECT WITH UNIQUE KEYS
+                    THEN error::json END AS failure,
+               retry_pending, sink_effect_committed
+        FROM public.pipeline_executions
+        WHERE tenant_id = 'debug_tenant' AND step = 'resolve' AND status = 'failed'
+        LIMIT 2
+    ) AS terminal
+"""
 _PIPELINE_EXECUTION_PROGRESS = """
     SELECT json_build_object(
         'executions', COALESCE((
@@ -326,6 +346,129 @@ _GOL_DENIALS = frozenset(
     """Runtime Version Route Resource Dependency Relationship Conditional
     Unavailable Freshness Cedar CedarError Flow""".split()
 )
+
+
+def _unique_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    """Never select a last-writer winner from duplicate JSON members."""
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("Duplicate collector member")
+    return fields
+
+
+def _resolution_fields(record: Mapping[str, object]) -> dict[str, str]:
+    """Reject duplicate OTLP keys even when the second value is not text."""
+    fields: dict[str, str] = {}
+    seen: set[str] = set()
+    for item in require_sequence(record.get("attributes", []), "attributes"):
+        pair = require_mapping(item, "attribute")
+        key = pair.get("key")
+        value = require_mapping(pair.get("value"), "attribute value")
+        if not isinstance(key, str) or key in seen or len(value) != 1:
+            raise ValueError("Invalid collector attribute")
+        seen.add(key)
+        text = value.get("stringValue")
+        if isinstance(text, str):
+            fields[key] = text
+        elif key in {
+            "service.name",
+            "event.name",
+            ATTR_ERROR_OCCURRENCE_ID,
+            ATTR_ERROR_CODE,
+        }:
+            raise ValueError("Invalid collector discriminator")
+    return fields
+
+
+def _invalid_constant(_raw: str) -> object:
+    raise ValueError("Non-finite collector value")
+
+
+_decode_resolution: Callable[[str], object] = json.JSONDecoder(
+    object_pairs_hook=_unique_fields, parse_constant=_invalid_constant
+).decode
+
+
+def _resolution_records(line: str) -> Iterator[dict[str, object]]:
+    """Check all envelopes before claiming a unique Gateway observation."""
+    envelope = require_mapping(_decode_resolution(line), "envelope")
+    for item in require_sequence(envelope.get("resourceLogs"), "resources"):
+        batch = require_mapping(item, "batch")
+        resource = require_mapping(batch.get("resource"), "resource")
+        service = _resolution_fields(resource).get("service.name")
+        if not service:
+            raise ValueError("Missing collector service")
+        for entry in require_sequence(batch.get("scopeLogs"), "scopes"):
+            scope = require_mapping(entry, "scope")
+            for raw in require_sequence(scope.get("logRecords"), "records"):
+                record = require_mapping(raw, "record")
+                if service == "galadril-gateway":
+                    yield record
+
+
+def _resolution_snapshot(path: Path, occurrence: str) -> str:
+    """Read at most the fixture's four MiB rotation limit and one sentinel."""
+    limit = 4 * 1024 * 1024
+    with path.open("rb") as stream:
+        raw = stream.read(limit + 1)
+    if len(raw) > limit or raw.count(b"\n") > 4096:
+        return "collector_limit"
+    if raw and not raw.endswith(b"\n"):
+        return "collector_invalid"
+    try:
+        return _resolution_gateway(io.StringIO(raw.decode("utf-8")), occurrence)
+    except (ValueError, AssertionError, RecursionError):
+        return "collector_invalid"
+
+
+def _resolution_gateway(lines: Iterable[str], occurrence: str) -> str:
+    """Match one Gateway span without publishing identifiers or raw fields."""
+    owner: tuple[str, str] | None = None
+    phases: dict[tuple[str, str], str] = {}
+    remaining = 16384
+    for line in lines:
+        for record in _resolution_records(line):
+            if remaining == 0:
+                return "collector_limit"
+            remaining -= 1
+            fields = _resolution_fields(record)
+            trace = telemetry_id(record.get("traceId"), 16)
+            span = telemetry_id(record.get("spanId"), 8)
+            if (
+                record.get("eventName") == EVENT_GOL_WORKER_FAILED
+                and fields.get(ATTR_ERROR_OCCURRENCE_ID) == occurrence
+            ):
+                if fields.get(ATTR_ERROR_CODE) != ErrorCode.UNAVAILABLE.value:
+                    return "gateway_missing"
+                if not trace or not span:
+                    return "span_missing"
+                if owner is not None:
+                    return "ambiguous_gateway"
+                owner = (trace, span)
+            if fields.get("event.name") != "gol.worker.effect.denied":
+                continue
+            if not trace or not span:
+                return "span_missing"
+            key = (trace, span)
+            phase = fields.get("phase", "")
+            if key in phases:
+                phases[key] = "ambiguous_phase"
+            elif (
+                phase not in _GATEWAY_EFFECT_PHASES
+                or fields.get("reason") != "Unavailable"
+            ):
+                phases[key] = "unknown_phase"
+            else:
+                archive = {
+                    "Some(Expired)": "expired",
+                    "Some(Timeout)": "timeout",
+                    "Some(Unavailable)": "unavailable",
+                    "None": "none",
+                }.get(fields.get("archive_error", ""), "unknown")
+                phases[key] = f"begin {phase} {archive}"
+    if owner is None:
+        return "gateway_missing"
+    return phases.get(owner, "gateway_only")
 
 
 def _trial_denial(lines: Iterable[str], failure: Failure) -> str | None:
@@ -2661,7 +2804,7 @@ sys.stdout.buffer.write(response.read(100_000))
         await self._read_intake_metrics(measured)
 
     async def _copy_collector_log(
-        self, log_path: Path, *, intake: bool = False
+        self, log_path: Path, *, intake: bool = False, checked: bool = False
     ) -> bool:
         stream = "intake" if intake else "logs"
         await _run(
@@ -2672,7 +2815,7 @@ sys.stdout.buffer.write(response.read(100_000))
                 str(log_path),
             ),
             environment=self._environment,
-            check=False,
+            check=checked,
             timeout_seconds=90.0,
         )
         return log_path.is_file()
@@ -2825,6 +2968,8 @@ sys.stdout.buffer.write(response.read(100_000))
                 else _PIPELINE_EXECUTION_PROGRESS
             )
             if filename == "pipeline"
+            else _RESOLUTION_OCCURRENCE
+            if filename == "resolution"
             else runfile(f"database/diagnostics/{filename}.sql").read_text(
                 encoding="utf-8"
             )
@@ -2856,6 +3001,28 @@ sys.stdout.buffer.write(response.read(100_000))
         )
         return _JSON.validate_json(output)
 
+    async def _resolution_evidence(self) -> str:
+        """Take one delayed diagnostic copy after failure, never replay work."""
+        async with asyncio.timeout(10.0):
+            occurrence = await self._postgres_diagnostics("resolution")
+            if not isinstance(occurrence, str) or not re.fullmatch(
+                "[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", occurrence
+            ):
+                return "ledger_missing"
+            # Allow the Rust log processor (5 s) and collector (1 s) to flush.
+            await asyncio.sleep(6.0)
+            with TemporaryDirectory() as temporary:
+                path = Path(temporary) / "otlp.jsonl"
+                try:
+                    copied = await self._copy_collector_log(path, checked=True)
+                except CommandFailure:
+                    return "collector_missing"
+                if not copied:
+                    return "collector_missing"
+                return await asyncio.to_thread(
+                    _resolution_snapshot, path, occurrence
+                )
+
     async def failure_artifact(self) -> dict[str, object]:
         """Collects operational failure identifiers and bounded SQL data before teardown."""
         keys = ("postgres", "dominant_statements", "pipeline")
@@ -2877,6 +3044,26 @@ sys.stdout.buffer.write(response.read(100_000))
             artifact["failure_events"] = events
             if decision is not None:
                 artifact["trial_decision"] = decision
+        if not self._scientific and is_json_object(pipeline):
+            failed = [
+                row.get("count")
+                for row in iter_json_objects(pipeline.get("executions"))
+                if row.get("step") == "resolve"
+                and row.get("status") == "failed"
+            ]
+            if failed:
+                summary = "ambiguous_ledger"
+                if (
+                    len(failed) == 1
+                    and type(failed[0]) is int
+                    and failed[0] == 1
+                ):
+                    try:
+                        summary = await self._resolution_evidence()
+                    except Exception:
+                        # Diagnostics must not replace the original failure.
+                        summary = "probe_failed"
+                artifact["resolution_evidence"] = summary
         return artifact
 
     async def close(self) -> None:
