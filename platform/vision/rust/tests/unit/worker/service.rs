@@ -388,3 +388,118 @@ fn sink_requires_commit_evidence_and_recovers_the_original_record()
     assert_eq!(output.into_payload(), claimed);
     Ok(())
 }
+
+#[test]
+fn observed_lineage_requires_the_exact_command_and_result()
+-> Result<(), Box<dyn Error>> {
+    let source = command()?;
+    let id = Uuid::from_u128(415);
+    let known = Some(id.into());
+    let running = lineage_event(&source, "running", source.attempt(), None);
+    assert!(running.matches_recovery_lineage(&source, None));
+    assert!(!running.matches_recovery_lineage(&source, known));
+    let completed =
+        || lineage_event(&source, "completed", source.attempt(), Some(id));
+    let line = completed();
+    assert!(line.matches_recovery_lineage(&source, known));
+    assert!(!line.matches_recovery_lineage(&source, None));
+    assert!(
+        !line.matches_recovery_lineage(
+            &source,
+            Some(Uuid::from_u128(416).into())
+        )
+    );
+    for (field, value) in [
+        ("output_refs", json!([])),
+        ("output_refs", json!([id, id])),
+        ("output_refs", json!([source.event_id()])),
+        ("input_refs", json!([id])),
+        ("attempt", json!(source.attempt() + 1)),
+        ("command_id", json!(id)),
+        ("status", json!("running")),
+        ("tenant_id", json!("foreign")),
+        ("event_id", json!(id)),
+        ("occurred_at", json!(false)),
+        ("authority", json!("unexpected")),
+    ] {
+        let mut changed = completed();
+        changed
+            .payload
+            .as_object_mut()
+            .ok_or("expected envelope")?
+            .insert(field.into(), value);
+        assert!(!changed.matches_recovery_lineage(&source, known), "{field}");
+    }
+    let mut missing = completed();
+    missing
+        .payload
+        .as_object_mut()
+        .ok_or("expected envelope")?
+        .remove("output_refs");
+    assert!(!missing.matches_recovery_lineage(&source, known));
+    Ok(())
+}
+
+#[test]
+fn restored_causal_lineage_matches_a_fixed_delivery()
+-> Result<(), Box<dyn Error>> {
+    let source = PipelineCommand::decode(&serde_json::to_vec(&json!({
+        "schema_version": 1,
+        "event_id": "51bfe5cd-5d50-4490-bb92-4ecfe01d0d83",
+        "correlation_id": "7ff83e87-5017-40f3-b3d7-048ad68c89cd",
+        "causation_id": "2fbda0c3-4ba7-4aeb-99a0-88a439de1ac3",
+        "occurred_at": "2026-12-05T10:00:00Z",
+        "tenant_id": "tenant",
+        "pipeline": format!("tenant/trial/{REVISION}"),
+        "step": "estimate",
+        "step_type": "causal",
+        "resource_class": "causal",
+        "attributes": {"trace_id":"1234567890abcdef1234567890abcdef"},
+        "attempt": 2
+    }))?)?;
+    let result = Uuid::from_u128(415);
+    let known = Some(result.into());
+    let mut line = WorkerPublication {
+        destination: WorkerDestination::Lineage,
+        key: Uuid::parse_str("9fdb2e5f-26a7-5f59-b4ea-d4687035d1a6")?.into(),
+        correlation_id: source.correlation_id().into(),
+        payload: json!({
+            "schema_version": 1,
+            "event_id": "9fdb2e5f-26a7-5f59-b4ea-d4687035d1a6",
+            "correlation_id": "7ff83e87-5017-40f3-b3d7-048ad68c89cd",
+            "causation_id": "51bfe5cd-5d50-4490-bb92-4ecfe01d0d83",
+            "occurred_at": "2026-12-05T10:00:01Z",
+            "tenant_id": "tenant",
+            "entity_id": null,
+            "pipeline": format!("tenant/trial/{REVISION}"),
+            "command_id":"51bfe5cd-5d50-4490-bb92-4ecfe01d0d83",
+            "step":"estimate",
+            "step_type":"causal",
+            "resource_class":"causal",
+            "status":"completed",
+            "attempt":2,
+            "attributes":{"trace_id":"1234567890abcdef1234567890abcdef"},
+            "trace_id":"1234567890abcdef1234567890abcdef",
+            "input_refs":["2fbda0c3-4ba7-4aeb-99a0-88a439de1ac3"],
+            "output_refs":["00000000-0000-0000-0000-00000000019f"]
+        }),
+    };
+    assert!(line.matches_recovery_lineage(&source, known));
+    assert!(
+        lineage_event(&source, "completed", 2, Some(result))
+            .matches_recovery_lineage(&source, known)
+    );
+    assert!(
+        !lineage_event(&source, "completed", 1, Some(result))
+            .matches_recovery_lineage(&source, known)
+    );
+    line.destination = WorkerDestination::Results;
+    assert!(!line.matches_recovery_lineage(&source, known));
+    line.destination = WorkerDestination::Lineage;
+    line.correlation_id = result.into();
+    assert!(!line.matches_recovery_lineage(&source, known));
+    line.correlation_id = source.correlation_id().into();
+    line.key = result.into();
+    assert!(!line.matches_recovery_lineage(&source, known));
+    Ok(())
+}
