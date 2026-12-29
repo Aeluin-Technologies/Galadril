@@ -1071,3 +1071,23 @@ margin. Better linkage calibration still increased capped effect loss.
 The apparent benefit concentrates in an audited reversal of source
 reliability. No memory of structural mechanisms was tested here.
 The policy family is closed. No activation or new holdout is justified.
+
+## Structural memory qualification
+
+The [structural audit and fixed comparison](../../../../../benchmarks/science/causal_memory/README.md)
+separate missing information from delivery of the same reviewed evidence.
+The signed [protocol](../../../../../benchmarks/science/causal_memory/PROTOCOL.md)
+at `1fb74cf5e80c333cde14ab0bbb6196f15b86450a` preceded the comparison.
+The [assembled checks](https://app.buildbuddy.io/invocation/0c3e03d7-c2d2-4f95-8251-63e68f6525fd)
+and an independent field-by-field reconstruction agree on 19 fixed packets.
+
+On thirteen single questions, the unaided rule returned no point effects.
+Both informed routes returned the same four correct effects, one incorrect
+effect and eight abstentions. In two observationally indistinguishable
+worlds the same imported arrow led to an estimate of 1 in both, although
+one true total was 2. A local objection to an inferred arrow restores
+the original class. There is no evidence for journal superiority over
+the matched table. On six consecutive releases, each informed route
+reused three unaffected projections and discarded both memos on denial.
+The peer rebuilds the journal. This does not show distributed invalidation
+or lower total cost. No new method or permission is enabled in production.
