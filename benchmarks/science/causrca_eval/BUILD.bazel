@@ -151,3 +151,89 @@ py_test(
         "//benchmarks/science/causrca",
     ],
 )
+
+py_test(
+    name = "open_inspection_test",
+    size = "small",
+    srcs = ["open_inspection_test.py"],
+    imports = ["../.."],
+    deps = [":open_inspection", ":open_cases", ":investigation"],
+)
+
+py_library(
+    name = "open_inspection",
+    testonly = True,
+    srcs = ["open_inspection.py"],
+    deps = [":investigation"],
+)
+
+py_library(
+    name = "open_cases",
+    testonly = True,
+    srcs = ["open_cases.py"],
+    deps = [
+        ":causrca_eval",
+        ":investigation",
+        ":open_inspection",
+        "@pip//pydantic",
+    ],
+)
+
+py_binary(
+    name = "blind_open_cases",
+    testonly = True,
+    srcs = ["open_cases.py"],
+    main = "open_cases.py",
+    deps = [
+        ":causrca_eval",
+        ":investigation",
+        ":open_inspection",
+        "@pip//pydantic",
+    ],
+)
+
+genrule(
+    name = "freeze_open_cases",
+    testonly = True,
+    srcs = [":freeze_checks"],
+    outs = ["open_cases.jsonl"],
+    cmd = """
+        set -eu
+        tool="$$PWD/$(location :blind_open_cases)"
+        output="$$PWD/$@"
+        cd "$(RULEDIR)"
+        "$$tool" > "$$output"
+    """,
+    exec_properties = {
+        "container-image": LINUX_IMAGE,
+        "network": "off",
+        "workload-isolation-type": "firecracker",
+    },
+    tags = ["manual", "benchmark"],
+    tools = [":blind_open_cases"],
+)
+
+py_test(
+    name = "open_replay",
+    size = "medium",
+    srcs = ["open_replay.py"],
+    data = [
+        ":freeze_open_cases",
+        "//benchmarks/science/pilot:diagnosis_archive",
+    ],
+    exec_properties = {
+        "test.container-image": LINUX_IMAGE,
+        "test.network": "off",
+        "test.workload-isolation-type": "firecracker",
+    },
+    tags = ["manual", "benchmark"],
+    deps = [
+        ":causrca_eval",
+        ":check_grades",
+        ":investigation",
+        ":open_cases",
+        ":open_inspection",
+        "//benchmarks/science:evidence",
+        "//benchmarks/science/causrca",
+    ],
+)
