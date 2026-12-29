@@ -39,7 +39,7 @@ py_library(
     srcs = ["src/galadril_plugin_runtime/ingestion.py"],
     imports = ["src"],
     visibility = ["//visibility:public"],
-    deps = [":plugin_runtime", "@pip//httpx", "@pip//opentelemetry_api", "@pip//pydantic"],
+    deps = [":plugin_runtime", "//platform/plugin_clients:ingestion"],
 )
 
 py_library(
@@ -47,13 +47,7 @@ py_library(
     srcs = ["src/galadril_plugin_runtime/instances.py"],
     imports = ["src"],
     visibility = ["//visibility:public"],
-    deps = [
-        ":plugin_runtime",
-        "//platform/pipeline/src/galadril_pipeline",
-        "//platform/plugin_sdk",
-        "@pip//httpx",
-        "@pip//pydantic",
-    ],
+    deps = [":plugin_runtime", "//platform/plugin_clients:instances"],
 )
 
 py_library(
@@ -61,5 +55,5 @@ py_library(
     srcs = ["src/galadril_plugin_runtime/credentials.py"],
     imports = ["src"],
     visibility = ["//visibility:public"],
-    deps = [":plugin_runtime", "@pip//cryptography", "@pip//httpx", "@pip//pydantic"],
+    deps = [":plugin_runtime", "//platform/plugin_clients:credentials"],
 )

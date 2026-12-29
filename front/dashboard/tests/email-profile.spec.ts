@@ -3,7 +3,7 @@ import {
   extensionQuery,
   extensionSession,
   installExtensionShell,
-  utilsExtension,
+  mailboxExtension,
 } from "./extension-fixture.ts";
 import { parseObject, text } from "../shared/records.ts";
 import { expect } from "@playwright/test";
@@ -18,7 +18,7 @@ test("legacy draft links do not invoke the installed email extension", async ({
   const draftId = "d".repeat(32);
   const oldLink = `/mcp/email/${accountId}/${draftId}/1`;
   const operations: string[] = [];
-  const release = await utilsExtension();
+  const release = mailboxExtension();
   await installExtensionShell(page, /\/mcp\/email\/[^/]+\/[^/]+\/1$/);
   await page.route("**/auth/session", (route) =>
     route.fulfill({

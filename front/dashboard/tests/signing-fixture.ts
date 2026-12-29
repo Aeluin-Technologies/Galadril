@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { copyFileSync, readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { PDF } from "@libpdf/core";
 
@@ -14,22 +14,20 @@ export const signingTrace = [
 
 export function compileSigningPdf(dir: string, visible: boolean) {
   const path = join(dir, visible ? "visible.tex" : "invisible.tex");
-  copyFileSync(
-    process.env.GALADRIL_SIGNING_CLASS ??
-      new URL(
-        "../../../plugins/recours_contentieux_administratif/src/galadril_plugins/recours_contentieux_administratif/latex/recoursadmin.cls",
-        import.meta.url,
-      ),
-    join(dir, "recoursadmin.cls"),
-  );
+  const widget = String.raw`
+\special{pdf:obj @fields []}
+\special{pdf:put @catalog << /AcroForm << /Fields @fields /SigFlags 3 >> >>}
+\leavevmode\hbox{\vrule width 0pt height 34bp depth 0pt
+\special{pdf:ann @signature width 136bp height 34bp depth 0pt << /Subtype /Widget /FT /Sig /T (galadril:claimant) /F 4 /P @thispage >>}
+\special{pdf:put @fields @signature}}
+`;
   const fixture = String.raw`
-\documentclass{recoursadmin}
-${visible ? String.raw`\GaladrilEnableSignatureFields` : ""}
+\documentclass{article}
 \begin{document}
 Galadril signing test.
 \newpage
 Second page.
-${visible ? String.raw`\GaladrilSignatureSlot{claimant}{136bp}{34bp}` : ""}
+${visible ? widget : ""}
 \end{document}
 `;
   writeFileSync(path, fixture);

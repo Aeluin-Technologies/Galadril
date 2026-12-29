@@ -19,8 +19,6 @@ galadril = [
     "galadril-pipeline",
     "galadril-plugin-sdk",
     "galadril-plugin-runtime",
-    "galadril-plugin-law",
-    "galadril-plugin-utils",
     "galadril-registry-api",
     "galadril-scribe",
     "vision",

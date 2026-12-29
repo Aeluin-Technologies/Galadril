@@ -41,7 +41,7 @@ py_library(
     testonly = True,
     srcs = ["pdf_test.py", "render_exchange.py"],
     data = _ASSETS + [":native_paths"],
-    deps = ["//plugins:galadril_plugins", "@pip//pypdfium2", "@pip//pillow", "@pip//pydantic"],
+    deps = ["//tests/compatibility:applications", "@pip//pypdfium2", "@pip//pillow", "@pip//pydantic"],
     visibility = ["//tests/e2e:__pkg__"],
 )
 
@@ -63,7 +63,7 @@ py_test(
         "test.workload-isolation-type": "firecracker",
     },
     legacy_create_init = False,
-    deps = ["//plugins:galadril_plugins", "@pip//pypdfium2", "@pip//pillow", "@pip//pydantic"],
+    deps = ["//tests/compatibility:applications", "@pip//pypdfium2", "@pip//pillow", "@pip//pydantic"],
 )
 
 py_test(

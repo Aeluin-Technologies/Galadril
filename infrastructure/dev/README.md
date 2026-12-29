@@ -107,3 +107,39 @@ the compiler's mandatory startup probes. It does not replace an authorized PDF
 compilation test or a Kubernetes deployment test.
 
 For production use the [Vault and certificate-manager overlay](../kubernetes-overlays/production/README.md).
+
+### Optional extensions
+
+A fresh environment runs without an extension inventory. The argument list
+for Docker Compose reads trusted operator state from `.local/extensions.json`.
+This file is as privileged as the Compose configuration itself. Review a
+verified deployment archive before installing a private copy. Never source
+an overlay from a tenant request, a manifest or an unreviewed download.
+
+```json
+{
+  "version": 1,
+  "compose": ["extension-survey.yaml"],
+  "credentials": {
+    "weather": {
+      "filename": "weather-key",
+      "variable": "WEATHER_API_KEY_FILE",
+      "target": "/run/secrets/weather-key",
+      "fields": [["", "Weather token"]]
+    }
+  }
+}
+```
+
+Store selected overlay files alongside this inventory with mode 0600. The
+`mcp-keys` menu uses the configured field labels. Each key is optional and
+mounted privately in MCP only when present and protected. Credentials never
+select plugins. After changing the selection, regenerate the environment
+with `init` before restarting the development services. Removing a selection
+keeps the previous data and keys. Registry activation remains a separate step.
+
+When upgrading from bundled overlays, obtain the matching signed deployment
+files from the distribution, retain the previous state directory, and set
+its documented paths and digest pins explicitly. The platform no longer
+initializes connector-specific storage. The optional tunnel uses
+`GALADRIL_TUNNEL_TOKEN_FILE`, `GALADRIL_TUNNEL_UID` and `GALADRIL_TUNNEL_GID`.

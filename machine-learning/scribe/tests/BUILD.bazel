@@ -53,7 +53,8 @@ py_test(
     main = "test_legal_mcp_unavailable.py",
     legacy_create_init = False,
     deps = [
-        ":fixture_runtime","//machine-learning/scribe/python/galadril_scribe", "//plugins:galadril_plugins", "//platform/pipeline/src/galadril_pipeline", "@pip//httpx", "@pip//pydantic_ai_slim"],
+        ":survey_extensions",
+        ":fixture_runtime","//machine-learning/scribe/python/galadril_scribe", "//platform/plugin_runtime", "//platform/pipeline/src/galadril_pipeline", "@pip//httpx", "@pip//pydantic_ai_slim"],
 )
 
 py_library(
@@ -95,7 +96,7 @@ py_test(
         ":fixture_runtime",
         "//machine-learning/scribe/python/galadril_scribe",
         "//platform/pipeline/src/galadril_pipeline",
-        "//plugins:galadril_plugins",
+        "//platform/plugin_runtime",
         "@pip//httpx",
         "@pip//pydantic",
         "@pip//pydantic_ai_slim",
@@ -108,7 +109,8 @@ py_test(
     main = "test_dynamic_workflow.py",
     legacy_create_init = False,
     deps = [
-        ":fixture_runtime","//plugins:law", "//plugins:recours_contentieux_administratif", "//machine-learning/scribe/python/galadril_scribe", "@pip//httpx", "@pip//pydantic_ai_slim"],
+        ":survey_extensions",
+        ":fixture_runtime","//platform/plugin_sdk:scribe", "//machine-learning/scribe/python/galadril_scribe", "@pip//httpx", "@pip//pydantic_ai_slim"],
 )
 
 py_test(
@@ -227,8 +229,6 @@ py_test(
     legacy_create_init = False,
     deps = [
         ":fixture_runtime",
-        "//plugins:law",
-        "//plugins:recours_contentieux_administratif",
         "//machine-learning/scribe/python/galadril_scribe",
         "@pip//httpx",
         "@pip//pydantic",
@@ -290,10 +290,11 @@ py_test(
     main = "test_teams.py",
     legacy_create_init = False,
     deps = [
+        ":survey_extensions",
         ":fixture_runtime",
         "//machine-learning/scribe/python/galadril_scribe",
         "//platform/pipeline/src/galadril_pipeline",
-        "//plugins:galadril_plugins",
+        "//platform/plugin_runtime",
         "@pip//opentelemetry_api", "@pip//opentelemetry_sdk",
         "@pip//pydantic_ai_harness",
         "@pip//httpx", "@pip//pydantic", "@pip//pydantic_ai_slim", "@pip//pytest", "@pip//anyio",
@@ -353,10 +354,11 @@ py_test(
     main = "test_plugin_integration.py",
     legacy_create_init = False,
     deps = [
+        ":survey_extensions",
         ":fixture_runtime",
         "//machine-learning/scribe/python/galadril_scribe",
         "//platform/pipeline/src/galadril_pipeline",
-        "//plugins:galadril_plugins",
+        "//platform/plugin_runtime",
         "@pip//httpx",
         "@pip//pydantic",
         "@pip//pydantic_ai_slim",
@@ -372,11 +374,12 @@ py_test(
     data = ["//plugins/tests:fixture_bundle"],
     legacy_create_init = False,
     deps = [
+        ":survey_extensions",
         ":fixture_runtime",
         "//machine-learning/scribe/python/galadril_scribe",
         "//platform/ontology/src/galadril_ontology",
         "//platform/vision/src/galadril_vision/application",
-        "//plugins:galadril_plugins",
+        "//platform/plugin_runtime",
         "@pip//pytest",
     ],
 )
@@ -388,7 +391,7 @@ py_test(
     legacy_create_init = False,
     deps = [
         "//machine-learning/scribe/python/galadril_scribe",
-        "//plugins:galadril_plugins",
+        "//platform/plugin_runtime",
         "@pip//httpx",
         "@pip//pydantic",
         "@pip//pydantic_ai_harness",
@@ -563,6 +566,20 @@ py_library(
         "//machine-learning/scribe/python/galadril_scribe:account_fixture",
         "//machine-learning/scribe/python/galadril_scribe",
         "@pip//httpx",
+        "@pip//pydantic_ai_slim",
+    ],
+)
+
+py_library(
+    name = "survey_extensions",
+    testonly = True,
+    srcs = glob(["extensions/**/*.py"]),
+    data = glob(["extensions/**/*.json", "extensions/**/*.md"]),
+    imports = ["extensions"],
+    deps = [
+        "//platform/plugin_clients:mcp",
+        "//platform/plugin_sdk:scribe",
+        "@pip//pydantic",
         "@pip//pydantic_ai_slim",
     ],
 )

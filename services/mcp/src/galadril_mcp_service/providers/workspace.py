@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
-from pathlib import Path
+from importlib.resources import files
 
 import httpx
 from galadril_mcp_core.authorization import ToolScopeRequired
@@ -48,8 +48,8 @@ def document_apps() -> Apps:
     apps = Apps()
     apps.add_html_resource(
         _JOB_VIEW_URI,
-        Path(__file__)
-        .with_name("document_job.html")
+        files("galadril_mcp_service.providers")
+        .joinpath("document_job.html")
         .read_text(encoding="utf-8"),
         name="Document compilation",
         csp=ResourceCsp(connect_domains=[], resource_domains=[]),

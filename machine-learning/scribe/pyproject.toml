@@ -7,7 +7,7 @@ dependencies = [
     "galadril-ontology",
     "galadril-pipeline",
     "galadril-plugin-runtime",
-    "galadril-plugin-sdk",
+    "galadril-plugin-sdk[scribe]",
     "eru",
     "pydantic-ai-slim[openai,mcp]==2.62.0",
     "mcp>=2.3,<3",

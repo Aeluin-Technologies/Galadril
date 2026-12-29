@@ -126,10 +126,7 @@ async fn mail_projection_round_trips_only_the_admitted_message() -> Result<()>
                 "../../../../../schemas/avro/observation_context.avsc"
             ),
         ),
-        (
-            "email.avsc",
-            include_str!("../../../../../plugins/utils/src/galadril_plugins/utils/email.avsc"),
-        ),
+        ("email.avsc", include_str!(env!("CONTRACT_EMAIL_AVSC"))),
     ]
     .into_iter()
     .map(|(name, schema)| {

@@ -14,7 +14,7 @@ py_library(
     visibility = [
         "//machine-learning/scribe/python/galadril_scribe:__pkg__",
         "//platform/vision:__subpackages__",
-        "//plugins:__pkg__",
+        "//platform/proposal_worker:__pkg__",
     ],
     deps = ["@pip//pydantic"],
 )

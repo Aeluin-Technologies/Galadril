@@ -834,7 +834,7 @@ mod tests {
             "../../../../../platform/pipeline/src/galadril_pipeline/builtin_capabilities.json"
         );
         assert!(parse_scribe_catalog(pipeline).is_err());
-        let valid = json!({"schema_version":1,"capabilities":[{"id":"law.algorithm.timeline","plugin_id":"law","plugin_version":"1.0.0","kind":"algorithm","targets":["scribe"],"name":"Timeline","description":"Analyze chronology","parameters_schema":{"type":"object"}}]});
+        let valid = json!({"schema_version":1,"capabilities":[{"id":"survey.algorithm.timeline","plugin_id":"survey","plugin_version":"1.0.0","kind":"algorithm","targets":["scribe"],"name":"Timeline","description":"Analyze chronology","parameters_schema":{"type":"object"}}]});
         let catalog = parse_scribe_catalog(&serde_json::to_vec(&valid)?)?;
         assert_eq!(catalog.capabilities.len(), 1);
         Ok(())

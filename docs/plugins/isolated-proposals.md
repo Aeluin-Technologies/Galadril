@@ -1,7 +1,7 @@
 # Local Python proposal package
 
-`//plugins:proposal_linux` builds a Linux OCI image for the existing stdio
-proposal protocol. The image contains Python, the proposal SDK, the Law dossier
+In the [distributions repository](https://github.com/Aeluin-Technologies/plugins/blob/d1119500d0db2c7cb33c297aa92eb5229941c138/README.md), `//:administrative_proposal_images` builds a Linux OCI image for the existing stdio
+proposal protocol. The image contains Python, the proposal SDK, the administrative dossier
 projection, and its bundled metadata. The artifact runs with UID and GID 65532.
 
 The qualification harness checks the OCI manifest, configuration, and layers
@@ -17,8 +17,10 @@ and access to infrastructure mounts. Run it with the repository's isolated
 Docker test executor.
 
 ```sh
-bazel test --config=ci --config=ci-test --lockfile_mode=error \
-  //plugins/tests:proposal_image_test //plugins/tests:proposal_worker_test
+# Run in the distribution repository
+bazel test --config=ci //:proposal_image_test
+# Run in the platform repository
+bazel test --config=ci //plugins/tests:proposal_worker_test //tests/architecture:proposal_worker_plugin_closure_test
 ```
 
 Production use requires an operator-approved OCI release and a Local host

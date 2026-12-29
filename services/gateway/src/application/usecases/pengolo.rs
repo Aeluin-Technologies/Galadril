@@ -3657,7 +3657,7 @@ mod tests {
     fn packaged_skills_are_selectable_read_only_specialists() -> Result<()> {
         let catalog = crate::domain::capabilities::CapabilityCatalog::parse(
             &serde_json::to_vec(
-                &serde_json::json!({"schema_version":1,"capabilities":[{"id":"utils.skill.email","plugin_id":"utils","plugin_version":"1.0.0","origin":"plugin","execution":"registered","kind":"skill","targets":["scribe"],"name":"Email correspondence","description":"Compose grounded email replies.","parameters_schema":{"type":"object"}}]}),
+                &serde_json::json!({"schema_version":1,"capabilities":[{"id":"mailbox.skill.email","plugin_id":"mailbox","plugin_version":"1.0.0","origin":"plugin","execution":"registered","kind":"skill","targets":["scribe"],"name":"Email correspondence","description":"Compose grounded email replies.","parameters_schema":{"type":"object"}}]}),
             )?,
         )?;
         let specialists = plugin_specialists(&catalog)?;
@@ -3669,7 +3669,7 @@ mod tests {
         );
         ensure!(
             specialist.data.get("skillIds") ==
-                Some(&json!(["utils.skill.email"])),
+                Some(&json!(["mailbox.skill.email"])),
             "The specialist must use the registered skill"
         );
         ensure!(
@@ -3747,7 +3747,7 @@ mod tests {
     -> Result<()> {
         let item = |id: &str, kind: &str, requires: Value, models: Value| {
             json!({
-                "id": id, "plugin_id":"law", "plugin_version":"1.0", "kind":kind,
+                "id": id, "plugin_id":"survey", "plugin_version":"1.0", "kind":kind,
                 "targets":["scribe"],"name":id,"description":"Research tool",
                 "parameters_schema":{"type":"object"},
                 "compatibility":{"requires":requires,"allowed_models":models}
@@ -3757,19 +3757,19 @@ mod tests {
             crate::domain::capabilities::CapabilityCatalog::parse(
                 &serde_json::to_vec(&json!({
                     "schema_version":1,"capabilities":[
-                        item("law.skill.research","skill",json!(["law.algorithm.prepare"]),json!([])),
-                        item("law.algorithm.prepare","algorithm",json!(["law.mcp.courts"]),json!([])),
-                        item("law.mcp.courts","mcp",json!([]),json!(["local"]))
+                        item("survey.skill.research","skill",json!(["survey.algorithm.prepare"]),json!([])),
+                        item("survey.algorithm.prepare","algorithm",json!(["survey.mcp.courts"]),json!([])),
+                        item("survey.mcp.courts","mcp",json!([]),json!(["local"]))
                     ]
                 }))?,
             )?;
-        let skills = vec!["law.skill.research".to_owned()];
+        let skills = vec!["survey.skill.research".to_owned()];
         assert!(
             validate_agent_skills(&catalog, &skills, Some("other")).is_err()
         );
         let tools = agent_tools(&catalog, &skills, Some("local"))?;
-        assert!(tools.contains(&"law.algorithm.prepare".to_owned()));
-        assert!(tools.contains(&"law.mcp.courts".to_owned()));
+        assert!(tools.contains(&"survey.algorithm.prepare".to_owned()));
+        assert!(tools.contains(&"survey.mcp.courts".to_owned()));
         catalog.capabilities.pop();
         assert!(
             validate_agent_skills(&catalog, &skills, Some("local")).is_err()
