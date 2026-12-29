@@ -1,0 +1,17 @@
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
+
+py_library(
+    name = "delivery",
+    testonly = True,
+    srcs = ["delivery.py"],
+    data = ["//benchmarks/science/causal_memory/peer:peer"],
+    imports = ["../.."],
+)
+
+py_test(
+    name = "delivery_test",
+    size = "small",
+    srcs = ["delivery_test.py"],
+    legacy_create_init = False,
+    deps = [":delivery"],
+)
