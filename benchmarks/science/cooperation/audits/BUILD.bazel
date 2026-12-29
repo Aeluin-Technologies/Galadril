@@ -1,9 +1,75 @@
-load("@rules_python//python:defs.bzl", "py_test")
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
+load("//benchmarks/science:worker.bzl", "REFERENCE_WORKER")
+
+py_library(
+    name = "design",
+    testonly = True,
+    srcs = ["design.py"],
+    imports = ["../../.."],
+)
 
 py_test(
     name = "design_test",
     size = "small",
     srcs = ["design_test.py"],
-    imports = ["../../.."],
     legacy_create_init = False,
+    deps = [":design"],
+)
+
+py_library(
+    name = "freeze",
+    testonly = True,
+    srcs = ["freeze.py", "pilot.py"],
+    data = ["pilot.jsonl"],
+    imports = ["../../.."],
+    deps = [
+        ":design",
+        "//benchmarks/science/cooperation:projection",
+        "//benchmarks/science/registers:triads",
+        "@pip//pydantic",
+    ],
+)
+
+py_test(
+    name = "freeze_test",
+    size = "small",
+    srcs = ["freeze_test.py"],
+    legacy_create_init = False,
+    deps = [
+        ":freeze",
+        "//benchmarks/science/allocation:generator",
+        "//benchmarks/science/cooperation:projection",
+    ],
+)
+
+py_test(
+    name = "development",
+    size = "large",
+    srcs = ["replay.py"],
+    env = {
+        "MKL_NUM_THREADS": "1",
+        "OMP_NUM_THREADS": "1",
+        "OPENBLAS_NUM_THREADS": "1",
+    },
+    exec_properties = {
+        "test.EstimatedCPU": REFERENCE_WORKER["test.EstimatedCPU"],
+        "test.EstimatedMemory": REFERENCE_WORKER["test.EstimatedMemory"],
+        "test.container-image": "docker://docker.io/library/rust@sha256:c49256cbe5ea0188bc658a689500d70c41eb51f009a7a7be209caf60a944f3ec",
+        "test.network": "off",
+        "test.workload-isolation-type": "firecracker",
+    },
+    legacy_create_init = False,
+    main = "replay.py",
+    tags = ["manual", "benchmark"],
+    deps = [
+        ":design",
+        ":freeze",
+        "//benchmarks/science:evidence",
+        "//benchmarks/science/allocation:generator",
+        "//benchmarks/science/cooperation:projection",
+        "//benchmarks/science/metrics",
+        "//benchmarks/science/registers:decisions",
+        "//benchmarks/science/registers:estimation",
+        "@pip//pydantic",
+    ],
 )

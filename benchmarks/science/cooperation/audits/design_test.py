@@ -4,7 +4,12 @@ import unittest
 from itertools import combinations, product
 from statistics import mean, pvariance
 
-from science.cooperation.audits.design import Verification, estimate
+from science.cooperation.audits.design import (
+    Release,
+    Verification,
+    estimate,
+    positions,
+)
 
 
 class DesignTest(unittest.TestCase):
@@ -37,6 +42,16 @@ class DesignTest(unittest.TestCase):
             )
             expectations.append(target.value)
         self.assertAlmostEqual(mean(expectations), 1.0)
+
+    def test_exact_budget_and_no_substitution(self) -> None:
+        for index in range(100):
+            checks = tuple(Verification(i, 1) for i in positions(index))
+            sample = Release("seal", "source", index, checks)
+            self.assertEqual(len({v.index for v in sample.checks}), 6)
+            with self.assertRaises(ValueError):
+                Release("seal", "source", index, checks[:-1])
+            with self.assertRaises(ValueError):
+                Release("seal", "source", index, checks[::-1])
 
     def test_location_and_reordering(self) -> None:
         scores = (0.3, 0.4, 0.6, 0.7)
