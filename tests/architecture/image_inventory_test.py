@@ -66,7 +66,7 @@ class Runtime(BaseModel):
 
 
 def inspect_image(layout: Path, expected: str) -> None:
-    """Check core absence and positive controls on the independently built plugins."""
+    """Verify every host layer excludes extension packages and payloads."""
     (entry,) = Index.model_validate_json(
         (layout / "index.json").read_bytes()
     ).manifests
@@ -80,11 +80,8 @@ def inspect_image(layout: Path, expected: str) -> None:
         runtime = Runtime.model_validate_json(config.read_bytes())
         required = runtime.bronze(profile, machine)
         expected = "core"
-    found: set[str] = set()
+    assert expected in {"core", "studio"}
     studio = expected == "studio"
-    plugin = expected.removesuffix("_proposal")
-    dependency: set[str] = set()
-    administrative = plugin == "recours_contentieux_administratif"
     chunks = 0
     for layer in manifest.layers:
         with tarfile.open(layer.verify(layout), mode="r|*") as archive:
@@ -134,70 +131,26 @@ def inspect_image(layout: Path, expected: str) -> None:
                             assert marker not in chunk, (path, marker)
                     if "_nuxt" in path.parts:
                         chunks += 1
-                if "galadril_plugins" in path.parts:
-                    suffix = path.parts[
-                        path.parts.index("galadril_plugins") + 1 :
-                    ]
-                    if not suffix:
-                        continue
-                    if administrative and suffix[0] == "law":
-                        if member.isfile():
-                            dependency.add("/".join(suffix[1:]))
-                        continue
-                    assert (
-                        expected not in {"core", "studio"}
-                        and suffix[0] == plugin
-                    ), path
-                    if member.isfile():
-                        found.add("/".join(suffix[1:]))
-                elif expected in {"core", "studio"}:
-                    assert path.name not in {
-                        "email.avsc",
-                        "recoursadmin.cls",
-                        "piste_api.py",
-                        "librejustice.py",
-                        "mail.gol",
-                        "delivery.gol",
-                    }, path
+                assert "galadril_plugins" not in path.parts, path
+                for part in path.parts:
+                    package = part.partition("-")[0]
+                    if package.startswith("galadril_plugin_"):
+                        assert package in {
+                            "galadril_plugin_sdk",
+                            "galadril_plugin_runtime",
+                            "galadril_plugin_clients",
+                        }, path
+                assert path.name not in {
+                    "email.avsc",
+                    "recoursadmin.cls",
+                    "piste_api.py",
+                    "librejustice.py",
+                    "mail.gol",
+                    "delivery.gol",
+                }, path
     assert not required, required
     if studio:
         assert chunks > 0
-    elif expected.endswith("_proposal"):
-        permitted = {
-            "__init__.py",
-            "plugin.json",
-            "pipelines/__init__.py",
-        }
-        if administrative:
-            assert dependency == {"__init__.py", "plugin.json"}, dependency
-            permitted.update(
-                {
-                    "litigation/__init__.py",
-                    "litigation/dossier.py",
-                    "litigation/evidence.py",
-                    "pipelines/evidence.py",
-                }
-            )
-        else:
-            permitted.add(
-                "pipelines/cases.py"
-                if plugin == "law"
-                else "pipelines/proposals.py"
-            )
-        assert found == permitted, found.symmetric_difference(permitted)
-    elif expected != "core":
-        if administrative:
-            assert (
-                "plugin.json" in dependency
-                and "ontologies/socle.gol" in dependency
-            )
-            assert not any(
-                path.startswith(("latex/", "research/")) for path in dependency
-            )
-        assert "plugin.json" in found, found
-        assert (
-            "mcp_provider.py" if administrative else "service.py"
-        ) in found, found
 
 
 if __name__ == "__main__":

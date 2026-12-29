@@ -1,0 +1,65 @@
+{
+  "id": "recorder",
+  "version": "1.0.0",
+  "capabilities": [
+    {
+      "id": "recorder.input.samples",
+      "plugin_id": "recorder",
+      "plugin_version": "1.0.0",
+      "name": "Samples",
+      "description": "Synthetic survey contract",
+      "parameters_schema": {
+        "type": "object"
+      },
+      "kind": "input",
+      "targets": [
+        "pipeline"
+      ],
+      "step_type": "source"
+    },
+    {
+      "id": "recorder.algorithm.depth",
+      "plugin_id": "recorder",
+      "plugin_version": "1.0.0",
+      "name": "Depth",
+      "description": "Synthetic survey contract",
+      "parameters_schema": {
+        "type": "object"
+      },
+      "kind": "algorithm",
+      "targets": [
+        "pipeline"
+      ],
+      "step_type": "algorithm"
+    },
+    {
+      "id": "recorder.algorithm.range",
+      "plugin_id": "recorder",
+      "plugin_version": "1.0.0",
+      "name": "Range",
+      "description": "Synthetic survey contract",
+      "parameters_schema": {
+        "type": "object"
+      },
+      "kind": "algorithm",
+      "targets": [
+        "pipeline"
+      ],
+      "step_type": "algorithm"
+    }
+  ],
+  "bindings": {
+    "recorder.input.samples": {
+      "service": "listen"
+    },
+    "recorder.algorithm.depth": {
+      "pipeline": "galadril_plugins.recorder.handlers.depth"
+    },
+    "recorder.algorithm.range": {
+      "pipeline": "galadril_plugins.recorder.handlers.range"
+    }
+  },
+  "services": {
+    "listen": "galadril_plugins.recorder.handlers.Listener"
+  }
+}

@@ -1,0 +1,22 @@
+services:
+  survey:
+    image: example.invalid/survey@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    read_only: true
+  gateway:
+    environment:
+      EXTENSION_SERVICES_FILE: /etc/galadril/extension-services.json
+    volumes:
+      - type: bind
+        source: ${GALADRIL_EXTENSION_SERVICES_FILE:?required}
+        target: /etc/galadril/extension-services.json
+        read_only: true
+        bind: {create_host_path: false}
+  registry:
+    environment:
+      REGISTRY_EXECUTABLE_CAPABILITY_CATALOG_PATH: /etc/galadril/executable-capabilities.json
+    volumes:
+      - type: bind
+        source: ${GALADRIL_EXECUTABLE_CAPABILITY_CATALOG:?required}
+        target: /etc/galadril/executable-capabilities.json
+        read_only: true
+        bind: {create_host_path: false}

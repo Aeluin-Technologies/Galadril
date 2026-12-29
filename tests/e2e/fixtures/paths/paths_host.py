@@ -9,9 +9,8 @@ from galadril_plugin_sdk.contracts import PluginManifest
 from galadril_plugin_sdk.frontend import BusinessContext
 from galadril_plugin_sdk.knowledge import Observations
 from galadril_plugin_sdk.ontologies import GolSource
+from galadril_proposal_worker import ProposalBinding, ProposalWorker
 from pydantic import JsonValue, TypeAdapter
-
-from plugins.proposal_worker import ProposalBinding, ProposalWorker
 
 CAPABILITY = "paths.algorithm.edges"
 VERSION = "1.0.0"

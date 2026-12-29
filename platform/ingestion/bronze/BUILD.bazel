@@ -29,10 +29,13 @@ rust_test(
     name = "source_writer_test",
     srcs = glob(["tests/writer/*.rs"]),
     compile_data = [
+        "@extension_contracts//:example_email.avsc",
         "tests/signalprobe_reading.avsc",
-        "//plugins:utils_schema",
         "//schemas:avro_schema",
     ],
+    rustc_env = {
+        "CONTRACT_EMAIL_AVSC": "$(location @extension_contracts//:example_email.avsc)",
+    },
     crate_root = "tests/writer/main.rs",
     edition = "2024",
     proc_macro_deps = ["@crates//:async-trait"],
@@ -68,3 +71,13 @@ sh_test(
 )
 
 engineering_rust_docs(["bronze"])
+
+filegroup(
+    name = "passive_contract_consumers",
+    testonly = True,
+    srcs = [
+        "BUILD.bazel",
+        "tests/writer/mail.rs",
+    ],
+    visibility = ["//tests/compatibility:__pkg__"],
+)

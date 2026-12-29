@@ -17,6 +17,7 @@ py_library(
     name = "models",
     testonly = True,
     srcs = ["test_models.py"],
+    data = ["extension-survey.yaml"],
     deps = [
         ":configuration",
         "//infrastructure/dev:bootstrap",
@@ -54,6 +55,7 @@ py_test(
     name = "test_models",
     srcs = ["test_models.py"],
     data = [
+        "extension-survey.yaml",
         "//infrastructure/docker:.env.example",
         "//infrastructure/docker:connectors.yaml",
         "//infrastructure/envoy:configuration",

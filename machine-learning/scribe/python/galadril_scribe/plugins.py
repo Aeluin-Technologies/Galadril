@@ -3,35 +3,16 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
 from typing import cast
 
 import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from galadril_plugin_runtime import PluginRegistry
+from galadril_plugin_sdk.scribe import RegisteredModel as RegisteredModel
 from opentelemetry import trace
 from opentelemetry.trace import StatusCode
 from pydantic import BaseModel, ConfigDict, JsonValue, ValidationError
-from pydantic_ai.models import Model
-
-from galadril_scribe.contracts import ModelConfig
-
-
-def _validate_model_contract(model: object, config: object) -> None:
-    if not isinstance(model, Model) or not isinstance(config, ModelConfig):
-        raise ValueError("Plugin model must use native Scribe contracts")
-
-
-@dataclass(frozen=True, slots=True)
-class RegisteredModel:
-    """Keeps provider settings in deployment code rather than run parameters."""
-
-    model: Model
-    config: ModelConfig
-
-    def __post_init__(self) -> None:
-        _validate_model_contract(self.model, self.config)
 
 
 def registered_models(

@@ -8,7 +8,7 @@ import {
   extensionQuery,
   extensionSession,
   installExtensionShell,
-  utilsExtension,
+  mailboxExtension,
   type FixtureRelease,
 } from "./extension-fixture.ts";
 import { graphQL } from "./graphql-fixture.ts";
@@ -113,10 +113,10 @@ test("the running Studio discovers activated extensions and discards tenant data
   page,
 }, info) => {
   await installExtensionShell(page, marketplaceRoutes);
-  const email = await utilsExtension();
+  const email = mailboxExtension();
   let nextTenant = "station_a";
   let admittedTenant = nextTenant;
-  let utilsActive = false;
+  let mailboxActive = false;
   let canOperate = true;
   let discoveryCount = 0;
   let deniedOperations = 0;
@@ -129,7 +129,7 @@ test("the running Studio discovers activated extensions and discards tenant data
   await page.route("**/graphql", (route) => {
     const input = graphQL(route.request().postDataJSON());
     if (input.query.includes("extensionUi")) discoveryCount++;
-    const releases = utilsActive
+    const releases = mailboxActive
       ? [email, weatherExtension]
       : [weatherExtension];
     const discovery =
@@ -144,7 +144,7 @@ test("the running Studio discovers activated extensions and discards tenant data
     expect(["settings_accounts", "consent_providers"]).toContain(
       request.operation,
     );
-    if (!utilsActive || !canOperate) {
+    if (!mailboxActive || !canOperate) {
       deniedOperations++;
       return route.fulfill({
         json: { errors: [{ extensions: { code: "FORBIDDEN" } }] },
@@ -168,7 +168,7 @@ test("the running Studio discovers activated extensions and discards tenant data
     page.getByRole("link", { name: "Weather station plugin", exact: true }),
   ).toBeVisible();
   const emailLink = page.getByRole("link", {
-    name: "Utils",
+    name: "Email accounts plugin",
     exact: true,
   });
   const configure = page.getByRole("link", {
@@ -199,7 +199,7 @@ test("the running Studio discovers activated extensions and discards tenant data
   page.on("request", (request) => {
     if (request.isNavigationRequest()) documentRequests.push(request.url());
   });
-  utilsActive = true;
+  mailboxActive = true;
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   await visitEmailConfiguration();
 
@@ -234,8 +234,8 @@ test("the running Studio discovers activated extensions and discards tenant data
   await page.keyboard.press("Control+k");
   await expect(search).toBeVisible();
   await expect(shortcut).toHaveCount(0);
-  await search.fill("utils.input.email");
-  await expect(shortcut).toContainText("utils.input.email");
+  await search.fill("survey.input.mailbox");
+  await expect(shortcut).toContainText("survey.input.mailbox");
   await page.screenshot({
     path: info.outputPath("studio-search.png"),
     animations: "disabled",
@@ -253,7 +253,7 @@ test("the running Studio discovers activated extensions and discards tenant data
   await expect.poll(() => deniedOperations).toBeGreaterThan(0);
   await expect(currentAccount).toHaveCount(0);
 
-  utilsActive = false;
+  mailboxActive = false;
   const discoveriesBeforeRevocation = discoveryCount;
   await page.evaluate(() =>
     window.dispatchEvent(new Event("pengolo-access-invalidated")),

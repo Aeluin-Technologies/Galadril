@@ -65,58 +65,13 @@ class MCPDeploymentTest(unittest.TestCase):
     def test_tunnel_only_reaches_envoy_and_secrets_only_reach_the_service(
         self,
     ) -> None:
-        compose = _configuration("infrastructure/docker/law-provider.yaml")
-        overlay_services = _OBJECT.validate_python(compose["services"])
-        self.assertEqual(set(overlay_services), {"mcp"})
-        overlay = _OBJECT.validate_python(overlay_services["mcp"])
-        environment = _OBJECT.validate_python(overlay["environment"])
-        self.assertEqual(
-            environment["GALADRIL_PLUGIN_ALLOWLIST"],
-            "law,recours_contentieux_administratif",
-        )
-        self.assertEqual(
-            environment["LAW_PISTE_API_KEY"],
-            "${LAW_PISTE_API_KEY:-}",
-        )
-        namespaces = _OBJECTS.validate_json(
-            _TEXT.validate_python(environment["MCP_NAMESPACES"])
-        )
-        by_path = {
-            _TEXT.validate_python(item["path"]): item for item in namespaces
-        }
-        self.assertEqual(set(by_path), {"/", "/workspace/mcp", "/law/mcp"})
-        research = "recours_contentieux_administratif.mcp.research"
-        pinned = research + "@0.4.0"
-        self.assertEqual(by_path["/"]["provider"], "workspace+" + pinned)
-        self.assertEqual(by_path["/"]["scopes"], ["workspace:use"])
-        self.assertEqual(by_path["/workspace/mcp"]["provider"], "workspace")
-        self.assertEqual(by_path["/law/mcp"]["provider"], pinned)
-        self.assertEqual(by_path["/law/mcp"]["capability_id"], research)
-        self.assertEqual(by_path["/law/mcp"]["scopes"], ["legal:read"])
         base = _configuration("infrastructure/docker/mcp.yaml")
         service = _OBJECT.validate_python(
             _OBJECT.validate_python(base["services"])["mcp"]
         )
         self.assertNotIn("ports", service)
         self.assertIs(service["read_only"], True)
-        self.assertNotIn("volumes", overlay)
-        secrets = _configuration("infrastructure/docker/law-mcp.yaml")
-        overlay = _OBJECT.validate_python(
-            _OBJECT.validate_python(secrets["services"])["mcp"]
-        )
-        environment = _OBJECT.validate_python(overlay["environment"])
-        secret_volumes = _OBJECTS.validate_python(overlay["volumes"])
-        self.assertCountEqual(
-            [volume["target"] for volume in secret_volumes],
-            [
-                environment["LAW_PISTE_CREDENTIALS_FILE"],
-                environment["LAW_PISTE_OAUTH_FILE"],
-            ],
-        )
-        for volume in [
-            *_OBJECTS.validate_python(service["volumes"]),
-            *secret_volumes,
-        ]:
+        for volume in _OBJECTS.validate_python(service["volumes"]):
             self.assertIs(volume["read_only"], True)
             self.assertIs(
                 _OBJECT.validate_python(volume["bind"])["create_host_path"],

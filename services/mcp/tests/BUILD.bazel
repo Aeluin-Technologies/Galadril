@@ -1,5 +1,18 @@
 # gazelle:ignore
-load("@rules_python//python:defs.bzl", "py_test")
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
+
+py_library(
+    name = "survey_fixture",
+    testonly = True,
+    srcs = glob(["fixtures/**/*.py"]),
+    data = glob(["fixtures/**/*.json", "fixtures/**/*.md"]),
+    imports = ["fixtures"],
+    deps = [
+        "//platform/mcp:galadril_mcp_core",
+        "@pip//httpx",
+        "@pip//mcp",
+    ],
+)
 
 py_test(
     name = "workspace_test",
@@ -7,9 +20,8 @@ py_test(
     main = "test_workspace.py",
     legacy_create_init = False,
     deps = [
+        ":survey_fixture",
         "//services/mcp:lib",
-        "//plugins:law",
-        "//plugins:recours_contentieux_administratif",
         "@pip//httpx",
         "@pip//httpx2",
         "@pip//mcp",
@@ -24,11 +36,10 @@ py_test(
     main = "test_multi_provider.py",
     legacy_create_init = False,
     deps = [
+        ":survey_fixture",
         "//services/mcp:lib",
         "//platform/mcp:galadril_mcp_core",
         "//platform/plugin_runtime",
-        "//plugins:law",
-        "//plugins:recours_contentieux_administratif",
         "@pip//httpx",
         "@pip//mcp",
         "@pip//pydantic",

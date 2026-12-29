@@ -1,7 +1,0 @@
-dependencies:
-  tools:
-    - type: mcp
-      value: galadril
-      description: Galadril workspace tools
-      transport: streamable_http
-      url: https://mcp.gravitalia.com/

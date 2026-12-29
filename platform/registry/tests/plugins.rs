@@ -17,70 +17,39 @@ const SCHEMA: &str = include_str!("../../../schemas/spicedb/schema.zed");
 const SOURCES: &[(&str, &str)] = &[
     (
         "law.correspondence.gol",
-        include_str!(
-            "../../../plugins/law/src/galadril_plugins/law/ontologies/correspondence.gol"
-        ),
+        include_str!(env!("CONTRACT_CORRESPONDENCE_GOL")),
     ),
     (
         "communication.delivery.gol",
-        include_str!(
-            "../../../plugins/utils/src/galadril_plugins/utils/ontologies/delivery.gol"
-        ),
+        include_str!(env!("CONTRACT_DELIVERY_GOL")),
     ),
     (
         "communication.mail.gol",
-        include_str!(
-            "../../../plugins/utils/src/galadril_plugins/utils/ontologies/mail.gol"
-        ),
+        include_str!(env!("CONTRACT_MAIL_GOL")),
     ),
-    (
-        "law.socle.gol",
-        include_str!(
-            "../../../plugins/law/src/galadril_plugins/law/ontologies/socle.gol"
-        ),
-    ),
+    ("law.socle.gol", include_str!(env!("CONTRACT_SOCLE_GOL"))),
     (
         "law.ecritures.gol",
-        include_str!(
-            "../../../plugins/law/src/galadril_plugins/law/ontologies/ecritures.gol"
-        ),
+        include_str!(env!("CONTRACT_ECRITURES_GOL")),
     ),
-    (
-        "law.moyens.gol",
-        include_str!(
-            "../../../plugins/law/src/galadril_plugins/law/ontologies/moyens.gol"
-        ),
-    ),
+    ("law.moyens.gol", include_str!(env!("CONTRACT_MOYENS_GOL"))),
     (
         "law.preuves.gol",
-        include_str!(
-            "../../../plugins/law/src/galadril_plugins/law/ontologies/preuves.gol"
-        ),
+        include_str!(env!("CONTRACT_PREUVES_GOL")),
     ),
     (
         "law.contentieux.gol",
-        include_str!(
-            "../../../plugins/law/src/galadril_plugins/law/ontologies/contentieux.gol"
-        ),
+        include_str!(env!("CONTRACT_CONTENTIEUX_GOL")),
     ),
     (
         "law.administratif.gol",
-        include_str!(
-            "../../../plugins/recours_contentieux_administratif/src/galadril_plugins/recours_contentieux_administratif/ontologies/administratif.gol"
-        ),
+        include_str!(env!("CONTRACT_ADMINISTRATIF_GOL")),
     ),
     (
         "law.judiciaire.gol",
-        include_str!(
-            "../../../plugins/contentieux_judiciaire/src/galadril_plugins/contentieux_judiciaire/ontologies/judiciaire.gol"
-        ),
+        include_str!(env!("CONTRACT_JUDICIAIRE_GOL")),
     ),
-    (
-        "law.penal.gol",
-        include_str!(
-            "../../../plugins/contentieux_judiciaire/src/galadril_plugins/contentieux_judiciaire/ontologies/penal.gol"
-        ),
-    ),
+    ("law.penal.gol", include_str!(env!("CONTRACT_PENAL_GOL"))),
 ];
 
 fn registry_with_deployment_approval()
@@ -624,10 +593,7 @@ fn common_law_extension_compiles_without_french_plugins() -> Result<()> {
         },
         GolFile {
             path: "socle.gol".into(),
-            text: include_str!(
-                "../../../plugins/law/src/galadril_plugins/law/ontologies/socle.gol"
-            )
-            .into(),
+            text: include_str!(env!("CONTRACT_SOCLE_GOL")).into(),
         },
     ];
     let types = registered_external_types()?;

@@ -101,7 +101,7 @@ class WorkspaceTest(unittest.IsolatedAsyncioTestCase):
                 {
                     "MCP_PUBLIC_ORIGIN": "https://mcp.example:8443/",
                     "MCP_NAMESPACES": (
-                        '[{"provider":"workspace+recours_contentieux_administratif.mcp.research@0.4.0","path":"/",'
+                        '[{"provider":"workspace+survey.mcp.catalog@1.2.0","path":"/",'
                         '"capability_id":"fixture.workspace","scopes":["workspace:use"]},'
                         '{"provider":"workspace","path":"/workspace/mcp",'
                         '"capability_id":"fixture.workspace","scopes":["workspace:use"]}]'
@@ -149,23 +149,23 @@ class WorkspaceTest(unittest.IsolatedAsyncioTestCase):
             _json_text_at(skill, "frontmatter", "name"): skill
             for skill in _json_array_at(result, "result", "skills")
         }
-        self.assertNotIn("galadril-email", skills)
-        jurisprudence = skills["galadril-legal-research"]
+        self.assertNotIn("uninstalled-skill", skills)
+        catalog = skills["survey-catalog"]
         self.assertIn(
-            "skill://galadril/galadril-legal-research/references/recherche-jurisprudence/procedure.md",
+            "skill://galadril/survey-catalog/references/sampling/procedure.md",
             {
                 _json_text_at(file, "uri")
-                for file in _json_array_at(jurisprudence, "resources")
+                for file in _json_array_at(catalog, "resources")
             },
         )
         detail = await self.request(
             "skills/get",
-            {"uri": _json_text_at(jurisprudence, "uri")},
+            {"uri": _json_text_at(catalog, "uri")},
             verifier=verifier,
             modern=True,
         )
-        self.assertEqual(_json_at(detail, "result", "skill"), jurisprudence)
-        for reference in _json_array_at(jurisprudence, "resources"):
+        self.assertEqual(_json_at(detail, "result", "skill"), catalog)
+        for reference in _json_array_at(catalog, "resources"):
             result = await self.request(
                 "resources/read",
                 {"uri": _json_text_at(reference, "uri")},
@@ -216,7 +216,7 @@ class WorkspaceTest(unittest.IsolatedAsyncioTestCase):
         self,
     ) -> None:
         retired: dict[str, dict[str, JsonValue]] = {
-            "read_email": {"request": {"operation": "accounts"}},
+            "uninstalled_tool": {"request": {"operation": "accounts"}},
             "save_email_draft": {
                 "request": {
                     "account": "a" * 32,
@@ -289,10 +289,10 @@ class WorkspaceTest(unittest.IsolatedAsyncioTestCase):
         for name in (
             "document.source",
             "document_job",
-            "verify_citation",
+            "verify_sample",
         ):
             self.assertIn(name, instructions)
-        self.assertNotIn("read_email", instructions)
+        self.assertNotIn("uninstalled_tool", instructions)
         self.assertEqual(self.calls, [])
 
     async def test_root_serves_packaged_skills_as_resources(self) -> None:
@@ -310,18 +310,18 @@ class WorkspaceTest(unittest.IsolatedAsyncioTestCase):
         }
         self.assertTrue(
             {
-                "skill://galadril/galadril-legal-research/SKILL.md",
+                "skill://galadril/survey-catalog/SKILL.md",
                 "skill://galadril/galadril-latex/SKILL.md",
                 "skill://galadril/galadril-latex/references/compilation.md",
-                "skill://galadril/galadril-legal-research/references/corpus.md",
-                "skill://galadril/galadril-legal-research/references/librejustice/LICENSE.md",
-                "skill://galadril/galadril-legal-research/references/librejustice/README.md",
+                "skill://galadril/survey-catalog/references/corpus.md",
+                "skill://galadril/survey-catalog/references/dataset/LICENSE.md",
+                "skill://galadril/survey-catalog/references/dataset/README.md",
             }
             <= uris,
         )
         self.assertFalse(
             any(
-                uri.startswith("skill://galadril/galadril-email/")
+                uri.startswith("skill://galadril/uninstalled-skill/")
                 for uri in uris
             )
         )
@@ -330,9 +330,9 @@ class WorkspaceTest(unittest.IsolatedAsyncioTestCase):
                 "resources/read", {"uri": uri}, verifier=verifier
             )
             content = _json_text_at(result, "result", "contents", 0, "text")
-            if uri.endswith("/references/librejustice/LICENSE.md"):
-                self.assertIn("Apache License", content)
-                self.assertIn("Version 2.0, January 2004", content)
+            if uri.endswith("/references/dataset/LICENSE.md"):
+                self.assertIn("Survey data license", content)
+                self.assertIn("Revision 2", content)
             else:
                 expected = "description:" if uri.endswith("/SKILL.md") else "# "
                 self.assertIn(expected, content)
@@ -454,7 +454,7 @@ class WorkspaceTest(unittest.IsolatedAsyncioTestCase):
             for tool in _json_array_at(result, "result", "tools")
         }
         self.assertIn("document_templates", tools)
-        self.assertIn("verify_citation", tools)
+        self.assertIn("verify_sample", tools)
         for name in ("document_case_status", "document_job_status"):
             self.assertTrue(
                 _json_at(tools[name], "annotations", "readOnlyHint")
@@ -482,21 +482,21 @@ class WorkspaceTest(unittest.IsolatedAsyncioTestCase):
             verifier=verifier,
         )
         self.assertFalse(_json_object_at(read, "result").get("isError", False))
-        legal = await self.request(
+        survey = await self.request(
             "tools/call",
             {
                 "name": "search",
-                "arguments": {"query": "vice de procédure"},
+                "arguments": {"query": "sample group"},
             },
             verifier=verifier,
         )
-        self.assertTrue(_json_at(legal, "result", "isError"))
+        self.assertTrue(_json_at(survey, "result", "isError"))
         [challenge] = _json_array_at(
-            legal, "result", "_meta", "mcp/www_authenticate"
+            survey, "result", "_meta", "mcp/www_authenticate"
         )
         challenge = _json_text_at(challenge)
         self.assertIn('error="insufficient_scope"', challenge)
-        self.assertIn('scope="workspace:use legal:read"', challenge)
+        self.assertIn('scope="workspace:use survey:read"', challenge)
         self.assertIn(
             'resource_metadata="https://mcp.example/.well-known/oauth-protected-resource"',
             challenge,
@@ -785,7 +785,7 @@ class WorkspaceTest(unittest.IsolatedAsyncioTestCase):
                     scopes=("workspace:use",),
                 ),
                 http,
-                provider="workspace+recours_contentieux_administratif.mcp.research@0.4.0"
+                provider="workspace+survey.mcp.catalog@1.2.0"
                 if root
                 else "workspace",
                 verifier=verifier,
