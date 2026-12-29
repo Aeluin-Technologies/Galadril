@@ -32,6 +32,7 @@ from galadril_vision.causal.runner import (
     CausalSliceSpec,
     build_slice_spec_from_step_params,
 )
+from galadril_vision.causal.study_evidence import Predecessor, study_summary
 from galadril_vision.connectors.postgres.client import PostgresClient
 from galadril_vision.connectors.postgres.fence import (
     ExecutionFence,
@@ -403,7 +404,15 @@ def _recommit_invalid_claim(report: Report, substitution: str) -> Report:
     """Recommit a false claim on the same roster, preserving record offsets."""
     from amarth.dossier import Basis
 
-    if substitution == "adjustment":
+    if substitution == "grid":
+        edited = report.model_copy(update={"evidence": "f" * 64})
+    elif substitution == "positions":
+        (proposal,) = report.dossier.proposals
+        cohort = proposal.cohort.model_copy(update={"positions": "f" * 64})
+        changed = proposal.model_copy(update={"cohort": cohort})
+        dossier = report.dossier.model_copy(update={"proposals": (changed,)})
+        edited = report.model_copy(update={"dossier": dossier})
+    elif substitution == "adjustment":
         rows = tuple(
             r.model_copy(update={"detail": "dowhy_backdoor:[y]"})
             if r.kind == "identification"
@@ -452,7 +461,20 @@ def _recommit_invalid_claim(report: Report, substitution: str) -> Report:
 @pytest.mark.usefixtures("admitted_sql_transport")
 @pytest.mark.parametrize(
     "substitution",
-    ["none", "plan", "document", "window", "adjustment", "context", "profile"],
+    [
+        "none",
+        "plan",
+        "document",
+        "window",
+        "adjustment",
+        "context",
+        "profile",
+        "positions",
+        "grid",
+        "missing",
+        "swapped",
+        "ambiguous",
+    ],
 )
 async def test_simulation_is_preserved_without_certifying_counterfactuals(
     substitution: str,
@@ -516,11 +538,37 @@ async def test_simulation_is_preserved_without_certifying_counterfactuals(
         report = investigate(plan, inputs, predecessor=predecessor)
         if substitution == "document":
             return report.model_copy(update={"evidence": "f" * 64})
-        if substitution in ("adjustment", "context", "profile"):
+        if substitution in (
+            "adjustment",
+            "context",
+            "profile",
+            "positions",
+            "grid",
+        ):
             return _recommit_invalid_claim(report, substitution)
         return report
 
+    def review(
+        report: Report,
+        plan: Investigation,
+        inputs: ObservationWindow,
+        source: str,
+        parent: Predecessor | None,
+    ) -> dict[str, object]:
+        first, second, *tail = inputs.observations
+        replacements = {
+            "missing": (second, *tail),
+            "swapped": (second, first, *tail),
+            "ambiguous": (first, first, *tail),
+        }
+        if substitution in replacements:
+            inputs = inputs.model_copy(
+                update={"observations": replacements[substitution]}
+            )
+        return study_summary(report, plan, inputs, source, parent)
+
     with (
+        patch("galadril_vision.causal.runner.study_summary", new=review),
         patch("galadril_vision.causal.runner.investigate", new=produce),
         patch.object(runner, "_graph_window", return_value=window),
         patch(
@@ -543,7 +591,7 @@ async def test_simulation_is_preserved_without_certifying_counterfactuals(
             return
         result = await job
     assert result["status"] == "success"
-    assert result["cache_key"] == "revision-20"
+    assert result["cache_key"] == "revision-21"
     (stored,) = (
         args[-1]
         for query, args in client.connection.calls
@@ -628,6 +676,16 @@ def test_causal_slice_rejects_malformed_limits(
         ("event-one", {"event_time": 1}, "time changed"),
         ("event-one", {"scalar_values": []}, "scalar observation unavailable"),
         ("event-one", {"scalar_names": [1]}, "scalar observation unavailable"),
+        (
+            "event-one",
+            {"scalar_names": ["signal", "signal"], "scalar_values": [1.5, 2.5]},
+            "scalar observation unavailable",
+        ),
+        (
+            "event-one",
+            {"scalar_names": ["confidence"]},
+            "scalar observation unavailable",
+        ),
         ("event-one", {"scalar_names": None}, "scalar observation unavailable"),
     ],
 )
