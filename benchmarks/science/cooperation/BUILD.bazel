@@ -589,3 +589,29 @@ py_test(
         ("fit", ":isolated_fit", ":dispatch"),
     ]
 ]
+
+py_test(
+    name = "stage_entry_test",
+    size = "small",
+    srcs = [
+        "blind_fit.py",
+        "blind_link.py",
+        "stage_entry_test.py",
+    ],
+    legacy_create_init = False,
+    main = "stage_entry_test.py",
+    deps = [
+        ":axes",
+        ":blind_worker",
+        ":dispatch",
+        ":isolation",
+        ":projection",
+        ":seal",
+        ":separation",
+        ":staging",
+        "//benchmarks/eskg/capacity:resources",
+        "//benchmarks/science:evidence",
+        "//benchmarks/science/allocation:panel",
+        "@pip//pydantic",
+    ],
+)
