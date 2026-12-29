@@ -7,15 +7,31 @@ from science.cooperation.matched.scores import Scores
 from science.cooperation.seal import NAMES, Block
 
 GRID: tuple[str, ...] = ("A", "AG", "AE", "AGE")
-EXPERIMENT = (
-    *NAMES,
-    *(
+BATCHES = (
+    NAMES,
+    tuple(
         f"{k}_{variant}"
         for k in GRID
         for variant in ("direct", "flat", "exact")
     ),
-    *("same_" + arm for arm in ARMS),
+    tuple("same_" + arm for arm in ARMS),
 )
+EXPERIMENT = tuple(name for group in BATCHES for name in group)
+
+
+def verify_order(
+    group: tuple[str, ...], count: int, observations: list[tuple[int, str]]
+) -> None:
+    """Reject missing, repeated or out-of-turn fits before any grading."""
+    if group not in BATCHES or not 1 <= count <= 200:
+        raise ValueError("Invalid dispatch plan")
+    expected = [
+        (index, group[(index + position) % len(group)])
+        for index in range(count)
+        for position in range(len(group))
+    ]
+    if observations != expected:
+        raise ValueError("Incomplete or reordered acknowledgements")
 
 
 def selectors(

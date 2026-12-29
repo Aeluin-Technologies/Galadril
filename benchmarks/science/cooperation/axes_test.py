@@ -3,13 +3,43 @@
 import unittest
 from dataclasses import replace
 
-from science.cooperation.axes import EXPERIMENT, GRID, selectors
+from science.cooperation.axes import (
+    BATCHES,
+    EXPERIMENT,
+    GRID,
+    selectors,
+    verify_order,
+)
 from science.cooperation.factorial import ARMS
 from science.cooperation.matched.scores import Scores
 from science.cooperation.seal import NAMES, Block
 
 
 class SelectorTest(unittest.TestCase):
+    def test_verify_execution_order_before_grading(self) -> None:
+        self.assertEqual(BATCHES[0], NAMES)
+        self.assertEqual(
+            tuple(k for group in BATCHES for k in group), EXPERIMENT
+        )
+        self.assertEqual(len(set(EXPERIMENT)), 32)
+        for group in BATCHES:
+            n = len(group)
+            expected = [
+                (i, group[(j + i) % n]) for i in range(200) for j in range(n)
+            ]
+            verify_order(group, 200, expected)
+            damaged = expected.copy()
+            damaged[n], damaged[n + 1] = damaged[n + 1], damaged[n]
+            flat = [(i, k) for i in range(200) for k in group]
+            for bad in (
+                damaged,
+                flat,
+                expected[:-1],
+                [*expected, expected[-1]],
+            ):
+                with self.assertRaises(ValueError):
+                    verify_order(group, 200, bad)
+
     def test_require_the_whole_joint_panel_and_shared_information(self) -> None:
         flat = (0.25,) * 24
         sampled = (0.75,) * 24
