@@ -63,3 +63,11 @@ rust_test(
         "@crates//:tokio",
     ],
 )
+
+rust_test(
+    name = "fixture_test",
+    size = "small",
+    crate = ":fixture",
+    exec_properties = {"test.container-image": LINUX_IMAGE},
+    deps = ["@crates//:tempfile"],
+)
