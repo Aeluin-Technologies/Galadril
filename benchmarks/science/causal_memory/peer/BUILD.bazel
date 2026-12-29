@@ -1,0 +1,18 @@
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_test")
+
+rust_binary(
+    name = "peer",
+    testonly = True,
+    srcs = glob(["*.rs"]),
+    crate_root = "main.rs",
+    edition = "2024",
+    visibility = ["//benchmarks/science/causal_memory:__pkg__"],
+    deps = ["//platform/eskg/core"],
+)
+
+rust_test(
+    name = "peer_test",
+    size = "small",
+    crate = ":peer",
+    visibility = ["//benchmarks/science/causal_memory:__pkg__"],
+)

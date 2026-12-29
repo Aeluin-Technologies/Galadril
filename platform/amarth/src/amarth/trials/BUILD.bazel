@@ -1,4 +1,4 @@
-load("@rules_python//python:defs.bzl", "py_library")
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
 
 py_library(
     name = "trials",
@@ -33,4 +33,20 @@ py_library(
         "@pip//networkx",
         "@pip//pandas",
     ],
+)
+
+py_library(
+    name = "assignment",
+    testonly = True,
+    srcs = ["assignment.py"],
+    imports = ["../.."],
+    visibility = ["//benchmarks/science/cooperation:__pkg__"],
+)
+
+py_test(
+    name = "assignment_test",
+    size = "small",
+    srcs = ["assignment_test.py"],
+    legacy_create_init = False,
+    deps = [":assignment"],
 )

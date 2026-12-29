@@ -19,6 +19,11 @@ py_test(
 
 py_library(
     name = "projection",
+    visibility = [
+        "//benchmarks/science/cooperation/audits:__pkg__",
+        "//benchmarks/science/cooperation/batching:__pkg__",
+        "//benchmarks/science/cooperation/matched:__pkg__",
+    ],
     testonly = True,
     srcs = ["projection.py"],
     imports = ["../.."],
@@ -53,6 +58,7 @@ _ENV = {
 
 py_library(
     name = "linker",
+    visibility = ["//benchmarks/science/cooperation/batching:__pkg__"],
     testonly = True,
     srcs = ["linker.py"],
     data = [
@@ -69,6 +75,23 @@ py_library(
     ],
 )
 
+py_library(
+    name = "replay_gate",
+    testonly = True,
+    srcs = ["replay_gate.py"],
+    imports = ["../.."],
+    deps = [
+        ":linker",
+        ":projection",
+        ":seal",
+        "//benchmarks/science/cooperation/matched:scores",
+        "//benchmarks/science/registers:collective",
+        "//benchmarks/science/registers:provider",
+        "//benchmarks/science/registers:triads",
+        "@pip//pydantic",
+    ],
+)
+
 py_test(
     name = "cooperation_test",
     size = "medium",
@@ -81,7 +104,11 @@ py_test(
         ":factorial",
         ":linker",
         ":projection",
+        ":replay_gate",
+        ":seal",
         "//benchmarks/science/allocation:generator",
+        "//benchmarks/science/registers:collective",
+        "@pip//pydantic",
         "//benchmarks/science/registers:provider",
         "//benchmarks/science/registers:triads",
     ],
@@ -120,25 +147,106 @@ py_binary(
     ],
 )
 
+py_library(
+    name = "custody",
+    testonly = True,
+    srcs = ["custody.py"],
+    imports = ["../.."],
+)
+
+py_test(
+    name = "custody_test",
+    size = "small",
+    srcs = ["custody_test.py"],
+    legacy_create_init = False,
+    deps = [":custody"],
+)
+
+py_library(
+    name = "study",
+    testonly = True,
+    srcs = ["study.py"],
+    imports = ["../.."],
+    deps = [
+        ":blind_worker",
+        ":custody",
+        ":factorial",
+        ":projection",
+        ":seal",
+        "//benchmarks/eskg/capacity:resources",
+        "//benchmarks/science:evidence",
+        "//benchmarks/science/allocation:generator",
+        "//benchmarks/science/cooperation/statistics:quality",
+        "//benchmarks/science/metrics",
+        "//benchmarks/science/registers:decisions",
+        "//benchmarks/science/registers:estimation",
+        "@pip//pydantic",
+    ],
+)
+
+_SMOKE_DEPS = [
+    ":custody",
+    ":factorial",
+    ":seal",
+    ":study",
+    "//benchmarks/science:evidence",
+    "//benchmarks/science/allocation:generator",
+    "//benchmarks/science/cooperation/statistics:quality",
+]
+
+py_library(
+    name = "smoke_lib",
+    testonly = True,
+    srcs = ["smoke.py"],
+    imports = ["../.."],
+    deps = _SMOKE_DEPS,
+)
+
+py_test(
+    name = "smoke_test",
+    size = "small",
+    srcs = ["smoke_test.py"],
+    legacy_create_init = False,
+    deps = [
+        ":seal",
+        ":smoke_lib",
+        "//benchmarks/science/allocation:generator",
+        "//benchmarks/science/cooperation/statistics:quality",
+    ],
+)
+
+py_test(
+    name = "smoke",
+    size = "medium",
+    srcs = ["smoke.py"],
+    data = [":worker"],
+    env = _ENV,
+    exec_properties = _PRIVATE,
+    legacy_create_init = False,
+    tags = ["manual", "integration"],
+    deps = _SMOKE_DEPS,
+)
+
 [
     py_test(
         name = name,
         size = "enormous",
         srcs = ["study.py"],
         args = [count],
-        data = [":worker"],
+        data = [":worker"] + (["validation.seed"] if name == "validation" else []),
         env = _ENV,
         exec_properties = _PRIVATE,
         legacy_create_init = False,
         main = "study.py",
         tags = ["manual", "benchmark"],
         deps = [
+            ":blind_worker",
+            ":custody",
             ":factorial",
             ":projection",
             ":seal",
             "//benchmarks/eskg/capacity:resources",
             "//benchmarks/science:evidence",
-            "//benchmarks/science:files",
             "//benchmarks/science/allocation:generator",
             "//benchmarks/science/cooperation/statistics:quality",
             "//benchmarks/science/metrics",
@@ -147,5 +255,475 @@ py_binary(
             "@pip//pydantic",
         ],
     )
-    for name, count in [("smoke", "2"), ("development", "100")]
+    for name, count in [("development", "100"), ("validation", "validation")]
 ]
+
+py_library(
+    name = "isolation",
+    testonly = True,
+    srcs = ["isolation.py"],
+    imports = ["../.."],
+    deps = [":projection", "//benchmarks/science:files", "@pip//pydantic"],
+)
+
+py_binary(
+    name = "isolated_fit",
+    testonly = True,
+    srcs = ["isolated_fit.py"],
+    legacy_create_init = False,
+    deps = [
+        ":isolation",
+        "//benchmarks/science/registers:decisions",
+        "//benchmarks/science/registers:estimation",
+    ],
+)
+
+py_test(
+    name = "isolation_test",
+    size = "medium",
+    srcs = ["isolated_fit.py", "isolation_test.py"],
+    main = "isolation_test.py",
+    data = [":isolated_fit"],
+    env = _ENV,
+    exec_properties = _PRIVATE,
+    legacy_create_init = False,
+    deps = [
+        ":isolation",
+        ":projection",
+        "//benchmarks/science/allocation:generator",
+        "//benchmarks/science/registers:decisions",
+        "//benchmarks/science/registers:estimation",
+        "@pip//pydantic",
+    ],
+)
+
+py_library(
+    name = "rotation",
+    testonly = True,
+    srcs = ["rotation.py"],
+    imports = ["../.."],
+    deps = [":isolation", "//benchmarks/science:files"],
+)
+
+py_test(
+    name = "rotation_test",
+    size = "medium",
+    srcs = ["rotation_test.py"],
+    data = [":isolated_fit"],
+    env = _ENV,
+    exec_properties = _PRIVATE,
+    legacy_create_init = False,
+    deps = [":isolation", ":rotation"],
+)
+
+py_library(
+    name = "axes",
+    testonly = True,
+    srcs = ["axes.py"],
+    imports = ["../.."],
+    deps = [
+        ":factorial",
+        ":seal",
+        "//benchmarks/science/cooperation/matched:scores",
+    ],
+)
+
+py_test(
+    name = "axes_test",
+    size = "small",
+    srcs = ["axes_test.py"],
+    legacy_create_init = False,
+    deps = [
+        ":axes",
+        ":factorial",
+        ":seal",
+        "//benchmarks/science/cooperation/matched:scores",
+    ],
+)
+
+[
+    py_test(
+        name = name,
+        size = "enormous",
+        srcs = ["paired_replay.py"],
+        args = [count],
+        data = [":isolated_fit", ":worker"] + inputs,
+        env = _ENV,
+        exec_properties = _PRIVATE,
+        legacy_create_init = False,
+        main = "paired_replay.py",
+        tags = ["manual", "benchmark"],
+        deps = [
+            ":axes",
+            ":custody",
+            ":dispatch",
+            ":factorial",
+            ":isolation",
+            ":projection",
+            ":seal",
+            ":study",
+            "//benchmarks/eskg/capacity:resources",
+            "//benchmarks/science:evidence",
+            "//benchmarks/science/allocation:generator",
+            "//benchmarks/science/cooperation/statistics:quality",
+            "//benchmarks/science/metrics",
+            "@pip//pydantic",
+        ],
+    )
+    for name, count, inputs in [
+        ("replay_development", "100", []),
+        ("replay_validation", "validation", ["validation.seed"]),
+        ("replicate_validation", "replicate_validation", ["replication.seed"]),
+    ]
+]
+
+py_test(
+    name = "measurement_gate_test",
+    size = "small",
+    srcs = ["measurement_gate_test.py"],
+    imports = ["../.."],
+    legacy_create_init = False,
+    deps = [":measurement_gate"],
+)
+
+py_library(
+    name = "measurement_gate",
+    testonly = True,
+    srcs = ["measurement_gate.py"],
+    imports = ["../.."],
+)
+
+py_library(
+    name = "measurement",
+    testonly = True,
+    srcs = ["measurement.py"],
+    imports = ["../.."],
+    deps = [
+        ":linker",
+        ":measurement_gate",
+        ":projection",
+        ":seal",
+        "//benchmarks/science/cooperation/matched:calibration",
+        "//benchmarks/science/registers:collective",
+        "//benchmarks/science/registers:provider",
+        "@pip//pydantic",
+    ],
+)
+
+[
+    py_test(
+        name = "measure_" + series,
+        size = "enormous",
+        srcs = ["measurement_study.py"],
+        args = [series],
+        data = [":isolated_fit", ":worker"] + inputs,
+        env = _ENV,
+        exec_properties = _PRIVATE,
+        legacy_create_init = False,
+        main = "measurement_study.py",
+        tags = ["manual", "benchmark"],
+        deps = [
+            ":custody",
+            ":isolation",
+            ":measurement",
+            ":measurement_gate",
+            ":rotation",
+            ":study",
+            "//benchmarks/eskg/capacity:resources",
+            "//benchmarks/science:evidence",
+            "//benchmarks/science/allocation:generator",
+            "//platform/amarth/src/amarth/trials:assignment",
+            "@pip//pydantic",
+        ],
+    )
+    for series, inputs in [
+        ("development", []),
+        ("validation", ["validation.seed"]),
+        ("replication", ["replication.seed"]),
+    ]
+]
+
+py_test(
+    name = "admission_test",
+    size = "small",
+    srcs = ["admission_test.py"],
+    deps = [":admission"],
+    imports = ["../.."],
+    legacy_create_init = False,
+)
+
+py_library(
+    name = "admission",
+    testonly = True,
+    srcs = ["admission.py"],
+    imports = ["../.."],
+)
+
+[
+    py_test(
+        name = "admission_" + series,
+        size = "enormous",
+        srcs = ["admission_study.py"],
+        args = [series],
+        data = [":worker"] + inputs,
+        env = _ENV,
+        exec_properties = _PRIVATE,
+        legacy_create_init = False,
+        main = "admission_study.py",
+        tags = ["manual", "benchmark"],
+        deps = [
+            ":admission",
+            ":custody",
+            ":isolation",
+            ":measurement",
+            ":measurement_gate",
+            ":study",
+            "//benchmarks/eskg/capacity:resources",
+            "//benchmarks/science:evidence",
+            "//benchmarks/science/allocation:generator",
+            "//benchmarks/science/cooperation/audits:risk",
+            "@pip//pydantic",
+        ],
+    )
+    for series, inputs in [
+        ("development", []),
+        ("validation", ["validation.seed"]),
+        ("replication", ["replication.seed"]),
+    ]
+]
+
+py_test(
+    name = "separation_test",
+    size = "small",
+    srcs = ["separation_test.py"],
+    legacy_create_init = False,
+    deps = [
+        ":axes",
+        ":isolation",
+        ":projection",
+        ":separation",
+        "//benchmarks/science/allocation:generator",
+        "@pip//pydantic",
+    ],
+)
+
+py_library(
+    name = "blind_worker",
+    testonly = True,
+    srcs = ["blind_worker.py"],
+    imports = ["../.."],
+    deps = [
+        ":axes",
+        ":projection",
+        ":replay_gate",
+        ":seal",
+        "//benchmarks/science:evidence",
+        "//benchmarks/science:files",
+        "@pip//pydantic",
+    ],
+)
+
+py_library(
+    name = "dispatch",
+    testonly = True,
+    srcs = ["dispatch.py"],
+    imports = ["../.."],
+    deps = [
+        ":axes",
+        ":isolation",
+        ":rotation",
+        "//benchmarks/science:evidence",
+        "@pip//pydantic",
+    ],
+)
+
+py_library(
+    name = "separation",
+    testonly = True,
+    srcs = ["separation.py"],
+    imports = ["../.."],
+    deps = [
+        ":axes",
+        ":isolation",
+        ":projection",
+        "@pip//pydantic",
+    ],
+)
+
+py_library(
+    name = "staging",
+    testonly = True,
+    srcs = ["staging.py"],
+    imports = ["../.."],
+    deps = [":isolation"],
+)
+
+py_test(
+    name = "runfiles_test",
+    size = "small",
+    srcs = ["runfiles_test.py"],
+    legacy_create_init = False,
+    deps = [":staging"],
+)
+
+[
+    py_test(
+        name = "blind_" + phase,
+        size = "enormous",
+        srcs = ["blind_" + phase + ".py"],
+        data = [binary] + glob(["blind_" + phase + ".input"], allow_empty = True),
+        env = dict(_ENV, PYTHONDONTWRITEBYTECODE = "1"),
+        exec_properties = _PRIVATE,
+        legacy_create_init = False,
+        tags = ["manual", "benchmark"],
+        deps = [
+            handler,
+            ":separation",
+            ":staging",
+            "//benchmarks/eskg/capacity:resources",
+            "//benchmarks/science:evidence",
+        ],
+    )
+    for phase, binary, handler in [
+        ("link", ":worker", ":blind_worker"),
+        ("fit", ":isolated_fit", ":dispatch"),
+    ]
+]
+
+py_test(
+    name = "stage_entry_test",
+    size = "small",
+    srcs = [
+        "blind_fit.py",
+        "blind_link.py",
+        "stage_entry_test.py",
+    ],
+    legacy_create_init = False,
+    main = "stage_entry_test.py",
+    deps = [
+        ":axes",
+        ":blind_worker",
+        ":dispatch",
+        ":isolation",
+        ":projection",
+        ":seal",
+        ":separation",
+        ":staging",
+        "//benchmarks/eskg/capacity:resources",
+        "//benchmarks/science:evidence",
+        "//benchmarks/science/allocation:panel",
+        "@pip//pydantic",
+    ],
+)
+
+py_library(
+    name = "adapt_input",
+    testonly = True,
+    srcs = ["adapt_input.py"],
+    imports = ["../.."],
+    deps = [":projection", "//benchmarks/science/allocation:panel"],
+)
+
+py_test(
+    name = "adapt_input_test",
+    size = "small",
+    srcs = ["adapt_input_test.py"],
+    legacy_create_init = False,
+    deps = [":adapt_input"],
+)
+
+py_library(
+    name = "adapt_policy",
+    testonly = True,
+    srcs = ["adapt_policy.py"],
+    imports = ["../.."],
+)
+
+py_test(
+    name = "adapt_policy_test",
+    size = "small",
+    srcs = ["adapt_policy_test.py"],
+    legacy_create_init = False,
+    deps = [":adapt_policy"],
+)
+
+py_library(
+    name = "adapt_link",
+    testonly = True,
+    srcs = ["adapt_link.py"],
+    imports = ["../.."],
+    deps = [
+        ":linker",
+        ":projection",
+        "//benchmarks/science/cooperation/verification:receipt",
+        "//benchmarks/science/registers:collective",
+        "//benchmarks/science/registers:provider",
+        "//benchmarks/science/registers:triads",
+    ],
+)
+
+py_test(
+    name = "adapt_link_test",
+    size = "medium",
+    srcs = ["adapt_link_test.py"],
+    env = _ENV,
+    exec_properties = _PRIVATE,
+    legacy_create_init = False,
+    tags = ["manual", "integration"],
+    deps = [
+        ":adapt_link",
+        ":linker",
+        ":projection",
+        "//benchmarks/science/allocation:panel",
+        "//benchmarks/science/registers:collective",
+        "//benchmarks/science/registers:provider",
+        "//benchmarks/science/registers:triads",
+    ],
+)
+
+_ADAPT_BLIND = [
+    ":adapt_input",
+    ":adapt_link",
+    "//benchmarks/science:evidence",
+    "//benchmarks/science/registers:provider",
+    "//benchmarks/science/registers:triads",
+    "@pip//pydantic",
+    "@pip//scikit_learn",
+]
+
+py_test(
+    name = "adapt_blind_test",
+    size = "small",
+    srcs = ["adapt_blind.py", "adapt_blind_test.py"],
+    main = "adapt_blind_test.py",
+    imports = ["../.."],
+    legacy_create_init = False,
+    deps = _ADAPT_BLIND,
+)
+
+py_test(
+    name = "adapt_fit_test",
+    size = "small",
+    srcs = ["adapt_fit.py", "adapt_fit_test.py"],
+    main = "adapt_fit_test.py",
+    imports = ["../.."],
+    legacy_create_init = False,
+    deps = ["//platform/amarth/tests/paired:paired_effect", "//benchmarks/science:evidence"],
+)
+
+[py_test(
+    name = "adapt_" + phase,
+    size = "enormous",
+    timeout = "eternal",
+    srcs = ["adapt_" + phase + ".py"],
+    data = glob(["adapt_" + phase + ".input"], allow_empty = True),
+    env = _ENV,
+    exec_properties = _PRIVATE,
+    imports = ["../.."],
+    legacy_create_init = False,
+    tags = ["manual", "integration"],
+    deps = phase_deps,
+) for phase, phase_deps in [
+    ("blind", _ADAPT_BLIND),
+    ("fit", ["//platform/amarth/tests/paired:paired_effect", "//benchmarks/science:evidence"]),
+]]

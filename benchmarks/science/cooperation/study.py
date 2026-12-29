@@ -2,11 +2,8 @@
 
 import json
 import resource
-import subprocess
 import sys
 from dataclasses import dataclass
-from hashlib import sha256
-from pathlib import Path
 from statistics import fmean
 from time import perf_counter_ns
 
@@ -19,19 +16,20 @@ from science.allocation.generator import (
     grade,
     oracle_contrast,
 )
+from science.cooperation.blind_worker import Choices as Choices
+from science.cooperation.blind_worker import freeze_frames
+from science.cooperation.custody import coordinates
 from science.cooperation.factorial import ARMS, lower_bound, paired
 from science.cooperation.projection import Projected
-from science.cooperation.seal import NAMES, Block, read_blocks
+from science.cooperation.seal import NAMES, Block
 from science.cooperation.statistics.quality import Record, report
 from science.evidence import create, publish
-from science.files import directory, regular_reader, worker_scratch
 from science.metrics import Comparison
 from science.metrics import paired as resample
 from science.registers.decisions import choice
 from science.registers.estimation import fit
 
 _SEED = 20261228
-_KEY = b"public development tests only!!!"
 _FRAME = TypeAdapter(Projected)
 _COMPARISONS = TypeAdapter(dict[str, Comparison])
 
@@ -64,66 +62,13 @@ def _fit(block: Block, arm: str, responses: tuple[float, ...]) -> Finding:
     )
 
 
-def _read(path: Path, limit: int) -> bytes:
-    with regular_reader(path) as stream:
-        raw = stream.read(limit + 1)
-    if not raw or len(raw) > limit:
-        raise ValueError("Invalid worker artifact size")
-    return raw
-
-
-def _retain(home: Path, decisions: tuple[Block, ...]) -> None:
-    for name in ("model.json", "flat.json", "linking.json"):
-        publish(name, _read(home / name, 65536))
-    with create("wires.bin") as archive, create("receipts.jsonl") as entries:
-        for block in decisions:
-            if not block.scores:
-                continue
-            digests: dict[str, str] = {}
-            for arm in ("AL", "AGL", "AEL", "AGEL", "challengeL"):
-                if arm in block.refusals:
-                    continue
-                raw = _read(home / f"{block.source}-{arm}.bin", 24 * 66560)
-                archive.write(len(raw).to_bytes(4, "big") + raw)
-                digests[arm] = sha256(raw).hexdigest()
-            evidence = _read(home / f"{block.source}.json", 1024 * 1024)
-            header = json.dumps([block.source, digests]).encode()
-            entries.write(b"[" + header + b"," + evidence + b"]\n")
-
-
-def _freeze(trials: tuple[Trial, ...]) -> tuple[Block, ...]:
-    frames = [_FRAME.dump_json(Projected.blind(t.visible)) for t in trials]
-    sources = tuple(sha256(frame).hexdigest() for frame in frames)
-    wire = b"".join(frame + b"\n" for frame in frames)
-    publish("projected.jsonl", wire)
-    worker = Path.cwd() / "benchmarks/science/cooperation/worker"
-    with worker_scratch() as scratch:
-        home = Path(scratch) / "blind"
-        home.mkdir(mode=0o700)
-        with directory(home) as descriptor:
-            subprocess.run(
-                [str(worker)],
-                input=wire,
-                pass_fds=(descriptor,),
-                env={
-                    "GALADRIL_WORKER_FD": str(descriptor),
-                    "TEST_TMPDIR": scratch,
-                    "TMPDIR": scratch,
-                    "PATH": "/usr/bin:/bin",
-                    "LC_ALL": "C.UTF-8",
-                    "OPENBLAS_NUM_THREADS": "1",
-                    "MKL_NUM_THREADS": "1",
-                    "OMP_NUM_THREADS": "1",
-                },
-                check=True,
-                timeout=1800,
-            )
-        raw = _read(home / "decisions.jsonl", 32_768 * len(trials))
-        blocks = read_blocks(raw, sources)
-        publish("decisions.jsonl", raw)
-        _retain(home, blocks)
-        print("DECISION_SHA256", sha256(raw).hexdigest(), flush=True)
-        return blocks
+def freeze(
+    trials: tuple[Trial, ...],
+) -> tuple[tuple[Block, ...], tuple[Choices, ...]]:
+    """Bind the full worker and counterfactual selectors before any fit."""
+    return freeze_frames(
+        tuple(_FRAME.dump_json(Projected.blind(t.visible)) for t in trials)
+    )
 
 
 def _estimate(
@@ -143,11 +88,12 @@ def _estimate(
     return estimates
 
 
-def _score(
+def original_records(
     trials: tuple[Trial, ...],
     blocks: tuple[Block, ...],
     estimates: list[dict[str, Finding]],
 ) -> list[dict[str, Record]]:
+    """Preserve the original signed roster order and grading bytes."""
     rows: list[dict[str, Record]] = []
     with create("grading.jsonl") as stream:
         for i, (trial, block, fits) in enumerate(
@@ -181,9 +127,10 @@ def _score(
     return rows
 
 
-def _aggregate(
+def aggregate(
     rows: list[dict[str, Record]], trials: tuple[Trial, ...]
 ) -> dict[str, object]:
+    """Compute the original signed contrasts without filtering by support."""
     losses = [{name: row[name].loss for name in ARMS} for row in rows]
     gains = [r["matched"].loss - r["AGEL"].loss for r in rows]
     references = {
@@ -198,6 +145,7 @@ def _aggregate(
             ("sampling", "AGEL", "exact"),
             ("challenge_flat", "AGE", "challenge"),
             ("challenge_joint", "AGEL", "challengeL"),
+            ("challenge_matched", "challenge", "challengeL"),
         )
     }
     by_profile: dict[str, object] = {}
@@ -221,18 +169,24 @@ def _aggregate(
     }
 
 
-def main(size: int) -> None:
-    """Run only the public development family, without opening a holdout."""
-    if size not in (2, 100):
-        raise ValueError("Unregistered development size")
-    start = perf_counter_ns()
-    before = sample()
-    trials = tuple(generate(_KEY, "development", i) for i in range(size))
-    blocks = _freeze(trials)
+def _evaluate(
+    trials: tuple[Trial, ...],
+) -> tuple[
+    tuple[Block, ...], list[dict[str, Finding]], list[dict[str, Record]]
+]:
+    blocks, _ = freeze(trials)
+    with create("trials.jsonl") as stream:
+        serializer = TypeAdapter(Trial)
+        for trial in trials:
+            stream.write(serializer.dump_json(trial) + b"\n")
     estimates = _estimate(trials, blocks)
-    rows = _score(trials, blocks, estimates)
-    report_data = _aggregate(rows, trials)
-    publish("results.json", json.dumps(report_data, allow_nan=False).encode())
+    rows = original_records(trials, blocks, estimates)
+    return blocks, estimates, rows
+
+
+def _counters(
+    blocks: tuple[Block, ...], before: dict[str, object], start: int
+) -> None:
     timings = {
         key: percentiles([b.costs[key] for b in blocks if key in b.costs])
         for key in sorted({k for b in blocks for k in b.costs})
@@ -240,7 +194,7 @@ def main(size: int) -> None:
     counters = {
         "before": before,
         "after": sample(),
-        "n": size,
+        "n": len(blocks),
         "duration_ns": perf_counter_ns() - start,
         "challenges": sum(b.challenged for b in blocks),
         "phase_ns": timings,
@@ -249,7 +203,34 @@ def main(size: int) -> None:
         ).ru_maxrss,
     }
     publish("worker.json", json.dumps(counters, allow_nan=False).encode())
-    print("DEVELOPMENT", size, report_data["contrasts"], flush=True)
+
+
+def evaluate(
+    trials: tuple[Trial, ...],
+) -> tuple[
+    tuple[Block, ...], list[dict[str, Finding]], list[dict[str, Record]]
+]:
+    """Run the singleton check without constructing sampling intervals."""
+    if len(trials) != 1:
+        raise ValueError("Expected the registered singleton")
+    start = perf_counter_ns()
+    before = sample()
+    result = _evaluate(trials)
+    _counters(result[0], before, start)
+    return result
+
+
+def main(label: str) -> None:
+    """Seal the registered sample once and release synthetic evidence."""
+    split, size, key = coordinates(label)
+    start = perf_counter_ns()
+    before = sample()
+    trials = tuple(generate(key, split, i) for i in range(size))
+    blocks, estimates, rows = _evaluate(trials)
+    report_data = aggregate(rows, trials)
+    publish("results.json", json.dumps(report_data, allow_nan=False).encode())
+    _counters(blocks, before, start)
+    print(split, size, report_data["contrasts"], flush=True)
     if any(b.refusals for b in blocks) or any(
         item.status == "estimation_error"
         for row in estimates
@@ -259,4 +240,4 @@ def main(size: int) -> None:
 
 
 if __name__ == "__main__":
-    main(int(sys.argv[1]))
+    main(sys.argv[1])

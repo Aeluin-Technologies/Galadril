@@ -1,0 +1,33 @@
+load("@rules_python//python:defs.bzl", "py_test")
+
+py_test(
+    name = "contract_test",
+    size = "small",
+    srcs = ["contract_test.py"],
+    legacy_create_init = False,
+    deps = [
+        "//platform/amarth/src/amarth/discovery:conditional_provider",
+        "//platform/amarth/src/amarth/discovery:regime_provider",
+        "@pip//numpy",
+    ],
+)
+
+py_test(
+    name = "study",
+    size = "large",
+    srcs = ["study.py"],
+    env = {
+        "MKL_NUM_THREADS": "1",
+        "OMP_NUM_THREADS": "1",
+        "OPENBLAS_NUM_THREADS": "1",
+    },
+    legacy_create_init = False,
+    tags = ["manual"],
+    deps = [
+        "//benchmarks/science:evidence",
+        "//platform/amarth/src/amarth/discovery:conditional_provider",
+        "//platform/amarth/src/amarth/discovery:regime_provider",
+        "//platform/amarth/src/amarth/discovery:temporal_provider",
+        "@pip//numpy",
+    ],
+)

@@ -16,3 +16,12 @@ union //platform/vision/tests/compute:test_sink_postgres
 union //platform/vision/tests/security:spicedb_contract_test
 union //platform/vision/tests/authz:test_outbox_postgres
 union //services/registry:storage_grpc_test
+union //benchmarks/science/cooperation:adapt_link_test
+union //benchmarks/science/cooperation:cooperation_test
+union //benchmarks/science/cooperation:smoke
+union //benchmarks/science/cooperation/batching:contract_test
+union //platform/eskg/postgres:revocation_test
+union //platform/eskg/postgres:protocol_test
+union //platform/vision/science:atomic_test
+union //benchmarks/science/registers:exchange_test
+union //benchmarks/science/registers:triad_test

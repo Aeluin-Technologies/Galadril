@@ -7,6 +7,8 @@ The [research register](references.md) connects published results to the assumpt
 The [cooperation design](cooperation.md) defines cross-engine obligations and the [paired protocol](cooperation-protocol.md) specifies how to measure their contribution.
 The [split-register design](split-allocation.md) separates linkage decisions from identification after a policy change.
 
+The [controlled cooperation register](../../../../benchmarks/science/cooperation/RESULTS.md) records the eight-arm evidence, execution corrections, paired gains, losses and acceptance decisions. The [qualification ledger](ledger/cooperation.md) separates scientific checks from live authority and recovery.
+
 ## Scientific object
 
 Let a case be the immutable ordered family of revisions of a question. A revision carries an ordered collection of proposals
