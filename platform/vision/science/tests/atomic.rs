@@ -1,5 +1,6 @@
 //! Real Vision claims, PostgreSQL and GOL receipts under controlled rights.
 
+mod boundary;
 mod worker;
 
 use std::cell::Cell;
@@ -251,6 +252,7 @@ async fn activation_and_execution_share_one_decision() -> Result<()> {
     );
     let recovered = study.current(connect(&options).await?, head).await?;
     ensure!(recovered.result == candidate && recovered.head == head);
+    boundary::verify(&host, &old, &new, &first, recovered)?;
     // A replacement token may reclaim the same attempt. An incremented
     // broker attempt cannot inherit an already committed causal effect.
     let original = lease.command();
