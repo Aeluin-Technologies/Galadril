@@ -168,15 +168,13 @@ py_library(
     srcs = ["study.py"],
     imports = ["../.."],
     deps = [
-        ":axes",
+        ":blind_worker",
         ":custody",
         ":factorial",
         ":projection",
-        ":replay_gate",
         ":seal",
         "//benchmarks/eskg/capacity:resources",
         "//benchmarks/science:evidence",
-        "//benchmarks/science:files",
         "//benchmarks/science/allocation:generator",
         "//benchmarks/science/cooperation/statistics:quality",
         "//benchmarks/science/metrics",
@@ -242,15 +240,13 @@ py_test(
         main = "study.py",
         tags = ["manual", "benchmark"],
         deps = [
-            ":axes",
+            ":blind_worker",
             ":custody",
             ":factorial",
             ":projection",
-            ":replay_gate",
             ":seal",
             "//benchmarks/eskg/capacity:resources",
             "//benchmarks/science:evidence",
-            "//benchmarks/science:files",
             "//benchmarks/science/allocation:generator",
             "//benchmarks/science/cooperation/statistics:quality",
             "//benchmarks/science/metrics",
@@ -360,10 +356,10 @@ py_test(
         deps = [
             ":axes",
             ":custody",
+            ":dispatch",
             ":factorial",
             ":isolation",
             ":projection",
-            ":rotation",
             ":seal",
             ":study",
             "//benchmarks/eskg/capacity:resources",
@@ -493,5 +489,103 @@ py_library(
         ("development", []),
         ("validation", ["validation.seed"]),
         ("replication", ["replication.seed"]),
+    ]
+]
+
+py_test(
+    name = "separation_test",
+    size = "small",
+    srcs = ["separation_test.py"],
+    legacy_create_init = False,
+    deps = [
+        ":axes",
+        ":isolation",
+        ":projection",
+        ":separation",
+        "//benchmarks/science/allocation:generator",
+        "@pip//pydantic",
+    ],
+)
+
+py_library(
+    name = "blind_worker",
+    testonly = True,
+    srcs = ["blind_worker.py"],
+    imports = ["../.."],
+    deps = [
+        ":axes",
+        ":projection",
+        ":replay_gate",
+        ":seal",
+        "//benchmarks/science:evidence",
+        "//benchmarks/science:files",
+        "@pip//pydantic",
+    ],
+)
+
+py_library(
+    name = "dispatch",
+    testonly = True,
+    srcs = ["dispatch.py"],
+    imports = ["../.."],
+    deps = [
+        ":axes",
+        ":isolation",
+        ":rotation",
+        "//benchmarks/science:evidence",
+        "@pip//pydantic",
+    ],
+)
+
+py_library(
+    name = "separation",
+    testonly = True,
+    srcs = ["separation.py"],
+    imports = ["../.."],
+    deps = [
+        ":axes",
+        ":isolation",
+        ":projection",
+        "@pip//pydantic",
+    ],
+)
+
+py_library(
+    name = "staging",
+    testonly = True,
+    srcs = ["staging.py"],
+    imports = ["../.."],
+    deps = [":isolation"],
+)
+
+py_test(
+    name = "runfiles_test",
+    size = "small",
+    srcs = ["runfiles_test.py"],
+    legacy_create_init = False,
+    deps = [":staging"],
+)
+
+[
+    py_test(
+        name = "blind_" + phase,
+        size = "enormous",
+        srcs = ["blind_" + phase + ".py"],
+        data = [binary] + glob(["blind_" + phase + ".input"], allow_empty = True),
+        env = dict(_ENV, PYTHONDONTWRITEBYTECODE = "1"),
+        exec_properties = _PRIVATE,
+        legacy_create_init = False,
+        tags = ["manual", "benchmark"],
+        deps = [
+            handler,
+            ":separation",
+            ":staging",
+            "//benchmarks/eskg/capacity:resources",
+            "//benchmarks/science:evidence",
+        ],
+    )
+    for phase, binary, handler in [
+        ("link", ":worker", ":blind_worker"),
+        ("fit", ":isolated_fit", ":dispatch"),
     ]
 ]

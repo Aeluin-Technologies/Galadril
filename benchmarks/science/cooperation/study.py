@@ -1,15 +1,10 @@
 """Split-register custodian. Seal all decisions before releasing responses."""
 
 import json
-import os
 import resource
-import subprocess
 import sys
 from dataclasses import dataclass
-from hashlib import sha256
-from pathlib import Path
 from statistics import fmean
-from tempfile import TemporaryDirectory
 from time import perf_counter_ns
 
 from eskg.capacity.resources import percentiles, sample
@@ -21,15 +16,14 @@ from science.allocation.generator import (
     grade,
     oracle_contrast,
 )
-from science.cooperation.axes import selectors
+from science.cooperation.blind_worker import Choices as Choices
+from science.cooperation.blind_worker import freeze_frames
 from science.cooperation.custody import coordinates
 from science.cooperation.factorial import ARMS, lower_bound, paired
 from science.cooperation.projection import Projected
-from science.cooperation.replay_gate import Inspector
-from science.cooperation.seal import NAMES, Block, read_blocks
+from science.cooperation.seal import NAMES, Block
 from science.cooperation.statistics.quality import Record, report
 from science.evidence import create, publish
-from science.files import regular_reader
 from science.metrics import Comparison
 from science.metrics import paired as resample
 from science.registers.decisions import choice
@@ -68,83 +62,13 @@ def _fit(block: Block, arm: str, responses: tuple[float, ...]) -> Finding:
     )
 
 
-def _read(path: Path, limit: int) -> bytes:
-    with regular_reader(path) as stream:
-        raw = stream.read(limit + 1)
-    if not raw or len(raw) > limit:
-        raise ValueError("Invalid worker artifact size")
-    return raw
-
-
-type Choices = dict[str, tuple[float, ...]]
-
-
-def _retain(
-    home: Path, decisions: tuple[Block, ...], frames: list[bytes]
-) -> tuple[Choices, ...]:
-    views: list[Choices] = []
-    models: dict[str, bytes] = {}
-    for name in ("model.json", "flat.json", "linking.json"):
-        models[name] = _read(home / name, 65536)
-        publish(name, models[name])
-    inspector = Inspector.refit(models["model.json"], models["flat.json"])
-    with create("wires.bin") as archive, create("receipts.jsonl") as entries:
-        for block, frame in zip(decisions, frames, strict=True):
-            if not block.scores:
-                views.append({})
-                continue
-            digests: dict[str, str] = {}
-            wires: dict[str, bytes] = {}
-            for arm in ("AL", "AGL", "AEL", "AGEL", "challengeL"):
-                if arm in block.refusals:
-                    continue
-                raw = _read(home / f"{block.source}-{arm}.bin", 24 * 66560)
-                wires[arm] = raw
-                archive.write(len(raw).to_bytes(4, "big") + raw)
-                digests[arm] = sha256(raw).hexdigest()
-            evidence = _read(home / f"{block.source}.json", 1024 * 1024)
-            extra, common = inspector.inspect(
-                _FRAME.validate_json(frame, strict=True), block, evidence, wires
-            )
-            views.append(selectors(block, extra, common))
-            header = json.dumps([block.source, digests]).encode()
-            entries.write(b"[" + header + b"," + evidence + b"]\n")
-
-    return tuple(views)
-
-
 def freeze(
     trials: tuple[Trial, ...],
 ) -> tuple[tuple[Block, ...], tuple[Choices, ...]]:
     """Bind the full worker and counterfactual selectors before any fit."""
-    frames = [_FRAME.dump_json(Projected.blind(t.visible)) for t in trials]
-    sources = tuple(sha256(frame).hexdigest() for frame in frames)
-    wire = b"".join(frame + b"\n" for frame in frames)
-    publish("projected.jsonl", wire)
-    worker = Path.cwd() / "benchmarks/science/cooperation/worker"
-    with TemporaryDirectory(dir=os.environ["TEST_TMPDIR"]) as scratch:
-        subprocess.run(
-            [str(worker)],
-            input=wire,
-            env={
-                "TEST_TMPDIR": scratch,
-                "TMPDIR": scratch,
-                "PATH": "/usr/bin:/bin",
-                "LC_ALL": "C.UTF-8",
-                "OPENBLAS_NUM_THREADS": "1",
-                "MKL_NUM_THREADS": "1",
-                "OMP_NUM_THREADS": "1",
-            },
-            check=True,
-            timeout=1800,
-        )
-        home = Path(scratch) / "blind"
-        raw = _read(home / "decisions.jsonl", 32_768 * len(trials))
-        blocks = read_blocks(raw, sources)
-        publish("decisions.jsonl", raw)
-        views = _retain(home, blocks, frames)
-        print("DECISION_SHA256", sha256(raw).hexdigest(), flush=True)
-        return blocks, views
+    return freeze_frames(
+        tuple(_FRAME.dump_json(Projected.blind(t.visible)) for t in trials)
+    )
 
 
 def _estimate(
