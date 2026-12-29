@@ -37,11 +37,14 @@ class Trial:
         )
 
 
-def _summary(trials: list[Trial], fits: list[Fit]) -> dict[str, object]:
+def summarize(
+    truth: list[tuple[Truth, ...]], fits: list[Fit]
+) -> dict[str, object]:
+    """Grade each complete environment, preserving all conditional refusals."""
     pairs = [
         (unit.assigned, decision)
-        for trial, result in zip(trials, fits, strict=True)
-        for unit, decision in zip(trial.truth, result.assignments, strict=True)
+        for roster, result in zip(truth, fits, strict=True)
+        for unit, decision in zip(roster, result.assignments, strict=True)
     ]
     if len(pairs) != ENVIRONMENTS * SUBJECTS:
         raise ValueError("Incomplete booking panel")
@@ -84,11 +87,12 @@ def grade(profile: str, trials: list[Trial]) -> dict[str, object]:
     sampled = {str(t.environment): t.sampled.capped_loss for t in trials}
     seed = int.from_bytes(tape("bootstrap", profile)[:8], "big")
     interval = paired(sampled, flat, seed=seed, draws=10_000)
+    truth = [t.truth for t in trials]
     return {
         "profile": profile,
         "environments": interval.n,
-        "a": _summary(trials, [t.flat for t in trials]),
-        "al": _summary(trials, [t.sampled for t in trials]),
+        "a": summarize(truth, [t.flat for t in trials]),
+        "al": summarize(truth, [t.sampled for t in trials]),
         "oracle_loss": fmean(loss(t.oracle()) for t in trials),
         "assignment_disagreements": sum(
             a != b
