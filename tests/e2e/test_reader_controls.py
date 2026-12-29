@@ -4,7 +4,7 @@ import asyncio
 import json
 import sys
 from collections import Counter
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 
@@ -140,7 +140,7 @@ def test_reader_transitions(
     state = _Fixture(fail_at)
 
     @asynccontextmanager
-    async def scenario() -> AsyncIterator[_Fixture]:
+    async def scenario() -> AsyncGenerator[_Fixture]:
         yield state
 
     async def trial(actor: _Fixture) -> tuple[_Origin, str, str]:
