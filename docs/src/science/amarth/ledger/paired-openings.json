@@ -46,6 +46,19 @@
         "paired/custody/responses.jsonl": "ff1829e0fee8f0402235d0222afa38273e6c6f7c03afb4c1473c024ba0a6a40b",
         "paired/custody/truth.jsonl": "f3d65d8d6deedd4d17e5f97b6dfaf2be370c6fb0befd5d8919697bcb772cf910"
       }
+    },
+    {
+      "phase": "scores",
+      "sha256": {
+        "../bb/adapt-blind-0/adapt_blind/digests.tsv": "982b0a6727ea57965d56866e8b3314b8cc42144599aabb27ba482e109e94e316",
+        "../bb/adapt-blind-1/adapt_blind/digests.tsv": "27b227cb1736644830c72384f1aaa792e6ff30aa6e1a5493b7bd0d03654bc038",
+        "../bb/adapt-blind-2/adapt_blind/digests.tsv": "9115eee633c2c3461b51b64b9aa7274ce08d83ee962490b3f2022f3c4e99cb1b",
+        "../bb/adapt-blind-3/adapt_blind/digests.tsv": "d1b1bbbc8dcb2286abbe1d5010843e28aaf64e968dfe19be206ac17440959ff9",
+        "adapt-grade-cost.py": "6321d7b46fe67c02030e3fa5c078dd554251662204bfbb62efb27024cb36ca5f",
+        "paired/all_scores.jsonl": "bd9b95a486f6fcd0aa868870a57cca43a9d11f73615e2343a2d4cbd735ccf14f",
+        "paired/blind-receipts.json": "f3ccd952f98066e91c3b678aec07369e4961751134ad040d7f66f90079e4ef5f",
+        "paired_join.py": "29549d4ad1c8c92d2572265c2ab83057690fec304d0e8fff11af4836451b4bb3"
+      }
     }
   ]
 }
