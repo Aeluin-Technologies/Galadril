@@ -11,6 +11,7 @@ use sha2::{Digest, Sha256};
 
 use super::super::super::receipts::ReceiptSigner;
 use super::Question;
+use crate::application::ports::instances::ProjectionRecovery;
 use crate::application::usecases::instances::Installation;
 
 pub(super) fn hash(domain: &[u8], value: &impl Serialize) -> Result<[u8; 32]> {
@@ -234,4 +235,25 @@ fn same_anchor(row: &Instance, head: &Instance) -> bool {
         row.instance_id == head.instance_id &&
         row.definition == head.definition &&
         row.state == "active"
+}
+
+/// Select the purpose of an authenticated checkpoint within one history.
+/// A historical cut can justify a correction but never a current disclosure.
+pub(super) fn recovery_role(
+    row: &Instance,
+    current: &Instance,
+    anchor: [u8; 32],
+) -> Result<ProjectionRecovery> {
+    ensure!(
+        row.revision > 0 && same_anchor(row, current),
+        "Wrong checkpoint history"
+    );
+    if row == current {
+        return Ok(ProjectionRecovery::Current(anchor));
+    }
+    ensure!(
+        row.revision.checked_add(1) == Some(current.revision),
+        "Missing immediate predecessor"
+    );
+    Ok(ProjectionRecovery::Predecessor(anchor))
 }

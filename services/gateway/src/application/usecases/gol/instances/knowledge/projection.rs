@@ -13,7 +13,7 @@ use galadril_ontology::certification::{self, Pin};
 use galadril_ontology::instance::Instance;
 use serde::{Deserialize, Serialize};
 
-use super::custody::{Receipt, hash};
+use super::custody::{Receipt, hash, recovery_role};
 use super::live::Live;
 use super::solve::{self, Admission, Gate};
 use crate::application::ports::instances::{
@@ -151,15 +151,7 @@ impl Session<'_> {
             cut,
             &URL_SAFE_NO_PAD.decode(&seal.certificate)?,
         ))?);
-        let recovery = if row == self.current {
-            ProjectionRecovery::Current(seal.anchor)
-        } else {
-            ensure!(
-                row.revision.checked_add(1) == Some(self.current.revision),
-                "Missing immediate predecessor"
-            );
-            ProjectionRecovery::Predecessor(seal.anchor)
-        };
+        let recovery = recovery_role(row, self.current, seal.anchor)?;
         let actual = self
             .commit(&state, seal.predecessor, Some(recovery))
             .await?;

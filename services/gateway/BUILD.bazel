@@ -267,6 +267,7 @@ rust_test(
     name = "gateway_test",
     size = "large",
     compile_data = glob(["tests/support/**/*.rs"]) + [
+        "//platform/eskg/postgres:schema.sql",
         "//platform/ingestion/catalog:catalog.json",
         "//platform/pipeline/tests:fixtures/embedding_profile.json",
         "//front/dashboard:navigation_catalog",

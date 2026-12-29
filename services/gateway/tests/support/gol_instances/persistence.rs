@@ -14,7 +14,12 @@ use super::resilience::assert_recovery;
 #[tokio::test]
 async fn transactions_isolate_revisions_and_recheck_authority() -> Result<()> {
     let container = Postgres::default()
-        .with_init_sql(b"CREATE ROLE galadril_app LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD 'galadril_app'; GRANT USAGE, CREATE ON SCHEMA public TO galadril_app;".to_vec())
+        .with_fsync_enabled()
+        .with_init_sql(concat!(
+            "CREATE ROLE galadril_app LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD 'galadril_app'; ",
+            "GRANT USAGE, CREATE ON SCHEMA public TO galadril_app;\n",
+            include_str!("../../../../../platform/eskg/postgres/schema.sql"),
+        ).as_bytes().to_vec())
         .with_tag("18.6-alpine")
         .start()
         .await?;
@@ -77,5 +82,8 @@ async fn transactions_isolate_revisions_and_recheck_authority() -> Result<()> {
     super::imports::assert_source_pin(&store).await?;
     assert_atomic_cycle(&store).await?;
     assert_pool_headroom(&store).await?;
+    super::knowledge::assert_publication(&store)
+        .await
+        .context("Gateway journal publication")?;
     Ok(())
 }
