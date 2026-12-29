@@ -26,6 +26,26 @@
         "adapt-grade/verify_posterior.py": "d8a40bddbc17ea4df86eb7717c09e7477d7eaab3af2242d1f28c86b710acbdfe",
         "paired/custody/seed": "28f594311d9a009add6e92852e21430b2131cdf3f4de256fe0e991f49ca4d2b4"
       }
+    },
+    {
+      "phase": "inputs",
+      "sha256": {
+        "adapt-blind-0.patch": "f03bf5bbe341c65c52f430ca39cb45323f43b6d1c15c5d2f2ec0bea3ece405d3",
+        "adapt-blind-1.patch": "c1fa1e6ffa262a447063939544163e5ca67be922d388b1ed8f3ad9fb9b7fb8ac",
+        "adapt-blind-2.patch": "30472d1cefb0ebebea3f277edeec373108ddefe24a70c4119558362f9d1a098c",
+        "adapt-blind-3.patch": "ffb5affc4be7b802f5b1ac47d27179c86f3a11c008ca458e14167ae5203475bc",
+        "paired/blind-0.raw": "cfbbca4cdc1bffea4862f168266c8b257d4b924f414ab3fed0acb0d6d84c5598",
+        "paired/blind-1.raw": "b073d209bcd0ae1a4ac084ee7df4278cd216396cf09081aa8b2d2aa386849c8e",
+        "paired/blind-2.raw": "2e40f4e2c4434f407ed24f4ae7b9f774e67dbff48791e2556099905393342376",
+        "paired/blind-3.raw": "e63e06b337cab3186e583b569cbacb68474151967209eef741a6328e27c0d546",
+        "paired/blind-check.json": "1011ebbbf0f4198fa9eaffac469d12a372fdb319b2e4db892cb705c853baaad9",
+        "paired/custody/0.input": "654642393121cf5378795b7283b521833a27b825558d74a393fb6d45a6910bfe",
+        "paired/custody/1.input": "6cf319043be3e9eef196f310ac91b368e1015988b7a7e5461c19c1718396ef97",
+        "paired/custody/2.input": "adc86fc348192b5366376460c126b85951f6c02538ea433622519d7046c3d630",
+        "paired/custody/3.input": "beaaf376a9c5a84eb8b383989905565941ec9e4585cb70c25120ad084f7aa30e",
+        "paired/custody/responses.jsonl": "ff1829e0fee8f0402235d0222afa38273e6c6f7c03afb4c1473c024ba0a6a40b",
+        "paired/custody/truth.jsonl": "f3d65d8d6deedd4d17e5f97b6dfaf2be370c6fb0befd5d8919697bcb772cf910"
+      }
     }
   ]
 }
