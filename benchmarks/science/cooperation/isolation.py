@@ -12,22 +12,30 @@ from tempfile import TemporaryDirectory
 from time import perf_counter_ns
 
 from pydantic import TypeAdapter
+from science.cooperation.projection import Projected
 
 MAX_BYTES = 10 * 1024 * 1024
 _KEY = re.compile("[a-zA-Z_]{1,32}")
-_ROW = TypeAdapter(tuple[str, dict[str, tuple[float, ...]], tuple[float, ...]])
+_PROJECTION = TypeAdapter(Projected)
+_ROW = TypeAdapter(
+    tuple[str, dict[str, tuple[float, ...]], tuple[float, ...], bytes | None]
+)
 
 
 @dataclass(frozen=True, slots=True, init=False)
 class Panel:
     """Snapshot one verified projection with every score and 24 responses.
 
+    The fourth JSON field is the canonical UTF-8 blind projection including
+    layout and both historical audit counts. Null is reserved for legacy
+    unit fixtures. Authentication of role and history receipts is upstream.
     The canonical bytes are frozen at construction. Each scores lookup
     returns a separate dictionary so caller mutations cannot change the run.
     """
 
     source: str
     responses: tuple[float, ...]
+    projection: bytes | None
     wire: bytes
 
     def __init__(
@@ -35,6 +43,7 @@ class Panel:
         source: str,
         scores: dict[str, tuple[float, ...]],
         responses: tuple[float, ...],
+        projection: bytes | None = None,
     ) -> None:
         if (
             not re.fullmatch("[0-9a-f]{64}", source)
@@ -49,14 +58,26 @@ class Panel:
             )
         ):
             raise ValueError("Invalid selector panel")
+        if projection is not None and (
+            type(projection) is not bytes
+            or sha256(projection).hexdigest() != source
+            or _PROJECTION.dump_json(
+                _PROJECTION.validate_json(projection, strict=True)
+            )
+            != projection
+        ):
+            raise ValueError("Invalid or substituted blind projection")
         ordered = {
             k: tuple(float(p) for p in scores[k]) for k in sorted(scores)
         }
         outcomes = tuple(float(y) for y in responses)
         object.__setattr__(self, "source", source)
         object.__setattr__(self, "responses", outcomes)
+        object.__setattr__(self, "projection", projection)
         object.__setattr__(
-            self, "wire", _ROW.dump_json((source, ordered, outcomes))
+            self,
+            "wire",
+            _ROW.dump_json((source, ordered, outcomes, projection)),
         )
 
     @property
@@ -70,6 +91,7 @@ def _packet(panels: tuple[Panel, ...], selector: str) -> bytes:
         not _KEY.fullmatch(selector)
         or not 1 <= len(panels) <= 200
         or len({p.source for p in panels}) != len(panels)
+        or len({p.projection is None for p in panels}) != 1
         or len({selector} | {k for p in panels for k in p.scores}) > 64
     ):
         raise ValueError("Invalid selector or roster")
@@ -224,13 +246,28 @@ def run(panels: tuple[Panel, ...], selector: str) -> Batch:
             check=True,
         )
         wall = perf_counter_ns() - start
-    raw = process.stdout
-    if len(raw) > 65536 or not 0 < wall <= 300_000_000_000:
+    return validate_batch(panels, selector, digest, process.stdout, wall)
+
+
+def validate_batch(
+    panels: tuple[Panel, ...], selector: str, digest: str, raw: bytes, wall: int
+) -> Batch:
+    """Check a child reply against the original packet and elapsed nanoseconds.
+
+    Raises:
+        ValueError: If packet integrity, accounting, refusals or estimates fail.
+    """
+    if (
+        len(raw) > 65536
+        or type(wall) is not int
+        or not 0 < wall <= 300_000_000_000
+    ):
         raise ValueError("Selector exceeded its output or time budget")
     reply = REPLY.validate_json(raw, strict=True)
     if (
         REPLY.dump_json(reply) != raw
         or reply.digest != digest
+        or digest != sha256(_packet(panels, selector)).hexdigest()
         or reply.selector != selector
         or not 0 < reply.cpu_ns <= 180_000_000_000
         or not 0 < reply.rss_kib <= 8 * 1024 * 1024

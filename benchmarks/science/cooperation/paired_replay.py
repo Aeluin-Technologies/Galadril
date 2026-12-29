@@ -9,10 +9,12 @@ from time import perf_counter_ns
 from eskg.capacity.resources import sample
 from pydantic import TypeAdapter
 from science.allocation.generator import Trial, generate, grade
-from science.cooperation.axes import EXPERIMENT, GRID
+from science.cooperation.axes import BATCHES, EXPERIMENT, GRID, verify_order
 from science.cooperation.custody import coordinates
 from science.cooperation.factorial import ARMS, paired
-from science.cooperation.isolation import Batch, Panel, run
+from science.cooperation.isolation import Batch, Panel
+from science.cooperation.projection import Projected
+from science.cooperation.rotation import rotating
 from science.cooperation.seal import NAMES
 from science.cooperation.statistics.quality import Record, report
 from science.cooperation.study import (
@@ -28,6 +30,7 @@ from science.metrics import paired as resample
 _SEED = 20261228
 _PAIRS = TypeAdapter(dict[str, Comparison])
 _BATCH = TypeAdapter(Batch)
+_FRAME = TypeAdapter(Projected)
 _PINS = {
     "development": {
         "flat.json": "8d595a6eee455eeb7a467525b2202f08c502c99cb34dc16dc01154ebe7ea1422",
@@ -57,33 +60,57 @@ def _verify(split: str, *, graded: bool) -> None:
                 raise ValueError(f"Original {name} has changed")
 
 
+def _dispatch(
+    panels: tuple[Panel, ...], group: tuple[str, ...], index: int, digest: str
+) -> dict[str, Batch]:
+    start = perf_counter_ns()
+    trace: list[tuple[int, str]] = []
+
+    def record(panel: int, selector: str) -> None:
+        trace.append((panel, selector))
+
+    try:
+        completed = rotating(panels, group, record=record)
+        verify_order(group, len(panels), trace)
+        if set(completed) != set(group) or any(
+            batch.digest != digest for batch in completed.values()
+        ):
+            raise ValueError("Changed inputs or roster")
+    except (
+        ValueError,
+        OSError,
+        subprocess.SubprocessError,
+        RuntimeError,
+    ) as exc:
+        publish(
+            "failure.json",
+            json.dumps(
+                {
+                    "group": group,
+                    "reason": type(exc).__name__,
+                    "elapsed_ns": perf_counter_ns() - start,
+                    "n": len(panels),
+                    "packet": digest,
+                    "completed": trace,
+                }
+            ).encode(),
+        )
+        raise
+    publish(f"order-{index}.json", json.dumps(trace).encode())
+    return completed
+
+
 def _execute(panels: tuple[Panel, ...]) -> dict[str, Batch]:
     packet = b"".join(p.wire + b"\n" for p in panels)
     digest = sha256(packet).hexdigest()
     publish("packet.jsonl", packet)
     batches: dict[str, Batch] = {}
-    for selector in EXPERIMENT:
-        start = perf_counter_ns()
-        try:
-            batch = run(panels, selector)
-            if batch.digest != digest:
-                raise ValueError("Changed inputs")
-        except (ValueError, OSError, subprocess.SubprocessError) as exc:
-            publish(
-                "failure.json",
-                json.dumps(
-                    {
-                        "selector": selector,
-                        "reason": type(exc).__name__,
-                        "elapsed_ns": perf_counter_ns() - start,
-                        "n": len(panels),
-                        "packet": digest,
-                    }
-                ).encode(),
-            )
-            raise
-        publish(selector + ".json", _BATCH.dump_json(batch))
-        batches[selector] = batch
+    for index, group in enumerate(BATCHES):
+        completed = _dispatch(panels, group, index, digest)
+        for selector in group:
+            batch = completed[selector]
+            publish(selector + ".json", _BATCH.dump_json(batch))
+            batches[selector] = batch
     return batches
 
 
@@ -177,7 +204,12 @@ def main(label: str) -> None:
     blocks, views = freeze(trials)
     _verify(split, graded=False)
     panels = tuple(
-        Panel(b.source, v, t.visible.responses)
+        Panel(
+            b.source,
+            v,
+            t.visible.responses,
+            _FRAME.dump_json(Projected.blind(t.visible)),
+        )
         for b, v, t in zip(blocks, views, trials, strict=True)
     )
     prepared = sample()

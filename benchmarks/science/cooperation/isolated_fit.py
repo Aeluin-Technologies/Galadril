@@ -2,7 +2,9 @@
 
 import resource
 import sys
+from contextlib import ExitStack
 from hashlib import sha256
+from socket import socket
 from time import process_time_ns
 
 
@@ -24,24 +26,35 @@ def _main(selector: str) -> None:
     raw = sys.stdin.buffer.read(MAX_BYTES + 1)
     panels = unpack(raw, selector)
     results: list[Result] = []
-    for panel in panels:
-        scores = panel.scores.get(selector)
-        if scores is None:
-            results.append(
-                Result(panel.source, "provider_error", None, None, 0, 0)
-            )
-            continue
-        observed = fit(tuple(choice(p) for p in scores), panel.responses)
-        results.append(
-            Result(
-                panel.source,
-                observed.status,
-                observed.amarth,
-                observed.official,
-                observed.adapter_ns,
-                observed.direct_ns,
-            )
+    with ExitStack() as stack:
+        gate = (
+            stack.enter_context(socket(fileno=int(sys.argv[2])))
+            if len(sys.argv) == 3
+            else None
         )
+        for panel in panels:
+            if gate is not None and gate.recv(1) != b"G":
+                raise ValueError("Missing or invalid execution token")
+            scores = panel.scores.get(selector)
+            if scores is None:
+                result = Result(
+                    panel.source, "provider_error", None, None, 0, 0
+                )
+            else:
+                observed = fit(
+                    tuple(choice(p) for p in scores), panel.responses
+                )
+                result = Result(
+                    panel.source,
+                    observed.status,
+                    observed.amarth,
+                    observed.official,
+                    observed.adapter_ns,
+                    observed.direct_ns,
+                )
+            results.append(result)
+            if gate is not None:
+                gate.sendall(b"K")
     reply = Reply(
         sha256(raw).hexdigest(),
         selector,

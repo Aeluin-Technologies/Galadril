@@ -266,7 +266,7 @@ py_library(
     testonly = True,
     srcs = ["isolation.py"],
     imports = ["../.."],
-    deps = ["@pip//pydantic"],
+    deps = [":projection", "@pip//pydantic"],
 )
 
 py_binary(
@@ -289,7 +289,31 @@ py_test(
     env = _ENV,
     exec_properties = _PRIVATE,
     legacy_create_init = False,
+    deps = [
+        ":isolation",
+        ":projection",
+        "//benchmarks/science/allocation:generator",
+        "@pip//pydantic",
+    ],
+)
+
+py_library(
+    name = "rotation",
+    testonly = True,
+    srcs = ["rotation.py"],
+    imports = ["../.."],
     deps = [":isolation"],
+)
+
+py_test(
+    name = "rotation_test",
+    size = "medium",
+    srcs = ["rotation_test.py"],
+    data = [":isolated_fit"],
+    env = _ENV,
+    exec_properties = _PRIVATE,
+    legacy_create_init = False,
+    deps = [":isolation", ":rotation"],
 )
 
 py_library(
@@ -334,6 +358,8 @@ py_test(
             ":custody",
             ":factorial",
             ":isolation",
+            ":projection",
+            ":rotation",
             ":seal",
             ":study",
             "//benchmarks/eskg/capacity:resources",
