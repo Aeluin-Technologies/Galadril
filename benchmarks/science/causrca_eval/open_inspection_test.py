@@ -7,10 +7,12 @@ from science.causrca_eval.investigation import plan_check
 from science.causrca_eval.open_cases import encode, freeze
 from science.causrca_eval.open_inspection import (
     FollowUp,
+    MembershipSource,
     Outside,
     Readings,
     challenge,
     inspect,
+    membership_source,
 )
 
 _SINGLE = (("a",),)
@@ -19,6 +21,62 @@ _POSITIVE = Readings(True, False, True)
 
 
 class InspectionTest(unittest.TestCase):
+    def test_closed_singleton_without_decisive_readings_is_prior_only(
+        self,
+    ) -> None:
+        for panel in (
+            Readings(None, None, None),
+            Readings(False, None, None),
+            Readings(True, False, None),
+        ):
+            with self.subTest(panel=panel):
+                result = inspect(_SINGLE, "a", panel, open_world=False)
+                self.assertIs(result.membership, True)
+                self.assertIsNone(result.review)
+                self.assertEqual(result.follow_up, FollowUp.RECHECK)
+                self.assertEqual(
+                    membership_source(_SINGLE, "a", panel, open_world=False),
+                    MembershipSource.PRIOR_ONLY,
+                )
+                self.assertEqual(
+                    membership_source(_SINGLE, "a", panel, open_world=True),
+                    MembershipSource.UNDETERMINED,
+                )
+
+    def test_attribution_against_independent_answer_and_prior_truth_tables(
+        self,
+    ) -> None:
+        for values in product((False, True, None), repeat=3):
+            panel = Readings(*values)
+            decisive = values.count(True) >= 2 or values.count(False) >= 2
+            for family, prior in (
+                (_SINGLE, True),
+                ((("b",),), False),
+                (_JOINT, None),
+            ):
+                for open_world in (False, True):
+                    if open_world or prior is None:
+                        expected = (
+                            MembershipSource.INSPECTION
+                            if decisive
+                            else MembershipSource.UNDETERMINED
+                        )
+                    elif values.count(not prior) >= 2:
+                        expected = MembershipSource.UNDETERMINED
+                    elif decisive:
+                        expected = MembershipSource.CORROBORATED
+                    else:
+                        expected = MembershipSource.PRIOR_ONLY
+                    with self.subTest(
+                        panel=panel, prior=prior, open_world=open_world
+                    ):
+                        self.assertEqual(
+                            membership_source(
+                                family, "a", panel, open_world=open_world
+                            ),
+                            expected,
+                        )
+
     def test_incomplete_family_makes_perfect_feedback_misleading(self) -> None:
         closed = inspect(_JOINT[:2], "a", _POSITIVE, open_world=False)
         self.assertEqual(closed.named, _SINGLE)
