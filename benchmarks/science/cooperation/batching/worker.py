@@ -4,7 +4,7 @@ import json
 import os
 import resource
 import sys
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
 from hashlib import sha256
 from io import BufferedWriter
 from itertools import batched
@@ -20,6 +20,7 @@ from science.cooperation.batching.peer import (
     Study,
     collect,
 )
+from science.cooperation.batching.watch import Journal
 from science.files import exclusive_writer
 from science.registers.provider import Provider, train
 from science.registers.triad_reader import Evidence, link, requests
@@ -27,15 +28,29 @@ from science.registers.triad_reader import Evidence, link, requests
 _RECEIPTS = TypeAdapter(dict[str, tuple[Evidence, ...]])
 
 
-def _single(panel: Panel, model: Provider) -> tuple[Delivery, ...]:
+def _single(
+    panel: Panel, model: Provider, journal: Journal
+) -> tuple[Delivery, ...]:
     results: list[Delivery] = []
     for arm in Arm:
         roster = panel.prepared.rosters[arm.value[:-1]]
-        result = link(requests(roster, model), roster)
+        with journal.attempt(arm):
+            result = link(requests(roster, model), roster)
         results.append(
             Delivery(panel.source, arm, result.wire, result.evidence)
         )
     return tuple(results)
+
+
+def _grouped(
+    study: Study,
+    arm: Arm,
+    panels: tuple[Panel, ...],
+    model: Provider,
+    journal: Journal,
+) -> tuple[Delivery, ...]:
+    with journal.attempt(arm):
+        return collect(study, arm, panels, model)
 
 
 def _record(
@@ -93,36 +108,50 @@ def _main(mode: str) -> None:
     with (
         exclusive_writer(root / "wires.bin") as archive,
         exclusive_writer(root / "receipts.jsonl") as entries,
+        exclusive_writer(root / "groups.jsonl") as stream,
         ThreadPoolExecutor(max_workers=4) as pool,
     ):
-        for lines in batched(raw.splitlines(), 10, strict=True):
-            tick = perf_counter_ns()
-            panels = _panels(study, lines)
-            ready = perf_counter_ns()
-            if mode == "single":
-                rows = tuple(_single(panel, model) for panel in panels)
-            else:
-                if mode == "concurrent":
-                    futures = [
-                        pool.submit(collect, study, arm, panels, model)
-                        for arm in Arm
-                    ]
-                    columns = tuple(task.result() for task in futures)
-                else:
-                    columns = tuple(
-                        collect(study, arm, panels, model) for arm in Arm
+        journal = Journal(stream)
+        for index, lines in enumerate(
+            batched(raw.splitlines(), 10, strict=True)
+        ):
+            with journal.group(index):
+                tick = perf_counter_ns()
+                panels = _panels(study, lines)
+                ready = perf_counter_ns()
+                if mode == "single":
+                    rows = tuple(
+                        _single(panel, model, journal) for panel in panels
                     )
-                rows = tuple(zip(*columns, strict=True))
-            solved = perf_counter_ns()
-            for panel, row in zip(panels, rows, strict=True):
-                _record(panel, row, archive, entries)
-            timings.append(
-                {
-                    "context_ns": ready - tick,
-                    "solve_ns": solved - ready,
-                    "archive_ns": perf_counter_ns() - solved,
-                }
-            )
+                else:
+                    if mode == "concurrent":
+                        futures = [
+                            pool.submit(
+                                _grouped, study, arm, panels, model, journal
+                            )
+                            for arm in Arm
+                        ]
+                        _, pending = wait(futures, return_when=FIRST_EXCEPTION)
+                        for queued in pending:
+                            queued.cancel()
+                        wait(futures)
+                        columns = tuple(task.result() for task in futures)
+                    else:
+                        columns = tuple(
+                            _grouped(study, arm, panels, model, journal)
+                            for arm in Arm
+                        )
+                    rows = tuple(zip(*columns, strict=True))
+                solved = perf_counter_ns()
+                for panel, row in zip(panels, rows, strict=True):
+                    _record(panel, row, archive, entries)
+                timings.append(
+                    {
+                        "context_ns": ready - tick,
+                        "solve_ns": solved - ready,
+                        "archive_ns": perf_counter_ns() - solved,
+                    }
+                )
     children = resource.getrusage(resource.RUSAGE_CHILDREN)
     counts = {
         "elapsed_ns": perf_counter_ns() - started,

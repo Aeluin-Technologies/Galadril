@@ -3,7 +3,6 @@
 import json
 import os
 import resource
-import subprocess
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -12,6 +11,7 @@ from time import perf_counter_ns
 from eskg.capacity.resources import sample
 from pydantic import TypeAdapter
 from science.allocation.generator import generate
+from science.cooperation.batching.watch import supervise
 from science.cooperation.projection import Projected
 from science.evidence import create, publish
 from science.files import regular_reader
@@ -64,9 +64,9 @@ def _execute(mode: str, root: Path, wire: bytes) -> dict[str, int]:
     worker = Path.cwd() / "benchmarks/science/cooperation/batching/worker"
     cpu = _child_cpu()
     start = perf_counter_ns()
-    subprocess.run(
+    supervise(
         [str(worker), mode],
-        input=wire,
+        wire=wire,
         env={
             "TEST_TMPDIR": str(root),
             "TMPDIR": str(root),
@@ -76,8 +76,6 @@ def _execute(mode: str, root: Path, wire: bytes) -> dict[str, int]:
             "MKL_NUM_THREADS": "1",
             "OMP_NUM_THREADS": "1",
         },
-        check=True,
-        timeout=900,
     )
     elapsed = perf_counter_ns() - start
     return {"wall_ns": elapsed, "total_child_cpu_ns": _child_cpu() - cpu}
@@ -97,21 +95,37 @@ def _main() -> None:
         for i in range(100)
     )
     publish("worker.json", json.dumps(sample(), sort_keys=True).encode())
-    publish("projected.jsonl", wire)
     with TemporaryDirectory(dir=os.environ["TEST_TMPDIR"]) as home:
         baseline = Path(home) / "single"
         for mode in ("single", "grouped", "concurrent"):
             root = Path(home) / mode
-            costs = _execute(mode, root, wire)
-            start = perf_counter_ns()
-            _verify(root, baseline)
-            costs["verify_ns"] = perf_counter_ns() - start
+            began = perf_counter_ns()
+            initial_cpu = _child_cpu()
+            try:
+                costs = _execute(mode, root, wire)
+                start = perf_counter_ns()
+                _verify(root, baseline)
+                costs["verify_ns"] = perf_counter_ns() - start
+            except Exception as error:
+                failure = {
+                    "mode": mode,
+                    "status": type(error).__name__,
+                    "elapsed_ns": perf_counter_ns() - began,
+                    "total_child_cpu_ns": _child_cpu() - initial_cpu,
+                }
+                publish(f"{mode}-failure.json", json.dumps(failure).encode())
+                progress = root / "groups.jsonl"
+                if progress.exists():
+                    with regular_reader(progress) as journal:
+                        publish(f"{mode}-groups.jsonl", journal.read(65536))
+                raise
             publish(f"{mode}-outer.json", json.dumps(costs).encode())
             with regular_reader(root / "costs.json") as stream:
                 raw = stream.read(65537)
                 if not 0 < len(raw) <= 65536:
                     raise ValueError("Invalid measurement size")
                 publish(f"{mode}.json", raw)
+        publish("projected.jsonl", wire)
         for name in _EXPECTED:
             with (
                 regular_reader(baseline / name) as source,

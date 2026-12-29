@@ -66,3 +66,20 @@ and authorization are outside this comparison. The scheduling order is
 fixed. Treat the ten consecutive groups as descriptive paired timing
 samples from one worker. Throughput cannot establish a change to causal
 accuracy or production capacity.
+
+## Failure boundary
+
+The equivalence claim concerns successful runs only. The original linker
+can return per-arm refusals and continue. This fixture stops on failure.
+It cancels queued jobs where possible and joins active transfers before
+reporting a group error. A failed worker or verification emits mode,
+exception class, elapsed wall time and reaped child CPU. Where available,
+the group journal adds completed durations and failed arm classes. A
+hard deadline kills the worker's dedicated process group and waits for
+the direct child. It can leave the last journal entry incomplete or
+absent and undercount unreaped descendant CPU. No partial scientific
+archive is exported on dispatch or verification failure.
+
+Framing is specific to the frozen archive. A future valid binary payload
+containing a subsequent header marker could be refused. Generalization
+requires offsets from the original reader.

@@ -25,6 +25,7 @@ py_test(
     tags = ["manual", "integration"],
     deps = [
         ":peer",
+        ":watch",
         "//benchmarks/science/allocation:generator",
         "//benchmarks/science/cooperation:projection",
         "//benchmarks/science/registers:collective",
@@ -46,6 +47,13 @@ py_library(
     ],
 )
 
+py_library(
+    name = "watch",
+    testonly = True,
+    srcs = ["watch.py"],
+    imports = ["../../.."],
+)
+
 py_binary(
     name = "worker",
     testonly = True,
@@ -53,6 +61,7 @@ py_binary(
     legacy_create_init = False,
     deps = [
         ":peer",
+        ":watch",
         "//benchmarks/science:files",
         "//benchmarks/science/registers:collective",
         "//benchmarks/science/registers:provider",
@@ -70,6 +79,7 @@ py_test(
     legacy_create_init = False,
     tags = ["manual", "benchmark"],
     deps = [
+        ":watch",
         "//benchmarks/eskg/capacity:resources",
         "//benchmarks/science:evidence",
         "//benchmarks/science:files",
