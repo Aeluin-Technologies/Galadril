@@ -135,3 +135,10 @@ sh_test(
     args = ["$(rootpaths " + src + ")" for src in _EXECUTION_BOUNDARIES],
     data = _EXECUTION_BOUNDARIES,
 )
+
+vision_plugin_closure_test(
+    name = "proposal_worker_plugin_closure_test",
+    isolated_proposal = True,
+    scientific = False,
+    target_under_test = "//platform/proposal_worker:worker",
+)

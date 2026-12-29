@@ -1,0 +1,25 @@
+# gazelle:ignore
+load("@rules_python//python:defs.bzl", "py_library")
+
+py_library(
+    name = "plugin_clients",
+    srcs = ["src/galadril_plugin_clients/__init__.py"],
+    imports = ["src"],
+    visibility = ["//visibility:public"],
+)
+
+[
+    py_library(
+        name = client,
+        srcs = ["src/galadril_plugin_clients/" + client + ".py"],
+        imports = ["src"],
+        visibility = ["//visibility:public"],
+        deps = [":plugin_clients"] + deps,
+    )
+    for client, deps in {
+        "credentials": ["@pip//cryptography", "@pip//httpx", "@pip//pydantic"],
+        "ingestion": ["@pip//httpx", "@pip//opentelemetry_api", "@pip//pydantic"],
+        "instances": ["//platform/pipeline/src/galadril_pipeline", "//platform/plugin_sdk", "@pip//httpx", "@pip//pydantic"],
+        "mcp": ["//platform/mcp:galadril_mcp_core"],
+    }.items()
+]

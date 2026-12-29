@@ -110,25 +110,13 @@ py_library(
     deps = [":law", ":recours_contentieux_administratif", ":contentieux_judiciaire", ":utils", "//platform/plugin_runtime", "//platform/plugin_runtime:telemetry"],
 )
 
-py_library(
-    name = "proposal_worker_lib",
-    srcs = ["proposal_worker.py"],
-    visibility = ["//plugins/tests:__pkg__", "//tests/e2e/fixtures/paths:__pkg__", "//tests/e2e/fixtures/prism:__pkg__", "//tests/e2e:__pkg__"],
-    deps = [
-        "//platform/pipeline/src/galadril_pipeline",
-        "//platform/plugin_runtime",
-        "//platform/vision/execution_adapter/galadril_execution_adapter:execution_protocol",
-        "@pip//pydantic",
-    ],
-)
-
 native_py_binary(
     name = "proposal_worker",
     srcs = ["proposal_worker.py"],
     main = "proposal_worker.py",
     precompile = "disabled",
     visibility = ["//visibility:public"],
-    deps = [":proposal_image_lib", ":proposal_worker_lib"],
+    deps = [":proposal_image_lib", "//platform/proposal_worker"],
 )
 
 # Proposal isolation excludes the service, MCP adapters and account dependencies.
@@ -155,9 +143,7 @@ py_binary(
     main = "proposal_worker.py",
     deps = [
         ":proposal_image_lib",
-        "//platform/pipeline/src/galadril_pipeline",
-        "//platform/vision/execution_adapter/galadril_execution_adapter:execution_protocol",
-        "@pip//pydantic",
+        "//platform/proposal_worker",
     ],
 )
 
@@ -192,9 +178,7 @@ py_binary(
     main = "proposal_worker.py",
     deps = [
         ":law_proposal_image_lib",
-        "//platform/pipeline/src/galadril_pipeline",
-        "//platform/vision/execution_adapter/galadril_execution_adapter:execution_protocol",
-        "@pip//pydantic",
+        "//platform/proposal_worker",
     ],
 )
 
@@ -229,9 +213,7 @@ py_binary(
     main = "proposal_worker.py",
     deps = [
         ":utils_proposal_image_lib",
-        "//platform/pipeline/src/galadril_pipeline",
-        "//platform/vision/execution_adapter/galadril_execution_adapter:execution_protocol",
-        "@pip//pydantic",
+        "//platform/proposal_worker",
     ],
 )
 

@@ -11,9 +11,8 @@ from galadril_execution_adapter.wire import Response, serve
 from galadril_plugin_runtime import PluginRegistry
 from galadril_plugin_runtime import registry as module
 from galadril_plugin_sdk.discovery import discovery_signals
+from galadril_proposal_worker import ProposalBinding, ProposalWorker
 from pydantic import JsonValue, ValidationError
-
-from plugins.proposal_worker import ProposalBinding, ProposalWorker
 
 _BINDING = ProposalBinding(
     capability_id="workbench.algorithm.count",

@@ -124,11 +124,13 @@ def test_partial_signal_setup_removes_only_the_registered_handler(
 def test_real_empty_allowlist_rejects_packaged_python_service(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setenv("GALADRIL_PLUGIN_ALLOWLIST", "sensor")
+    assert ("sensor", "listener") in PluginRegistry.discover().services()
     monkeypatch.setenv("GALADRIL_PLUGIN_ALLOWLIST", "")
     assert PluginRegistry.discover().services() == ()
 
     with pytest.raises(ValueError, match="Unknown plugin service"):
-        asyncio.run(serve("utils", "email", {}))
+        asyncio.run(serve("sensor", "listener", {}))
 
 
 def test_execution_failure_releases_handlers_and_omits_configuration(

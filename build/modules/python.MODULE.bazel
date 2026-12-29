@@ -87,6 +87,16 @@ uv.override_package(
     target = "//platform/plugin_sdk",
 )
 uv.override_package(
+    name = "galadril-plugin-clients",
+    lock = "//:uv.lock",
+    target = "//platform/plugin_clients",
+)
+uv.override_package(
+    name = "galadril-proposal-worker",
+    lock = "//:uv.lock",
+    target = "//platform/proposal_worker",
+)
+uv.override_package(
     name = "galadril-plugin-runtime",
     lock = "//:uv.lock",
     target = "//platform/plugin_runtime",

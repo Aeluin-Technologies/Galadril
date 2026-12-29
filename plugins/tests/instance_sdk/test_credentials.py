@@ -159,3 +159,10 @@ def test_only_the_fresh_request_can_open_the_workload_envelope(
     with pytest.raises(CredentialError):
         client.authenticate(use, connection, login)
     assert logins == [SecretStr("example")]
+
+
+def test_rejects_unverified_gateway_context_at_construction() -> None:
+    context = ssl.create_default_context()
+    context.check_hostname = False
+    with pytest.raises(CredentialError):
+        CredentialClient("https://gateway", SecretStr("w" * 32), tls=context)

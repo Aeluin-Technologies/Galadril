@@ -69,7 +69,9 @@ py_test(
     main = "test_plugin_isolation.py",
     legacy_create_init = False,
     deps = [
-        "//plugins:galadril_plugins",
+        ":runtime_fixtures",
+        "//platform/plugin_runtime",
+        "//platform/plugin_sdk",
         "//platform/pipeline/src/galadril_pipeline",
         "//platform/pipeline/src/galadril_pipeline/config",
         "@pip//pytest",
@@ -108,7 +110,8 @@ py_test(
     deps = [
         "//platform/pipeline/src/galadril_pipeline",
         "//platform/pipeline/src/galadril_pipeline/config",
-        "//plugins:galadril_plugins",
+        "//platform/plugin_runtime",
+        "//platform/plugin_sdk",
         "@pip//pydantic",
         "@pip//pytest",
     ],
@@ -136,7 +139,8 @@ py_test(
     deps = [
         "//platform/pipeline/src/galadril_pipeline",
         "//platform/pipeline/src/galadril_pipeline/config",
-        "//plugins:galadril_plugins",
+        "//platform/plugin_runtime",
+        "//platform/plugin_sdk",
         "@pip//pydantic",
         "@pip//pytest",
     ],
@@ -163,7 +167,7 @@ py_test(
     main = "test_proposal_worker.py",
     legacy_create_init = False,
     deps = [
-        "//plugins:proposal_worker_lib",
+        "//platform/proposal_worker",
         "//platform/plugin_sdk",
         "//machine-learning/galadril-inference/src/galadril_inference/models:discovery",
         "//machine-learning/galadril-inference/src/galadril_inference/partition",
@@ -180,7 +184,8 @@ py_test(
     deps = [
         "//platform/pipeline/src/galadril_pipeline",
         "//platform/pipeline/src/galadril_pipeline/config",
-        "//plugins:galadril_plugins",
+        "//platform/plugin_runtime",
+        "//platform/plugin_sdk",
         "@pip//pydantic",
         "@pip//pytest",
     ],
@@ -205,8 +210,10 @@ py_test(
     legacy_create_init = False,
     main = "test_deployment.py",
     deps = [
+        ":runtime_fixtures",
         ":json_assertions",
-        "//plugins:galadril_plugins",
+        "//platform/plugin_runtime",
+        "//platform/plugin_sdk",
         "@pip//pydantic",
         "@pip//pytest",
     ],
@@ -218,7 +225,9 @@ py_test(
     main = "test_service_worker.py",
     legacy_create_init = False,
     deps = [
-        "//plugins:galadril_plugins",
+        ":runtime_fixtures",
+        "//platform/plugin_runtime",
+        "//platform/plugin_sdk",
         "@pip//pytest",
     ],
 )
@@ -482,7 +491,7 @@ py_test(
     srcs = ["test_law_evidence.py"],
     main = "test_law_evidence.py",
     legacy_create_init = False,
-    deps = ["//platform/pipeline/src/galadril_pipeline", "//platform/pipeline/src/galadril_pipeline/config", "//plugins:law", "//plugins:recours_contentieux_administratif", "//plugins:proposal_worker_lib", "//platform/plugin_sdk", "//platform/plugin_runtime", "@pip//pydantic"],
+    deps = ["//platform/pipeline/src/galadril_pipeline", "//platform/pipeline/src/galadril_pipeline/config", "//plugins:law", "//plugins:recours_contentieux_administratif", "//platform/proposal_worker", "//platform/plugin_sdk", "//platform/plugin_runtime", "@pip//pydantic"],
 )
 
 py_test(
@@ -506,7 +515,7 @@ py_test(
     srcs = ["test_utils_proposals.py"],
     main = "test_utils_proposals.py",
     legacy_create_init = False,
-    deps = [":json_assertions", "//platform/plugin_sdk", "//platform/plugin_runtime", "//plugins:utils", "//plugins:proposal_worker_lib", "@pip//pydantic"],
+    deps = [":json_assertions", "//platform/plugin_sdk", "//platform/plugin_runtime", "//plugins:utils", "//platform/proposal_worker", "@pip//pydantic"],
 )
 
 py_test(
@@ -523,7 +532,7 @@ py_test(
     main = "test_law_foundation.py",
     data = [":law_approval_fixture"],
     legacy_create_init = False,
-    deps = ["//plugins:law", "//plugins:proposal_worker_lib", "//platform/plugin_runtime", "//platform/plugin_sdk", "@pip//pydantic"],
+    deps = ["//plugins:law", "//platform/proposal_worker", "//platform/plugin_runtime", "//platform/plugin_sdk", "@pip//pydantic"],
 )
 
 py_test(
@@ -548,4 +557,24 @@ py_test(
     main = "test_judicial_contexts.py",
     legacy_create_init = False,
     deps = ["//plugins:contentieux_judiciaire", "//platform/plugin_runtime"],
+)
+
+py_library(
+    name = "runtime_fixtures",
+    testonly = True,
+    srcs = glob(["fixtures/runtime/**/*.py"]),
+    data = glob(["fixtures/runtime/**/*.json", "fixtures/runtime/**/*.gol"]),
+    imports = ["fixtures/runtime"],
+)
+
+py_test(
+    name = "host_lifecycle_test",
+    srcs = ["test_host_lifecycle.py"],
+    main = "test_host_lifecycle.py",
+    legacy_create_init = False,
+    deps = [
+        "//platform/plugin_runtime",
+        "//platform/plugin_sdk",
+        "@pip//pydantic",
+    ],
 )

@@ -13,9 +13,9 @@ from mcp.server.auth.provider import AccessToken
 from mcp.server.mcpserver import MCPServer
 from pydantic import ValidationError
 
-_RESEARCH = "recours_contentieux_administratif.mcp.research@0.4.0"
+_SURVEY = "survey.mcp.catalog@1.2.0"
 _INDEX = "example.mcp.index@1.2.0+build"
-_SELECTION = ("workspace", _RESEARCH, _INDEX)
+_SELECTION = ("workspace", _SURVEY, _INDEX)
 _RESOURCE = "https://mcp.example/"
 
 
@@ -26,8 +26,8 @@ class _Verifier:
             scopes.append("index:read")
         if token == "reader":
             scopes.append("index:lookup")
-        if token == "research":
-            scopes.append("legal:read")
+        if token == "survey":
+            scopes.append("survey:read")
         return AccessToken(
             token=token,
             client_id="galadril-pengolo" if token == "native" else "example",
@@ -86,7 +86,7 @@ class MultiProviderTest(unittest.IsolatedAsyncioTestCase):
             (_INDEX, "workspace"),
             (_INDEX, _INDEX),
             (_INDEX, "example.mcp.index@2"),
-            ("workspace+" + _RESEARCH, _INDEX),
+            ("workspace+" + _SURVEY, _INDEX),
             (_INDEX, "invalid"),
             tuple(f"example.mcp.t{i}@1" for i in range(17)),
         ):
@@ -105,7 +105,7 @@ class MultiProviderTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_tool_collisions_fail_at_startup(self) -> None:
         async with httpx.AsyncClient() as http:
-            for name in ("invoke_tool", "compile_document", "search_decisions"):
+            for name in ("invoke_tool", "compile_document", "search_samples"):
                 self.tool_name = name
                 with (
                     self.subTest(name=name),
@@ -116,12 +116,12 @@ class MultiProviderTest(unittest.IsolatedAsyncioTestCase):
     async def test_plugin_only_composition_does_not_add_workspace(self) -> None:
         async with httpx.AsyncClient() as http:
             settings = self.settings.model_copy(
-                update={"scopes": ("legal:read",)}
+                update={"scopes": ("survey:read",)}
             )
-            server = create_server(settings, http, provider=(_INDEX, _RESEARCH))
+            server = create_server(settings, http, provider=(_INDEX, _SURVEY))
             names = {tool.name for tool in await server.list_tools()}
             self.assertIn("index_lookup", names)
-            self.assertIn("search_decisions", names)
+            self.assertIn("search_samples", names)
             self.assertNotIn("invoke_tool", names)
             self.assertNotIn("compile_document", names)
             with self.assertRaisesRegex(ValueError, "workspace:use"):
@@ -172,7 +172,7 @@ class MultiProviderTest(unittest.IsolatedAsyncioTestCase):
                 for name in (
                     "index_lookup",
                     "compile_document",
-                    "search_decisions",
+                    "search_samples",
                 ):
                     self.assertIn(name, tools.text)
                 self.assertNotIn("invoke_tool", tools.text)
@@ -181,12 +181,12 @@ class MultiProviderTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(
                     (await request("native", "index_lookup")).status_code, 401
                 )
-                for token in ("base", "research", "partial"):
+                for token in ("base", "survey", "partial"):
                     denied = await request(token, "index_lookup")
                     self.assertIn(
                         "workspace:use index:read index:lookup", denied.text
                     )
-                    self.assertNotIn("legal:read", denied.text)
+                    self.assertNotIn("survey:read", denied.text)
                 self.assertEqual(self.calls, [])
                 success = await request("reader", "index_lookup")
                 self.assertIn("index result", success.text)

@@ -1,0 +1,2336 @@
+{
+  "$defs": {
+    "AnalyticalDashboard": {
+      "additionalProperties": false,
+      "description": "A named dashboard scoped to one approved capability release.",
+      "properties": {
+        "definition": {
+          "$ref": "#/$defs/DashboardTemplate"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "process": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProcessTemplate"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "id",
+        "definition"
+      ],
+      "title": "AnalyticalDashboard",
+      "type": "object"
+    },
+    "AnalyticalField": {
+      "additionalProperties": false,
+      "description": "A projected dimension or scalar associated with a source.",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/Name"
+        },
+        "kind": {
+          "enum": [
+            "text",
+            "boolean",
+            "decimal",
+            "integer",
+            "timestamp",
+            "relation"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "label": {
+          "$ref": "#/$defs/galadril_plugin_sdk__analytics__Label"
+        },
+        "many": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Many"
+        },
+        "semantic": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Name"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "source": {
+          "$ref": "#/$defs/Name"
+        },
+        "unit": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Unit"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "id",
+        "label",
+        "source",
+        "kind"
+      ],
+      "title": "AnalyticalField",
+      "type": "object"
+    },
+    "AnalyticalHierarchy": {
+      "additionalProperties": false,
+      "description": "An ordered drill path within a single source.",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/Name"
+        },
+        "label": {
+          "$ref": "#/$defs/galadril_plugin_sdk__analytics__Label"
+        },
+        "levels": {
+          "items": {
+            "$ref": "#/$defs/Name"
+          },
+          "maxItems": 8,
+          "minItems": 2,
+          "title": "Levels",
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "label",
+        "levels"
+      ],
+      "title": "AnalyticalHierarchy",
+      "type": "object"
+    },
+    "AnalyticalMeasure": {
+      "additionalProperties": false,
+      "description": "Aggregate a field within its declared grain.",
+      "properties": {
+        "denominator": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Name"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "field": {
+          "$ref": "#/$defs/Name"
+        },
+        "id": {
+          "$ref": "#/$defs/Name"
+        },
+        "label": {
+          "$ref": "#/$defs/galadril_plugin_sdk__analytics__Label"
+        },
+        "nonAdditive": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/Name"
+              },
+              "maxItems": 96,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Nonadditive"
+        },
+        "op": {
+          "enum": [
+            "count",
+            "distinct",
+            "sum",
+            "mean",
+            "ratio",
+            "min",
+            "max",
+            "median"
+          ],
+          "title": "Op",
+          "type": "string"
+        },
+        "role": {
+          "anyOf": [
+            {
+              "enum": [
+                "observed",
+                "forecast",
+                "lower",
+                "upper",
+                "discovery",
+                "causal",
+                "simulated",
+                "evaluated"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Role"
+        },
+        "source": {
+          "$ref": "#/$defs/Name"
+        },
+        "unit": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Unit"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "id",
+        "label",
+        "source",
+        "field",
+        "op"
+      ],
+      "title": "AnalyticalMeasure",
+      "type": "object"
+    },
+    "AnalyticalRelation": {
+      "additionalProperties": false,
+      "description": "Declare the cardinality of a cross-source relationship.",
+      "properties": {
+        "cardinality": {
+          "enum": [
+            "oneToOne",
+            "manyToOne",
+            "manyToMany"
+          ],
+          "title": "Cardinality",
+          "type": "string"
+        },
+        "from": {
+          "$ref": "#/$defs/Name"
+        },
+        "id": {
+          "$ref": "#/$defs/Name"
+        },
+        "to": {
+          "$ref": "#/$defs/Name"
+        }
+      },
+      "required": [
+        "id",
+        "from",
+        "to",
+        "cardinality"
+      ],
+      "title": "AnalyticalRelation",
+      "type": "object"
+    },
+    "AnalyticalSource": {
+      "additionalProperties": false,
+      "description": "Declare one unit of observation for a host-bound source.",
+      "properties": {
+        "grain": {
+          "$ref": "#/$defs/Name"
+        },
+        "id": {
+          "$ref": "#/$defs/Name"
+        },
+        "input": {
+          "$ref": "#/$defs/SourceProjection"
+        },
+        "label": {
+          "$ref": "#/$defs/galadril_plugin_sdk__analytics__Label"
+        }
+      },
+      "required": [
+        "id",
+        "label",
+        "grain",
+        "input"
+      ],
+      "title": "AnalyticalSource",
+      "type": "object"
+    },
+    "AnalyticalWidget": {
+      "additionalProperties": false,
+      "description": "Describe a visualization implemented and rendered by the host.",
+      "properties": {
+        "columns": {
+          "items": {
+            "$ref": "#/$defs/Name"
+          },
+          "maxItems": 8,
+          "title": "Columns",
+          "type": "array"
+        },
+        "group": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Name"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "id": {
+          "$ref": "#/$defs/Name"
+        },
+        "kind": {
+          "$ref": "#/$defs/Visualization"
+        },
+        "measures": {
+          "items": {
+            "$ref": "#/$defs/Name"
+          },
+          "maxItems": 32,
+          "title": "Measures",
+          "type": "array"
+        },
+        "mode": {
+          "anyOf": [
+            {
+              "enum": [
+                "filter",
+                "highlight",
+                "scope",
+                "independent"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Mode"
+        },
+        "rows": {
+          "items": {
+            "$ref": "#/$defs/Name"
+          },
+          "maxItems": 8,
+          "title": "Rows",
+          "type": "array"
+        },
+        "title": {
+          "$ref": "#/$defs/galadril_plugin_sdk__analytics__Label"
+        },
+        "width": {
+          "anyOf": [
+            {
+              "maximum": 12,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Width"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "kind",
+        "rows",
+        "columns",
+        "measures"
+      ],
+      "title": "AnalyticalWidget",
+      "type": "object"
+    },
+    "Binding": {
+      "additionalProperties": false,
+      "description": "Only deployment manifests can name executable factories.",
+      "properties": {
+        "mcp": {
+          "anyOf": [
+            {
+              "const": "registry",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Mcp"
+        },
+        "mcp_provider": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Mcp Provider"
+        },
+        "model": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Model"
+        },
+        "pipeline": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Pipeline"
+        },
+        "proposal": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Proposal"
+        },
+        "proposal_schema": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "$ref": "#/$defs/JsonValue"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Proposal Schema"
+        },
+        "scribe": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Scribe"
+        },
+        "service": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Service"
+        },
+        "skill": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Skill"
+        },
+        "skill_references": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 8,
+          "title": "Skill References",
+          "type": "array"
+        }
+      },
+      "title": "Binding",
+      "type": "object"
+    },
+    "BoundedScalar": {
+      "$ref": "#/$defs/Scalar"
+    },
+    "BusinessContext": {
+      "additionalProperties": false,
+      "description": "Bound the requested projection of an independently authorized GOL package.",
+      "properties": {
+        "document_imports": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/DocumentImportRule"
+          },
+          "maxItems": 16,
+          "title": "Document Imports",
+          "type": "array"
+        },
+        "documents": {
+          "title": "Documents",
+          "type": "boolean"
+        },
+        "max_nodes": {
+          "maximum": 64,
+          "minimum": 1,
+          "title": "Max Nodes",
+          "type": "integer"
+        },
+        "model_fields": {
+          "additionalProperties": {
+            "items": {
+              "$ref": "#/$defs/LocalSymbol"
+            },
+            "maxItems": 16,
+            "minItems": 1,
+            "type": "array"
+          },
+          "maxProperties": 64,
+          "propertyNames": {
+            "$ref": "#/$defs/LocalSymbol"
+          },
+          "title": "Model Fields",
+          "type": "object"
+        },
+        "model_questions": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ModelQuestion"
+          },
+          "maxItems": 16,
+          "title": "Model Questions",
+          "type": "array"
+        },
+        "ontology_id": {
+          "maxLength": 128,
+          "pattern": "^[a-z][a-z0-9_]*(?:[.][a-z][a-z0-9_]*)+$",
+          "title": "Ontology Id",
+          "type": "string"
+        },
+        "relations": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/LocalSymbol"
+          },
+          "maxItems": 64,
+          "title": "Relations",
+          "type": "array"
+        },
+        "roots": {
+          "items": {
+            "$ref": "#/$defs/LocalSymbol"
+          },
+          "maxItems": 64,
+          "minItems": 1,
+          "title": "Roots",
+          "type": "array"
+        },
+        "vault": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/VaultRequirement"
+          },
+          "maxItems": 32,
+          "title": "Vault",
+          "type": "array"
+        },
+        "version": {
+          "maximum": 1,
+          "minimum": 1,
+          "title": "Version",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "version",
+        "ontology_id",
+        "roots",
+        "documents",
+        "max_nodes"
+      ],
+      "title": "BusinessContext",
+      "type": "object"
+    },
+    "Capability": {
+      "additionalProperties": false,
+      "description": "Keeps plugin identity separate from configurable infrastructure secrets.",
+      "properties": {
+        "compatibility": {
+          "$ref": "#/$defs/Compatibility"
+        },
+        "description": {
+          "maxLength": 4096,
+          "minLength": 1,
+          "title": "Description",
+          "type": "string"
+        },
+        "execution": {
+          "default": "registered",
+          "enum": [
+            "registered",
+            "declared"
+          ],
+          "title": "Execution",
+          "type": "string"
+        },
+        "execution_profile": {
+          "$ref": "#/$defs/ExecutionProfile"
+        },
+        "id": {
+          "maxLength": 128,
+          "pattern": "^[a-z][a-z0-9_-]*(\\.[a-z][a-z0-9_-]*)+$",
+          "title": "Id",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/CapabilityKind"
+        },
+        "model_class": {
+          "anyOf": [
+            {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Model Class"
+        },
+        "name": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "origin": {
+          "default": "plugin",
+          "enum": [
+            "plugin",
+            "user"
+          ],
+          "title": "Origin",
+          "type": "string"
+        },
+        "parameters_schema": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "title": "Parameters Schema",
+          "type": "object"
+        },
+        "plugin_id": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "pattern": "^[a-z][a-z0-9_-]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Plugin Id"
+        },
+        "plugin_version": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Plugin Version"
+        },
+        "step_type": {
+          "anyOf": [
+            {
+              "enum": [
+                "source",
+                "inference",
+                "resolve",
+                "sink",
+                "causal",
+                "dbt",
+                "algorithm",
+                "route",
+                "pipeline"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Step Type"
+        },
+        "targets": {
+          "items": {
+            "$ref": "#/$defs/CapabilityTarget"
+          },
+          "maxItems": 2,
+          "minItems": 1,
+          "title": "Targets",
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "targets",
+        "name",
+        "description",
+        "parameters_schema"
+      ],
+      "title": "Capability",
+      "type": "object"
+    },
+    "CapabilityKind": {
+      "enum": [
+        "input",
+        "output",
+        "model",
+        "mcp",
+        "skill",
+        "algorithm"
+      ],
+      "title": "CapabilityKind",
+      "type": "string"
+    },
+    "CapabilityTarget": {
+      "enum": [
+        "pipeline",
+        "scribe"
+      ],
+      "title": "CapabilityTarget",
+      "type": "string"
+    },
+    "Compatibility": {
+      "additionalProperties": false,
+      "description": "Uses exact runtime model identifiers rather than provider-dependent guesses.",
+      "properties": {
+        "allowed_models": {
+          "default": [],
+          "items": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 32,
+          "title": "Allowed Models",
+          "type": "array"
+        },
+        "requires": {
+          "default": [],
+          "items": {
+            "maxLength": 128,
+            "pattern": "^[a-z][a-z0-9_-]*(\\.[a-z][a-z0-9_-]*)+$",
+            "type": "string"
+          },
+          "maxItems": 32,
+          "title": "Requires",
+          "type": "array"
+        }
+      },
+      "title": "Compatibility",
+      "type": "object"
+    },
+    "DashboardTemplate": {
+      "additionalProperties": false,
+      "description": "A versioned analytical definition without state or storage coordinates.",
+      "properties": {
+        "fields": {
+          "items": {
+            "$ref": "#/$defs/AnalyticalField"
+          },
+          "maxItems": 96,
+          "minItems": 1,
+          "title": "Fields",
+          "type": "array"
+        },
+        "group": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Name"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "hierarchies": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/AnalyticalHierarchy"
+              },
+              "maxItems": 12,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Hierarchies"
+        },
+        "measures": {
+          "items": {
+            "$ref": "#/$defs/AnalyticalMeasure"
+          },
+          "maxItems": 32,
+          "minItems": 1,
+          "title": "Measures",
+          "type": "array"
+        },
+        "relations": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/AnalyticalRelation"
+              },
+              "maxItems": 12,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Relations"
+        },
+        "sources": {
+          "items": {
+            "$ref": "#/$defs/AnalyticalSource"
+          },
+          "maxItems": 8,
+          "minItems": 1,
+          "title": "Sources",
+          "type": "array"
+        },
+        "title": {
+          "$ref": "#/$defs/galadril_plugin_sdk__analytics__Label"
+        },
+        "version": {
+          "maximum": 1,
+          "minimum": 1,
+          "title": "Version",
+          "type": "integer"
+        },
+        "widgets": {
+          "items": {
+            "$ref": "#/$defs/AnalyticalWidget"
+          },
+          "maxItems": 24,
+          "minItems": 1,
+          "title": "Widgets",
+          "type": "array"
+        }
+      },
+      "required": [
+        "version",
+        "title",
+        "sources",
+        "fields",
+        "measures",
+        "widgets"
+      ],
+      "title": "DashboardTemplate",
+      "type": "object"
+    },
+    "Description": {
+      "type": "string"
+    },
+    "DocumentImportRule": {
+      "additionalProperties": false,
+      "description": "Allow a host to propose one kind of Library link, without granting access.",
+      "properties": {
+        "capability_id": {
+          "maxLength": 128,
+          "pattern": "^[a-z][a-z0-9_]*(?:[.][a-z][a-z0-9_]*)+$",
+          "title": "Capability Id",
+          "type": "string"
+        },
+        "source_digest_field": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LocalSymbol"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "symbol": {
+          "$ref": "#/$defs/LocalSymbol"
+        },
+        "target": {
+          "$ref": "#/$defs/LocalSymbol"
+        },
+        "version": {
+          "pattern": "^[A-Za-z0-9._+-]{1,64}$",
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "capability_id",
+        "version",
+        "symbol",
+        "target"
+      ],
+      "title": "DocumentImportRule",
+      "type": "object"
+    },
+    "ExecutionContext": {
+      "additionalProperties": false,
+      "description": "A registered context narrows host access without granting new authority.",
+      "properties": {
+        "aliases": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 8,
+          "title": "Aliases",
+          "type": "array"
+        },
+        "id": {
+          "maxLength": 128,
+          "pattern": "^[a-z][a-z0-9_-]*(\\.[a-z][a-z0-9_-]*)+$",
+          "title": "Id",
+          "type": "string"
+        },
+        "instructions": {
+          "default": "",
+          "maxLength": 8192,
+          "title": "Instructions",
+          "type": "string"
+        },
+        "name": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "privacy": {
+          "default": "standard",
+          "enum": [
+            "standard",
+            "pseudonymized"
+          ],
+          "title": "Privacy",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name"
+      ],
+      "title": "ExecutionContext",
+      "type": "object"
+    },
+    "ExecutionProfile": {
+      "additionalProperties": false,
+      "properties": {
+        "contexts": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ExecutionContext"
+          },
+          "maxItems": 8,
+          "title": "Contexts",
+          "type": "array"
+        },
+        "isolation": {
+          "default": "standard",
+          "enum": [
+            "standard",
+            "sealed"
+          ],
+          "title": "Isolation",
+          "type": "string"
+        },
+        "requires_context": {
+          "anyOf": [
+            {
+              "maxLength": 128,
+              "pattern": "^[a-z][a-z0-9_-]*(\\.[a-z][a-z0-9_-]*)+$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Requires Context"
+        },
+        "role": {
+          "default": "specialist",
+          "enum": [
+            "specialist",
+            "orchestrator"
+          ],
+          "title": "Role",
+          "type": "string"
+        }
+      },
+      "title": "ExecutionProfile",
+      "type": "object"
+    },
+    "FieldKind": {
+      "enum": [
+        "text",
+        "password",
+        "number",
+        "boolean",
+        "select",
+        "resource",
+        "email",
+        "host",
+        "integer",
+        "textarea"
+      ],
+      "type": "string"
+    },
+    "FrontendAnalytics": {
+      "additionalProperties": false,
+      "description": "Bounded catalogue of inert dashboards and their host visualization kinds.",
+      "properties": {
+        "dashboards": {
+          "items": {
+            "$ref": "#/$defs/AnalyticalDashboard"
+          },
+          "maxItems": 8,
+          "minItems": 1,
+          "title": "Dashboards",
+          "type": "array"
+        },
+        "visualizations": {
+          "items": {
+            "$ref": "#/$defs/Visualization"
+          },
+          "maxItems": 7,
+          "minItems": 1,
+          "title": "Visualizations",
+          "type": "array"
+        }
+      },
+      "required": [
+        "visualizations",
+        "dashboards"
+      ],
+      "title": "FrontendAnalytics",
+      "type": "object"
+    },
+    "FrontendCondition": {
+      "additionalProperties": false,
+      "description": "Compare an existing non-credential field to a scalar.",
+      "properties": {
+        "equals": {
+          "$ref": "#/$defs/BoundedScalar"
+        },
+        "field": {
+          "$ref": "#/$defs/FrontendIdentifier"
+        }
+      },
+      "required": [
+        "field",
+        "equals"
+      ],
+      "title": "FrontendCondition",
+      "type": "object"
+    },
+    "FrontendDescriptor": {
+      "additionalProperties": false,
+      "description": "One capability's requested Studio contributions and action allowlist.",
+      "properties": {
+        "actions": {
+          "items": {
+            "$ref": "#/$defs/FrontendIdentifier"
+          },
+          "maxItems": 64,
+          "title": "Actions",
+          "type": "array"
+        },
+        "analytics": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FrontendAnalytics"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "business_context": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BusinessContext"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "entries": {
+          "items": {
+            "$ref": "#/$defs/FrontendEntry"
+          },
+          "maxItems": 64,
+          "title": "Entries",
+          "type": "array"
+        },
+        "permission": {
+          "$ref": "#/$defs/FrontendPermission"
+        },
+        "version": {
+          "const": 1,
+          "title": "Version",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "version",
+        "entries",
+        "actions",
+        "permission"
+      ],
+      "title": "FrontendDescriptor",
+      "type": "object"
+    },
+    "FrontendEntry": {
+      "additionalProperties": false,
+      "description": "Presentation metadata for one page, action, field editor or surface.",
+      "properties": {
+        "action": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FrontendIdentifier"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "actionLabel": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/galadril_plugin_sdk__frontend__Label"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "aliases": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/FrontendRoute"
+          },
+          "maxItems": 8,
+          "title": "Aliases",
+          "type": "array"
+        },
+        "children": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/FrontendIdentifier"
+          },
+          "maxItems": 64,
+          "title": "Children",
+          "type": "array"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Description"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "fields": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/FrontendField"
+          },
+          "maxItems": 32,
+          "title": "Fields",
+          "type": "array"
+        },
+        "icon": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FrontendIcon"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "id": {
+          "$ref": "#/$defs/FrontendIdentifier"
+        },
+        "kind": {
+          "$ref": "#/$defs/FrontendKind"
+        },
+        "layout": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FrontendLayout"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "loadAction": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FrontendIdentifier"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "results": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/FrontendResult"
+          },
+          "maxItems": 32,
+          "title": "Results",
+          "type": "array"
+        },
+        "route": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FrontendRoute"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "steps": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/FrontendStep"
+          },
+          "maxItems": 12,
+          "title": "Steps",
+          "type": "array"
+        },
+        "target": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FrontendIdentifier"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "title": {
+          "$ref": "#/$defs/galadril_plugin_sdk__frontend__Label"
+        },
+        "when": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FrontendCondition"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "title"
+      ],
+      "title": "FrontendEntry",
+      "type": "object"
+    },
+    "FrontendField": {
+      "additionalProperties": false,
+      "description": "A field submitted by identifier to the entry's registered action.",
+      "properties": {
+        "context": {
+          "default": false,
+          "title": "Context",
+          "type": "boolean"
+        },
+        "default": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BoundedScalar"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "group": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FrontendIdentifier"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "help": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Description"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "id": {
+          "$ref": "#/$defs/FrontendIdentifier"
+        },
+        "label": {
+          "$ref": "#/$defs/galadril_plugin_sdk__frontend__Label"
+        },
+        "max": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "min": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "multiple": {
+          "default": false,
+          "title": "Multiple",
+          "type": "boolean"
+        },
+        "options": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/FrontendOption"
+          },
+          "maxItems": 64,
+          "title": "Options",
+          "type": "array"
+        },
+        "optionsAction": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FrontendIdentifier"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "placeholder": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/galadril_plugin_sdk__frontend__Label"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "required": {
+          "default": false,
+          "title": "Required",
+          "type": "boolean"
+        },
+        "step": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FrontendIdentifier"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "type": {
+          "$ref": "#/$defs/FieldKind"
+        },
+        "when": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FrontendCondition"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "id",
+        "label",
+        "type"
+      ],
+      "title": "FrontendField",
+      "type": "object"
+    },
+    "FrontendIcon": {
+      "enum": [
+        "settings",
+        "document",
+        "data",
+        "connection",
+        "chart"
+      ],
+      "type": "string"
+    },
+    "FrontendIdentifier": {
+      "type": "string"
+    },
+    "FrontendKind": {
+      "enum": [
+        "page",
+        "settings",
+        "navigation",
+        "widget",
+        "modal",
+        "resource",
+        "action",
+        "selector",
+        "parameter_editor",
+        "form",
+        "component"
+      ],
+      "type": "string"
+    },
+    "FrontendLayout": {
+      "enum": [
+        "stack",
+        "grid",
+        "tabs",
+        "accordion",
+        "drawer",
+        "wizard",
+        "table",
+        "list",
+        "cards"
+      ],
+      "type": "string"
+    },
+    "FrontendOption": {
+      "additionalProperties": false,
+      "description": "One bounded value and display label for a static choice.",
+      "properties": {
+        "label": {
+          "$ref": "#/$defs/galadril_plugin_sdk__frontend__Label"
+        },
+        "value": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Value",
+          "type": "string"
+        }
+      },
+      "required": [
+        "value",
+        "label"
+      ],
+      "title": "FrontendOption",
+      "type": "object"
+    },
+    "FrontendPermission": {
+      "enum": [
+        "view",
+        "ingest",
+        "manage"
+      ],
+      "type": "string"
+    },
+    "FrontendResult": {
+      "additionalProperties": false,
+      "description": "A display name for one scalar field of a registered action's response.",
+      "properties": {
+        "hidden": {
+          "default": false,
+          "title": "Hidden",
+          "type": "boolean"
+        },
+        "id": {
+          "$ref": "#/$defs/FrontendIdentifier"
+        },
+        "label": {
+          "$ref": "#/$defs/galadril_plugin_sdk__frontend__Label"
+        }
+      },
+      "required": [
+        "id",
+        "label"
+      ],
+      "title": "FrontendResult",
+      "type": "object"
+    },
+    "FrontendRoute": {
+      "maxLength": 256,
+      "minLength": 2,
+      "type": "string"
+    },
+    "FrontendStep": {
+      "additionalProperties": false,
+      "description": "One step of a host-rendered form.",
+      "properties": {
+        "action": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FrontendIdentifier"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "description": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Description"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "id": {
+          "$ref": "#/$defs/FrontendIdentifier"
+        },
+        "title": {
+          "$ref": "#/$defs/galadril_plugin_sdk__frontend__Label"
+        },
+        "when": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FrontendCondition"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "id",
+        "title"
+      ],
+      "title": "FrontendStep",
+      "type": "object"
+    },
+    "GolPackageManifest": {
+      "additionalProperties": false,
+      "description": "Version and capability metadata do not duplicate the GOL semantic model.",
+      "properties": {
+        "bindings": {
+          "additionalProperties": {
+            "additionalProperties": {
+              "$ref": "#/$defs/JsonValue"
+            },
+            "type": "object"
+          },
+          "maxProperties": 128,
+          "title": "Bindings",
+          "type": "object"
+        },
+        "contracts": {
+          "additionalProperties": {
+            "$ref": "#/$defs/OntologyContract"
+          },
+          "maxProperties": 128,
+          "title": "Contracts",
+          "type": "object"
+        },
+        "files": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 32,
+          "minItems": 1,
+          "title": "Files",
+          "type": "array"
+        },
+        "id": {
+          "$ref": "#/$defs/OntologyId"
+        },
+        "name": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "requires_plugins": {
+          "maxProperties": 32,
+          "patternProperties": {
+            "^[a-z][a-z0-9_-]*$": {
+              "$ref": "#/$defs/PluginVersionPin"
+            }
+          },
+          "propertyNames": {
+            "maxLength": 64
+          },
+          "title": "Requires Plugins",
+          "type": "object"
+        },
+        "version": {
+          "$ref": "#/$defs/PluginVersionPin"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "version",
+        "files"
+      ],
+      "title": "GolPackageManifest",
+      "type": "object"
+    },
+    "IngestionRequirement": {
+      "additionalProperties": false,
+      "description": "Declare one desired source without granting access to its data.",
+      "properties": {
+        "pipeline_id": {
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$",
+          "title": "Pipeline Id",
+          "type": "string"
+        },
+        "slot": {
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$",
+          "title": "Slot",
+          "type": "string"
+        },
+        "source_id": {
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$",
+          "title": "Source Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "slot",
+        "pipeline_id",
+        "source_id"
+      ],
+      "title": "IngestionRequirement",
+      "type": "object"
+    },
+    "JsonValue": {},
+    "LocalSymbol": {
+      "maxLength": 128,
+      "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+      "type": "string"
+    },
+    "ModelCapability": {
+      "enum": [
+        "generation",
+        "embedding",
+        "reranking",
+        "vision",
+        "ocr",
+        "transcription",
+        "forecast",
+        "scientific"
+      ],
+      "type": "string"
+    },
+    "ModelQuestion": {
+      "additionalProperties": false,
+      "description": "Fixed ground proposition for one explicitly approved status transfer.",
+      "properties": {
+        "arguments": {
+          "items": {
+            "$ref": "#/$defs/QuestionName"
+          },
+          "maxItems": 8,
+          "minItems": 1,
+          "title": "Arguments",
+          "type": "array"
+        },
+        "name": {
+          "$ref": "#/$defs/QuestionName"
+        },
+        "predicate": {
+          "$ref": "#/$defs/QuestionName"
+        },
+        "program": {
+          "$ref": "#/$defs/QuestionName"
+        },
+        "root": {
+          "$ref": "#/$defs/LocalSymbol"
+        }
+      },
+      "required": [
+        "root",
+        "name",
+        "program",
+        "predicate",
+        "arguments"
+      ],
+      "title": "ModelQuestion",
+      "type": "object"
+    },
+    "ModelRequirement": {
+      "additionalProperties": false,
+      "description": "A logical operation whose implementation belongs to Registry.",
+      "properties": {
+        "capability": {
+          "$ref": "#/$defs/ModelCapability"
+        },
+        "slot": {
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$",
+          "title": "Slot",
+          "type": "string"
+        }
+      },
+      "required": [
+        "slot",
+        "capability"
+      ],
+      "title": "ModelRequirement",
+      "type": "object"
+    },
+    "Name": {
+      "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,62}$",
+      "type": "string"
+    },
+    "NativeService": {
+      "additionalProperties": false,
+      "description": "Native executables are declared only by trusted packaged manifests.",
+      "properties": {
+        "command": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 16,
+          "minItems": 1,
+          "title": "Command",
+          "type": "array"
+        },
+        "runtime": {
+          "const": "native",
+          "title": "Runtime",
+          "type": "string"
+        }
+      },
+      "required": [
+        "runtime",
+        "command"
+      ],
+      "title": "NativeService",
+      "type": "object"
+    },
+    "Number": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "number"
+        }
+      ]
+    },
+    "OntologyContract": {
+      "additionalProperties": false,
+      "description": "Capability requirements select logical targets, never tenant identities.",
+      "properties": {
+        "mode": {
+          "default": "optional",
+          "enum": [
+            "optional",
+            "required"
+          ],
+          "title": "Mode",
+          "type": "string"
+        },
+        "targets": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 256,
+          "title": "Targets",
+          "type": "array"
+        }
+      },
+      "title": "OntologyContract",
+      "type": "object"
+    },
+    "OntologyDependency": {
+      "additionalProperties": false,
+      "description": "The owner is a required plugin. The version pins its GOL package.",
+      "properties": {
+        "plugin_id": {
+          "maxLength": 64,
+          "pattern": "^[a-z][a-z0-9_-]*$",
+          "title": "Plugin Id",
+          "type": "string"
+        },
+        "version": {
+          "$ref": "#/$defs/PluginVersionPin"
+        }
+      },
+      "required": [
+        "plugin_id",
+        "version"
+      ],
+      "title": "OntologyDependency",
+      "type": "object"
+    },
+    "OntologyId": {
+      "maxLength": 128,
+      "pattern": "^[a-z][a-z0-9_]*(?:[.][a-z][a-z0-9_]*)+$",
+      "type": "string"
+    },
+    "PluginVersionPin": {
+      "maxLength": 64,
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9.+_-]+$",
+      "type": "string"
+    },
+    "ProcessParameter": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": "integer"
+        },
+        {
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": "number"
+        },
+        {
+          "maxLength": 128,
+          "type": "string"
+        }
+      ]
+    },
+    "ProcessRole": {
+      "additionalProperties": false,
+      "description": "Bind one ordered method argument to a GOL field name.",
+      "properties": {
+        "field": {
+          "$ref": "#/$defs/Name"
+        },
+        "optional": {
+          "title": "Optional",
+          "type": "boolean"
+        },
+        "role": {
+          "$ref": "#/$defs/Name"
+        }
+      },
+      "required": [
+        "role",
+        "field",
+        "optional"
+      ],
+      "title": "ProcessRole",
+      "type": "object"
+    },
+    "ProcessTemplate": {
+      "additionalProperties": false,
+      "description": "Reviewable analysis settings. Model installation and data admission belong to the host.",
+      "properties": {
+        "method": {
+          "maxLength": 128,
+          "title": "Method",
+          "type": "string"
+        },
+        "parameters": {
+          "additionalProperties": {
+            "$ref": "#/$defs/ProcessParameter"
+          },
+          "maxProperties": 16,
+          "propertyNames": {
+            "$ref": "#/$defs/Name"
+          },
+          "title": "Parameters",
+          "type": "object"
+        },
+        "roles": {
+          "items": {
+            "$ref": "#/$defs/ProcessRole"
+          },
+          "maxItems": 32,
+          "minItems": 1,
+          "title": "Roles",
+          "type": "array"
+        },
+        "transitions": {
+          "items": {
+            "$ref": "#/$defs/ProcessTransition"
+          },
+          "maxItems": 32,
+          "title": "Transitions",
+          "type": "array"
+        },
+        "version": {
+          "pattern": "^[0-9]{1,6}[.][0-9]{1,6}[.][0-9]{1,6}$",
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "method",
+        "version",
+        "roles",
+        "parameters",
+        "transitions"
+      ],
+      "title": "ProcessTemplate",
+      "type": "object"
+    },
+    "ProcessTransition": {
+      "additionalProperties": false,
+      "description": "One permitted directly-following pair in the expected process.",
+      "properties": {
+        "source": {
+          "$ref": "#/$defs/galadril_plugin_sdk__analytics__Label"
+        },
+        "target": {
+          "$ref": "#/$defs/galadril_plugin_sdk__analytics__Label"
+        }
+      },
+      "required": [
+        "source",
+        "target"
+      ],
+      "title": "ProcessTransition",
+      "type": "object"
+    },
+    "QuestionName": {
+      "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,63}$",
+      "type": "string"
+    },
+    "Scalar": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "integer"
+        },
+        {
+          "type": "number"
+        }
+      ]
+    },
+    "SourceContribution": {
+      "additionalProperties": false,
+      "description": "Reference a reviewed acquisition bundle without configuring its runtime.",
+      "properties": {
+        "adapter": {
+          "$ref": "#/$defs/SourceReference"
+        },
+        "component": {
+          "$ref": "#/$defs/SourceReference"
+        },
+        "digest": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Digest",
+          "type": "string"
+        },
+        "id": {
+          "$ref": "#/$defs/SourceReference"
+        },
+        "kamelet": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SourceReference"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "title": {
+          "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9 _.-]{0,94}[A-Za-z0-9])?$",
+          "title": "Title",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "component",
+        "adapter",
+        "digest"
+      ],
+      "title": "SourceContribution",
+      "type": "object"
+    },
+    "SourceProjection": {
+      "additionalProperties": false,
+      "description": "Describe a source family and field aliases without selecting any data.",
+      "properties": {
+        "fields": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 32,
+          "minItems": 1,
+          "title": "Fields",
+          "type": "array"
+        },
+        "kind": {
+          "enum": [
+            "instances",
+            "events",
+            "history",
+            "pipeline",
+            "causal"
+          ],
+          "title": "Kind",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "fields"
+      ],
+      "title": "SourceProjection",
+      "type": "object"
+    },
+    "SourceReference": {
+      "pattern": "^[a-z][a-z0-9_-]{0,62}$",
+      "type": "string"
+    },
+    "Unit": {
+      "maxLength": 32,
+      "type": "string"
+    },
+    "VaultKind": {
+      "enum": [
+        "secret",
+        "credential",
+        "private",
+        "restricted"
+      ],
+      "type": "string"
+    },
+    "VaultPurpose": {
+      "enum": [
+        "create",
+        "update",
+        "human_read",
+        "service_use",
+        "document_inject",
+        "export",
+        "transmit",
+        "model",
+        "revoke",
+        "delete",
+        "rotate"
+      ],
+      "type": "string"
+    },
+    "VaultRequirement": {
+      "additionalProperties": false,
+      "description": "Request a host-managed slot without embedding secrets or credentials.",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/VaultKind"
+        },
+        "purposes": {
+          "items": {
+            "$ref": "#/$defs/VaultPurpose"
+          },
+          "maxItems": 11,
+          "minItems": 1,
+          "title": "Purposes",
+          "type": "array"
+        },
+        "retention_days": {
+          "default": 30,
+          "maximum": 365,
+          "minimum": 1,
+          "title": "Retention Days",
+          "type": "integer"
+        },
+        "slot": {
+          "$ref": "#/$defs/FrontendIdentifier"
+        }
+      },
+      "required": [
+        "slot",
+        "kind",
+        "purposes"
+      ],
+      "title": "VaultRequirement",
+      "type": "object"
+    },
+    "Visualization": {
+      "enum": [
+        "pivot",
+        "chart",
+        "map",
+        "graph",
+        "table",
+        "slicer",
+        "metric"
+      ],
+      "type": "string"
+    },
+    "galadril_plugin_sdk__analytics__Label": {
+      "maxLength": 120,
+      "type": "string"
+    },
+    "galadril_plugin_sdk__frontend__Label": {
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Rejects a partially executable inventory before constructing any clients.",
+  "properties": {
+    "acquisition_sources": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/SourceContribution"
+      },
+      "maxItems": 32,
+      "title": "Acquisition Sources",
+      "type": "array"
+    },
+    "bindings": {
+      "additionalProperties": {
+        "$ref": "#/$defs/Binding"
+      },
+      "maxProperties": 128,
+      "title": "Bindings",
+      "type": "object"
+    },
+    "capabilities": {
+      "items": {
+        "$ref": "#/$defs/Capability"
+      },
+      "maxItems": 128,
+      "title": "Capabilities",
+      "type": "array"
+    },
+    "document_templates": {
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 32,
+      "title": "Document Templates",
+      "type": "array"
+    },
+    "frontend": {
+      "additionalProperties": {
+        "$ref": "#/$defs/FrontendDescriptor"
+      },
+      "maxProperties": 32,
+      "title": "Frontend",
+      "type": "object"
+    },
+    "id": {
+      "maxLength": 64,
+      "pattern": "^[a-z][a-z0-9_-]*$",
+      "title": "Id",
+      "type": "string"
+    },
+    "ingestion_requirements": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/IngestionRequirement"
+      },
+      "maxItems": 32,
+      "title": "Ingestion Requirements",
+      "type": "array"
+    },
+    "model_requirements": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/ModelRequirement"
+      },
+      "maxItems": 32,
+      "title": "Model Requirements",
+      "type": "array"
+    },
+    "ontologies": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/GolPackageManifest"
+      },
+      "maxItems": 32,
+      "title": "Ontologies",
+      "type": "array"
+    },
+    "ontology_dependencies": {
+      "additionalProperties": {
+        "$ref": "#/$defs/OntologyDependency"
+      },
+      "maxProperties": 32,
+      "propertyNames": {
+        "$ref": "#/$defs/OntologyId"
+      },
+      "title": "Ontology Dependencies",
+      "type": "object"
+    },
+    "requires": {
+      "maxProperties": 32,
+      "patternProperties": {
+        "^[a-z][a-z0-9_-]*$": {
+          "$ref": "#/$defs/PluginVersionPin"
+        }
+      },
+      "propertyNames": {
+        "maxLength": 64
+      },
+      "title": "Requires",
+      "type": "object"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "services": {
+      "additionalProperties": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "$ref": "#/$defs/NativeService"
+          }
+        ]
+      },
+      "maxProperties": 16,
+      "title": "Services",
+      "type": "object"
+    },
+    "version": {
+      "$ref": "#/$defs/PluginVersionPin"
+    }
+  },
+  "required": [
+    "id",
+    "version",
+    "capabilities",
+    "bindings"
+  ],
+  "title": "PluginManifest",
+  "type": "object"
+}
