@@ -98,9 +98,14 @@ def decode(wire: bytes) -> tuple[str, tuple[Panel, ...]]:
     payload = wire[65:-1]
     raw = bytes.fromhex(payload.decode("ascii"))
     digest = sha256(raw).hexdigest()
-    if raw.hex().encode("ascii") != payload or digest.encode("ascii") != wire[:64]:
+    if (
+        raw.hex().encode("ascii") != payload
+        or digest.encode("ascii") != wire[:64]
+    ):
         raise ValueError("Noncanonical paired input or inconsistent digest")
-    panels = tuple(_panel(raw[i : i + _STRIDE]) for i in range(0, len(raw), _STRIDE))
+    panels = tuple(
+        _panel(raw[i : i + _STRIDE]) for i in range(0, len(raw), _STRIDE)
+    )
     if len({panel.uid for panel in panels}) != _COUNT:
         raise ValueError("Duplicate paired input identifier")
     return digest, panels
@@ -117,9 +122,9 @@ def _invoke(panel: Panel, arm: str, solver: Solver) -> Measurement:
     result = solver(q, panel.differences, eta)
     charge = process_time_ns() - cpu
     elapsed = perf_counter_ns() - start
-    if not all(isfinite(x) for x in (result.mean, result.lower, result.upper)) or not (
-        result.lower < result.upper and 0 <= result.positive <= 1
-    ):
+    if not all(
+        isfinite(x) for x in (result.mean, result.lower, result.upper)
+    ) or not (result.lower < result.upper and 0 <= result.positive <= 1):
         raise ValueError("Invalid paired fit summary")
     return Measurement(
         mean=result.mean,
@@ -132,7 +137,11 @@ def _invoke(panel: Panel, arm: str, solver: Solver) -> Measurement:
 
 
 def fit_row(
-    panel: Panel, index: int, totals: dict[str, int], deadline: int, solver: Solver
+    panel: Panel,
+    index: int,
+    totals: dict[str, int],
+    deadline: int,
+    solver: Solver,
 ) -> dict[str, Measurement]:
     """Rotate execution while preserving registered output order.
 
@@ -177,12 +186,18 @@ def main() -> None:
     resource.setrlimit(resource.RLIMIT_AS, (_MEMORY, _MEMORY))
     if any(
         os.environ.get(key) != "1"
-        for key in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS")
+        for key in (
+            "OPENBLAS_NUM_THREADS",
+            "OMP_NUM_THREADS",
+            "MKL_NUM_THREADS",
+        )
     ):
         raise ValueError("Single-thread linear algebra required")
     from paired_effect import estimate
 
-    with Path("benchmarks/science/cooperation/adapt_fit.input").open("rb") as stream:
+    with Path("benchmarks/science/cooperation/adapt_fit.input").open(
+        "rb"
+    ) as stream:
         digest, panels = decode(stream.read(_LENGTH + 1))
     totals: dict[str, int] = {}
     lines: list[str] = []

@@ -137,7 +137,9 @@ def choose(
         or len(sources) != 2
         or not all(type(s) is Channel for s in sources)
         or type(tied) is not bool
-        or any(type(x) is not int or x not in (0, 1) for x in (history, challenge))
+        or any(
+            type(x) is not int or x not in (0, 1) for x in (history, challenge)
+        )
         or type(audits) is not tuple
         or len(audits) != 12
         or any(type(x) is not int or x not in (0, 1) for x in audits)
@@ -165,7 +167,9 @@ def choose(
             for slope in _TEMPERATURES:
                 scores = tuple(_scale(v, slope) for v in raw)
                 experts.append(
-                    _Expert(i, model, slope, scores[12:], _evidence(scores, audits))
+                    _Expert(
+                        i, model, slope, scores[12:], _evidence(scores, audits)
+                    )
                 )
 
     def route(name: str, pool: list[_Expert], *, borrow: bool) -> None:
@@ -176,7 +180,11 @@ def choose(
                 e.slope,
                 e.predictions,
                 e.log_weight
-                + (log(4.0) if borrow and not tied and e.source == history else 0.0),
+                + (
+                    log(4.0)
+                    if borrow and not tied and e.source == history
+                    else 0.0
+                ),
             )
             for e in pool
         ]

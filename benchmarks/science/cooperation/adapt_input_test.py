@@ -28,7 +28,9 @@ class InputTest(unittest.TestCase):
     def test_header_domains_are_separate(self) -> None:
         for index, invalid in ((16, 2), (17, 33), (18, 33)):
             with self.subTest(index=index), self.assertRaises(ValueError):
-                decode(_RECORD[:index] + bytes((invalid,)) + _RECORD[index + 1 :])
+                decode(
+                    _RECORD[:index] + bytes((invalid,)) + _RECORD[index + 1 :]
+                )
         for index in range(19, 31):
             with self.subTest(index=index), self.assertRaises(ValueError):
                 decode(_RECORD[:index] + b"\x02" + _RECORD[index + 1 :])

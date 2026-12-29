@@ -110,7 +110,9 @@ def _index(row: Booking) -> int:
     return value
 
 
-def _source(rows: Roster, model: Provider, flat: Flat, restricted: Vector) -> Scores:
+def _source(
+    rows: Roster, model: Provider, flat: Flat, restricted: Vector
+) -> Scores:
     complete = tuple(flat.predict(row)[1] for row in rows)
     limited = tuple(restricted[_index(row)] for row in rows)
     items = requests(rows, model)
@@ -128,7 +130,9 @@ def _source(rows: Roster, model: Provider, flat: Flat, restricted: Vector) -> Sc
     )
 
 
-def score(data: Projected, model: Provider, flat: Flat, restricted: Vector) -> Scored:
+def score(
+    data: Projected, model: Provider, flat: Flat, restricted: Vector
+) -> Scored:
     """Apply one verified role map and one history read to both rosters.
 
     The trusted caller freezes the two tree surfaces before scoring. The

@@ -31,7 +31,9 @@ class Frame:
             or not re.fullmatch("[0-9a-f]{32}", self.uid)
             or type(self.audits) is not tuple
             or len(self.audits) != 12
-            or any(type(bit) is not int or bit not in (0, 1) for bit in self.audits)
+            or any(
+                type(bit) is not int or bit not in (0, 1) for bit in self.audits
+            )
             or type(self.projection) is not Projected
         ):
             raise ValueError("Invalid blind audit frame")
@@ -43,7 +45,9 @@ def _row(raw: bytes, prefix: bytes, source: int, triad: int) -> Row:
     def pair(index: int) -> Pair:
         offset = first + index * _PAIR_BYTES
         codes = raw[offset : offset + _PAIR_BYTES]
-        if any(value >= size for value, size in zip(codes, _DOMAINS, strict=True)):
+        if any(
+            value >= size for value, size in zip(codes, _DOMAINS, strict=True)
+        ):
             raise ValueError("Invalid register field")
         a, b, c, d, e, f, g = codes
         alias = sha256(prefix + bytes((source, triad, index))).hexdigest()

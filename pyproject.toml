@@ -206,6 +206,7 @@ extraPaths = [
     "machine-learning/scribe/tests",
     "platform/amarth/src",
     "platform/amarth",
+    "platform/amarth/tests/paired",
     "platform/mcp/src",
     "platform/ontology/src",
     "platform/pipeline/src",
