@@ -38,6 +38,7 @@ py_library(
     visibility = [
         "//benchmarks/science/amarth_calibration:__pkg__",
         "//platform/amarth/tests:__pkg__",
+        "//platform/amarth/tests/portfolio:__pkg__",
     ],
     deps = [
         ":panel",

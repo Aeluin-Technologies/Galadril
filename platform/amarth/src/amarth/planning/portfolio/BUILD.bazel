@@ -4,6 +4,7 @@ py_library(
     name = "selection",
     srcs = ["selection.py"],
     imports = ["../../.."],
+    visibility = ["//platform/amarth/tests/portfolio:__pkg__"],
     deps = [
         "//platform/amarth/src/amarth/discovery:regime_provider",
         "//platform/amarth/src/amarth/discovery:static_provider",

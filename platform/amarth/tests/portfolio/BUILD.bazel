@@ -3,6 +3,21 @@ load("@rules_python//python:defs.bzl", "py_test")
 py_test(
     name = "qualification_test",
     size = "medium",
-    srcs = ["qualification_test.py"],
+    srcs = [
+        "allocation.py",
+        "observations.py",
+        "qualification_test.py",
+        "votes.py",
+    ],
+    data = ["PROTOCOL.md"],
+    imports = ["."],
     legacy_create_init = False,
+    deps = [
+        "//platform/amarth/src/amarth",
+        "//platform/amarth/src/amarth/discovery:regime_provider",
+        "//platform/amarth/src/amarth/discovery:static_provider",
+        "//platform/amarth/src/amarth/discovery:temporal_provider",
+        "//platform/amarth/src/amarth/planning",
+        "//platform/amarth/src/amarth/planning/portfolio:selection",
+    ],
 )
