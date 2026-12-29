@@ -87,3 +87,362 @@ recovery authority. The two chains cannot be joined by changing their
 tenant, operation or audience strings. Preserve the existing release
 boundary. No automated acquisition, causal feedback to identity resolution,
 production journal migration or new scientific profile is enabled here.
+
+## Integration with packaged plugins
+
+The qualification branch now includes upstream PRs
+[#290](https://github.com/Aeluin-Technologies/Galadril/pull/290) and
+[#298](https://github.com/Aeluin-Technologies/Galadril/pull/298) at
+`c345fd7f4982dc25aa1fd5205266506acf365d3b`. Signed merge
+`7e47c0eac1b57cbfae29ffb8b9c52b1593369e64` has tree
+`2587e6020a5c6177671564684fe68d7a5039a10d`.
+Independent comparison of the four trees recovered the same scientific
+delta across 212 paths. The two BUILD conflicts retain the upstream packaged
+application control and the external GOL contract, the ESKG schema and the
+manual Vision recovery target. The Python search path retains both changes.
+No study, treatment, scoring rule, label, provider or admission policy was
+changed to obtain these results.
+
+The [packaged application, smoke, Gateway and checkpoint controls](https://app.buildbuddy.io/invocation/c30e27a3-5070-47a2-a563-335c9fa8c096)
+passed. The [updated main](https://app.buildbuddy.io/invocation/02abc572-6637-4170-93dd-e2b6836381e6)
+and [assembled candidate](https://app.buildbuddy.io/invocation/3b6c7ac2-b2c3-48b7-a1f8-e4d16343e961)
+reported 158 type errors each over 1,216 and 1,303 files respectively.
+None were reported on the changed paths. The former 110-error count was
+relative to the earlier main. Check the two comparisons separately.
+
+### Checkpoint and recovery evidence
+
+On `12e2edfa313c74a3ee710454f93009d9d005f7d6`, before the plugin merge,
+[41 targeted controls](https://app.buildbuddy.io/invocation/8e5b04c7-39f8-46bb-9cff-909a1ea0c8de)
+passed. The following evidence describes separate boundaries.
+
+* An [extracted role check](https://app.buildbuddy.io/invocation/08499a09-e9da-458a-b120-e53273a827bc)
+  accepted a foreign predecessor when given only adjacent revision numbers.
+  Admitted histories already checked scope. The role selector now repeats
+  the scope check, requires a positive revision, and distinguishes exact
+  current from an immediate predecessor. This was an isolated check,
+  without evidence of unauthorized disclosure by an admitted caller.
+* The [initial](https://app.buildbuddy.io/invocation/ee456fda-4d60-46c6-bb6a-feb082bf3141)
+  and [expanded](https://app.buildbuddy.io/invocation/02df1c5f-c736-4b60-9f21-e8cdf3c42fb2)
+  fixture runs refused publication with PostgreSQL durability disabled.
+  The [two focused tests](https://app.buildbuddy.io/invocation/661b3e0b-8354-4479-b042-b280304ea867)
+  passed with fsync enabled. A non-bypass application role observes the
+  old frontier and pending correction on refusal. No activation, result
+  or outbox entry exists for that correction. Current recovery, stale
+  writing and a wrong historical pin are refused. The exact predecessor
+  can be checked. Retry advances the frontier and clears pending state.
+  This exercises the real adapter with synthetic host decisions and
+  empty claims, distinct from distributed admission.
+* [The live investigation](https://app.buildbuddy.io/invocation/90e38ed8-f2b8-4829-8610-94b93686b884)
+  used a known structural system. Adjusted direct, indirect and total
+  estimates agreed with 1.5, −1.25 and 0.25 within 0.05. The hidden
+  alternative produced no estimate. It exercised the browser and the
+  Gateway, Vision, Amarth and Analytics path. The recorded scenario took
+  1,029.86 seconds and the full fixture before teardown took 1,516.80.
+  This is one integration measurement on `60680d0a`.
+  [Conditional heterogeneity](https://app.buildbuddy.io/invocation/88015f24-1880-4a6a-8a4b-efd1ce02b3d0)
+  and [three authorization and lifecycle controls](https://app.buildbuddy.io/invocation/0601250b-755e-46cb-8f29-8bc76d3fe83a)
+  also passed there.
+* A [diagnostic run](https://app.buildbuddy.io/invocation/0042c679-f3cd-49af-b016-00e6bcb17034)
+  with timeout markers on failure passed in 1,567.8 seconds. It therefore
+  provides no failing marker and explains neither previous failure. It
+  checks signed checkpoint bytes, mismatched proof and tenant rejection,
+  Gateway restart, SpiceDB withdrawal and restoration, and an unchanged
+  persisted row. Its unsigned diagnostic overlay is excluded from all PRs.
+
+### Empirical ingestion
+
+The missing-clearance failure at reservation reproduced on
+[original main](https://app.buildbuddy.io/invocation/e3537a6f-d300-4f3c-8412-03a882fc5da2)
+and the [prior assembly](https://app.buildbuddy.io/invocation/4805529d-60b7-4b54-b0b1-ee3211cfd595).
+The fixture expected the first denial too late and matched private
+wording. On the [corrected fixture](https://app.buildbuddy.io/invocation/c575ef5f-4a19-4cb9-8308-b324af2f0a25)
+the writer is first refused a reservation, then grants are checked again
+after staging. Withdrawing the narrow test clearance prevents promotion
+and leaves the raw key absent. Restoring it permits the same ticket.
+The GraphQL code alone cannot establish the cause. The controlled
+changes and successful neighboring requests are necessary evidence.
+This run reached 24 empirical inference jobs, 14 resolutions and six
+sinks before a handler returned unavailable during resolution. It does
+not establish end-to-end success or a common cause with the other failure.
+
+### Recovery and instrumented coverage after assembly
+
+The uninstrumented, signed
+[recovery on the pre-plugin assembly](https://app.buildbuddy.io/invocation/293d9179-5d31-4f40-9f5e-39590e704c98)
+passed in 1,252.6 seconds. On the assembly containing the plugin updates,
+[the same scenario](https://app.buildbuddy.io/invocation/6822d3fa-7b50-439d-8ff3-4af65ae4e549)
+passed in 1,207.7 seconds alongside the checkpoint test. The tests
+exercise an actual Gateway restart, a persisted Vision result with a signed
+checkpoint, refusal on
+substituted proof, result or tenant, removal of SpiceDB grants, denial on
+restore and use, and fresh authorization following grant restoration.
+They check the selected persisted fields again. The test settles an
+unused transfer without publishing a message. The earlier failed runs
+remain evidence of operational uncertainty.
+
+The study summary comes from `public.causal_runs`. Recovery reauthorizes
+the result and checkpoint in `public.pipeline_executions`. Neither
+operation grants permission to
+reuse an ESKG v2 dossier for another study. All five conditions above
+still apply. In particular these runs do not establish atomic withdrawal
+through final delivery. No new profile, route or authority was enabled.
+
+The [42 fresh focused tests](https://app.buildbuddy.io/invocation/a0de961a-5152-491b-b221-fdb4583f5ca7)
+include the cooperation contracts, scientific profiles, Rust core and
+Verus target. The [replay register](../../../../../benchmarks/science/cooperation/RESULTS.md)
+separates the unchanged registered decision from the subsequent
+measurement-error and specificity audits.
+
+| Matched instrumentation | Target outcomes | CRAP above 30 | Missing coverage diagnostics |
+|---|---:|---:|---:|
+| [Main with the same test harness](https://app.buildbuddy.io/invocation/48d2d3d7-d582-4170-9db8-c19d1ea8257d) | [590 passed](https://app.buildbuddy.io/invocation/47e57beb-ded0-4d65-8412-545ebda6c4f2) | 554 | 1,495 |
+| [Assembled candidate](https://app.buildbuddy.io/invocation/b6e97a6e-30bf-4797-be63-a36303f64294) | [622 passed](https://app.buildbuddy.io/invocation/d89ae0e0-ff1b-47de-8c5d-32adb9156423) | 547 | 1,582 |
+
+These are passing target outcomes. The logs show 589 of 590 and 135 of
+622 fresh executions, with 1 and 487 cached results respectively.
+Both strict checks failed. The reference added five target selections and
+the isolated provisioning fixture to the upstream tree for a matched
+comparison, yielding tree `d9b6c1ecbfe87f122d9d1610d02d4225ef827bae`.
+The two LCOV SHA-256 digests, in order, are
+`a479d24a5c410748ace234e43d7bf701ce6686968fb4b2772087a1ee0fa3aaf0`
+and `f716249a857998bd545c85853cf8eb12e81d31cffa003b478cc13946cdba186c`.
+By file and function name, eight high scores disappear and one appears.
+Gateway `Session::prior` at `projection.rs:142` has complexity 6, zero
+measured coverage and CRAP 42. There are also 88 new missing-coverage
+entries and one removed. The evidence includes 371 confirmed lines in
+the PostgreSQL implementation and 161 in Gateway custody. No confirmed
+lines were obtained for the Rust-launched Python replay and provisioning
+programs or the Gateway knowledge support module. Service successes do
+not repair missing source-bound coverage. No threshold was relaxed.
+
+### Whole-workspace evidence
+
+Before integrating the plugin updates, two batch inventories each covered
+all 723 labels, including cached outcomes, at `60680d0a01ffc0d1c45c24863e1321618ddbc0d5`
+and `12e2edfa313c74a3ee710454f93009d9d005f7d6`. Each batch collection
+had 720 passes and three failures. On the latter revision these were
+
+* [The assistant journey](https://app.buildbuddy.io/invocation/51386f3d-a8bb-4caf-91e0-96c19e73987b)
+  timed out waiting for a terminal causal state. The snapshot had
+  37 completed jobs in each collection stage and one causal job marked
+  running. A deferred attempt can also keep that state. It does not time
+  the algorithm itself.
+* [The empirical journey](https://app.buildbuddy.io/invocation/3d92073c-68c8-4dea-af25-b01d33bb4424)
+  reached retrieval after the randomized trial. The scoped document query
+  for a different principal returned a generic rejection or unavailability
+  instead of the expected empty result. No disclosure was demonstrated.
+* [The projection journey](https://app.buildbuddy.io/invocation/1ba0a59b-1508-44e8-9140-99623d16e6c4)
+  timed out on the temporary field. Neither a test deadline increase nor a
+  change of the expected answer was applied.
+
+The [Rustdoc build](https://app.buildbuddy.io/invocation/165c4541-6fc4-49b9-8b90-ac967714047e)
+passed on the updated assembly. The
+[Rust engineering gate](https://app.buildbuddy.io/invocation/687bd920-c6cf-466f-8d76-37f7d740da15)
+reported a formatting difference in Gateway `pipelines.rs:1729`.
+The [unmodified upstream control](https://app.buildbuddy.io/invocation/648cdbac-36e2-48ac-85d2-ffbebf2687d8)
+reported the same difference in the unchanged file. A built label cannot
+override the failed aggregate gate.
+
+The [deployed catalog](https://app.buildbuddy.io/invocation/192fd477-bd95-4afd-87ef-671d3bd26003)
+lacked `law.administratif` after 60 seconds. Seven packages were returned.
+The separate authoring and revocation scenario passed. A read of
+[the pinned wheel metadata](https://app.buildbuddy.io/invocation/31484d38-587b-4f53-ac55-e80d20e26091)
+on unchanged main confirmed the administrative ontology at 0.6.0,
+its required law distribution at 0.4.0 and `law.socle` at 0.7.0.
+The manifest digest
+`6e0af1d7fdd3375cb78017a4aa5d74450a2c32ac3aafdbb6b357a60f2189a0a9`
+also matches the former in-tree package. A declaration and dependency
+match do not show successful runtime admission.
+The [unmodified upstream scenario](https://app.buildbuddy.io/invocation/372be3b4-da31-45ba-9a30-2b1b352a50ee)
+returned the same seven IDs with the same missing package. This observation
+predates the scientific delta in the comparison. The internal omission
+remains unexplained.
+
+### What the empirical estimate actually checked
+
+On the updated assembly, the
+[empirical scenario](https://app.buildbuddy.io/invocation/ccffdc6b-5399-4268-bbb1-40052f50af21)
+recorded the retail milestone in 343.4 s and 24 persisted trial observations
+with the estimate in 538.5 s. It failed later, on the outside principal's
+document query. The [temporary-field projection](https://app.buildbuddy.io/invocation/b2aa9274-6db2-44f9-9724-a4f677f4287d)
+again reported a read timeout.
+
+The source of the trial contrast is the
+[fixed extract](../../../../../tests/e2e/SCENARIO.md), SHA-256
+`17df82e5083ae0d6faf3c6d9a18dbb189a5a9d02745c557ceb21fa9b9bbd9073`.
+The reduced scenario takes the first twelve observations of condition 1
+and the first twelve of condition 6. The test process applies Amarth's
+DoWhy adapter to the Vision evidence with the treatment-to-outcome graph
+provided and refutation simulations disabled. It checks a finite estimate
+within 0.01 of the raw difference of means. That difference is −16.60442
+units on these 24 records. A separate arithmetic check on the whole
+extract, 101 and 104 observations, gives +1.99818 with the registered
+normal approximation interval [−3.83105, +7.82741]. Only the smaller
+sample ran in this scenario. The sign reversal illustrates why the
+reduced integration check cannot support a population effect claim.
+The case does not compare the four engines or demonstrate a discovery.
+
+### Updated workspace inventory
+
+The [aggregate test invocation](https://app.buildbuddy.io/invocation/cc9bc89a-ae9b-423d-977a-107d95a6c22a)
+disconnected at the one-hour runner limit. It reported 662 passes and
+32 labels with no test outcome. Seventeen supplemental batches on the
+identical signed tree covered 36 service labels. Four duplicated an
+existing pass, 28 added passes and four failed. No label had both
+a failure and a pass. The union has **690 passes and four
+failures on 694 distinct labels**. Upstream deleted 38 labels and added
+nine relative to the earlier 723. There was no successful monolithic
+execution. In addition to the catalog, empirical and projection failures
+above, [the assistant scenario](https://app.buildbuddy.io/invocation/f43a2fc9-ddc6-469c-bb1b-8aff3b98a9b6)
+again failed with 37 completed infer, resolve and sink jobs and a causal
+job marked running. Do not equate this timeout with an estimated effect.
+The [causal investigation](https://app.buildbuddy.io/invocation/e4334830-8327-469c-a29c-939da410152a),
+[conditional heterogeneity](https://app.buildbuddy.io/invocation/f86d41bd-ffeb-4adc-8d13-54a2ead27828)
+and [ESKG authority and knowledge pipeline](https://app.buildbuddy.io/invocation/22dc26f8-bd6f-4258-b542-87768fef6aca)
+all passed on this tree. These remain separate investigations and grants.
+
+The [assistant control on unmodified main](https://app.buildbuddy.io/invocation/84a4c0fb-8b15-4433-9107-c5c5289d7149)
+also expired after the 300-second poll with the same counts and state.
+This rules out a need for the new scientific changes to reproduce the
+symptom. It does not show a common cause or exclude an additional regression.
+
+## Committed temporal abstentions
+
+A [disposable diagnostic run](https://app.buildbuddy.io/invocation/b26e8b28-183a-4d82-bc82-6e497906454f)
+kept the 300-second timeout, command, permissions and inputs. It recorded
+bounded changes in the existing command poll on an unsigned diagnostic
+tree `f6dd892b122adb817e1622730f7a3ce8f52a7545`. On attempt zero,
+25.8 seconds after the first observed row, the durable transaction marker
+was visible. At 121.47 seconds the lease appeared expired. No prepared
+wire, checkpoint, retry flag or stored diagnostic was observed. The test
+still timed out. The marker does not say whether the effect was a success,
+failure or abstention. The diagnostic did not read its reason. These are
+poll observations, not exact transaction timestamps.
+
+Inspection exposed a contract mismatch. The Python producer already
+emits a skipped receipt with `insufficient_temporal_support` if no
+complete regular observation window qualifies for PCMCI. The Rust
+decoder recognized only cache hits, empty slices and unsupported targets.
+Rejecting a committed receipt during recovery can prevent the worker
+from staging its terminal response. The
+[regression tests](https://app.buildbuddy.io/invocation/4cd0f4bb-6d75-4b4f-97ed-e279d5d29421)
+reproduced the invalid result and the missing E2E distinction. On the
+[first correction](https://app.buildbuddy.io/invocation/05dffd49-c303-4a8f-9412-de7bcd0d6273)
+the four controls passed, as did [the Vision Rust checks](https://app.buildbuddy.io/invocation/c6cb7c52-ba64-4f2d-960c-0590c4550cae).
+
+Independent review then found the converse mismatch. A cache row may
+become successful after an earlier command abstained. The
+[second failing test](https://app.buildbuddy.io/invocation/74f11943-7b32-45ad-aa9c-6f5e0ac25aca)
+showed how the E2E evidence reader could return estimates for that
+earlier command. [The corrected test](https://app.buildbuddy.io/invocation/529eff7f-3887-462f-99ae-2b9aa22ce4e1)
+checks exact-command and latest-entity reads. An explicit `cache_hit`
+can reuse a matching successful row. A temporal abstention cannot.
+The reader compares fields and checks receipt presence. It does not
+independently authenticate a signature.
+
+Signed fix `0460ecd25079d078a2c4da090783c04074751365` is part of
+assembly `6ba841007dafd247b57acbd54792ea35bf00dc83`, tree
+`d4e17422b95c31d3fcf82e776d862c21d64d37d8`. It changes six Vision and
+test paths. A worker can now checkpoint the specific abstention and
+reconstruct the same receipt fields from a committed journal entry
+without another estimator dispatch. A scenario requiring temporal links
+must still fail on this response. The test stops
+on a verified exact-command abstention instead of waiting for a later
+success. No data, method, estimand, acceptance assertion or deadline
+changed.
+
+### Qualification of the correction
+
+The two [development](https://app.buildbuddy.io/invocation/4c539248-fd18-4263-a642-8882735e70e6)
+and [validation](https://app.buildbuddy.io/invocation/1449f85b-3997-4d86-9fdf-d8211186a96a)
+replays reproduced all 9,600 decisions, refusals and 86 contrasts on
+the corrected tree. Independent review checked 96 artifact entries.
+Twelve stable files per cohort remained byte-identical. Manifest SHA-256
+values are `9508f76951aa016598f4a7cd8c1d299b805c9c8b3d6fb8cda0f49cee7f1b0627`
+and `47ddcbd0e51d574343d42ead4b6ce11cbc971c3ffed397356c57666e3e5412a3`.
+The two elapsed times were 124.631 and 242.400 seconds. Corresponding
+sums of estimator CPU times were 222.173 and 393.399 seconds, excluding
+shared preparation and parent work. Maximum individual wall times were
+34.083 and 89.762 seconds. No estimator exceeded its assigned budget.
+These controls do not exercise Vision checkpointing.
+
+The [focused set](https://app.buildbuddy.io/invocation/d97e9848-4e62-4856-b224-d09094fb58e8)
+returned 42 passes with 4 fresh executions. The
+[architecture and typing job](https://app.buildbuddy.io/invocation/6ef47921-ab45-4cc4-88d6-81a72343f8d6)
+reported the same 158 existing type errors over 1,303 files, none on
+the 218 changed paths. The
+[coverage run](https://app.buildbuddy.io/invocation/0b28fcd6-10be-4589-8e9f-14691c26bc03)
+returned 622 passing test outcomes including 38 fresh executions.
+LCOV SHA-256 is `079baa5087acde5e58166d14a8c91ab08dea2b923e644a8a11e10ce24e10679f`.
+The [strict control](https://app.buildbuddy.io/invocation/65ce5115-9f5d-4946-8e10-4e290783922f)
+still failed with the same 547 high-complexity scores and 1,582
+missing measurements by file and function as before the six-file fix.
+
+The [signed recovery scenario](https://app.buildbuddy.io/invocation/40187a48-8f52-4036-9d6e-b91259f726d1)
+again passed with live authorities on the existing Vision journal in
+1,193.1 seconds. On the [corrected assistant journey](https://app.buildbuddy.io/invocation/72fc98f2-9e43-4a85-8177-67012ab08218)
+the snapshot now shows one completed causal command in addition to the
+same three groups of 37 completed jobs. The reader returned the explicit
+`insufficient_temporal_support` abstention. **The test still failed.**
+It requires one or two lagged links and a root summary per link.
+Zero validated effects are allowed. The comparison establishes
+an observable terminal abstention on the new run. The older traces never
+recorded their receipt reason. It remains unsafe to infer the same cause
+for every earlier timeout.
+
+The source scenario sleeps one second before polling for each sink and
+its grants. This separates requests without guaranteeing a regular grid
+of measured observations. Its generated signal depends on the record
+index. That index is not evidence of evenly spaced event times. Zero
+eligible windows do not prove an absence of causal structure. Preserve
+measurement times and classify the case as unsupported. No interpolation
+or replacement of event time with row order was used.
+
+The supporting row count, cadence and finite-value checks precede
+window analysis. The trace cannot distinguish them. It stops before the
+assistant's causal lineage assertion and does not prove a live crash
+recovery of this particular abstention. The controlled worker recovery
+test supplies the separate no-redispatch check.
+
+On this assembly, [the catalog](https://app.buildbuddy.io/invocation/9216d86e-efa9-43ea-831d-631d97085a9c)
+again failed its package assertion. [The projection](https://app.buildbuddy.io/invocation/326a422e-df49-41e3-a2b6-641869f6b22b)
+reported a Pengolo generation failure after two events. The previous
+run had exceeded its read deadline. The
+[lifecycle trace control](https://app.buildbuddy.io/invocation/78ec7bbd-c7fa-4e3c-8301-7bd3bd9e10f3)
+also failed on unexpected Camel route attributes after three noncausal
+completions. This is a new adverse observation relative to the preceding
+assembly. The modified abstention path was not exercised in that check.
+The cause of the unexpected attributes remains unresolved.
+
+The [empirical scenario](https://app.buildbuddy.io/invocation/f16a6311-03ec-46bc-a3ba-5c7a4e5493cb)
+again reached the 24-observation estimate check, in 1,060.0 seconds.
+It then failed at the outside principal's document query. The operation
+reported unavailability or rejection where the scenario expected an empty
+list. No unauthorized hit was observed. This does not resolve whether
+the service was unavailable or enforcement produced the error. The
+limitations of the reduced contrast above still apply.
+
+### Reconciliation of all targets after the correction
+
+The [global runner](https://app.buildbuddy.io/invocation/af667978-7e47-4d96-910d-f21ccad208c4)
+reached its one-hour limit. Its [Bazel invocation](https://app.buildbuddy.io/invocation/09fec0e1-24d2-45cf-8cd5-9022f5168714)
+returned 661 passes and 33 labels built without a test outcome.
+Eighteen supplemental runs on the same tree addressed 37 distinct
+labels. Of 29 passes, 26 supplied missing outcomes and three repeated a
+pass. Five labels failed. A supplementary run stopped before reporting
+the methods scenario, which passed in the global run. Neither Intake
+sources target had an outcome in the [original pair](https://app.buildbuddy.io/invocation/89f2612d-bc85-499a-89f1-1bda023f7e86)
+before that runner reached the same limit.
+
+Separate [JVM](https://app.buildbuddy.io/invocation/be3a8460-1b33-40df-81a0-713582aa026d)
+and [native](https://app.buildbuddy.io/invocation/d7efaba6-8cb8-418b-a688-950d40817e3d)
+runs passed in 922.1 and 1,586.6 seconds respectively. All 21 jobs used
+the same patch with SHA-256
+`34edecf1b3acefe3bc4c239b17b7167ee625cd701715e7a1b4c7792b67b1306b`.
+Counting each target once, retaining every failure and never treating a
+build as a pass gives **689 passes and five failures on 694 targets**.
+No target has both a failure and a pass. These include cached outcomes.
+The global invocation did not pass. This result applies to `6ba84100`
+and excludes subsequent documentation commits. The scientific acceptance
+criterion, authority requirements and strict engineering gates remain open.
