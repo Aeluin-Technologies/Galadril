@@ -1,0 +1,80 @@
+load("@rules_python//python:defs.bzl", "py_binary", "py_library", "py_test")
+load("//benchmarks/science:worker.bzl", "REFERENCE_WORKER")
+
+_PRIVATE = {
+    "test.EstimatedCPU": REFERENCE_WORKER["test.EstimatedCPU"],
+    "test.EstimatedMemory": REFERENCE_WORKER["test.EstimatedMemory"],
+    "test.container-image": "docker://docker.io/library/rust@sha256:c49256cbe5ea0188bc658a689500d70c41eb51f009a7a7be209caf60a944f3ec",
+    "test.network": "off",
+    "test.workload-isolation-type": "firecracker",
+}
+
+_ENV = {
+    "MKL_NUM_THREADS": "1",
+    "OMP_NUM_THREADS": "1",
+    "OPENBLAS_NUM_THREADS": "1",
+}
+
+py_test(
+    name = "contract_test",
+    size = "medium",
+    srcs = ["contract_test.py"],
+    env = _ENV,
+    exec_properties = _PRIVATE,
+    legacy_create_init = False,
+    tags = ["manual", "integration"],
+    deps = [
+        ":peer",
+        "//benchmarks/science/allocation:generator",
+        "//benchmarks/science/cooperation:projection",
+        "//benchmarks/science/registers:collective",
+        "//benchmarks/science/registers:provider",
+    ],
+)
+
+py_library(
+    name = "peer",
+    testonly = True,
+    srcs = ["peer.py"],
+    imports = ["../../.."],
+    deps = [
+        "//benchmarks/science/cooperation:linker",
+        "//benchmarks/science/cooperation:projection",
+        "//benchmarks/science/registers:collective",
+        "//benchmarks/science/registers:provider",
+        "@pip//pydantic",
+    ],
+)
+
+py_binary(
+    name = "worker",
+    testonly = True,
+    srcs = ["worker.py"],
+    legacy_create_init = False,
+    deps = [
+        ":peer",
+        "//benchmarks/science:files",
+        "//benchmarks/science/registers:collective",
+        "//benchmarks/science/registers:provider",
+        "@pip//pydantic",
+    ],
+)
+
+py_test(
+    name = "development",
+    size = "enormous",
+    srcs = ["development.py"],
+    data = [":worker"],
+    env = _ENV,
+    exec_properties = _PRIVATE,
+    legacy_create_init = False,
+    tags = ["manual", "benchmark"],
+    deps = [
+        "//benchmarks/eskg/capacity:resources",
+        "//benchmarks/science:evidence",
+        "//benchmarks/science:files",
+        "//benchmarks/science/allocation:generator",
+        "//benchmarks/science/cooperation:projection",
+        "@pip//pydantic",
+    ],
+)
