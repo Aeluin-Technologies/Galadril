@@ -18,25 +18,25 @@ impl ValidateTuple for Roles<'_> {
     ) -> Result<Vec<Binding>, Error> {
         let row = self.0;
         let claim = request.claim;
-        if request.context.cut != row.generation
-            || claim.reference
-                != pin(Kind::Assertion, row.key, row.generation)?
-            || claim.predicate
-                != pin(Kind::Definition, row.tuple.predicate, 1)?
-            || claim.environment != pin(Kind::Concept, row.tuple.context, 1)?
-            || claim.mode != row.tuple.mode
-            || claim.polarity != row.tuple.sign
-            || claim.extent != row.tuple.extent
-            || !claim.competitors.is_empty()
-            || claim.sources.as_slice() != [pin(Kind::Source, row.source, 1)?]
+        if request.context.cut != row.generation ||
+            claim.reference !=
+                pin(Kind::Assertion, row.key, row.generation)? ||
+            claim.predicate !=
+                pin(Kind::Definition, row.tuple.predicate, 1)? ||
+            claim.environment != pin(Kind::Concept, row.tuple.context, 1)? ||
+            claim.mode != row.tuple.mode ||
+            claim.polarity != row.tuple.sign ||
+            claim.extent != row.tuple.extent ||
+            !claim.competitors.is_empty() ||
+            claim.sources.as_slice() != [pin(Kind::Source, row.source, 1)?]
         {
             return Err(Error::InvalidTuple);
         }
         let [subject, object] = claim.terms.as_slice() else {
             return Err(Error::InvalidTuple);
         };
-        if subject.position() != ("subject", 0)
-            || object.position() != ("object", 0)
+        if subject.position() != ("subject", 0) ||
+            object.position() != ("object", 0)
         {
             return Err(Error::InvalidTuple);
         }

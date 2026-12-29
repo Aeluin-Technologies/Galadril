@@ -30,8 +30,8 @@ fn present_denial_covers_historical_support_and_withdrawal() {
     for cut in 1..=3 {
         for tick in [1, 50, 100] {
             for source in ["alpha", "beta", "gamma", "delta"] {
-                let future = (source == "gamma" && cut == 1)
-                    || (source == "delta" && cut < 3);
+                let future = (source == "gamma" && cut == 1) ||
+                    (source == "delta" && cut < 3);
                 let result = answer(&query(cut, tick, source));
                 if future {
                     assert_eq!(result, answer(&query(cut, tick, "none")));
