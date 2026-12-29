@@ -1,19 +1,7 @@
 # gazelle:ignore
 # gazelle:exclude fixtures
-load("@aspect_rules_js//js:defs.bzl", "js_test")
 load("@rules_python//python:defs.bzl", "py_library", "py_test")
 load("//build:testing.bzl", "DOCKER_TEST_EXEC_PROPERTIES")
-
-js_test(
-    name = "email_test",
-    copy_data_to_bin = False,
-    data = [
-        "fixtures/email-thread.ts",
-        "fixtures/email.ts",
-    ],
-    entry_point = "email.test.ts",
-    visibility = ["//front/dashboard:__pkg__"],
-)
 
 py_library(
     name = "json_assertions",

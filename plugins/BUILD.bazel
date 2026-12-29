@@ -6,12 +6,6 @@ load("@aspect_rules_py//py:defs.bzl", "py_binary", "py_image_layer")
 load("@bazel_lib//lib:transitions.bzl", "platform_transition_filegroup")
 load("@rules_oci//oci:defs.bzl", "oci_image", "oci_image_index", "oci_load", "oci_push")
 
-filegroup(
-    name = "utils_manifest",
-    srcs = ["utils/src/galadril_plugins/utils/plugin.json"],
-    visibility = ["//front/dashboard:__pkg__", "//tests/e2e:__pkg__"],
-)
-
 py_library(
     name = "law",
     srcs = glob(["law/src/**/*.py"]),

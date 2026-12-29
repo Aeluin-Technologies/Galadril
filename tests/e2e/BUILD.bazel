@@ -1245,7 +1245,6 @@ py_test(
         "//front/dashboard:tests/extension-ui.spec.ts",
         "//front/dashboard:tests/graphql-fixture.ts",
         "//front/dashboard:tests/marketplace.spec.ts",
-        "//plugins:utils_manifest",
     ],
     exec_properties = DOCKER_E2E_TEST_EXEC_PROPERTIES,
     legacy_create_init = False,
