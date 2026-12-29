@@ -540,7 +540,10 @@ def _state_observation(
             not isinstance(names, list)
             or not isinstance(scalars, list)
             or len(names) != len(scalars)
-            or not all(isinstance(name, str) for name in names)
+            or not all(
+                isinstance(name, str) and name not in numeric for name in names
+            )
+            or len(set(names)) != len(names)
         ):
             raise GolDenied("Causal scalar observation unavailable")
         numeric["scalar_evidence"] = dict(zip(names, scalars, strict=True))
@@ -1055,8 +1058,8 @@ class AmarthCausalRunner:
         )
         window_start = window_end - effective_spec.lookback
         cache_payload: dict[str, object] = {
-            # Older study hits did not recheck the full joint adjustment.
-            "v": 19 if effective_spec.investigation is None else 20,
+            # Earlier studies did not replay the grid and cohort selection.
+            "v": 19 if effective_spec.investigation is None else 21,
             "embedding_space": self._embedding_profile.space_id
             if self._embedding_profile
             else None,
