@@ -336,12 +336,12 @@ py_test(
 )
 
 py_test(
-    name = "utils_deployment_test",
-    srcs = ["test_utils_deployment.py"],
-    main = "test_utils_deployment.py",
-    data = ["//infrastructure/docker:compose_configuration", "//infrastructure/kubernetes:configuration", "//plugins:utils_deployment", "//infrastructure/kubernetes-overlays:configuration"],
+    name = "base_deployment_test",
+    srcs = ["test_base_deployment.py"],
+    main = "test_base_deployment.py",
+    data = ["//infrastructure/docker:compose_configuration", "//infrastructure/kubernetes:configuration", "//infrastructure/kubernetes-overlays:configuration"],
     legacy_create_init = False,
-    deps = [":json_assertions", "//plugins:galadril_plugins", "@pip//pydantic", "@pip//pyyaml"],
+    deps = [":json_assertions", "@pip//pydantic", "@pip//pyyaml"],
 )
 
 py_test(
@@ -356,9 +356,9 @@ py_test(
     name = "document_templates_test",
     srcs = ["test_document_templates.py"],
     main = "test_document_templates.py",
-    data = [":fixture_bundle", "//plugins:law_latex_sources"],
+    data = [":fixture_bundle"],
     legacy_create_init = False,
-    deps = [":json_assertions", "//plugins:galadril_plugins", "@pip//pydantic"],
+    deps = ["//platform/plugin_runtime"],
 )
 
 py_test(
@@ -541,14 +541,6 @@ py_test(
     main = "test_pleadings.py",
     legacy_create_init = False,
     deps = ["//plugins:recours_contentieux_administratif", "//platform/plugin_sdk", "@pip//pydantic"],
-)
-
-py_test(
-    name = "recoursadmin_test",
-    srcs = ["test_recoursadmin.py"],
-    main = "test_recoursadmin.py",
-    legacy_create_init = False,
-    deps = ["//plugins:recours_contentieux_administratif"],
 )
 
 py_test(

@@ -329,17 +329,6 @@ filegroup(
 )
 
 filegroup(
-    name = "law_latex_sources",
-    srcs = glob([
-        "recours_contentieux_administratif/src/galadril_plugins/recours_contentieux_administratif/latex/*.cls",
-        "recours_contentieux_administratif/src/galadril_plugins/recours_contentieux_administratif/latex/*.tex",
-        "recours_contentieux_administratif/src/galadril_plugins/recours_contentieux_administratif/latex/dossier/*.tex",
-        "recours_contentieux_administratif/src/galadril_plugins/recours_contentieux_administratif/latex/pleadings/*.tex",
-    ]),
-    visibility = ["//plugins/tests:__pkg__"],
-)
-
-filegroup(
     name = "mail_ontology_source",
     srcs = ["utils/src/galadril_plugins/utils/ontologies/mail.gol"],
     visibility = ["//services/gateway:__pkg__", "//tests/e2e:__pkg__"],
