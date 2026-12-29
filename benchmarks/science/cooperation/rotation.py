@@ -1,6 +1,5 @@
 """Rotate estimation physically while keeping one budget per replay selector."""
 
-import os
 import re
 import select
 import socket
@@ -10,7 +9,7 @@ from contextlib import ExitStack
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
-from tempfile import TemporaryDirectory, TemporaryFile
+from tempfile import TemporaryFile
 from time import perf_counter_ns
 from typing import BinaryIO
 
@@ -20,6 +19,7 @@ from science.cooperation.isolation import (
     Panel,
     validate_batch,
 )
+from science.files import worker_scratch
 
 _LIMIT_NS = 300_000_000_000
 
@@ -93,9 +93,7 @@ class _Child:
 
 
 def _start(stack: ExitStack, selector: str, packet: bytes) -> _Child:
-    home = stack.enter_context(
-        TemporaryDirectory(dir=os.environ.get("TEST_TMPDIR"))
-    )
+    home = stack.enter_context(worker_scratch())
     output = stack.enter_context(TemporaryFile(dir=home))
     binary = Path.cwd() / "benchmarks/science/cooperation/isolated_fit"
     with TemporaryFile(dir=home) as source:

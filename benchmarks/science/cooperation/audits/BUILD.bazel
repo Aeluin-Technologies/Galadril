@@ -24,6 +24,7 @@ py_library(
     imports = ["../../.."],
     deps = [
         ":design",
+        "//benchmarks/science:files",
         "//benchmarks/science/cooperation:projection",
         "//benchmarks/science/registers:triads",
         "@pip//pydantic",
@@ -100,4 +101,12 @@ py_library(
         ":design",
         "@pip//numpy",
     ],
+)
+
+py_test(
+    name = "pilot_test",
+    size = "small",
+    srcs = ["pilot_test.py"],
+    legacy_create_init = False,
+    deps = [":freeze"],
 )

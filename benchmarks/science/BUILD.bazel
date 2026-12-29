@@ -39,7 +39,7 @@ py_test(
     name = "evidence_test",
     size = "small",
     srcs = ["evidence_test.py"],
-    deps = [":evidence"],
+    deps = [":evidence", ":files"],
 )
 
 py_library(

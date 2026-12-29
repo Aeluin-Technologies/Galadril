@@ -1,14 +1,12 @@
 """Isolated public pilot worker. The generator and grading never enter this package's worker."""
 
 import json
-import os
 import resource
 import sys
 from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
 from hashlib import sha256
 from io import BufferedWriter
 from itertools import batched
-from pathlib import Path
 from time import perf_counter_ns, process_time_ns
 
 from pydantic import TypeAdapter
@@ -21,7 +19,7 @@ from science.cooperation.batching.peer import (
     collect,
 )
 from science.cooperation.batching.watch import Journal
-from science.files import exclusive_writer
+from science.files import worker_descriptor, worker_writer
 from science.registers.provider import Provider, train
 from science.registers.triad_reader import Evidence, link, requests
 
@@ -90,7 +88,7 @@ def _panels(study: Study, lines: tuple[bytes, ...]) -> tuple[Panel, ...]:
 def _main(mode: str) -> None:
     started = perf_counter_ns()
     initial_cpu = process_time_ns()
-    root = Path(os.environ["TEST_TMPDIR"])
+    descriptor = worker_descriptor()
     raw = sys.stdin.buffer.read(100 * 65536 + 1)
     if (
         mode not in ("single", "grouped", "concurrent")
@@ -102,13 +100,13 @@ def _main(mode: str) -> None:
     start = perf_counter_ns()
     model = train()
     training = perf_counter_ns() - start
-    with exclusive_writer(root / "model.json") as output:
+    with worker_writer(descriptor, "model.json") as output:
         output.write(model.artifact)
     timings: list[dict[str, int]] = []
     with (
-        exclusive_writer(root / "wires.bin") as archive,
-        exclusive_writer(root / "receipts.jsonl") as entries,
-        exclusive_writer(root / "groups.jsonl") as stream,
+        worker_writer(descriptor, "wires.bin") as archive,
+        worker_writer(descriptor, "receipts.jsonl") as entries,
+        worker_writer(descriptor, "groups.jsonl") as stream,
         ThreadPoolExecutor(max_workers=4) as pool,
     ):
         journal = Journal(stream)
@@ -162,7 +160,7 @@ def _main(mode: str) -> None:
         "worker_rss_kib": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
         "groups": timings,
     }
-    with exclusive_writer(root / "costs.json") as stream:
+    with worker_writer(descriptor, "costs.json") as stream:
         stream.write(json.dumps(counts, allow_nan=False).encode())
 
 

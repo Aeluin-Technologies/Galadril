@@ -15,8 +15,10 @@ reconstructs the checked-in fixture. No additional downloads or model fit
 are needed for the replay.
 
 ```sh
-cd benchmarks/science/cooperation/audits
-uv run --offline --no-sync python pilot.py "$PILOT_DEVELOPMENT" | cmp - pilot.jsonl
+# From the repository root, using the physical path to the saved inputs.
+PYTHONPATH=benchmarks uv run --offline --no-sync python -m \
+    science.cooperation.audits.pilot "$PILOT_DEVELOPMENT" | \
+    cmp - benchmarks/science/cooperation/audits/pilot.jsonl
 ```
 
 Use BuildBuddy only for these Bazel tests. The last target is manual.

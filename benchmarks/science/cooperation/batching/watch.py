@@ -11,10 +11,29 @@ from time import perf_counter_ns
 from typing import BinaryIO
 
 
-def supervise(command: list[str], wire: bytes, env: dict[str, str]) -> None:
-    """Bound a fresh session, including native peers inheriting its process group."""
+def supervise(
+    command: list[str],
+    wire: bytes,
+    env: dict[str, str],
+    *,
+    descriptor: int | None = None,
+) -> None:
+    """Bound a fresh session and pass only its designated output directory.
+
+    With no output descriptor the child inherits no additional descriptors.
+    Reject a missing or inconsistent binding before launching the process.
+    """
+    expected = None if descriptor is None else str(descriptor)
+    if env.get("GALADRIL_WORKER_FD") != expected or (
+        descriptor is not None and descriptor < 3
+    ):
+        raise ValueError("Invalid worker descriptor binding")
     with subprocess.Popen(
-        command, stdin=subprocess.PIPE, start_new_session=True, env=env
+        command,
+        stdin=subprocess.PIPE,
+        start_new_session=True,
+        env=env,
+        pass_fds=() if descriptor is None else (descriptor,),
     ) as worker:
         try:
             worker.communicate(input=wire, timeout=900)

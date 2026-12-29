@@ -263,7 +263,7 @@ py_library(
     testonly = True,
     srcs = ["isolation.py"],
     imports = ["../.."],
-    deps = [":projection", "@pip//pydantic"],
+    deps = [":projection", "//benchmarks/science:files", "@pip//pydantic"],
 )
 
 py_binary(
@@ -302,7 +302,7 @@ py_library(
     testonly = True,
     srcs = ["rotation.py"],
     imports = ["../.."],
-    deps = [":isolation"],
+    deps = [":isolation", "//benchmarks/science:files"],
 )
 
 py_test(

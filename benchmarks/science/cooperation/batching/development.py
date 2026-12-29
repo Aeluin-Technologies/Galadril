@@ -1,11 +1,9 @@
 """Compare complete LI archive production on the frozen public projections."""
 
 import json
-import os
 import resource
 from hashlib import sha256
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from time import perf_counter_ns
 
 from eskg.capacity.resources import sample
@@ -14,7 +12,7 @@ from science.allocation.generator import generate
 from science.cooperation.batching.watch import supervise
 from science.cooperation.projection import Projected
 from science.evidence import create, publish
-from science.files import regular_reader
+from science.files import directory, regular_reader, worker_scratch
 
 _EXPECTED = {
     "model.json": (
@@ -64,19 +62,22 @@ def _execute(mode: str, root: Path, wire: bytes) -> dict[str, int]:
     worker = Path.cwd() / "benchmarks/science/cooperation/batching/worker"
     cpu = _child_cpu()
     start = perf_counter_ns()
-    supervise(
-        [str(worker), mode],
-        wire=wire,
-        env={
-            "TEST_TMPDIR": str(root),
-            "TMPDIR": str(root),
-            "PATH": "/usr/bin:/bin",
-            "LC_ALL": "C.UTF-8",
-            "OPENBLAS_NUM_THREADS": "1",
-            "MKL_NUM_THREADS": "1",
-            "OMP_NUM_THREADS": "1",
-        },
-    )
+    with directory(root) as descriptor:
+        supervise(
+            [str(worker), mode],
+            wire=wire,
+            descriptor=descriptor,
+            env={
+                "GALADRIL_WORKER_FD": str(descriptor),
+                "TEST_TMPDIR": str(root),
+                "TMPDIR": str(root),
+                "PATH": "/usr/bin:/bin",
+                "LC_ALL": "C.UTF-8",
+                "OPENBLAS_NUM_THREADS": "1",
+                "MKL_NUM_THREADS": "1",
+                "OMP_NUM_THREADS": "1",
+            },
+        )
     elapsed = perf_counter_ns() - start
     return {"wall_ns": elapsed, "total_child_cpu_ns": _child_cpu() - cpu}
 
@@ -95,7 +96,7 @@ def _main() -> None:
         for i in range(100)
     )
     publish("worker.json", json.dumps(sample(), sort_keys=True).encode())
-    with TemporaryDirectory(dir=os.environ["TEST_TMPDIR"]) as home:
+    with worker_scratch() as home:
         baseline = Path(home) / "single"
         for mode in ("single", "grouped", "concurrent"):
             root = Path(home) / mode

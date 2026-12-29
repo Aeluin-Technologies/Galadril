@@ -1,6 +1,5 @@
 """One immutable replay packet and one bounded child per selector."""
 
-import os
 import re
 import subprocess
 from dataclasses import dataclass
@@ -8,11 +7,11 @@ from hashlib import sha256
 from math import isclose, isfinite
 from pathlib import Path
 from statistics import fmean
-from tempfile import TemporaryDirectory
 from time import perf_counter_ns
 
 from pydantic import TypeAdapter
 from science.cooperation.projection import Projected
+from science.files import worker_scratch
 
 MAX_BYTES = 10 * 1024 * 1024
 _KEY = re.compile("[a-zA-Z_]{1,32}")
@@ -224,7 +223,7 @@ def run(panels: tuple[Panel, ...], selector: str) -> Batch:
     packet = _packet(panels, selector)
     digest = sha256(packet).hexdigest()
     binary = Path.cwd() / "benchmarks/science/cooperation/isolated_fit"
-    with TemporaryDirectory(dir=os.environ.get("TEST_TMPDIR")) as home:
+    with worker_scratch() as home:
         start = perf_counter_ns()
         process = subprocess.run(
             [str(binary), selector],
