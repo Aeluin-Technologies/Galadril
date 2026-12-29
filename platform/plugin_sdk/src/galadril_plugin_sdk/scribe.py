@@ -3,13 +3,115 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass
 from typing import Annotated, Literal, Protocol
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 from pydantic_ai import RunContext
 from pydantic_ai.messages import ModelResponse
+from pydantic_ai.models import Model
 from pydantic_ai.toolsets import AbstractToolset, FunctionToolset
+
+ReasoningEffort = Literal[
+    "none", "minimal", "low", "medium", "high", "xhigh", "max"
+]
+
+
+class TokenWindow(BaseModel):
+    """Provider limits for combined context and generated tokens per response."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+    context: int = Field(ge=1024, le=2**31 - 1)
+    output: int = Field(ge=512, le=2**31 - 1)
+
+    @model_validator(mode="after")
+    def consistent(self) -> TokenWindow:
+        """Require space for both the request and a generated response."""
+        if self.output >= self.context:
+            raise ValueError("Output must leave space for input")
+        return self
+
+
+class ModelConfig(BaseModel):
+    """Describe a deployed provider independently of an individual request."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    provider: Literal["openai", "vllm", "registry"] = "vllm"
+    model: str = Field(min_length=1, max_length=256)
+    base_url: str | None = None
+    api_key: SecretStr | None = Field(default=None, min_length=1)
+    reasoning_efforts: tuple[ReasoningEffort, ...] = ()
+    default_reasoning_effort: ReasoningEffort | None = None
+    reserve_structured_output: bool = Field(default=False, strict=True)
+    structured_window: TokenWindow | None = None
+
+    @model_validator(mode="after")
+    def provider_configuration(self) -> ModelConfig:
+        """Keep official credentials off compatible servers and fail closed on effort."""
+        from urllib.parse import urlsplit
+
+        if self.provider == "registry":
+            if (
+                self.model != "scribe.generation"
+                or self.api_key is not None
+                or self.base_url is not None
+                or self.reasoning_efforts
+                or self.structured_window
+            ):
+                raise ValueError(
+                    "Registry generation requires only the logical slot"
+                )
+        elif self.provider == "openai":
+            if self.base_url is not None:
+                raise ValueError(
+                    "Official OpenAI does not accept a custom endpoint"
+                )
+        elif self.base_url is None:
+            raise ValueError("vLLM requires an explicit endpoint")
+        else:
+            url = urlsplit(self.base_url)
+            if (
+                url.scheme not in {"http", "https"}
+                or not url.hostname
+                or url.username is not None
+                or url.password is not None
+                or url.query
+                or url.fragment
+            ):
+                raise ValueError("Invalid vLLM endpoint")
+        if self.reserve_structured_output and (
+            self.provider != "openai"
+            or not {"medium", "low"}.issubset(self.reasoning_efforts)
+        ):
+            raise ValueError(
+                "Structured output reservation requires medium and low reasoning"
+            )
+        if len(set(self.reasoning_efforts)) != len(self.reasoning_efforts):
+            raise ValueError("Reasoning efforts must be unique")
+        if (
+            self.default_reasoning_effort is not None
+            and self.default_reasoning_effort not in self.reasoning_efforts
+        ):
+            raise ValueError("Default reasoning effort is not supported")
+        return self
+
+
+def _validate_model_contract(model: object, config: object) -> None:
+    if not isinstance(model, Model) or not isinstance(config, ModelConfig):
+        raise ValueError("Plugin model must use native Scribe contracts")
+
+
+@dataclass(frozen=True, slots=True)
+class RegisteredModel:
+    """Keeps provider settings in deployment code rather than run parameters."""
+
+    model: Model
+    config: ModelConfig
+
+    def __post_init__(self) -> None:
+        _validate_model_contract(self.model, self.config)
+
 
 TaskId = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_-]{0,63}$")]
 

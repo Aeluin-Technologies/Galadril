@@ -37,7 +37,7 @@ py_test(
 py_test(
     name = "scribe_test",
     srcs = ["scribe_test.py"],
-    deps = [":scribe"],
+    deps = [":scribe", "@pip//pydantic_ai_slim"],
 )
 
 py_library(

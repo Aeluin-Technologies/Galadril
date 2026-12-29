@@ -1,8 +1,7 @@
 """Native PydanticAI model and toolset contribution for packaging integration."""
 
 import httpx
-from galadril_scribe.contracts import ModelConfig
-from galadril_scribe.plugins import RegisteredModel
+from galadril_plugin_sdk.scribe import ModelConfig, RegisteredModel
 from pydantic_ai.models.test import TestModel
 from pydantic_ai.toolsets import FunctionToolset
 
