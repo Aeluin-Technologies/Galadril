@@ -22,13 +22,19 @@ class CustodyTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 read_seed(substituted, digest)
 
+    def test_smoke_is_unavailable_to_the_interval_runner(self) -> None:
+        for label in ("1", "2", "smoke", "01", " 1", "2\n"):
+            with self.subTest(label=label), self.assertRaises(ValueError):
+                coordinates(label)
+
     def test_no_test_or_partial_release(self) -> None:
         for name in ("test", "validation.1", "200", "0", "1000"):
             with self.assertRaises(ValueError):
                 coordinates(name)
-        for label in ("2", "100"):
-            family, count, _ = coordinates(label)
-            self.assertEqual((family, count), ("development", int(label)))
+        self.assertEqual(
+            coordinates("100"),
+            ("development", 100, b"public development tests only!!!"),
+        )
 
 
 if __name__ == "__main__":
