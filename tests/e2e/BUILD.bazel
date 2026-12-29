@@ -1700,3 +1700,25 @@ pipeline_e2e_test(
         "@pip//psycopg",
     ],
 )
+
+py_test(
+    name = "study_reader_controls_test",
+    size = "small",
+    srcs = ["test_reader_controls.py", "test_study_reader.py"],
+    main = "test_reader_controls.py",
+    # The manual service target owns bytecode for the shared scenario.
+    precompile = "disabled",
+    deps = [
+        ":e2e_assertions",
+        ":e2e_authentication",
+        ":e2e_clients",
+        ":gateway_scenario",
+        ":study_evidence",
+        ":study_reader_contract",
+        ":study_trial",
+        "//platform/vision/science/live:checkpoint",
+        "@pip//httpx",
+        "@pip//psycopg",
+        "@pip//pytest",
+    ],
+)
