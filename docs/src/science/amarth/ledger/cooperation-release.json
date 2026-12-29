@@ -1,0 +1,37 @@
+{
+  "scope": "disclosed-replay-only",
+  "assembly": "61f3a9b5413ed40c06d721b519ee380b34ff8844",
+  "preflight_sha256": "89f45efb2bfcf2f03fba0f9b999e8597c79120f51b6f7569a3d93d47de950cb3",
+  "links": [
+    {
+      "cohort": "development",
+      "count": 100,
+      "frames": "09d2f6a893dc593fb3ed75ffa904af02f6653a3c119d0e047cab9d1d0f1cb184",
+      "scores": "c4f7ad59511c4ee5ef1fe264057d58108a6c3fd883f2265ea037e8f5f2ab1975",
+      "parent": "bc511647-569f-441d-bf14-1893c77ce99c",
+      "child": "dcda9e9d-b821-449a-b5cf-6e47cfcb0785",
+      "tree": "f4687ddfc87cc36549812133749f70fc824959fb",
+      "patch": "a737900aa3b402b3275ab00bc0568ea89419a1f7a91dc49ae4887704c8f6ad2c",
+      "manifest": "52235cfa8a029a07365f666cff8e017cb24d02fb78b1b282e4f85190feec2470",
+      "launched": 1798541471374000,
+      "finished": 1798541635391000,
+      "inputs": 48,
+      "input_names": "349e44c30a44fe57726e295c7fc2e48ad701183d74b9066644123fff0f31317b"
+    },
+    {
+      "cohort": "validation",
+      "count": 200,
+      "frames": "e51beb6b45f34943f2ad8dd076cca0c0850982391987f5e82579bbe622de53f5",
+      "scores": "79014f478263b6bd7907c286910935fba2e33ed51648c39b673e00d68073cbe8",
+      "parent": "3dfdd6e9-a5ac-4e96-88ef-901819ad3fea",
+      "child": "37b866df-64bc-4104-816b-68dc4e67b895",
+      "tree": "557b061c62aeba7c3c98d966cc27b10448790431",
+      "patch": "b9e116594a1553cbf46d16532de66ed51c6636843a980bcb7dd41e0118475485",
+      "manifest": "4d1d76bb8e045b3f5c5180d13376f45d17b43e9cd2279358caeea9804c8280cc",
+      "launched": 1798541478651000,
+      "finished": 1798541700019000,
+      "inputs": 48,
+      "input_names": "349e44c30a44fe57726e295c7fc2e48ad701183d74b9066644123fff0f31317b"
+    }
+  ]
+}
