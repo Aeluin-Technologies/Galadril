@@ -12,7 +12,11 @@ from zoneinfo import ZoneInfo
 from amarth import study
 from amarth.causal.alignment import grid
 from amarth.dossier import source_digest
-from amarth.observations import Observation, ObservationWindow
+from amarth.observations import (
+    GraphRelationshipObservation,
+    Observation,
+    ObservationWindow,
+)
 from amarth.study import Investigation, Report
 from scalar_offer import produce
 
@@ -68,6 +72,26 @@ def _window() -> ObservationWindow:
         end=start + timedelta(minutes=30),
         bucket=timedelta(seconds=1),
         observations=tuple(rows),
+    )
+
+
+def _design_window() -> ObservationWindow:
+    """Supply only fixed coordinates and scalar fields for pre-fit checks."""
+    start = datetime(2026, 9, 30, tzinfo=UTC)
+    return ObservationWindow(
+        start=start,
+        end=start + timedelta(minutes=1),
+        bucket=timedelta(seconds=1),
+        observations=tuple(
+            Observation(
+                observation_id=f"state:fixed-{i}:E2E_OBSERVATION",
+                graph_node_id="one",
+                observed_at=start + timedelta(seconds=i),
+                observation_type="E2E_OBSERVATION",
+                scalar_values={"z": 0.0, "x": 1.0, "y": 2.0},
+            )
+            for i in range(30)
+        ),
     )
 
 
@@ -172,6 +196,99 @@ class OfferTest(unittest.TestCase):
         ):
             with self.assertRaisesRegex(ValueError, "profile"):
                 produce(plan.model_copy(update=update), _window())
+
+    def test_refuse_other_valid_scalar_designs_before_dispatch(self) -> None:
+        """A valid Amarth question need not fit this exact Vision profile."""
+        plan, window = _plan(), _design_window()
+        z, x, y = plan.variables
+        bound = z.model_copy(update={"node": "one"})
+        renamed = z.model_copy(update={"feature": "E2E_OBSERVATION.signal"})
+        for update in (
+            {"independent_units": ("left", "right")},
+            {"modifier": "z"},
+            {"max_objects": 1},
+            {"discovery_lag": 1},
+            {"treatment": "z"},
+            {"outcome": "z"},
+            {"variables": (x, z, y)},
+            {"variables": (bound, x, y)},
+            {"variables": (renamed, x, y)},
+        ):
+            candidate = plan.model_copy(update=update)
+            checked = Investigation.model_validate_json(
+                candidate.model_dump_json(), strict=True
+            )
+            with (
+                self.subTest(change=update),
+                self.assertRaisesRegex(
+                    ValueError, "^Unsupported scalar profile$"
+                ),
+            ):
+                produce(checked, window)
+
+    def test_refuse_changed_window_profile(self) -> None:
+        plan, window = _plan(), _design_window()
+        relation = GraphRelationshipObservation(
+            source_node_id="one",
+            target_node_id="two",
+            relationship_type="RELATED",
+            observed_at=window.start,
+        )
+        for update in (
+            {"observations": window.observations[:-1]},
+            {"bucket": timedelta(milliseconds=500)},
+            {"relationships": (relation,)},
+        ):
+            with (
+                self.subTest(field=tuple(update)),
+                self.assertRaisesRegex(
+                    ValueError, "^Unsupported scalar profile$"
+                ),
+            ):
+                produce(plan, window.model_copy(update=update))
+
+    def test_refuse_changed_graph_even_if_the_dag_is_valid(self) -> None:
+        plan, window = _plan(), _design_window()
+        (graph,) = plan.graphs
+        hidden = graph.edges[0].model_copy(update={"source": "u"})
+        for update in (
+            {"name": "other"},
+            {"latent": ("u",), "edges": (*graph.edges, hidden)},
+            {"status": "invalidated"},
+            {"edges": graph.edges[::-1]},
+            {"edges": graph.edges[:-1]},
+            {"assumptions": graph.assumptions[::-1]},
+            {"assumptions": graph.assumptions[:-1]},
+        ):
+            revised = graph.model_copy(update=update)
+            candidate = plan.model_copy(update={"graphs": (revised,)})
+            checked = Investigation.model_validate_json(
+                candidate.model_dump_json(), strict=True
+            )
+            with (
+                self.subTest(change=update),
+                self.assertRaisesRegex(
+                    ValueError, "^Unsupported graph profile$"
+                ),
+            ):
+                produce(checked, window)
+
+    def test_refuse_oversized_or_substituted_protocol_bytes(self) -> None:
+        """Exercise serialization faults with otherwise valid JSON documents."""
+        plan, window = _plan(), _design_window()
+        other = plan.model_copy(update={"intervention": 2.0})
+        for fault, document in (
+            ("oversized", " " * 1_048_576 + plan.model_dump_json()),
+            ("changed", other.model_dump_json()),
+        ):
+            with (
+                self.subTest(fault=fault),
+                patch.object(
+                    Investigation, "model_dump_json", return_value=document
+                ),
+                self.assertRaisesRegex(ValueError, "^Invalid protocol$"),
+            ):
+                produce(plan, window)
 
     def test_selection_rejects_swaps_before_dispatch(self) -> None:
         window = _window()
