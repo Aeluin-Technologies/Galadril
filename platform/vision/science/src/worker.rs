@@ -155,15 +155,7 @@ where
             .handle(self.catalog, ResourceClass::Causal, event, self.binding)
             .await
             .map_err(|_| Refused)?;
-        if outcome == DeliveryOutcome::FailurePublished ||
-            !matches!(
-                session.observed.into_inner(),
-                Ok(Observed::Completed)
-            )
-        {
-            return Err(Refused);
-        }
-        Ok(outcome)
+        session.finish(outcome)
     }
 }
 
@@ -223,6 +215,40 @@ impl<A: RecoveryAuthority> Session<'_, A>
 where
     for<'p> A::Permit<'p>: Send + Sync,
 {
+    fn finish(
+        self,
+        outcome: DeliveryOutcome,
+    ) -> Result<DeliveryOutcome, Refused> {
+        match (outcome, self.observed.into_inner()) {
+            (
+                DeliveryOutcome::Completed | DeliveryOutcome::Replayed,
+                Ok(Observed::Completed),
+            ) => Ok(outcome),
+            _ => Err(Refused),
+        }
+    }
+
+    fn observation_step(
+        &self,
+        scope: &PublicationId,
+        event: &WorkerPublication,
+    ) -> Result<RecoveryStep, BrokerFailure> {
+        if scope != self.event.identity() ||
+            event.correlation_id.as_uuid() != self.event.correlation_id() ||
+            event.payload.get("event_id") !=
+                Some(&serde_json::json!(event.key.as_uuid())) ||
+            event.payload.get("command_id") !=
+                Some(&serde_json::json!(self.event.event_id()))
+        {
+            return Err(BrokerFailure::Rejected);
+        }
+        match event.destination {
+            WorkerDestination::Lineage => Ok(RecoveryStep::ObserveLineage),
+            WorkerDestination::Results => Ok(RecoveryStep::ObserveResult),
+            _ => Err(BrokerFailure::Rejected),
+        }
+    }
+
     async fn run<T>(
         &self,
         step: RecoveryStep,
@@ -270,20 +296,7 @@ where
         scope: &PublicationId,
         event: WorkerPublication,
     ) -> Result<(), BrokerFailure> {
-        if scope != self.event.identity() ||
-            event.correlation_id.as_uuid() != self.event.correlation_id() ||
-            event.payload.get("event_id") !=
-                Some(&serde_json::json!(event.key.as_uuid())) ||
-            event.payload.get("command_id") !=
-                Some(&serde_json::json!(self.event.event_id()))
-        {
-            return Err(BrokerFailure::Rejected);
-        }
-        let step = match event.destination {
-            WorkerDestination::Lineage => RecoveryStep::ObserveLineage,
-            WorkerDestination::Results => RecoveryStep::ObserveResult,
-            _ => return Err(BrokerFailure::Rejected),
-        };
+        let step = self.observation_step(scope, &event)?;
         self.run(step, async |mut tx| {
             if step == RecoveryStep::ObserveResult {
                 tx.verify_result(&event.payload).await?;
