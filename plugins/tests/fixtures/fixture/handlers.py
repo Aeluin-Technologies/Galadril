@@ -3,9 +3,8 @@
 import asyncio
 from collections.abc import Mapping
 
-from galadril_pipeline.config import PipelineStep
-from galadril_pipeline.events import PipelineCommand
 from galadril_plugin_sdk import PluginScope
+from galadril_plugin_sdk.pipeline import PipelineCommand, PipelineStep
 from pydantic import JsonValue
 
 
