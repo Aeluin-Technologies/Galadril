@@ -380,3 +380,69 @@ py_test(
         ("replicate_validation", "replicate_validation", ["replication.seed"]),
     ]
 ]
+
+py_test(
+    name = "measurement_gate_test",
+    size = "small",
+    srcs = ["measurement_gate_test.py"],
+    imports = ["../.."],
+    legacy_create_init = False,
+    deps = [":measurement_gate"],
+)
+
+py_library(
+    name = "measurement_gate",
+    testonly = True,
+    srcs = ["measurement_gate.py"],
+    imports = ["../.."],
+)
+
+py_library(
+    name = "measurement",
+    testonly = True,
+    srcs = ["measurement.py"],
+    imports = ["../.."],
+    deps = [
+        ":linker",
+        ":measurement_gate",
+        ":projection",
+        ":seal",
+        "//benchmarks/science/cooperation/matched:calibration",
+        "//benchmarks/science/registers:collective",
+        "//benchmarks/science/registers:provider",
+        "@pip//pydantic",
+    ],
+)
+
+[
+    py_test(
+        name = "measure_" + series,
+        size = "enormous",
+        srcs = ["measurement_study.py"],
+        args = [series],
+        data = [":isolated_fit", ":worker"] + inputs,
+        env = _ENV,
+        exec_properties = _PRIVATE,
+        legacy_create_init = False,
+        main = "measurement_study.py",
+        tags = ["manual", "benchmark"],
+        deps = [
+            ":custody",
+            ":isolation",
+            ":measurement",
+            ":measurement_gate",
+            ":rotation",
+            ":study",
+            "//benchmarks/eskg/capacity:resources",
+            "//benchmarks/science:evidence",
+            "//benchmarks/science/allocation:generator",
+            "//platform/amarth/src/amarth/trials:assignment",
+            "@pip//pydantic",
+        ],
+    )
+    for series, inputs in [
+        ("development", []),
+        ("validation", ["validation.seed"]),
+        ("replication", ["replication.seed"]),
+    ]
+]
