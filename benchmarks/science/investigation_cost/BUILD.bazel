@@ -67,3 +67,16 @@ py_test(
         "//benchmarks/science:evidence",
     ],
 )
+
+py_test(
+    name = "measurement_test",
+    size = "medium",
+    srcs = ["measurement_test.py"],
+    env = _ENV,
+    legacy_create_init = False,
+    deps = [
+        ":measurement",  # keep: execute the real benchmark entry point with runpy
+        ":revision",
+        "//benchmarks/science:evidence",
+    ],
+)
