@@ -3433,6 +3433,175 @@ def _stub_collector_log(
 @pytest.mark.parametrize(
     ("case", "expected"),
     [
+        ("expired", "begin live_binding expired"),
+        ("timeout", "begin live_binding timeout"),
+        ("private", "begin live_binding unknown"),
+        ("wrong_trace", "gateway_only"),
+        ("wrong_span", "gateway_only"),
+        ("unknown_phase", "unknown_phase"),
+        ("two_phases", "ambiguous_phase"),
+        ("two_owners", "ambiguous_gateway"),
+        ("no_span", "span_missing"),
+        ("wrong_service", "gateway_missing"),
+        ("wrong_code", "gateway_missing"),
+        ("wrong_occurrence", "gateway_missing"),
+        ("empty", "gateway_missing"),
+        ("copy_failed", "collector_missing"),
+        ("prior", "begin live_binding expired"),
+        ("partial_copy", "collector_missing"),
+        ("truncated", "collector_invalid"),
+        ("duplicate_json", "collector_invalid"),
+        ("corrupt_batch", "collector_invalid"),
+        ("duplicate_attribute", "collector_invalid"),
+        ("duplicate_typed_attribute", "collector_invalid"),
+        ("oversize", "collector_limit"),
+        ("no_delimiter", "collector_invalid"),
+        ("two_rows", "ambiguous_ledger"),
+        ("invalid", "ledger_missing"),
+        ("probe_failure", "probe_failed"),
+    ],
+)
+def test_resolve_failure_matches_only_the_late_gateway_span(
+    monkeypatch: pytest.MonkeyPatch, case: str, expected: str
+) -> None:
+    """Preserve the original snapshot and never publish private fields."""
+    occurrence = str(uuid4())
+    progress = {
+        "executions": [
+            {
+                "step": "resolve",
+                "status": "failed",
+                "count": 2 if case == "two_rows" else 1,
+            }
+        ]
+    }
+    owner: dict[str, object] = {
+        "eventName": "galadril.gol.worker.failed",
+        "traceId": "ab" * 16,
+        "spanId": "01" * 8,
+        "attributes": _attributes(
+            {
+                "galadril.error.code": "access_denied"
+                if case == "wrong_code"
+                else "unavailable",
+                "galadril.error.occurrence_id": str(uuid4())
+                if case == "wrong_occurrence"
+                else occurrence,
+            }
+        ),
+    }
+    effect: dict[str, object] = {
+        "traceId": "cd" * 16 if case == "wrong_trace" else owner["traceId"],
+        "spanId": "02" * 8 if case == "wrong_span" else owner["spanId"],
+        "attributes": _attributes(
+            {
+                "event.name": "gol.worker.effect.denied",
+                "phase": "private"
+                if case == "unknown_phase"
+                else "live_binding",
+                "reason": "Unavailable",
+                "archive_error": {
+                    "private": "private",
+                    "timeout": "Some(Timeout)",
+                }.get(case, "Some(Expired)"),
+            }
+        ),
+    }
+    records = [effect, owner]
+    if case in {"duplicate_attribute", "duplicate_typed_attribute"}:
+        duplicate = _attributes({"galadril.error.occurrence_id": occurrence})
+        if case == "duplicate_typed_attribute":
+            duplicate[0]["value"] = {"intValue": "1"}
+        records.append(
+            {
+                **owner,
+                "attributes": [
+                    *require_sequence(owner["attributes"], "owner attributes"),
+                    *duplicate,
+                ],
+            }
+        )
+    if case == "no_span":
+        del owner["spanId"]
+    if case == "two_phases":
+        records.append(effect)
+    if case == "two_owners":
+        records.append({**owner, "spanId": "03" * 8})
+    service = "other" if case == "wrong_service" else "galadril-gateway"
+    batch = {
+        "resource": {"attributes": _attributes({"service.name": service})},
+        "scopeLogs": [{"logRecords": records}],
+    }
+    copies = 0
+
+    async def diagnostics(
+        _environment: ComposeEnvironment, name: str
+    ) -> object:
+        if name == "resolution":
+            if case == "probe_failure":
+                raise RuntimeError("private")
+            return "private" if case == "invalid" else occurrence
+        return progress if name == "pipeline" else {}
+
+    async def copy_log(command: Sequence[str], **options: object) -> str:
+        nonlocal copies
+        assert command[-3] == "cp"
+        copies += 1
+        path = Path(command[-1])
+        if copies > 1 and case == "copy_failed":
+            return ""
+        payload = json.dumps({"resourceLogs": [batch]}) + "\n"
+        if (copies == 1 and case != "prior") or case == "empty":
+            payload = ""
+        elif case == "truncated":
+            payload += payload[:-4]
+        elif case == "duplicate_json":
+            payload += '{"resourceLogs": [],"resourceLogs": []}\n'
+        elif case == "corrupt_batch":
+            payload += '{"resourceLogs": [null]}\n'
+        elif case == "oversize":
+            payload += " " * (4 * 1024 * 1024) + "\n"
+        elif case == "no_delimiter":
+            payload = payload.rstrip()
+        path.write_text(payload, encoding="utf-8")
+        if case == "partial_copy" and copies > 1 and options.get("check", True):
+            raise CommandFailure("private")
+        return ""
+
+    async def wait_for_batch(delay: float) -> None:
+        assert delay == 6.0
+
+    monkeypatch.setattr(
+        ComposeEnvironment, "_postgres_diagnostics", diagnostics
+    )
+    monkeypatch.setattr(e2e_environment, "_run", copy_log)
+    monkeypatch.setattr(e2e_environment.asyncio, "sleep", wait_for_batch)
+    artifact = asyncio.run(ComposeEnvironment().failure_artifact())
+    if case == "prior":
+        assert artifact["failure_events"] == [
+            {
+                "event": "galadril.gol.worker.failed",
+                "code": ErrorCode.UNAVAILABLE,
+                "occurrence_id": occurrence,
+                "trace_id": "ab" * 16,
+            }
+        ]
+    else:
+        assert artifact["failure_events"] == []
+    assert artifact["pipeline"] == progress
+    assert artifact.get("resolution_evidence") == expected
+    assert copies == (
+        1 if case in {"two_rows", "invalid", "probe_failure"} else 2
+    )
+    for private in (occurrence, "private", "ab" * 16, "01" * 8):
+        assert private not in json.dumps(artifact["resolution_evidence"])
+        if case != "prior":
+            assert private not in json.dumps(artifact)
+
+
+@pytest.mark.parametrize(
+    ("case", "expected"),
+    [
         ("policy", "gateway pinned_policy Transfer Relationship"),
         ("wrong-span", "gateway pinned_policy"),
         ("wrong-trace", "gateway pinned_policy"),
