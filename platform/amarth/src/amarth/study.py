@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from hashlib import sha256
 from itertools import combinations
@@ -19,6 +20,7 @@ from amarth.dossier import (
     source_digest,
 )
 from amarth.experiment import (
+    Hypothesis,
     Investigation,
     Method,
     Projection,
@@ -44,6 +46,7 @@ __all__ = [
     "plan_revision",
     "replay_revision",
     "review_follow_up",
+    "verify_selection",
 ]
 
 
@@ -187,6 +190,76 @@ def _provider_records(
     return records
 
 
+def _project(
+    plan: Investigation,
+    window: ObservationWindow,
+    scale: int,
+    update: Callable[[bytes], None],
+) -> tuple[pd.DataFrame, Scope]:
+    """Commit each unshifted grid in variable order before aligning lags."""
+    data = grid(plan, window, scale)
+    update(data.index.to_numpy(dtype="<i8").tobytes())
+    update(data.to_numpy(dtype="<f8").tobytes())
+    return data, Scope(plan, scale, aligned(plan, data))
+
+
+def _graph_frame(scope: Scope, graph: Hypothesis) -> pd.DataFrame:
+    """Apply complete-case selection to just the graph's measured columns."""
+    names = sorted(
+        graph.nodes.difference(graph.latent)
+        | {scope.plan.treatment, scope.plan.outcome}
+    )
+    return scope.frame.loc[:, names].dropna()
+
+
+def _cohort(rows: pd.Index) -> Cohort:
+    """Preserve ordered elapsed ticks or original record and unit positions."""
+    return Cohort(
+        samples=len(rows),
+        positions=sha256(rows.to_numpy(dtype="<i8").tobytes()).hexdigest(),
+    )
+
+
+def verify_selection(report: Report, window: ObservationWindow) -> None:
+    """Reconcile a validated report with the caller's admitted scalar inputs.
+
+    Replay only the deterministic projection, including retired hypotheses.
+    This checks the recorded selection. It cannot establish which inputs a
+    provider actually consumed, authorize the window or validate its lineage.
+
+    Raises:
+        ValueError: The roster, schedule, grid evidence or ordered graph
+            cohorts disagree with the admitted window.
+    """
+    dossier = report.dossier
+    if (
+        dossier.start != window.start
+        or dossier.end != window.end
+        or report.bucket_seconds != window.bucket.total_seconds()
+        or dossier.source != source_digest(window)
+    ):
+        raise ValueError("Study source or schedule mismatch")
+
+    digest = sha256()
+    proposals = iter(dossier.proposals)
+    for scale in report.plan.scales:
+        _, scope = _project(report.plan, window, scale, digest.update)
+        for graph in report.plan.graphs:
+            proposal = next(proposals, None)
+            if (
+                proposal is None
+                or proposal.scale != scale
+                or proposal.graph != graph.name
+                or proposal.cohort != _cohort(_graph_frame(scope, graph).index)
+            ):
+                raise ValueError("Study graph cohort mismatch")
+    if (
+        next(proposals, None) is not None
+        or digest.hexdigest() != report.evidence
+    ):
+        raise ValueError("Study selection evidence mismatch")
+
+
 def _evaluate(
     scope: Scope, methods: tuple[ScientificMethod, ...]
 ) -> tuple[list[Record], tuple[Cohort, ...]]:
@@ -194,11 +267,7 @@ def _evaluate(
     findings: list[Record] = []
     cohorts: dict[str, pd.Index] = {}
     for graph in plan.graphs:
-        names = sorted(
-            graph.nodes.difference(graph.latent)
-            | {plan.treatment, plan.outcome}
-        )
-        frame = scope.frame.loc[:, names].dropna()
+        frame = _graph_frame(scope, graph)
         cohorts[graph.name] = frame.index
         candidate = Scope(plan, scope.scale, frame, graph)
         for edge in graph.edges:
@@ -242,13 +311,7 @@ def _evaluate(
         if type(method) in (AdditiveModel, ConditionalEffect)
     }
     findings.extend(_compare(scope, findings, cohorts, native_methods))
-    return findings, tuple(
-        Cohort(
-            samples=len(rows),
-            positions=sha256(rows.to_numpy(dtype="<i8").tobytes()).hexdigest(),
-        )
-        for rows in cohorts.values()
-    )
+    return findings, tuple(_cohort(rows) for rows in cohorts.values())
 
 
 def configured_methods(plan: Investigation) -> tuple[ScientificMethod, ...]:
@@ -364,10 +427,7 @@ def investigate(
     selection: list[Cohort] = []
     digest = sha256()
     for scale in plan.scales:
-        data = grid(plan, window, scale)
-        digest.update(data.index.to_numpy(dtype="<i8").tobytes())
-        digest.update(data.to_numpy(dtype="<f8").tobytes())
-        scope = Scope(plan, scale, aligned(plan, data))
+        data, scope = _project(plan, window, scale, digest.update)
         candidates = association(scope)
         records.append(
             scope.record(

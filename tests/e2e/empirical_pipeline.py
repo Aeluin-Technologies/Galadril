@@ -27,8 +27,8 @@ from clients import (
     authenticated_token,
     canonical_spicedb_object_id,
     read_s3_object,
+    reserve_upload,
     seed_public_clearances,
-    stage_upload,
     upload_declaration,
 )
 from empirical_data import load_retail_rows
@@ -166,6 +166,30 @@ async def _grant_pipeline_execution(
     )
 
 
+def _require_unavailable(error: GraphQLOperationError, field: str) -> None:
+    """Check the public field contract without matching private IAM errors."""
+    assert error.status_code == 200
+    (failure,) = error.errors
+    path = require_sequence(failure.get("path"), "upload field")
+    assert tuple(path) == (field,)
+    extensions = require_mapping(failure.get("extensions"), "upload error")
+    assert extensions.get("code") == "UPLOAD_UNAVAILABLE"
+
+
+async def _withdraw_public_clearance(actor: str) -> None:
+    """Remove only this disposable writer's exact Public fixture grant."""
+    async with await psycopg.AsyncConnection.connect(POSTGRES_DSN) as db:
+        cursor = await db.execute(
+            """
+            DELETE FROM iam_ifc_clearances
+            WHERE tenant_id=%s AND user_id=%s AND classification=0
+              AND compartments=ARRAY[]::TEXT[]
+            """,
+            (TENANT_ID, actor),
+        )
+        assert cursor.rowcount == 1
+
+
 async def _upload_rows(
     gateway: GatewayClient,
     spicedb: SpiceDBProbe,
@@ -184,14 +208,30 @@ async def _upload_rows(
     keys: dict[str, str] = {}
     for upload in uploads:
         token = authenticated_token(upload.actor)
-        staging_key = await stage_upload(
-            gateway,
-            token,
-            upload.payload,
-            upload.name,
-            group=upload.data_type,
-            mime="text/csv",
+        declaration = upload_declaration(
+            upload.payload, upload.name, "text/csv"
         )
+        if upload is first:
+            async with await psycopg.AsyncConnection.connect(
+                POSTGRES_DSN
+            ) as db:
+                cursor = await db.execute(
+                    "SELECT 1 FROM iam_ifc_clearances WHERE tenant_id=%s AND user_id=%s",
+                    (TENANT_ID, upload.actor),
+                )
+                assert await cursor.fetchone() is None
+            with pytest.raises(GraphQLOperationError) as missing:
+                await reserve_upload(
+                    gateway, token, declaration, group=upload.data_type
+                )
+            _require_unavailable(missing.value, "requestStagingUpload")
+            await seed_public_clearances(upload.actor)
+
+        ticket = await reserve_upload(
+            gateway, token, declaration, group=upload.data_type
+        )
+        assert await ticket.put(upload.payload) in (200, 201, 204)
+        staging_key = ticket.key
         variables = {
             "key": staging_key,
             "name": upload.name,
@@ -200,12 +240,14 @@ async def _upload_rows(
         nonce = staging_key.rsplit("/", 1)[-1]
         key = f"{TENANT_ID}/raw/{upload.data_type}/{nonce}/{upload.name}"
         if upload is first:
-            with pytest.raises(
-                GraphQLOperationError, match="Upload admission unavailable"
-            ):
-                await gateway.execute(token, promote, variables)
-            assert await read_s3_object(key) is None
-            await seed_public_clearances(upload.actor)
+            await _withdraw_public_clearance(upload.actor)
+            try:
+                with pytest.raises(GraphQLOperationError) as withdrawn:
+                    await gateway.execute(token, promote, variables)
+                _require_unavailable(withdrawn.value, "completeUpload")
+                assert await read_s3_object(key) is None
+            finally:
+                await seed_public_clearances(upload.actor)
         completed = await gateway.execute(token, promote, variables)
         assert completed.get("completeUpload") == key
         evidence = await read_s3_object(key)

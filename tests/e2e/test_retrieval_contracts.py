@@ -4,15 +4,18 @@ import asyncio
 import csv
 import hashlib
 import sys
-from collections.abc import Mapping
+from collections.abc import Coroutine, Mapping
 from pathlib import Path
 from typing import Never
 
+import authentication
 import build_retrieval_fixture as fixture_builder
+import httpx
 import pytest
+import retrieval_admission as admission
 import retrieval_lifecycle as lifecycle
 from assertions import require_mapping, require_sequence
-from clients import GatewayClient
+from clients import GatewayClient, RelationshipSpec, SpiceDBProbe
 from embedding_fixture import replay_profiles
 from galadril_scribe.retrieval_contracts import EmbeddedTexts, EmbedTexts
 from pydantic import JsonValue, TypeAdapter
@@ -215,11 +218,76 @@ def test_snapshot_requires_unambiguous_identity_and_integer_counts(
         assert snapshot == ({(21, 1): "fixture-entity"}, counts)
 
 
-@pytest.mark.parametrize("wrong_event", [False, True])
+def _check_report_destination(
+    monkeypatch: pytest.MonkeyPatch,
+    root: Path,
+    report: Path,
+    failure: str,
+    exercise: Coroutine[object, object, None],
+) -> None:
+    """Only the runner-owned fresh artifact can receive a report."""
+    variable = "TEST_UNDECLARED_OUTPUTS_DIR"
+    outside = root / report.name
+    if failure == "no_output":
+        monkeypatch.delenv(variable)
+        asyncio.run(exercise)
+        assert not report.exists()
+    elif failure in {"foreign_output", "alias_output"}:
+        destination = (
+            root
+            if failure == "foreign_output"
+            else report.parent / ".." / "test.outputs"
+        )
+        monkeypatch.setenv(variable, str(destination))
+        with pytest.raises(ValueError):
+            asyncio.run(exercise)
+        assert not report.exists()
+    else:
+        if failure == "linked_output":
+            report.symlink_to(outside)
+        else:
+            report.write_bytes(b"earlier")
+        with pytest.raises(FileExistsError):
+            asyncio.run(exercise)
+        if failure == "linked_output":
+            assert report.is_symlink()
+        else:
+            assert report.read_bytes() == b"earlier"
+    assert not outside.exists()
+
+
+@pytest.mark.parametrize(
+    ("wrong_event", "failure"),
+    [
+        (True, ""),
+        (False, ""),
+        (False, "foreign_output"),
+        (False, "alias_output"),
+        (False, "existing_output"),
+        (False, "linked_output"),
+        (False, "no_output"),
+        (False, "partial"),
+        (False, "owner_206"),
+        (False, "admitted_206"),
+        (False, "admitted_error"),
+        (False, "wrong_code"),
+        (False, "leak"),
+        (False, "outage"),
+        (False, "missing_owner"),
+        (False, "prior_relation"),
+        (False, "prior_clearance"),
+        (False, "lost_first_grant"),
+        (False, "lost_second_grant"),
+        (False, "rollback"),
+        (False, "late_commit"),
+        (False, "lost_row"),
+    ],
+)
 def test_retrieval_lifecycle_binds_hits_to_the_uploaded_observations(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     wrong_event: bool,
+    failure: str,
 ) -> None:
     """Run each search mode and reject a hit grounded in a different observation."""
     preferred, _ = replay_profiles()
@@ -267,29 +335,147 @@ def test_retrieval_lifecycle_binds_hits_to_the_uploaded_observations(
     deleted: list[str] = []
     events: dict[str, list[dict[str, object]]] = {}
     search_modes: set[tuple[str, bool]] = set()
+    controls: list[str] = []
+    actor = "e2e-sales-reader"
+    public = failure == "prior_clearance"
+    relations: set[RelationshipSpec] = set()
+    if failure == "prior_relation":
+        relations.add(
+            RelationshipSpec(
+                "raw", f"{tenant}/ingestion/library", "reader", "user", actor
+            )
+        )
+    baseline = public, relations.copy()
+    inserts = 0
+    pending = False
+
+    class Authority(SpiceDBProbe):
+        def __init__(self) -> None:
+            pass
+
+        async def touch(self, *specs: RelationshipSpec) -> None:
+            assert not relations
+            assert len(specs) == 4
+            assert all(
+                (spec.subject_type, spec.subject_id) == ("user", actor)
+                for spec in specs
+            )
+            assert {(spec.resource_type, spec.relation) for spec in specs} == {
+                ("ontology", "reader"),
+                ("raw", "reader"),
+                ("gol_resource", "metadata_readers"),
+                ("gol_resource", "readers"),
+            }
+            relations.update(specs)
+
+        async def delete(self, spec: RelationshipSpec) -> None:
+            relations.remove(spec)
+
+        async def allowed(
+            self,
+            *,
+            resource_type: str,
+            resource_id: str,
+            permission: str,
+            user_id: str,
+            canonical_resource: bool = False,
+        ) -> bool:
+            assert user_id == actor and not canonical_resource
+            if permission == "write":
+                return False
+            if permission in ("read", "describe", "transfer"):
+                return len(relations) == 4
+            return (
+                RelationshipSpec(
+                    resource_type, resource_id, permission, "user", actor
+                )
+                in relations
+            )
+
+    authority = Authority()
     json_value = TypeAdapter(JsonValue)
 
     class Cursor:
         def __init__(self, rows: list[tuple[object, ...]]) -> None:
             self._rows = rows
 
+        @property
+        def rowcount(self) -> int:
+            return len(self._rows)
+
         async def fetchall(self) -> list[tuple[object, ...]]:
             return self._rows
 
-        async def fetchone(self) -> tuple[object, ...]:
-            (row,) = self._rows
-            return row
+        async def fetchone(self) -> tuple[object, ...] | None:
+            return self._rows[0] if self._rows else None
 
     class Connection:
+        def __init__(self) -> None:
+            self.grant = False
+            self.locked = False
+            self.fresh = False
+            self.bounded = False
+
         async def __aenter__(self) -> "Connection":
             return self
 
         async def __aexit__(self, *_: object) -> None:
-            pass
+            nonlocal public, pending
+            if self.grant and failure == "late_commit":
+                pending, public = True, False
+                raise RuntimeError("Late clearance commit")
+            if self.grant and failure == "rollback":
+                public = False
+                raise RuntimeError("Clearance rolled back")
+            if self.grant and (failure, inserts) in {
+                ("lost_first_grant", 1),
+                ("lost_second_grant", 2),
+            }:
+                raise RuntimeError("Lost clearance acknowledgement")
 
         async def execute(
-            self, query: str, parameters: tuple[str, ...]
+            self, query: str, parameters: tuple[str, ...] = ()
         ) -> Cursor:
+            nonlocal public, inserts, pending
+            if query == "SET TRANSACTION ISOLATION LEVEL READ COMMITTED":
+                self.fresh = True
+                return Cursor([])
+            if query == "SET LOCAL lock_timeout = '15s'":
+                self.bounded = True
+                return Cursor([])
+            if (
+                query
+                == "SELECT pg_advisory_xact_lock(hashtext(%s), hashtext(%s))"
+            ):
+                assert (
+                    parameters == (tenant, actor)
+                    and self.fresh
+                    and self.bounded
+                )
+                self.locked = True
+                if pending:
+                    pending, public = False, True
+                return Cursor([(None,)])
+            if "iam_ifc_clearances" in query:
+                assert parameters == (tenant, actor)
+                if query.startswith("SELECT"):
+                    return Cursor([(1,)] if public else [])
+                assert "ARRAY[]::TEXT[]" in query
+                if failure == "late_commit" and query.startswith("INSERT"):
+                    assert self.locked
+                if pending and query.startswith("DELETE"):
+                    return Cursor([])
+                if query.startswith("DELETE") and failure in (
+                    "rollback",
+                    "lost_row",
+                ):
+                    public = False
+                    return Cursor([])
+                assert query.startswith("DELETE" if public else "INSERT")
+                self.grant = not public
+                inserts += int(self.grant)
+                public = not public
+                return Cursor([(1,)])
             if "COUNT(" in query.upper():
                 assert parameters == (tenant, tenant)
                 return Cursor([(len(groups), len(documents))])
@@ -367,8 +553,8 @@ def test_retrieval_lifecycle_binds_hits_to_the_uploaded_observations(
                 variables.get("input"), "search parameters"
             )
             assert request.get("fileIds") == source_ids
-            if token == "outsider":
-                return {"documentSearch": {"hits": []}}
+            if "limit" not in request:
+                return await super().execute(token, query, variables)
 
             assert token == "uploader"
             mode, text = request.get("mode"), request.get("query")
@@ -404,6 +590,65 @@ def test_retrieval_lifecycle_binds_hits_to_the_uploaded_observations(
                     "hits": hits,
                 }
             }
+
+        async def request(
+            self,
+            token: str | None,
+            query: str,
+            variables: Mapping[str, object] | None = None,
+            *,
+            trace_id: str | None = None,
+        ) -> httpx.Response:
+            assert trace_id is None and "documentSearch" in query
+            assert variables == {
+                "input": {
+                    "fileIds": source_ids,
+                    "mode": "hipporag2",
+                    "query": queries[0].text,
+                }
+            }
+            response: dict[str, object]
+            if token == "uploader":
+                controls.append("owner")
+                hits = [{"sourceId": source_ids[0]}]
+                if failure == "missing_owner" and controls.count("owner") > 1:
+                    hits.clear()
+                response = {"data": {"documentSearch": {"hits": hits}}}
+            else:
+                assert token == "fresh-reader"
+                if not public or not relations:
+                    code = (
+                        "DESTINATION_UNAVAILABLE"
+                        if public
+                        else "REQUEST_FAILED"
+                    )
+                    controls.append(code)
+                    error = {
+                        "path": ["documentSearch"],
+                        "extensions": {"code": code},
+                    }
+                    response = {"data": None, "errors": [error]}
+                    if public and failure == "wrong_code":
+                        error["extensions"] = {"code": "REQUEST_FAILED"}
+                    if public and failure == "partial":
+                        response["data"] = {"documentSearch": {"hits": []}}
+                else:
+                    controls.append("admitted")
+                    if failure == "outage":
+                        raise RuntimeError("fixture outage")
+                    foreign = (
+                        [{"sourceId": source_ids[0]}]
+                        if failure == "leak"
+                        else []
+                    )
+                    response = {"data": {"documentSearch": {"hits": foreign}}}
+                    if failure == "admitted_error":
+                        response["errors"] = [{"path": ["documentSearch"]}]
+            return httpx.Response(
+                206 if failure == f"{controls[-1]}_206" else 200,
+                json=response,
+                request=httpx.Request("POST", "https://fixture.invalid"),
+            )
 
     async def upload(
         _gateway: GatewayClient, *, content: bytes, name: str
@@ -441,23 +686,108 @@ def test_retrieval_lifecycle_binds_hits_to_the_uploaded_observations(
         assert user == "e2e-sales-reader"
         return "outsider"
 
+    async def renew(user: str) -> str:
+        assert user == actor and not controls
+        controls.append("renew")
+        return "fresh-reader"
+
+    monkeypatch.setattr(authentication, "login_user", renew)
     monkeypatch.setattr(lifecycle.psycopg.AsyncConnection, "connect", connect)
     monkeypatch.setattr(lifecycle, "authenticated_token", token)
+    monkeypatch.setattr(admission, "authenticated_token", token)
     monkeypatch.setattr(lifecycle, "upload_pengolo_file", upload)
     monkeypatch.setattr(lifecycle, "execute_pengolo_mutation", mutation)
     monkeypatch.setattr(lifecycle, "_reference_reports", reports)
-    monkeypatch.setenv("TEST_UNDECLARED_OUTPUTS_DIR", str(tmp_path))
+    base = tmp_path.resolve() / "bazel-out" / "config"
+    work = base / "bin/tests/e2e/retrieval_contracts_test.runfiles/_main"
+    work.mkdir(parents=True)
+    monkeypatch.chdir(work)
+    outputs = base / "testlogs/tests/e2e/retrieval_contracts_test/test.outputs"
+    outputs.mkdir(parents=True)
+    path = outputs / "retrieval-benchmark.json"
+    monkeypatch.setenv("TEST_UNDECLARED_OUTPUTS_DIR", str(outputs))
+    if failure.endswith("_output"):
+        _check_report_destination(
+            monkeypatch,
+            tmp_path,
+            path,
+            failure,
+            lifecycle.exercise_retrieval(Gateway(), data, authority=authority),
+        )
+        assert (public, relations) == baseline and not pending
+        assert uploaded == deleted == source_ids
+        return
 
     if wrong_event:
         with pytest.raises(
             AssertionError, match="missing its source observation"
         ):
-            asyncio.run(lifecycle.exercise_retrieval(Gateway(), data))
+            asyncio.run(
+                lifecycle.exercise_retrieval(
+                    Gateway(), data, authority=authority
+                )
+            )
         assert ("hipporag2", True) in search_modes
         assert not deleted
         return
 
-    asyncio.run(lifecycle.exercise_retrieval(Gateway(), data))
+    if failure:
+        error = (
+            RuntimeError
+            if failure
+            in (
+                "outage",
+                "lost_first_grant",
+                "lost_second_grant",
+                "rollback",
+                "late_commit",
+            )
+            else AssertionError
+        )
+        messages = {
+            "outage": "fixture outage",
+            "rollback": "Clearance rolled back",
+            "late_commit": "Late clearance commit",
+            "lost_row": "Unexpected reader clearance count",
+            "lost_first_grant": "Lost clearance acknowledgement",
+            "lost_second_grant": "Lost clearance acknowledgement",
+            "leak": "Expected zero foreign hits",
+            "partial": "Refusal returned a page",
+            "owner_206": "Unexpected search status",
+            "admitted_206": "Unexpected search status",
+            "admitted_error": "Unexpected search error",
+            "wrong_code": "Unexpected admission code",
+            "missing_owner": "Owner control failed",
+            "prior_relation": "Unexpected reader relation",
+            "prior_clearance": "Unexpected reader clearance",
+        }
+        with pytest.raises(error, match=messages[failure]):
+            asyncio.run(
+                lifecycle.exercise_retrieval(
+                    Gateway(), data, authority=authority
+                )
+            )
+        assert (public, relations) == baseline and not pending
+        assert uploaded == deleted == source_ids
+        assert not path.exists()
+        return
+
+    asyncio.run(
+        lifecycle.exercise_retrieval(Gateway(), data, authority=authority)
+    )
+    assert controls == [
+        "renew",
+        "owner",
+        "REQUEST_FAILED",
+        "DESTINATION_UNAVAILABLE",
+        "admitted",
+        "REQUEST_FAILED",
+        "admitted",
+        "DESTINATION_UNAVAILABLE",
+        "REQUEST_FAILED",
+        "owner",
+    ]
+    assert not public and not relations
     assert uploaded == deleted == source_ids
     assert search_modes == {
         ("lexical", False),
@@ -476,9 +806,7 @@ def test_retrieval_lifecycle_binds_hits_to_the_uploaded_observations(
             for document in expected
         ]
     report = require_mapping(
-        json_value.validate_json(
-            (tmp_path / "retrieval-benchmark.json").read_bytes()
-        ),
+        json_value.validate_json(path.read_bytes()),
         "retrieval report",
     )
     assert report.get("fixture_reference") is True

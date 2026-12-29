@@ -76,7 +76,13 @@ capacity and retry budgets per authorized domain.
    domain lock, rechecks its envelope, indexed identity and business keys,
    clocks, proof, output, contiguous postings and outbox, then compares
    the complete receipt with the independently admitted predecessor digest.
-   Only one batch can be pending per domain. An exact retry
+   Only one batch can be pending per domain. Before recording, retrying
+   a pending input or activating it, require READ COMMITTED and inspect
+   the journal after locking the frontier. The sole allowed obligation
+   is the one at the requested next position. A later journal entry
+   blocks the append even if its pending marker is absent. This prevents
+   publishing into a gap after incomplete restoration. Reconciliation
+   remains an operator decision. An exact retry
    can recover pending state or an already published result. The host
    must retain the original command for retry.
 2. `Activate` requires the exact recorded envelope, live epoch, position
@@ -106,6 +112,20 @@ compaction, archival, delivery loop or dead-letter mechanism here.
 PostgreSQL limits lock waits to five seconds, statements to ten seconds
 and the transaction to twenty seconds on the supported image. The host
 must bound connection acquisition, network waits, callbacks and shutdown.
+
+## Current write retries
+
+Use `PgCurrentWrite` for a fresh computation that can return a current
+answer. It accepts only `Record` and `Activate` under the same authorization
+contract. If the command is already active, its position must equal the
+locked frontier. Require a settled journal as for a current read before
+returning the exact result. The host still verifies the independently
+computed cut, certificate, postings and delivery intent. Never turn a
+digest obtained from a write retry into an independent read pin.
+
+`PgJournal` preserves historical retries for explicitly authorized internal
+use. Verify a pinned predecessor through historical access. Recover a
+current proof using the signed current checkpoint.
 
 ## Current revision contract
 

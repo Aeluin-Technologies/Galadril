@@ -575,3 +575,41 @@ fn occurrence_custody_and_retraction_survive_the_gol_bridge() -> Result<()> {
     assert_eq!(reference.postings(), delta.next.postings());
     Ok(())
 }
+
+#[test]
+fn recovery_roles_require_one_history_and_an_exact_revision() -> Result<()> {
+    use crate::application::ports::instances::ProjectionRecovery;
+    let current = row(3, CHAIN);
+    let anchor = [7; 32];
+    let recovery = |candidate: &Instance| {
+        super::custody::recovery_role(candidate, &current, anchor)
+    };
+    ensure!(matches!(
+        recovery(&current)?,
+        ProjectionRecovery::Current(value) if value == anchor
+    ));
+    ensure!(matches!(
+        recovery(&row(2, "[]"))?,
+        ProjectionRecovery::Predecessor(value) if value == anchor
+    ));
+
+    ensure!(
+        super::custody::recovery_role(&row(0, CHAIN), &row(1, CHAIN), anchor)
+            .is_err()
+    );
+    let mut foreign = row(2, CHAIN);
+    foreign.tenant_id = "other".into();
+    let mut different = row(2, CHAIN);
+    different.instance_id = "other".into();
+    for candidate in [
+        foreign,
+        different,
+        row(3, "[]"),
+        row(1, CHAIN),
+        row(4, CHAIN),
+        row(u64::MAX, CHAIN),
+    ] {
+        ensure!(recovery(&candidate).is_err());
+    }
+    Ok(())
+}

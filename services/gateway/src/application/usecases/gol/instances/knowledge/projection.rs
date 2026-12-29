@@ -13,10 +13,12 @@ use galadril_ontology::certification::{self, Pin};
 use galadril_ontology::instance::Instance;
 use serde::{Deserialize, Serialize};
 
-use super::custody::{Receipt, hash};
+use super::custody::{Receipt, hash, recovery_role};
 use super::live::Live;
 use super::solve::{self, Admission, Gate};
-use crate::application::ports::instances::{CommitGuard, Origin, Projection};
+use crate::application::ports::instances::{
+    CommitGuard, Origin, Projection, ProjectionRecovery,
+};
 
 type Digest = [u8; 32];
 
@@ -122,7 +124,7 @@ impl Session<'_> {
         &self,
         state: &Arc<State>,
         predecessor: Digest,
-        recover: Option<Digest>,
+        recover: Option<ProjectionRecovery>,
     ) -> Result<Digest> {
         let projection = Projection {
             state: Arc::clone(state),
@@ -149,8 +151,9 @@ impl Session<'_> {
             cut,
             &URL_SAFE_NO_PAD.decode(&seal.certificate)?,
         ))?);
+        let recovery = recovery_role(row, self.current, seal.anchor)?;
         let actual = self
-            .commit(&state, seal.predecessor, Some(seal.anchor))
+            .commit(&state, seal.predecessor, Some(recovery))
             .await?;
         ensure!(actual == seal.anchor, "Wrong custody");
         Ok(state)

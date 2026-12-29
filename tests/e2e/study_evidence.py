@@ -9,7 +9,8 @@ from assertions import require_json_object, require_mapping, require_sequence
 from clients import GraphQLOperationError
 from gateway_scenario import GatewayScenario
 
-_QUERY = """
+#: Request a full analytical snapshot or its delta against a known snapshot.
+STUDY_QUERY = """
     query Study($definition: String!, $known: String) {
         analyticalSnapshot(definition: $definition, known: $known)
     }
@@ -28,7 +29,8 @@ _COLUMNS = {
 }
 
 
-def _definition(entity: str, run: str) -> str:
+def study_definition(entity: str, run: str) -> str:
+    """Pin all analytical fields to one entity and one signed run key."""
     return json.dumps(
         {
             "version": 1,
@@ -171,9 +173,9 @@ async def project_study(
     assert parsed["version"] == 1
     _check_proposals(parsed)
     records = require_sequence(parsed["records"], "signed records")
-    definition = _definition(entity, run)
+    definition = study_definition(entity, run)
     response = await scenario.gateway.execute(
-        scenario.uploader_token, _QUERY, {"definition": definition}
+        scenario.uploader_token, STUDY_QUERY, {"definition": definition}
     )
     payload = response["analyticalSnapshot"]
     assert isinstance(payload, str)
@@ -202,7 +204,7 @@ async def project_study(
     with pytest.raises(GraphQLOperationError) as denied:
         await scenario.gateway.execute(
             scenario.outsider_token,
-            _QUERY,
+            STUDY_QUERY,
             {
                 "definition": definition,
                 "known": json.dumps({"study": study["snapshot"]}),

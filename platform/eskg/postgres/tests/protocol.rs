@@ -14,6 +14,17 @@ async fn atomic_publication_and_retry() -> Result<()> {
     support::install(&mut conn).await?;
     let host = Host::open();
     let first = command(0)?;
+    sqlx::query("SET default_transaction_isolation = 'repeatable read'")
+        .execute(&mut conn)
+        .await?;
+    ensure!(
+        submit(&mut conn, &host, &first, Action::Record)
+            .await
+            .is_err()
+    );
+    sqlx::query("SET default_transaction_isolation = 'read committed'")
+        .execute(&mut conn)
+        .await?;
     let recorded = submit(&mut conn, &host, &first, Action::Record).await?;
     ensure!(matches!(recorded, State::Recorded(_)));
     ensure!(
@@ -337,5 +348,27 @@ async fn recorded_successor_blocks_current_but_preserves_history() -> Result<()>
     tx.commit().await?;
     ensure!(submit(&mut conn, &host, &next, Action::Read).await? == latest);
     ensure!(submit(&mut conn, &host, &next, current).await.is_err());
+
+    for seed in [1, 10] {
+        let other = command(seed)?;
+        let pending = submit(&mut conn, &host, &other, Action::Record).await?;
+        let candidate = proposal(pending.recorded_at())?;
+        let action = Action::Activate(&candidate);
+        ensure!(matches!(
+            submit(&mut conn, &host, &other, action).await?,
+            State::Active(_)
+        ));
+    }
+    let mut third = command(20)?;
+    third.scope.domain = first.scope.domain.clone();
+    third.request = third.business.clone();
+    third.expected = second.head;
+    ensure!(
+        submit(&mut conn, &host, &third, Action::Record)
+            .await
+            .is_err(),
+        "recorded a new obligation before an unresolved journal successor"
+    );
+    ensure!(submit(&mut conn, &host, &next, Action::Read).await? == latest);
     Ok(())
 }

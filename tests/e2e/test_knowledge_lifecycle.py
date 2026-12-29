@@ -357,18 +357,61 @@ async def _transfer(graph: _Graph, row: Instance) -> None:
     require_rejection(revoked.value, "pengoloEvents")
 
 
+async def _check_unsettled_replay(
+    graph: _Graph, row: Instance, initial: KnowledgeResult
+) -> None:
+    """Withhold both replay and recomputation during simulated custody loss."""
+    async with await psycopg.AsyncConnection.connect(POSTGRES_DSN) as db:
+        inserted = await db.execute(
+            """
+            INSERT INTO eskg.journal
+            SELECT tenant, domain_key, 3, actor, 'unpaired', 'unpaired',
+                   envelope, digest, recorded_at, recording
+            FROM eskg.journal WHERE tenant=%s AND position=1
+            """,
+            (TENANT_ID,),
+        )
+        assert inserted.rowcount == 1
+    try:
+        await graph.denied(initial.proof)
+        await graph.denied(None)
+    finally:
+        async with await psycopg.AsyncConnection.connect(POSTGRES_DSN) as db:
+            removed = await db.execute(
+                """
+                DELETE FROM eskg.journal
+                WHERE tenant=%s AND position=3 AND request_key='unpaired'
+                """,
+                (TENANT_ID,),
+            )
+            assert removed.rowcount == 1
+    assert (
+        await graph.store.knowledge(row, _QUERY, proof=initial.proof) == initial
+    )
+    await _check_journal()
+
+
 async def _corrections(graph: _Graph) -> None:
     """Compare every maintained closure with a fresh proof and reject stale locators."""
     cycle = (_edge("A", "B"), _edge("B", "A"))
     primary = (*cycle, _edge("B", "C"))
     alternate = (_edge("A", "D"), _edge("D", "C"))
     negative = _edge("A", "C", refuted=True)
-    _, initial = await graph.replace((*primary, *alternate))
+    first, initial = await graph.replace((*primary, *alternate))
     assert initial.status == "supported"
     await graph.denied(None, expected_revision="2")
     await _check_journal()
-    _, retained = await graph.replace(primary, initial)
+    await _check_unsettled_replay(graph, first, initial)
+    second, retained = await graph.replace(primary, initial)
     assert retained.status == "supported"
+    # The predecessor is historical now. It can still authenticate a retry
+    # of the same correction without being released as the current result.
+    retry = await graph.store.knowledge(
+        second, _QUERY, previous_proof=initial.proof
+    )
+    assert retry.status == retained.status
+    assert retry.certificate == retained.certificate
+    await graph.denied(initial.proof)
     row, both = await graph.replace((*primary, negative), retained)
     assert both.status == "conflicting"
     unrelated = KnowledgeQuery(

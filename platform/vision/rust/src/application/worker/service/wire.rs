@@ -14,6 +14,7 @@ use super::{
 };
 use crate::admission::{AdmittedCommand, PipelineCommand};
 use crate::execution_output::{CommitReceipt, ExecutionOutput};
+use crate::execution_policy::EventKey;
 use crate::ingress::{selected_successors, successor_commands};
 use crate::ledger::{ExecutionDiagnostic, ExecutionLease};
 use crate::publication::StepRoute;
@@ -552,6 +553,76 @@ fn validate_record_scope(
     }
 
     Ok(())
+}
+
+impl WorkerPublication {
+    /// Match the exact running or completed envelope for one recovery.
+    ///
+    /// The caller supplies the key of a result it has already checked against
+    /// the durable checkpoint. Without that key only running is admissible.
+    /// The observation time must have the wire format but is local to this
+    /// delivery. This comparison conveys no publication authority.
+    #[must_use]
+    pub fn matches_recovery_lineage(
+        &self,
+        command: &PipelineCommand,
+        observed: Option<EventKey>,
+    ) -> bool {
+        let Some(at) = self
+            .payload
+            .get("occurred_at")
+            .and_then(Value::as_str)
+            .and_then(|raw| raw.parse::<DateTime<Utc>>().ok())
+        else {
+            return false;
+        };
+        // Restate the recovery contract independently. A change to the
+        // producer must not silently change the accepted references.
+        let status = if observed.is_some() {
+            "completed"
+        } else {
+            "running"
+        };
+        let attempt = command.attempt();
+        let event_id = Uuid::new_v5(
+            &command.event_id(),
+            format!("lineage:{status}:{attempt}").as_bytes(),
+        );
+        let trace = command
+            .attributes()
+            .get("trace_id")
+            .and_then(Value::as_str)
+            .filter(|s| {
+                s.len() == 32 &&
+                    s.bytes().all(|b| {
+                        b.is_ascii_hexdigit() && !b.is_ascii_uppercase()
+                    })
+            });
+        self.destination == WorkerDestination::Lineage &&
+            self.key.as_uuid() == event_id &&
+            self.correlation_id.as_uuid() == command.correlation_id() &&
+            self.payload ==
+                json!({
+                    "schema_version": 1,
+                    "event_id": event_id,
+                    "correlation_id": command.correlation_id(),
+                    "causation_id": command.event_id(),
+                    "occurred_at": at,
+                    "tenant_id": command.identity().tenant_id(),
+                    "entity_id": command.entity_id(),
+                    "pipeline": command.identity().execution_identity(),
+                    "command_id": command.event_id(),
+                    "step": command.step_id(),
+                    "step_type": command.step_kind(),
+                    "resource_class": command.resource_class(),
+                    "status": status,
+                    "attempt": attempt,
+                    "input_refs": command.causation_id().as_slice(),
+                    "output_refs": observed.map(EventKey::as_uuid).as_slice(),
+                    "attributes": command.attributes(),
+                    "trace_id": trace,
+                })
+    }
 }
 
 pub(super) fn lineage_event(

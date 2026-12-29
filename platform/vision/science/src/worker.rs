@@ -3,6 +3,7 @@
 
 mod ledger;
 
+use std::sync::Mutex;
 use std::time::Duration;
 
 use eskg_postgres::{Authority, Command, Guard, Head, PgCoupled, Refused};
@@ -10,6 +11,7 @@ use galadril_vision::StudyTransaction;
 use galadril_vision::admission::{PipelineCommand, admit_command};
 use galadril_vision::authorization::AuthorizationPort;
 use galadril_vision::clock::SystemClock;
+use galadril_vision::execution_policy::EventKey;
 use galadril_vision::gol::GolPublicationGate;
 use galadril_vision::ledger::{LeaseDuration, LedgerError};
 use galadril_vision::publication::{
@@ -137,6 +139,7 @@ where
         let session = Session {
             worker: self,
             event: original,
+            observed: Mutex::new(Observed::Pending),
         };
         let service = WorkerService::with_clock(
             &session,
@@ -148,10 +151,11 @@ where
             SystemClock,
         )
         .map_err(|_| Refused)?;
-        service
+        let outcome = service
             .handle(self.catalog, ResourceClass::Causal, event, self.binding)
             .await
-            .map_err(|_| Refused)
+            .map_err(|_| Refused)?;
+        session.finish(outcome)
     }
 }
 
@@ -169,12 +173,82 @@ impl ScientificRuntime for NoDispatch {
 struct Session<'a, A> {
     worker: &'a RecoveryWorker<'a, A>,
     event: PipelineCommand,
+    observed: Mutex<Observed>,
+}
+
+/// One local observation sequence. A replay starts at the result, while
+/// reclaiming an unfinished attempt may first emit a running event.
+#[derive(Clone, Copy)]
+enum Observed {
+    Pending,
+    Running,
+    Result(EventKey),
+    Completed,
+}
+
+impl Observed {
+    fn next(
+        self,
+        command: &PipelineCommand,
+        event: &WorkerPublication,
+    ) -> Result<Self, BrokerFailure> {
+        match (self, event.destination) {
+            (Self::Pending | Self::Running, WorkerDestination::Results) => {
+                Ok(Self::Result(event.key))
+            },
+            (Self::Pending, WorkerDestination::Lineage)
+                if event.matches_recovery_lineage(command, None) =>
+            {
+                Ok(Self::Running)
+            },
+            (Self::Result(key), WorkerDestination::Lineage)
+                if event.matches_recovery_lineage(command, Some(key)) =>
+            {
+                Ok(Self::Completed)
+            },
+            _ => Err(BrokerFailure::Rejected),
+        }
+    }
 }
 
 impl<A: RecoveryAuthority> Session<'_, A>
 where
     for<'p> A::Permit<'p>: Send + Sync,
 {
+    fn finish(
+        self,
+        outcome: DeliveryOutcome,
+    ) -> Result<DeliveryOutcome, Refused> {
+        match (outcome, self.observed.into_inner()) {
+            (
+                DeliveryOutcome::Completed | DeliveryOutcome::Replayed,
+                Ok(Observed::Completed),
+            ) => Ok(outcome),
+            _ => Err(Refused),
+        }
+    }
+
+    fn observation_step(
+        &self,
+        scope: &PublicationId,
+        event: &WorkerPublication,
+    ) -> Result<RecoveryStep, BrokerFailure> {
+        if scope != self.event.identity() ||
+            event.correlation_id.as_uuid() != self.event.correlation_id() ||
+            event.payload.get("event_id") !=
+                Some(&serde_json::json!(event.key.as_uuid())) ||
+            event.payload.get("command_id") !=
+                Some(&serde_json::json!(self.event.event_id()))
+        {
+            return Err(BrokerFailure::Rejected);
+        }
+        match event.destination {
+            WorkerDestination::Lineage => Ok(RecoveryStep::ObserveLineage),
+            WorkerDestination::Results => Ok(RecoveryStep::ObserveResult),
+            _ => Err(BrokerFailure::Rejected),
+        }
+    }
+
     async fn run<T>(
         &self,
         step: RecoveryStep,
@@ -222,27 +296,20 @@ where
         scope: &PublicationId,
         event: WorkerPublication,
     ) -> Result<(), BrokerFailure> {
-        if scope != self.event.identity() ||
-            event.correlation_id.as_uuid() != self.event.correlation_id() ||
-            event.payload.get("event_id") !=
-                Some(&serde_json::json!(event.key.as_uuid())) ||
-            event.payload.get("command_id") !=
-                Some(&serde_json::json!(self.event.event_id()))
-        {
-            return Err(BrokerFailure::Rejected);
-        }
-        let step = match event.destination {
-            WorkerDestination::Lineage => RecoveryStep::ObserveLineage,
-            WorkerDestination::Results => RecoveryStep::ObserveResult,
-            _ => return Err(BrokerFailure::Rejected),
-        };
-        self.run(step, async move |mut tx| {
+        let step = self.observation_step(scope, &event)?;
+        self.run(step, async |mut tx| {
             if step == RecoveryStep::ObserveResult {
                 tx.verify_result(&event.payload).await?;
             }
             Ok(())
         })
         .await
-        .map_err(|_| BrokerFailure::Rejected)
+        .map_err(|_| BrokerFailure::Rejected)?;
+        // Advance only after both authorization and transaction commit.
+        // Never hold the local observation lock across an await.
+        let mut observed =
+            self.observed.lock().map_err(|_| BrokerFailure::Rejected)?;
+        *observed = observed.next(&self.event, &event)?;
+        Ok(())
     }
 }

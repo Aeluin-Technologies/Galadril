@@ -11,6 +11,7 @@ from amarth.study import (
     method_identity,
     plan_revision,
     replay_revision,
+    verify_selection,
 )
 from galadril_ontology import GolDenied, GolEffect
 from galadril_vision.common.exceptions import GaladrilVisionError
@@ -62,7 +63,15 @@ def study_summary(
     source: str,
     parent: Predecessor | None,
 ) -> dict[str, object]:
-    """Validate the actual bytes to sign against the request pinned before analysis."""
+    """Bind the document and its reconstructed selections to the admitted window.
+
+    The caller owns the pre-analysis source commitment. Replaying a selection
+    establishes which rows the plan requires, without certifying a mechanism.
+
+    Raises:
+        CausalJobError: The serialized document exceeds the evidence budget.
+        GolDenied: The admitted request, selection or revision does not match.
+    """
     document = report.model_dump_json(warnings="error")
     encoded = document.encode()
     if len(encoded) > 1_048_576:
@@ -88,6 +97,10 @@ def study_summary(
         != (expected.predecessor if expected else None)
     ):
         raise GolDenied("Investigation inputs changed")
+    try:
+        verify_selection(checked, window)
+    except ValueError:
+        raise GolDenied("Investigation selection changed") from None
     return {
         "investigation": document,
         "root_estimates": [],

@@ -1,5 +1,6 @@
 //! Real Vision claims, PostgreSQL and GOL receipts under controlled rights.
 
+mod boundary;
 mod worker;
 
 use std::cell::Cell;
@@ -251,6 +252,7 @@ async fn activation_and_execution_share_one_decision() -> Result<()> {
     );
     let recovered = study.current(connect(&options).await?, head).await?;
     ensure!(recovered.result == candidate && recovered.head == head);
+    boundary::verify(&host, &old, &new, &first, recovered)?;
     // A replacement token may reclaim the same attempt. An incremented
     // broker attempt cannot inherit an already committed causal effect.
     let original = lease.command();
@@ -276,6 +278,43 @@ async fn activation_and_execution_share_one_decision() -> Result<()> {
     let update = Study::bind(&host, &new, &second, other.command(), CACHE)?;
     let at = update.record(connect(&options).await?).await?;
     ensure!(study.current(connect(&options).await?, head).await.is_err());
+    // A later input survives without its obligation in the disposable
+    // domain. No coupled result may commit until custody is reconciled.
+    let mut tx = tenant(&mut conn, "tenant0").await?;
+    sqlx::query("SELECT set_config('app.eskg_domain','oats',true)")
+        .execute(&mut *tx)
+        .await?;
+    let damage = sqlx::query(
+        "INSERT INTO eskg.journal
+         SELECT tenant, domain_key, 4, actor, 'unpaired', 'unpaired',
+                envelope, digest, recorded_at, recording
+         FROM eskg.journal WHERE position=2",
+    )
+    .execute(&mut *tx)
+    .await?;
+    ensure!(damage.rows_affected() == 1);
+    tx.commit().await?;
+    ensure!(
+        update
+            .activate(connect(&options).await?, &other, &new.candidate(at))
+            .await
+            .is_err(),
+        "published a study before an unresolved journal successor"
+    );
+    marker(&mut conn, &other, None).await?;
+    ensure!(update.record(connect(&options).await?).await.is_err());
+    let mut tx = tenant(&mut conn, "tenant0").await?;
+    sqlx::query("SELECT set_config('app.eskg_domain','oats',true)")
+        .execute(&mut *tx)
+        .await?;
+    let restored = sqlx::query(
+        "DELETE FROM eskg.journal WHERE position=4 AND request_key='unpaired'",
+    )
+    .execute(&mut *tx)
+    .await?;
+    ensure!(restored.rows_affected() == 1);
+    tx.commit().await?;
+    ensure!(update.record(connect(&options).await?).await? == at);
     let next = update
         .activate(connect(&options).await?, &other, &new.candidate(at))
         .await?;

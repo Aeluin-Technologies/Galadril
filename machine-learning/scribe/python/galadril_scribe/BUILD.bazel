@@ -16,6 +16,7 @@ py_library(
     deps = [
         ":redaction",
         "//machine-learning/galadril-inference/src/galadril_model_client",
+        "//platform/plugin_clients:mcp",
         "//platform/plugin_runtime",
         "//platform/plugin_sdk",
         "//platform/plugin_sdk:scribe",

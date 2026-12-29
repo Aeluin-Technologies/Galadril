@@ -30,6 +30,7 @@ py_library(
     visibility = [
         "//benchmarks/science:__subpackages__",
         "//platform/amarth/tests:__subpackages__",
+        "//tests/e2e:__pkg__",
     ],
     deps = [":files"],
 )

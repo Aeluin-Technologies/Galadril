@@ -2,7 +2,7 @@
 
 mod gateway;
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use galadril_vision::admission::PipelineCommand;
 use galadril_vision::gol::GolPublicationGate;
@@ -19,6 +19,9 @@ use super::*;
 struct Owner {
     deny_commit: AtomicBool,
     deny_send: AtomicBool,
+    deny_terminal: AtomicBool,
+    result_checked: AtomicBool,
+    terminal_checks: AtomicUsize,
 }
 
 struct Permit<'a>(&'a Owner, Option<RecoveryStep>);
@@ -32,14 +35,23 @@ impl Guard for Permit<'_> {
         _: Action<'_>,
         _: Option<&State>,
     ) -> bool {
+        let committing = stage == Stage::Commit && rights == Rights::Current;
         match self.1 {
-            Some(RecoveryStep::Complete)
-                if stage == Stage::Commit && rights == Rights::Current =>
-            {
+            Some(RecoveryStep::Complete) if committing => {
                 !self.0.deny_commit.swap(false, Ordering::SeqCst)
             },
             Some(RecoveryStep::ObserveResult) => {
+                if committing {
+                    self.0.result_checked.store(true, Ordering::SeqCst);
+                }
                 !self.0.deny_send.swap(false, Ordering::SeqCst)
+            },
+            Some(RecoveryStep::ObserveLineage)
+                if committing &&
+                    self.0.result_checked.swap(false, Ordering::SeqCst) =>
+            {
+                self.0.terminal_checks.fetch_add(1, Ordering::SeqCst);
+                !self.0.deny_terminal.swap(false, Ordering::SeqCst)
             },
             _ => true,
         }
@@ -236,8 +248,21 @@ async fn recover_pending_checkpoint_and_completed_study() -> Result<()> {
     owner.deny_send.store(true, Ordering::SeqCst);
     ensure!(recover().await.is_err());
     ensure!(!owner.deny_send.load(Ordering::SeqCst));
+    // Interrupt only the lineage following a verified result. An earlier
+    // running event cannot consume the refusal or count as a terminal check.
+    ensure!(!owner.result_checked.load(Ordering::SeqCst));
+    ensure!(owner.terminal_checks.load(Ordering::SeqCst) == 0);
+    ensure!(gate.issued.lock().map_err(|_| Refused)?.len() == 3);
+    gate.restored.store(false, Ordering::SeqCst);
+    owner.deny_terminal.store(true, Ordering::SeqCst);
+    ensure!(recover().await.is_err());
+    ensure!(gate.restored.swap(false, Ordering::SeqCst));
+    ensure!(!owner.deny_terminal.load(Ordering::SeqCst));
+    ensure!(owner.terminal_checks.load(Ordering::SeqCst) == 1);
+
     ensure!(recover().await? == DeliveryOutcome::Replayed);
     ensure!(gate.restored.load(Ordering::SeqCst));
+    ensure!(owner.terminal_checks.load(Ordering::SeqCst) == 2);
     {
         let issued = gate.issued.lock().map_err(|_| Refused)?;
         ensure!(

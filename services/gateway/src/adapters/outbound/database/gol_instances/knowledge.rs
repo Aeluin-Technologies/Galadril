@@ -8,14 +8,17 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use eskg_core::Key;
 use eskg_postgres::{
     Action, Authority, Candidate, Canonical, Command, Guard, Head,
-    Maintenance, PgJournal, Refused, Rights, Scope, Stage, State, transact,
+    Maintenance, PgCurrentWrite, PgJournal, Refused, Rights, Scope, Stage,
+    State, transact,
 };
 use sqlx::PgConnection;
 use sqlx::types::Json;
 
 use super::super::connection::Database;
 use super::scoped_transaction;
-use crate::application::ports::instances::{CommitGuard, Projection};
+use crate::application::ports::instances::{
+    CommitGuard, Projection, ProjectionRecovery,
+};
 
 fn key(value: &str) -> Result<Key, Refused> {
     Key::new(value).map_err(|_| Refused)
@@ -103,6 +106,10 @@ impl Permit<'_> {
                 (Action::Activate(expected), Action::Activate(actual)) => {
                     std::ptr::eq(expected, actual)
                 },
+                (
+                    Action::ReadCurrent(expected),
+                    Action::ReadCurrent(actual),
+                ) => expected == actual,
                 (Action::Record, Action::Record) |
                 (Action::Read, Action::Read) => true,
                 _ => false,
@@ -132,28 +139,39 @@ impl Guard for &Permit<'_> {
     }
 }
 
+/// A proof recovery can never progress to activation. Only a fresh
+/// computation can own an unpublished obligation.
+enum Step {
+    Record,
+    Activate(Candidate),
+    Current(Head),
+    Predecessor([u8; 32]),
+}
+
 /// Keep the verified cut alive for every journal checkpoint. The journal
 /// future owns no borrowed access to the caller's GOL authority or SQL lock.
 struct Publication {
     command: Command,
     intent: Canonical,
     state: std::sync::Arc<eskg_gol::maintenance::State>,
-    expected: Option<[u8; 32]>,
-    candidate: Option<Candidate>,
+    step: Step,
     start: Instant,
 }
 
 impl Publication {
     fn permit(&self) -> Permit<'_> {
-        let action = match &self.candidate {
-            Some(value) => Action::Activate(value),
-            None if self.expected.is_some() => Action::Read,
-            None => Action::Record,
+        let (action, expected) = match &self.step {
+            Step::Record => (Action::Record, None),
+            Step::Activate(value) => (Action::Activate(value), None),
+            Step::Current(head) => {
+                (Action::ReadCurrent(*head), Some(head.digest))
+            },
+            Step::Predecessor(digest) => (Action::Read, Some(*digest)),
         };
         Permit {
             command: &self.command,
             action,
-            expected: self.expected,
+            expected,
             start: self.start,
         }
     }
@@ -167,10 +185,22 @@ impl Publication {
         access.recheck(Some(current)).await?;
         self.start = Instant::now();
         let action = self.permit().action;
-        Ok(
-            transact(&mut PgJournal(conn), self, &self.command, action)
-                .await?,
-        )
+        let state = match action {
+            Action::Record | Action::Activate(_) => {
+                transact(
+                    &mut PgCurrentWrite(conn),
+                    self,
+                    &self.command,
+                    action,
+                )
+                .await?
+            },
+            Action::Read | Action::ReadCurrent(_) => {
+                transact(&mut PgJournal(conn), self, &self.command, action)
+                    .await?
+            },
+        };
+        Ok(state)
     }
 
     async fn confirm(
@@ -182,7 +212,10 @@ impl Publication {
         match self.apply(conn, access, current).await? {
             State::Active(receipt) => return Ok(receipt.head.digest),
             State::Recorded(_) => {
-                ensure!(self.expected.is_none(), "Unpublished history")
+                ensure!(
+                    matches!(self.step, Step::Record),
+                    "Unpublished history"
+                )
             },
         }
         let produced = sqlx::query_scalar(
@@ -190,7 +223,7 @@ impl Publication {
         )
         .fetch_one(&mut *conn)
         .await?;
-        self.candidate = Some(Candidate::from_maintenance(
+        self.step = Step::Activate(Candidate::from_maintenance(
             &self.command,
             &self.state,
             produced,
@@ -256,12 +289,21 @@ pub(super) async fn publish(
          WHERE instance_id=$1 AND h.active FOR SHARE OF h"
     ).bind(&projection.current.instance_id).fetch_one(&mut *lock).await?;
     ensure!(&head == projection.current, "Stale knowledge head");
+    let step = match projection.recover {
+        None => Step::Record,
+        Some(ProjectionRecovery::Current(digest)) => Step::Current(Head {
+            position: i64::try_from(projection.state.revision())?,
+            digest,
+        }),
+        Some(ProjectionRecovery::Predecessor(digest)) => {
+            Step::Predecessor(digest)
+        },
+    };
     let mut write = Publication {
         command,
         intent,
         state: projection.state,
-        expected: projection.recover,
-        candidate: None,
+        step,
         start: Instant::now(),
     };
     let mut conn = database.journal_session().await?;

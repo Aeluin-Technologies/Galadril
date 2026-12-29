@@ -3,6 +3,7 @@
 
 use sqlx::PgConnection;
 
+use crate::postgres::Replay;
 use crate::{Action, Admitted, Guard, Head, Publication, Refused, State};
 
 /// Trusted SQLx adapter in the journal owner's process. Implementations
@@ -47,7 +48,13 @@ impl<E: PgEffect> Publication for PgCoupled<'_, E> {
         ) {
             return Err(Refused);
         }
-        crate::postgres::commit(self.0, admitted, Some(self.1)).await
+        crate::postgres::commit(
+            self.0,
+            admitted,
+            Some(self.1),
+            Replay::Current,
+        )
+        .await
     }
 }
 
