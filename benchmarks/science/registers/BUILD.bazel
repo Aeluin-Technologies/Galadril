@@ -30,7 +30,11 @@ py_library(
     testonly = True,
     srcs = ["cohorts.py", "provider.py"],
     imports = ["../.."],
-    visibility = ["//benchmarks/science/cooperation:__pkg__"],
+    visibility = [
+        "//benchmarks/science/cooperation:__pkg__",
+        "//benchmarks/science/cooperation/batching:__pkg__",
+        "//benchmarks/science/cooperation/verification:__pkg__",
+    ],
     deps = [
         "@pip//pydantic",
         "@pip//scikit_learn",  # keep: narrow runtime protocol
@@ -121,7 +125,11 @@ py_library(
     testonly = True,
     srcs = ["sensitivity.py", "triad_reader.py"],
     imports = ["../.."],
-    visibility = ["//benchmarks/science/cooperation:__pkg__"],
+    visibility = [
+        "//benchmarks/science/cooperation:__pkg__",
+        "//benchmarks/science/cooperation/batching:__pkg__",
+        "//benchmarks/science/cooperation/verification:__pkg__",
+    ],
     deps = [":decisions", ":estimation", ":exchange", ":provider", ":triads"],
 )
 
