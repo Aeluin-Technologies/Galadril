@@ -5,47 +5,89 @@ from __future__ import annotations
 import getpass
 import stat
 import warnings
-from dataclasses import dataclass
 from os import stat_result
 from pathlib import Path
+from typing import Annotated, Literal
 
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from rich.console import Console
 from rich.prompt import Confirm, Prompt
 
-from .files import BootstrapError, write
+from .files import BootstrapError, read, write
+
+Name = Annotated[str, Field(pattern=r"^[a-z][a-z0-9-]{0,62}$")]
+Label = Annotated[str, Field(pattern=r"^[a-zA-Z0-9 _-]{1,90}$")]
+FieldName = Annotated[str, Field(pattern=r"^([A-Z][A-Z0-9_]{0,62})?$")]
 
 
-@dataclass(frozen=True, slots=True)
-class Credential:
-    filename: str
-    variable: str
-    target: str
-    fields: tuple[tuple[str, str], ...]
+class Credential(BaseModel):
+    """Describe operator input fields without containing any secret values."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    filename: str = Field(pattern=r"^[a-z][a-z0-9-]{0,62}-key$")
+    variable: str = Field(pattern=r"^[A-Z][A-Z0-9_]{0,90}_FILE$")
+    target: str = Field(pattern=r"^/run/secrets/[a-z][a-z0-9-]{0,62}$")
+    fields: tuple[tuple[FieldName, Label], ...] = Field(
+        min_length=1, max_length=8
+    )
 
 
-CREDENTIALS = {
-    "piste-oauth": Credential(
-        "piste-oauth-key",
-        "LAW_PISTE_OAUTH_FILE",
-        "/run/secrets/piste-oauth",
-        (
-            ("CLIENT_ID", "PISTE OAuth client ID"),
-            ("SECRET_KEY", "PISTE OAuth client secret"),
-        ),
-    ),
-    "piste-api": Credential(
-        "piste-key",
-        "LAW_PISTE_CREDENTIALS_FILE",
-        "/run/secrets/piste-key",
-        (("API_KEY", "PISTE API key for Judilibre"),),
-    ),
-    "librejustice": Credential(
-        "librejustice-key",
-        "LIBREJUSTICE_API_KEY_FILE",
-        "/run/secrets/librejustice-key",
-        (("", "LibreJustice API key"),),
-    ),
-}
+class Selection(BaseModel):
+    """Only private, operator-selected Compose files may extend local services."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    version: Literal[1]
+    compose: tuple[
+        Annotated[
+            str, Field(pattern=r"^extension-[a-z][a-z0-9-]{0,62}\.yaml$")
+        ],
+        ...,
+    ] = Field(min_length=1, max_length=16)
+    credentials: dict[Name, Credential] = Field(max_length=32)
+
+
+def selection(directory: Path) -> Selection | None:
+    """Load only local operator state. Installed packages cannot opt themselves in."""
+    path = directory / "extensions.json"
+    if not path.exists() and not path.is_symlink():
+        return None
+    if directory.is_symlink() or private_file(path) is None:
+        raise BootstrapError("Expected private extension settings")
+    try:
+        settings = Selection.model_validate_json(read(path), strict=True)
+    except ValidationError:
+        raise BootstrapError("Invalid extension settings") from None
+    specs = tuple(settings.credentials.values())
+    if (
+        "done" in settings.credentials
+        or len(set(settings.compose)) != len(settings.compose)
+        or len({item.variable for item in specs}) != len(specs)
+        or len({item.filename for item in specs}) != len(specs)
+        or len({item.target for item in specs}) != len(specs)
+        or any(
+            private_file(directory / name) is None for name in settings.compose
+        )
+    ):
+        raise BootstrapError("Missing or ambiguous extension settings")
+    return settings
+
+
+def configured_credentials(directory: Path) -> dict[str, Credential]:
+    """Resolve the menu and the mounts from the same operator selection."""
+    settings = selection(directory)
+    return settings.credentials if settings else {}
+
+
+def compose_overlays(directory: Path) -> tuple[str, ...]:
+    """Return Compose file arguments in explicit operator order."""
+    settings = selection(directory)
+    if settings is None:
+        return ()
+    return tuple(
+        value
+        for name in settings.compose
+        for value in ("-f", str(directory / name))
+    )
 
 
 def private_file(path: Path) -> stat_result | None:
@@ -85,7 +127,11 @@ def _read_fields(fields: tuple[tuple[str, str], ...]) -> bytes | None:
 
 def configure(directory: Path, console: Console) -> None:
     """Let the operator add only the provider credentials available to them."""
-    for name, credential in CREDENTIALS.items():
+    credentials = configured_credentials(directory)
+    if not credentials:
+        console.print("No local MCP providers configured.")
+        return
+    for name, credential in credentials.items():
         status = (
             "configured"
             if private_file(directory / credential.filename)
@@ -95,12 +141,12 @@ def configure(directory: Path, console: Console) -> None:
     while (
         choice := Prompt.ask(
             "MCP credential",
-            choices=[*CREDENTIALS, "done"],
+            choices=[*credentials, "done"],
             default="done",
             console=console,
         )
     ) != "done":
-        credential = CREDENTIALS[choice]
+        credential = credentials[choice]
         destination = directory / credential.filename
         if destination.is_symlink():
             raise BootstrapError("Refusing a symlinked credential file")

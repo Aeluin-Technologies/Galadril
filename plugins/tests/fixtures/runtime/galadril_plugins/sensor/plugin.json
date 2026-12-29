@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "id": "sensor",
+  "version": "1.0.0",
+  "capabilities": [],
+  "bindings": {},
+  "ontologies": [
+    {
+      "id": "sensor.core",
+      "name": "core",
+      "version": "1.0.0",
+      "files": [
+        "core.gol"
+      ],
+      "requires_plugins": {}
+    }
+  ],
+  "services": {
+    "listener": "galadril_plugins.sensor.listener.create"
+  }
+}

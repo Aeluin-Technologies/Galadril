@@ -13,9 +13,9 @@ Run on BuildBuddy with the repository's CI configuration.
 ```sh
 bazel test --config=ci --config=release --config=ci-test \
   //tests/e2e:business_benchmark_test //tests/e2e:retrieval_benchmark_test \
-  //tests/e2e:e2e_support_test //plugins/tests:utils_e2e_test \
-  //plugins/tests:utils_security_test //plugins/tests:pleadings_test \
-  //tests/e2e/law_document:pdf_test
+  //tests/e2e:e2e_support_test //tests/e2e/law_document:pdf_test
+# In the independent distributions repository
+bazel test --config=ci //:test_utils_e2e //:test_utils_security //:test_pleadings
 ```
 
 These tests use independent, disposable data. They exercise IMAP replay and
@@ -25,12 +25,12 @@ can qualify a trial.
 
 ## Optional trusted local extraction
 
-With the development environment installed, use a private directory outside the tracked sources. This prepares only the primary account's attachments and the manifest's Library inputs. The command refuses to overwrite a previous snapshot.
+With the reviewed Utils wheel and its locked dependencies installed in the development environment, use a private directory outside the tracked sources. This prepares only the primary account's attachments and the manifest's Library inputs. The command refuses to overwrite a previous snapshot.
 
 ```sh
 umask 077
 mkdir -p .local/qualification-cache
-PYTHONPATH="$PWD:$PWD/plugins/utils/src:$PWD/platform/plugin_sdk/src:$PWD/platform/plugin_runtime/src:$PWD/platform/pipeline/src:$PWD/machine-learning/scribe/python:$PWD/tests/e2e" \
+PYTHONPATH="$PWD:$PWD/platform/plugin_sdk/src:$PWD/platform/plugin_runtime/src:$PWD/platform/plugin_clients/src:$PWD/platform/pipeline/src:$PWD/machine-learning/scribe/python:$PWD/tests/e2e" \
   uv run --offline --no-project --python "${GALADRIL_PYTHON:-$PWD/.venv/bin/python}" \
   python tests/e2e/prepare_extraction.py "$GALADRIL_PUBLIC_CORPUS" \
   .local/qualification-cache/extraction.json > .local/qualification-cache/receipt.json

@@ -7,9 +7,8 @@ from importlib.resources import files
 from galadril_plugin_runtime import PluginRegistry
 from galadril_plugin_sdk.contracts import PluginManifest
 from galadril_plugin_sdk.frontend import BusinessContext
+from galadril_proposal_worker import ProposalBinding, ProposalWorker
 from pydantic import JsonValue
-
-from plugins.proposal_worker import ProposalBinding, ProposalWorker
 
 CAPABILITY = "prism.algorithm.sample"
 VERSION = "1.0.0"

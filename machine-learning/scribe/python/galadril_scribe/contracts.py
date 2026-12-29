@@ -9,6 +9,9 @@ from galadril_mcp_core.client import McpToolContract
 from galadril_pipeline.capabilities import CapabilityId
 from galadril_pipeline.embedding_profiles import Digest
 from galadril_plugin_sdk.instances import InstanceId, Name
+from galadril_plugin_sdk.scribe import ModelConfig as ModelConfig
+from galadril_plugin_sdk.scribe import ReasoningEffort as ReasoningEffort
+from galadril_plugin_sdk.scribe import TokenWindow as TokenWindow
 from pydantic import (
     AfterValidator,
     AliasChoices,
@@ -22,9 +25,6 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from galadril_scribe.teams import TeamDefinition
 
-ReasoningEffort = Literal[
-    "none", "minimal", "low", "medium", "high", "xhigh", "max"
-]
 ModelAlias = Annotated[
     str,
     Field(
@@ -372,82 +372,6 @@ class DocumentPage(BaseModel):
     hits: tuple[DocumentHit, ...] = Field(max_length=20)
     warnings: tuple[str, ...] = Field(max_length=16)
     engine: str | None = Field(default=None, max_length=64)
-
-
-class TokenWindow(BaseModel):
-    """Provider limits for combined context and generated tokens per response."""
-
-    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
-    context: int = Field(ge=1024, le=2**31 - 1)
-    output: int = Field(ge=512, le=2**31 - 1)
-
-    @model_validator(mode="after")
-    def consistent(self) -> "TokenWindow":
-        if self.output >= self.context:
-            raise ValueError("Output must leave space for input")
-        return self
-
-
-class ModelConfig(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
-    provider: Literal["openai", "vllm", "registry"] = "vllm"
-    model: str = Field(min_length=1, max_length=256)
-    base_url: str | None = None
-    api_key: SecretStr | None = Field(default=None, min_length=1)
-    reasoning_efforts: tuple[ReasoningEffort, ...] = ()
-    default_reasoning_effort: ReasoningEffort | None = None
-    reserve_structured_output: bool = Field(default=False, strict=True)
-    structured_window: TokenWindow | None = None
-
-    @model_validator(mode="after")
-    def provider_configuration(self) -> "ModelConfig":
-        """Keep official credentials off compatible servers and fail closed on effort."""
-        from urllib.parse import urlsplit
-
-        if self.provider == "registry":
-            if (
-                self.model != "scribe.generation"
-                or self.api_key is not None
-                or self.base_url is not None
-                or self.reasoning_efforts
-                or self.structured_window
-            ):
-                raise ValueError(
-                    "Registry generation requires only the logical slot"
-                )
-        elif self.provider == "openai":
-            if self.base_url is not None:
-                raise ValueError(
-                    "Official OpenAI does not accept a custom endpoint"
-                )
-        elif self.base_url is None:
-            raise ValueError("vLLM requires an explicit endpoint")
-        else:
-            url = urlsplit(self.base_url)
-            if (
-                url.scheme not in {"http", "https"}
-                or not url.hostname
-                or url.username is not None
-                or url.password is not None
-                or url.query
-                or url.fragment
-            ):
-                raise ValueError("Invalid vLLM endpoint")
-        if self.reserve_structured_output and (
-            self.provider != "openai"
-            or not {"medium", "low"}.issubset(self.reasoning_efforts)
-        ):
-            raise ValueError(
-                "Structured output reservation requires medium and low reasoning"
-            )
-        if len(set(self.reasoning_efforts)) != len(self.reasoning_efforts):
-            raise ValueError("Reasoning efforts must be unique")
-        if (
-            self.default_reasoning_effort is not None
-            and self.default_reasoning_effort not in self.reasoning_efforts
-        ):
-            raise ValueError("Default reasoning effort is not supported")
-        return self
 
 
 class AvailableModel(BaseModel):

@@ -7,8 +7,7 @@ from tempfile import TemporaryDirectory
 from benchmark_mail import collect_accounts
 from evidence_budget import EvidenceBudget
 from galadril_plugins.utils.store import MailError
-
-from plugins.tests.mail_fixture import LocalAccount
+from mail_fixture import LocalAccount
 
 
 def sample(uid: int) -> bytes:

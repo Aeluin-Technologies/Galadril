@@ -24,6 +24,7 @@ from collections.abc import (
 )
 from contextlib import asynccontextmanager, suppress
 from copy import deepcopy
+from importlib.metadata import PackageNotFoundError, distribution
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic
@@ -747,6 +748,27 @@ def scientific_configuration(
     return left
 
 
+def _application_package(name: str) -> Path:
+    """Resolve one unpacked test wheel by distribution and manifest identity."""
+    if not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", name):
+        raise ValueError("Invalid Scribe plugin fixture package name")
+    try:
+        wheel = distribution("galadril-plugin-" + name.replace("_", "-"))
+    except PackageNotFoundError as error:
+        raise ValueError("Missing Scribe plugin fixture") from error
+
+    path = wheel.locate_file(f"galadril_plugins/{name}")
+    if not isinstance(path, Path) or not path.is_dir():
+        raise ValueError("Expected an unpacked Scribe plugin fixture")
+    manifest = require_mapping(
+        _JSON.validate_json((path / "plugin.json").read_bytes()),
+        "application fixture",
+    )
+    if manifest.get("id") != name or manifest.get("version") != wheel.version:
+        raise ValueError("Unexpected Scribe plugin fixture identity")
+    return path
+
+
 def configuration_archive(
     *,
     streaming: bool = True,
@@ -769,17 +791,12 @@ def configuration_archive(
         plugin_volume.type = tarfile.DIRTYPE
         plugin_volume.mode = 0o755
         archive.addfile(plugin_volume)
+        if len(set(scribe_plugins)) != len(scribe_plugins):
+            raise ValueError("Duplicate Scribe plugin fixture")
         for name in scribe_plugins:
-            if not name or not all(
-                character in "abcdefghijklmnopqrstuvwxyz0123456789_"
-                for character in name
-            ):
-                raise ValueError("Invalid Scribe plugin fixture package name")
-            package = runfile(
-                f"plugins/{name}/src/galadril_plugins/{name}/plugin.json"
-            ).parent
+            package = _application_package(name)
             for resource in sorted(package.rglob("*")):
-                if resource.is_file():
+                if resource.is_file() and "__pycache__" not in resource.parts:
                     relative = resource.relative_to(package).as_posix()
                     _add_archive_file(
                         archive,

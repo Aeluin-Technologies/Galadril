@@ -288,9 +288,9 @@ class CoverageContractTest(unittest.TestCase):
 
     def test_summary_separates_plugin_code_and_services(self) -> None:
         files = {
-            "plugins/law/src/galadril_plugins/law/actions.py": "law",
-            "plugins/utils/src/galadril_plugins/utils/query.py": "utils",
-            "plugins/utils/tracker/src/tracker.py": "utils/tracker",
+            "plugins/sample/src/galadril_plugins/sample/actions.py": "sample",
+            "plugins/survey/src/galadril_plugins/survey/query.py": "survey",
+            "plugins/survey/tracker/src/tracker.py": "survey/tracker",
             "platform/ontology/src/query.py": "ontology",
             "services/gateway/src/query.py": "gateway",
         }

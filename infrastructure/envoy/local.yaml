@@ -1284,7 +1284,7 @@ static_resources:
           - name: envoy.filters.network.http_connection_manager
             typed_config:
               '@type': type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
-              stat_prefix: law_mcp
+              stat_prefix: public_mcp
               normalize_path: true
               merge_slashes: true
               path_with_escaped_slashes_action: REJECT_REQUEST
@@ -1292,9 +1292,9 @@ static_resources:
               request_headers_timeout: 5s
               stream_idle_timeout: 90s
               route_config:
-                name: legal_research
+                name: public_mcp
                 virtual_hosts:
-                  - name: legal_research
+                  - name: public_mcp
                     domains: [mcp.gravitalia.com]
                     request_headers_to_remove: [cookie, x-forwarded-user, x-forwarded-email]
                     response_headers_to_add:

@@ -1,0 +1,422 @@
+{
+  "id": "environmental_observatory",
+  "version": "1.0.0",
+  "capabilities": [
+    {
+      "id": "environmental_observatory.algorithm.report",
+      "plugin_id": "environmental_observatory",
+      "plugin_version": "1.0.0",
+      "name": "Report",
+      "description": "Synthetic survey contract",
+      "parameters_schema": {
+        "type": "object"
+      },
+      "kind": "algorithm",
+      "targets": [
+        "scribe"
+      ],
+      "execution_profile": {
+        "contexts": [
+          {
+            "id": "environmental_observatory.observations",
+            "name": "Observations",
+            "privacy": "pseudonymized",
+            "instructions": "Use released survey measurements only."
+          }
+        ],
+        "requires_context": "environmental_observatory.observations",
+        "isolation": "standard"
+      }
+    },
+    {
+      "id": "environmental_observatory.mcp.research",
+      "plugin_id": "environmental_observatory",
+      "plugin_version": "1.0.0",
+      "name": "Research",
+      "description": "Synthetic survey contract",
+      "parameters_schema": {
+        "type": "object"
+      },
+      "kind": "mcp",
+      "targets": [
+        "scribe"
+      ],
+      "execution_profile": {
+        "contexts": [
+          {
+            "id": "environmental_observatory.observations",
+            "name": "Observations",
+            "privacy": "pseudonymized",
+            "instructions": "Use released survey measurements only."
+          }
+        ],
+        "requires_context": "environmental_observatory.observations",
+        "isolation": "standard"
+      }
+    },
+    {
+      "id": "environmental_observatory.skill.record",
+      "plugin_id": "environmental_observatory",
+      "plugin_version": "1.0.0",
+      "name": "Record",
+      "description": "Synthetic survey contract",
+      "parameters_schema": {
+        "type": "object"
+      },
+      "kind": "skill",
+      "targets": [
+        "scribe"
+      ],
+      "execution_profile": {
+        "contexts": [
+          {
+            "id": "environmental_observatory.observations",
+            "name": "Observations",
+            "privacy": "pseudonymized",
+            "instructions": "Use released survey measurements only."
+          }
+        ],
+        "requires_context": "environmental_observatory.observations",
+        "isolation": "standard"
+      },
+      "compatibility": {
+        "requires": [
+          "environmental_observatory.algorithm.report",
+          "environmental_observatory.mcp.research"
+        ]
+      }
+    },
+    {
+      "id": "environmental_observatory.skill.writer",
+      "plugin_id": "environmental_observatory",
+      "plugin_version": "1.0.0",
+      "name": "Writer",
+      "description": "Synthetic survey contract",
+      "parameters_schema": {
+        "type": "object"
+      },
+      "kind": "skill",
+      "targets": [
+        "scribe"
+      ],
+      "execution_profile": {
+        "contexts": [
+          {
+            "id": "environmental_observatory.observations",
+            "name": "Observations",
+            "privacy": "pseudonymized",
+            "instructions": "Use released survey measurements only."
+          }
+        ],
+        "requires_context": "environmental_observatory.observations",
+        "isolation": "standard"
+      },
+      "compatibility": {
+        "requires": [
+          "environmental_observatory.algorithm.report",
+          "environmental_observatory.mcp.research"
+        ]
+      }
+    },
+    {
+      "id": "environmental_observatory.skill.search",
+      "plugin_id": "environmental_observatory",
+      "plugin_version": "1.0.0",
+      "name": "Search",
+      "description": "Synthetic survey contract",
+      "parameters_schema": {
+        "type": "object"
+      },
+      "kind": "skill",
+      "targets": [
+        "scribe"
+      ],
+      "execution_profile": {
+        "contexts": [
+          {
+            "id": "environmental_observatory.observations",
+            "name": "Observations",
+            "privacy": "pseudonymized",
+            "instructions": "Use released survey measurements only."
+          }
+        ],
+        "requires_context": "environmental_observatory.observations",
+        "isolation": "standard"
+      },
+      "compatibility": {
+        "requires": [
+          "environmental_observatory.algorithm.report",
+          "environmental_observatory.mcp.research"
+        ]
+      }
+    },
+    {
+      "id": "environmental_observatory.skill.reviewer",
+      "plugin_id": "environmental_observatory",
+      "plugin_version": "1.0.0",
+      "name": "Reviewer",
+      "description": "Synthetic survey contract",
+      "parameters_schema": {
+        "type": "object"
+      },
+      "kind": "skill",
+      "targets": [
+        "scribe"
+      ],
+      "execution_profile": {
+        "contexts": [
+          {
+            "id": "environmental_observatory.observations",
+            "name": "Observations",
+            "privacy": "pseudonymized",
+            "instructions": "Use released survey measurements only."
+          }
+        ],
+        "requires_context": "environmental_observatory.observations",
+        "isolation": "sealed"
+      },
+      "compatibility": {
+        "requires": [
+          "environmental_observatory.algorithm.report",
+          "environmental_observatory.mcp.research"
+        ]
+      }
+    },
+    {
+      "id": "environmental_observatory.skill.species",
+      "plugin_id": "environmental_observatory",
+      "plugin_version": "1.0.0",
+      "name": "Species",
+      "description": "Synthetic survey contract",
+      "parameters_schema": {
+        "type": "object"
+      },
+      "kind": "skill",
+      "targets": [
+        "scribe"
+      ],
+      "execution_profile": {
+        "contexts": [
+          {
+            "id": "environmental_observatory.observations",
+            "name": "Observations",
+            "privacy": "pseudonymized",
+            "instructions": "Use released survey measurements only."
+          }
+        ],
+        "requires_context": "environmental_observatory.observations",
+        "isolation": "standard"
+      },
+      "compatibility": {
+        "requires": [
+          "environmental_observatory.algorithm.report",
+          "environmental_observatory.mcp.research"
+        ]
+      }
+    },
+    {
+      "id": "environmental_observatory.skill.seasons",
+      "plugin_id": "environmental_observatory",
+      "plugin_version": "1.0.0",
+      "name": "Seasons",
+      "description": "Synthetic survey contract",
+      "parameters_schema": {
+        "type": "object"
+      },
+      "kind": "skill",
+      "targets": [
+        "scribe"
+      ],
+      "execution_profile": {
+        "contexts": [
+          {
+            "id": "environmental_observatory.observations",
+            "name": "Observations",
+            "privacy": "pseudonymized",
+            "instructions": "Use released survey measurements only."
+          }
+        ],
+        "requires_context": "environmental_observatory.observations",
+        "isolation": "standard"
+      },
+      "compatibility": {
+        "requires": [
+          "environmental_observatory.algorithm.report",
+          "environmental_observatory.mcp.research"
+        ]
+      }
+    },
+    {
+      "id": "environmental_observatory.skill.count",
+      "plugin_id": "environmental_observatory",
+      "plugin_version": "1.0.0",
+      "name": "Count",
+      "description": "Synthetic survey contract",
+      "parameters_schema": {
+        "type": "object"
+      },
+      "kind": "skill",
+      "targets": [
+        "scribe"
+      ],
+      "execution_profile": {
+        "contexts": [
+          {
+            "id": "environmental_observatory.observations",
+            "name": "Observations",
+            "privacy": "pseudonymized",
+            "instructions": "Use released survey measurements only."
+          }
+        ],
+        "requires_context": "environmental_observatory.observations",
+        "isolation": "standard"
+      },
+      "compatibility": {
+        "requires": [
+          "environmental_observatory.algorithm.report",
+          "environmental_observatory.mcp.research"
+        ]
+      }
+    },
+    {
+      "id": "environmental_observatory.skill.growth",
+      "plugin_id": "environmental_observatory",
+      "plugin_version": "1.0.0",
+      "name": "Growth",
+      "description": "Synthetic survey contract",
+      "parameters_schema": {
+        "type": "object"
+      },
+      "kind": "skill",
+      "targets": [
+        "scribe"
+      ],
+      "execution_profile": {
+        "contexts": [
+          {
+            "id": "environmental_observatory.observations",
+            "name": "Observations",
+            "privacy": "pseudonymized",
+            "instructions": "Use released survey measurements only."
+          }
+        ],
+        "requires_context": "environmental_observatory.observations",
+        "isolation": "standard"
+      },
+      "compatibility": {
+        "requires": [
+          "environmental_observatory.algorithm.report",
+          "environmental_observatory.mcp.research"
+        ]
+      }
+    },
+    {
+      "id": "environmental_observatory.skill.weather",
+      "plugin_id": "environmental_observatory",
+      "plugin_version": "1.0.0",
+      "name": "Weather",
+      "description": "Synthetic survey contract",
+      "parameters_schema": {
+        "type": "object"
+      },
+      "kind": "skill",
+      "targets": [
+        "scribe"
+      ],
+      "execution_profile": {
+        "contexts": [
+          {
+            "id": "environmental_observatory.observations",
+            "name": "Observations",
+            "privacy": "pseudonymized",
+            "instructions": "Use released survey measurements only."
+          }
+        ],
+        "requires_context": "environmental_observatory.observations",
+        "isolation": "standard"
+      },
+      "compatibility": {
+        "requires": [
+          "environmental_observatory.algorithm.report",
+          "environmental_observatory.mcp.research"
+        ]
+      }
+    },
+    {
+      "id": "environmental_observatory.skill.height",
+      "plugin_id": "environmental_observatory",
+      "plugin_version": "1.0.0",
+      "name": "Height",
+      "description": "Synthetic survey contract",
+      "parameters_schema": {
+        "type": "object"
+      },
+      "kind": "skill",
+      "targets": [
+        "scribe"
+      ],
+      "execution_profile": {
+        "contexts": [
+          {
+            "id": "environmental_observatory.observations",
+            "name": "Observations",
+            "privacy": "pseudonymized",
+            "instructions": "Use released survey measurements only."
+          }
+        ],
+        "requires_context": "environmental_observatory.observations",
+        "isolation": "standard"
+      },
+      "compatibility": {
+        "requires": [
+          "environmental_observatory.algorithm.report",
+          "environmental_observatory.mcp.research"
+        ]
+      }
+    }
+  ],
+  "bindings": {
+    "environmental_observatory.algorithm.report": {
+      "scribe": "galadril_plugins.environmental_observatory.tools.workflow"
+    },
+    "environmental_observatory.mcp.research": {
+      "scribe": "galadril_plugins.environmental_observatory.tools.research_tools"
+    },
+    "environmental_observatory.skill.record": {
+      "skill": "record.md"
+    },
+    "environmental_observatory.skill.writer": {
+      "skill": "writer.md",
+      "skill_references": [
+        "reference.md"
+      ]
+    },
+    "environmental_observatory.skill.search": {
+      "skill": "search.md"
+    },
+    "environmental_observatory.skill.reviewer": {
+      "skill": "reviewer.md"
+    },
+    "environmental_observatory.skill.species": {
+      "skill": "species.md"
+    },
+    "environmental_observatory.skill.seasons": {
+      "skill": "seasons.md"
+    },
+    "environmental_observatory.skill.count": {
+      "skill": "count.md"
+    },
+    "environmental_observatory.skill.growth": {
+      "skill": "growth.md"
+    },
+    "environmental_observatory.skill.weather": {
+      "skill": "weather.md"
+    },
+    "environmental_observatory.skill.height": {
+      "skill": "height.md"
+    }
+  },
+  "requires": {
+    "survey": "1.0.0"
+  }
+}

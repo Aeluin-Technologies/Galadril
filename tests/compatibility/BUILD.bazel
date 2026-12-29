@@ -1,0 +1,90 @@
+# gazelle:ignore
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
+
+exports_files(["contracts.BUILD.bazel", "wheel.BUILD.bazel"])
+
+_CONSUMERS = [
+    "//platform/registry:passive_contract_consumers",
+    "//services/gateway:passive_contract_consumers",
+    "//platform/ingestion/bronze:passive_contract_consumers",
+]
+
+py_test(
+    name = "passive_contract_test",
+    srcs = ["test_boundary.py"],
+    args = ["$(rootpaths " + target + ")" for target in _CONSUMERS],
+    data = _CONSUMERS,
+    main = "test_boundary.py",
+)
+
+# Preserve workspace-relative resolution for isolated Docker fixture staging.
+[
+    genrule(
+        name = "stage_" + name,
+        srcs = ["@extension_contracts//:example_" + name],
+        outs = [name],
+        cmd = "cp \"$<\" \"$@\"",
+        testonly = True,
+        visibility = ["//tests/e2e:__pkg__"],
+    )
+    for name in [
+        "mail.gol",
+        "administrative-approval.json",
+        "law-approval.json",
+        "utils-approval.json",
+    ]
+]
+
+# Only cross-product journeys exercise the recorded release implementations.
+[
+    py_library(
+        name = name,
+        deps = ["@application_" + name + "//:distribution", "//platform/plugin_sdk", "@pip//pydantic"] + deps,
+        testonly = True,
+        visibility = ["//tests/e2e:__subpackages__", "//build/quality:__pkg__"],
+    )
+    for name, deps in {
+        "law": [],
+        "contentieux_judiciaire": [":law"],
+        "recours_contentieux_administratif": [
+            ":law",
+            "//platform/plugin_clients:mcp",
+            "//platform/plugin_sdk:scribe",
+            "@pip//mcp",
+            "@pip//opentelemetry_api",
+            "@pip//structlog",
+        ],
+        "utils": [
+            "//platform/plugin_clients:credentials",
+            "//platform/plugin_clients:ingestion",
+            "//platform/plugin_clients:instances",
+            "@pip//dnspython",
+            "@pip//fastapi",
+            "@pip//markdown_it_py",
+            "@pip//structlog",
+            "@pip//uvicorn",
+        ],
+    }.items()
+]
+
+py_library(
+    name = "mail_fixture",
+    testonly = True,
+    srcs = ["mail_fixture.py"],
+    imports = ["."],
+    deps = ["@pip//cryptography", "@pip//pydantic"],
+    visibility = ["//tests/e2e:__pkg__", "//build/quality:__pkg__"],
+)
+
+py_library(
+    name = "applications",
+    testonly = True,
+    deps = [
+        ":contentieux_judiciaire",
+        ":recours_contentieux_administratif",
+        ":utils",
+        "//platform/plugin_runtime",
+        "//platform/plugin_runtime:telemetry",
+    ],
+    visibility = ["//tests/e2e:__pkg__", "//tests/e2e/law_document:__pkg__", "//build/quality:__pkg__"],
+)

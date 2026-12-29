@@ -105,7 +105,94 @@ class BootstrapTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(environment["GALADRIL_MCP_GID"], "5678")
         self.assertEqual(environment["GALADRIL_INTAKE_UID"], "1234")
 
-    async def test_root_transfers_utils_ownership_without_following_symlinks(
+    def _install_overlay(self) -> Path:
+        root = self.root / ".local"
+        root.mkdir(exist_ok=True, mode=0o700)
+        overlay = root / "extension-survey.yaml"
+        overlay.write_text("services: {mcp: {read_only: true}}\n")
+        overlay.chmod(0o600)
+        plan = root / "extensions.json"
+        plan.write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "compose": [overlay.name],
+                    "credentials": {
+                        identifier: {
+                            "filename": filename,
+                            "variable": variable,
+                            "target": target,
+                            "fields": fields,
+                        }
+                        for identifier, filename, variable, target, fields in (
+                            (
+                                "station-api",
+                                "station-key",
+                                "SURVEY_CREDENTIALS_FILE",
+                                "/run/secrets/station-key",
+                                [["API_KEY", "Station token"]],
+                            ),
+                            (
+                                "station-oauth",
+                                "station-oauth-key",
+                                "SURVEY_OAUTH_FILE",
+                                "/run/secrets/station-oauth",
+                                [
+                                    ["CLIENT_ID", "Station client"],
+                                    ["SECRET_KEY", "Station secret"],
+                                ],
+                            ),
+                            (
+                                "weather",
+                                "weather-key",
+                                "WEATHER_API_KEY_FILE",
+                                "/run/secrets/weather-key",
+                                [["", "Weather token"]],
+                            ),
+                        )
+                    },
+                }
+            )
+        )
+        plan.chmod(0o600)
+        return overlay
+
+    async def test_private_operator_selection_rejects_replaced_files(
+        self,
+    ) -> None:
+        await self.bootstrap.initialize()
+        overlay = self._install_overlay()
+        overlay.chmod(0o644)
+        with self.assertRaises(BootstrapError):
+            self.bootstrap.compose_arguments()
+        overlay.unlink()
+        overlay.symlink_to(self.root / ".local/extensions.json")
+        with self.assertRaises(BootstrapError):
+            self.bootstrap.compose_arguments()
+
+    async def test_operator_settings_are_strict_and_confined(self) -> None:
+        await self.bootstrap.initialize()
+        overlay = self._install_overlay()
+        settings = overlay.parent / "extensions.json"
+        original = settings.read_text()
+        for candidate in (
+            original.replace(
+                "extension-survey.yaml", "../extension-survey.yaml"
+            ),
+            original.replace("station-key", "../station-key"),
+            original.replace("WEATHER_API_KEY_FILE", "SURVEY_OAUTH_FILE"),
+            original.replace("/run/secrets/weather-key", "/etc/passwd"),
+            original.replace('"version": 1', '"version": 2'),
+        ):
+            settings.write_text(candidate)
+            with self.assertRaises(BootstrapError):
+                self.bootstrap.compose_arguments()
+        settings.write_text(original)
+        settings.chmod(0o644)
+        with self.assertRaises(BootstrapError):
+            self.bootstrap.compose_arguments()
+
+    async def test_root_transfers_intake_ownership_without_following_symlinks(
         self,
     ) -> None:
         with (
@@ -113,12 +200,7 @@ class BootstrapTest(unittest.IsolatedAsyncioTestCase):
             patch("os.getgid", return_value=0),
             patch("os.chown") as change_owner,
         ):
-            config = self.root / "extensions.env"
-            config.write_text("GALADRIL_DEV_UTILS=1\n")
-            config.chmod(0o600)
-            await self.bootstrap.initialize(import_env=config)
-
-        managed_root = self.bootstrap.state / "utils-email"
+            await self.bootstrap.initialize()
         self.assertEqual(
             self.bootstrap.environment()["GALADRIL_INTAKE_UID"], "65532"
         )
@@ -127,9 +209,6 @@ class BootstrapTest(unittest.IsolatedAsyncioTestCase):
             65532,
             65532,
             follow_symlinks=False,
-        )
-        change_owner.assert_any_call(
-            managed_root, 1000, 1000, follow_symlinks=False
         )
         for operation in change_owner.call_args_list:
             self.assertFalse(operation.kwargs["follow_symlinks"])
@@ -697,7 +776,7 @@ class BootstrapTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("tunnel", args)
         self.assertNotIn("email-tracking", args)
         self.assertEqual(
-            self.bootstrap.environment()["GALADRIL_UTILS_TUNNEL_TOKEN_FILE"],
+            self.bootstrap.environment()["GALADRIL_TUNNEL_TOKEN_FILE"],
             str(token),
         )
         self.assertNotIn("synthetic-tunnel-token", " ".join(args))
@@ -706,42 +785,38 @@ class BootstrapTest(unittest.IsolatedAsyncioTestCase):
         self,
     ) -> None:
         await self.bootstrap.initialize()
-        self.assertNotIn(
-            str(self.root / "infrastructure/docker/law-mcp.yaml"),
-            self.bootstrap.compose_arguments(),
-        )
-        for name in ("piste-key", "piste-oauth-key"):
+        overlay = self.root / ".local/extension-survey.yaml"
+        for name in ("station-key", "station-oauth-key"):
             secret = self.root / ".local" / name
             secret.write_text("synthetic-secret")
             secret.chmod(0o600)
         await self.bootstrap.initialize()
+        self.assertNotIn(str(overlay), self.bootstrap.compose_arguments())
+        self._install_overlay()
+        await self.bootstrap.initialize()
         args = self.bootstrap.compose_arguments()
-        self.assertNotIn(
-            str(self.root / "infrastructure/docker/law-mcp.yaml"), args
-        )
-        self.assertIn(
-            str(self.root / "infrastructure/docker/law-provider.yaml"), args
-        )
+        self.assertIn(str(overlay), args)
         self.assertNotIn("synthetic-secret", " ".join(args))
 
-    async def test_each_legal_credential_file_is_optional_and_mounted_independently(
+    async def test_each_operator_credential_file_is_optional_and_mounted_independently(
         self,
     ) -> None:
+        self._install_overlay()
         for filename, variable, target in (
             (
-                "piste-key",
-                "LAW_PISTE_CREDENTIALS_FILE",
-                "/run/secrets/piste-key",
+                "station-key",
+                "SURVEY_CREDENTIALS_FILE",
+                "/run/secrets/station-key",
             ),
             (
-                "piste-oauth-key",
-                "LAW_PISTE_OAUTH_FILE",
-                "/run/secrets/piste-oauth",
+                "station-oauth-key",
+                "SURVEY_OAUTH_FILE",
+                "/run/secrets/station-oauth",
             ),
             (
-                "librejustice-key",
-                "LIBREJUSTICE_API_KEY_FILE",
-                "/run/secrets/librejustice-key",
+                "weather-key",
+                "WEATHER_API_KEY_FILE",
+                "/run/secrets/weather-key",
             ),
         ):
             await self.bootstrap.initialize()
@@ -779,12 +854,13 @@ class BootstrapTest(unittest.IsolatedAsyncioTestCase):
     async def test_mcp_keys_menu_saves_selected_credentials_privately(
         self,
     ) -> None:
+        self._install_overlay()
         output = io.StringIO()
         with (
             patch("sys.stdin.isatty", return_value=True),
             patch(
                 "rich.prompt.Prompt.ask",
-                side_effect=["piste-oauth", "librejustice", "done"],
+                side_effect=["station-oauth", "weather", "done"],
             ),
             patch(
                 "getpass.getpass",
@@ -800,10 +876,10 @@ class BootstrapTest(unittest.IsolatedAsyncioTestCase):
             )
         for name, expected in (
             (
-                "piste-oauth-key",
+                "station-oauth-key",
                 "CLIENT_ID=fixture-id\nSECRET_KEY=fixture-secret\n",
             ),
-            ("librejustice-key", "ljk_fixture\n"),
+            ("weather-key", "ljk_fixture\n"),
         ):
             path = self.root / ".local" / name
             self.assertEqual(path.read_text(), expected)

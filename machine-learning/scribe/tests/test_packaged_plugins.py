@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 
-def test_official_bundle_is_discovered_and_executed_across_runtimes(
+def test_synthetic_bundle_is_discovered_and_executed_across_runtimes(
     tmp_path: Path,
 ) -> None:
     package = tmp_path / "galadril_plugins"
@@ -49,6 +49,7 @@ class FixtureGateway:
 
 async def main():
     registry = PluginRegistry.discover()
+    assert not registry.unavailable, registry.unavailable
     templates = [item for item in registry.document_templates() if item["plugin_id"] == "fixture"]
     assert len(templates) == 1
     assert templates[0]["plugin_id"] == "fixture"
@@ -56,14 +57,14 @@ async def main():
     assert "owner" not in templates[0]["template"]
     assert any(asset["path"] == "letter.cls" for asset in templates[0]["template"]["assets"])
     assert len([item for item in registry.catalog.capabilities if item.plugin_id == "fixture"]) == 5
-    utils_capabilities = {item.id for item in registry.catalog.capabilities if item.plugin_id == "utils"}
-    assert utils_capabilities == {
-        "utils.input.email",
-        "utils.algorithm.message_observation",
-        "utils.algorithm.attachment_observation",
-    }, utils_capabilities
-    assert "galadril_plugins.utils.service" not in sys.modules
-    assert "galadril_plugins.utils.pipelines.proposals" not in sys.modules
+    recorder_capabilities = {item.id for item in registry.catalog.capabilities if item.plugin_id == "recorder"}
+    assert recorder_capabilities == {
+        "recorder.input.samples",
+        "recorder.algorithm.depth",
+        "recorder.algorithm.range",
+    }, recorder_capabilities
+    assert "galadril_plugins.recorder.handlers" not in sys.modules
+    assert "galadril_plugins.environmental_observatory.tools" not in sys.modules
     assert "galadril_plugins.fixture.scribe" not in sys.modules
     assert "galadril_plugins.fixture.handlers" not in sys.modules
     await serve("fixture", "listener", {})
@@ -96,32 +97,32 @@ async def main():
         assert not runtime.plugins.unavailable, runtime.plugins.unavailable
         assert runtime.catalog.default_model == "fixture.model.text"
         assert {item.id for item in runtime.capabilities.capabilities}.issuperset({"fixture.model.text","fixture.skill.count","fixture.mcp.tools"})
-        assert all(item.plugin_id != "utils" for item in runtime.capabilities.capabilities)
-        law_skills = {item.capability.id for item in registry.skills() if item.capability.plugin_id == "recours_contentieux_administratif"}
-        judicial_skills = {item.capability.id for item in registry.skills() if item.capability.plugin_id == "contentieux_judiciaire"}
-        assert judicial_skills == {"contentieux_judiciaire.skill.judiciaire", "contentieux_judiciaire.skill.penal"}
-        assert not any(item.capability.plugin_id == "law" for item in registry.skills())
-        assert len(law_skills) == 10
-        prefix = "recours_contentieux_administratif."
+        assert all(item.plugin_id != "recorder" for item in runtime.capabilities.capabilities)
+        lab_skills = {item.capability.id for item in registry.skills() if item.capability.plugin_id == "environmental_observatory"}
+        mapping_skills = {item.capability.id for item in registry.skills() if item.capability.plugin_id == "mapping"}
+        assert mapping_skills == {"mapping.skill.land", "mapping.skill.ocean"}
+        assert not any(item.capability.plugin_id == "survey" for item in registry.skills())
+        assert len(lab_skills) == 10
+        prefix = "environmental_observatory."
         team = TeamDefinition(id="user.team.chat",name="Draft",agents=tuple(
             AgentDefinition(id=role,mission="Review",skill_ids=(prefix+"skill."+role,))
-            for role in ("redaction","jurisprudence")
+            for role in ("writer","search")
         ))
-        context = prefix + "administratif"
+        context = prefix + "observations"
         writer, researcher = runtime.teams.writing_instructions(team,runtime.capabilities,context)
-        assert "Rédaction contentieuse" in writer and "Rechercher les décisions pertinentes" in researcher
-        assert "Composer avec recoursadmin.cls" not in writer
-        assert "Composer avec recoursadmin.cls" in runtime.teams.instructions(team.agents[0].skill_ids,runtime.capabilities,context)
+        assert "Writer survey notes" in writer and "Search survey notes" in researcher
+        assert "Calibrate the optical sensor" not in writer
+        assert "Calibrate the optical sensor" in runtime.teams.instructions(team.agents[0].skill_ids,runtime.capabilities,context)
         assert len(writer)+len(researcher)<10000
-        assert {item.id for item in runtime.teams.capabilities if item.plugin_id == "recours_contentieux_administratif"} == law_skills
+        assert {item.id for item in runtime.teams.capabilities if item.plugin_id == "environmental_observatory"} == lab_skills
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app(runtime)),base_url="http://scribe") as api:
             catalog = await api.get("/pipeline-capabilities")
             assert catalog.status_code == 200, catalog.text
             capabilities = catalog.json()["capabilities"]
             assert "fixture.input.text" in {item["id"] for item in capabilities}
-            utils_inputs = {item["id"] for item in capabilities if item["plugin_id"] == "utils"}
-            assert utils_inputs == utils_capabilities, utils_inputs
-            retired = await api.post("/utils/draft", json={})
+            recorder_inputs = {item["id"] for item in capabilities if item["plugin_id"] == "recorder"}
+            assert recorder_inputs == recorder_capabilities, recorder_inputs
+            retired = await api.post("/recorder/draft", json={})
             assert retired.status_code == 404, retired.text
             response = await api.post("/pipeline/route",json={"model_alias":"fixture.model.text","text":"document","labels":["match","other"],"instructions":"Choose"})
             assert response.status_code == 200, response.text

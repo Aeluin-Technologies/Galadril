@@ -32,7 +32,6 @@ FRONTEND_FIXTURES = (
     "front/testing/coverage-report.ts",
     "front/testing/browser-profile.ts",
 )
-UTILS_MANIFEST = "plugins/utils/src/galadril_plugins/utils/plugin.json"
 ACTORS = (
     "auth",
     "pengolo",
@@ -180,9 +179,6 @@ class DashboardBrowserTest(SsoIntegrationTest):
                     "suite/" + path: (WORKSPACE / path).read_bytes()
                     for path in FRONTEND_FIXTURES
                 },
-                "suite/utils-manifest.json": (
-                    WORKSPACE / UTILS_MANIFEST
-                ).read_bytes(),
                 "test-ca.pem": self.files["identity/hydra/ca.pem"],
             },
         )

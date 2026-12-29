@@ -199,8 +199,8 @@ def test_disabled_service_cannot_be_rendered(
     with pytest.raises(ValueError, match="Unknown packaged plugin service"):
         service_deployment(
             registry,
-            "utils",
-            "email",
+            "sensor",
+            "listener",
             image=image,
             secret="plugin-fixture",
             namespace="galadril",
@@ -208,8 +208,8 @@ def test_disabled_service_cannot_be_rendered(
     with pytest.raises(ValueError, match="Unknown packaged plugin service"):
         compose_service(
             registry,
-            "utils",
-            "email",
+            "sensor",
+            "listener",
             image=image,
             environment_file="./.local/plugin.env",
         )
@@ -219,15 +219,15 @@ def test_disabled_service_cannot_be_rendered(
 def test_compose_respects_environment_file_boundary(
     monkeypatch: pytest.MonkeyPatch, environment_file: str
 ) -> None:
-    monkeypatch.setenv("GALADRIL_PLUGIN_ALLOWLIST", "utils")
+    monkeypatch.setenv("GALADRIL_PLUGIN_ALLOWLIST", "sensor")
     registry = PluginRegistry.discover()
-    assert ("utils", "email") in registry.services()
+    assert ("sensor", "listener") in registry.services()
 
     with pytest.raises(ValueError, match="Invalid deployment environment file"):
         compose_service(
             registry,
-            "utils",
-            "email",
+            "sensor",
+            "listener",
             image="registry/plugins@sha256:" + "a" * 64,
             environment_file=environment_file,
         )

@@ -6,7 +6,7 @@ import {
   extensionQuery,
   extensionSession,
   installExtensionShell,
-  utilsExtension,
+  mailboxExtension,
 } from "./extension-fixture.ts";
 import { record, text, parseObject } from "../shared/records.ts";
 import { expect, type Page } from "@playwright/test";
@@ -16,7 +16,7 @@ import AxeBuilder from "@axe-core/playwright";
 test("account settings show the saved document profile and edit one row", async ({
   page,
 }, testInfo) => {
-  const release = await utilsExtension();
+  const release = mailboxExtension();
   let profile = {
     revision: 7,
     firstName: "Camille",
@@ -223,7 +223,7 @@ const installMailFixture = async (page: Page) => {
   await page.route("**/auth/session", (route) =>
     route.fulfill({ json: extensionSession("tenant", "owner") }),
   );
-  return utilsExtension();
+  return mailboxExtension();
 };
 
 test("the registered mail consent callback preserves only the installed configuration route", async ({
@@ -335,7 +335,7 @@ test("the email wizard sends each approved operation after confirmation", async 
   const password = page.getByLabel("Password", { exact: true });
   await expect(password).toHaveValue("");
   await expect(
-    page.getByText("utils.input.email", { exact: true }).last(),
+    page.getByText("survey.input.mailbox", { exact: true }).last(),
   ).toBeVisible();
   await page
     .getByRole("textbox", { name: "Connection name", exact: true })
@@ -465,7 +465,7 @@ test("authorized mail settings rotate credentials without displaying stored secr
   const password = page.getByLabel("Password", { exact: true });
   await expect(password).toHaveValue("");
   await expect(
-    page.getByText("utils.input.email", { exact: true }).last(),
+    page.getByText("survey.input.mailbox", { exact: true }).last(),
   ).toBeVisible();
   await password.fill("replacement-password");
   expect(rotations).toHaveLength(0);
@@ -530,7 +530,7 @@ test("authorized mail settings rotate credentials without displaying stored secr
   });
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(
-    page.getByText("utils.input.email", { exact: true }).last(),
+    page.getByText("survey.input.mailbox", { exact: true }).last(),
   ).toBeVisible();
   expect(
     (await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa"]).analyze())
@@ -547,7 +547,7 @@ test("legacy email reference routes cannot trigger a mailbox operation", async (
 }) => {
   const reference = `GDR-${"B".repeat(32)}`;
   const operations: string[] = [];
-  const release = await utilsExtension();
+  const release = mailboxExtension();
   await installExtensionShell(page, /\/email\/GDR-[A-F0-9]{32}$/);
   await page.route("**/auth/session", (route) =>
     route.fulfill({ json: extensionSession("tenant", "reader") }),
