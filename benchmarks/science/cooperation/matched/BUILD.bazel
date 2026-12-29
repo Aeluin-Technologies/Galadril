@@ -25,3 +25,34 @@ py_test(
         "@pip//pydantic",
     ],
 )
+
+py_library(
+    name = "calibration",
+    testonly = True,
+    srcs = ["calibration.py"],
+    imports = ["../../.."],
+    visibility = ["//benchmarks/science/cooperation:__pkg__"],
+    deps = [
+        ":scores",
+        "//benchmarks/science/registers:collective",
+        "//benchmarks/science/registers:provider",
+        "//benchmarks/science/registers:triads",
+        "@pip//numpy",
+    ],
+)
+
+py_test(
+    name = "calibration_test",
+    size = "small",
+    srcs = ["calibration_test.py"],
+    data = ["requests.b64", "wire.b64"],
+    legacy_create_init = False,
+    deps = [
+        ":calibration",
+        "//benchmarks/science/allocation:generator",
+        "//benchmarks/science/cooperation:projection",
+        "//benchmarks/science/registers:collective",
+        "//benchmarks/science/registers:triads",
+        "@pip//pydantic",
+    ],
+)
