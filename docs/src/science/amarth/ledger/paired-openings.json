@@ -1,0 +1,31 @@
+{
+  "version": "paired-transcode/v1",
+  "source": "3fe2382473824a13385bb3214c2f9f3116e6c560",
+  "tree": "b16d4aa70d8df344e09a62639a1dd95a4339b712",
+  "ordered_openings": [
+    {
+      "phase": "protocol",
+      "sha256": {
+        "../bb/adapt-static.bbstatus": "6d5e87b1c22bef9d6f3842c08478cb591afd3a15a4988ecac11a2cc7480958ab",
+        "../bb/adapt-static/adapt_blind/digests.tsv": "6184de0248b35cac1ea9b7921d059a62875d8c42436a46c16d6286cafe98aef6",
+        "../bb/adapt-static/adapt_fit/digests.tsv": "9cc4adae4405aaa07fb7df9bb6d5a10578d5e44fa7f13aced01dc14a5123cae6",
+        "../integration/benchmarks/science/cooperation/ADAPTIVE.md": "f7243c3c7a4ead3ddbe1b735e7597ae603749d613f7a23b0b58dbe00537d7aaf",
+        "../integration/benchmarks/science/cooperation/adapt_policy.py": "633b668e9b4483e0a5f338f047822b3a3d8857c759018af16ec17df1ebd18580",
+        "adapt-control.py": "9ea28042638e7508d4f3b4de37fbbe02f796585a9f00ef6478dd0c47569bad60",
+        "adapt-generate/generate.py": "83fdf497a8a1cc6530054270e131ef5e201d38c2737df6adbe68b1a6e9da7987",
+        "adapt-generate/generate_test.py": "7d4b5450b5d7b2c953e6bf02e1e7112bffea361ebf665b88b2c1e0374c0e4beb",
+        "adapt-grade/check_release.py": "eaffe12fc04bca9d5f5d07a7770bb2c05bba01c8566619780e66dd4236e8b31c",
+        "adapt-grade/companion.py": "cd36ccca6d5344b720d8c29d526df8f58b0988a39a9f99177af4500ab52c6153",
+        "adapt-grade/companion_test.py": "71519ca25966e6a136ef7f8b2fae7b82f78ce6b3303e3bb702a2bc983656973f",
+        "adapt-grade/grade.py": "f4492e120076b5d4f641e65539f3599f6d9f1b38790896e51af1694a24c27e91",
+        "adapt-grade/grade_test.py": "d841314317b2622665383d8dbded3bf0a89182560f2cbc304d7df4f338294f1a",
+        "adapt-grade/release.py": "90310e52e7df6c1f074f05396bad41fa017d1ebdcff70792c5d3d4bb073cdd86",
+        "adapt-grade/release_test.py": "32c7c3deac6aae80ddad4c235a4dc6ecb77cac3e1ff0bb3f02d59c8c536ab111",
+        "adapt-grade/verify_grade.py": "758801d7c60bcc0bfe13939662adde1738ef244e57a3b5d083b38c03dc56c912",
+        "adapt-grade/verify_policy.py": "3547ce989308fa9514881f2224398f2d14e274f7214a69e4dd257e66105d4a8b",
+        "adapt-grade/verify_posterior.py": "d8a40bddbc17ea4df86eb7717c09e7477d7eaab3af2242d1f28c86b710acbdfe",
+        "paired/custody/seed": "28f594311d9a009add6e92852e21430b2131cdf3f4de256fe0e991f49ca4d2b4"
+      }
+    }
+  ]
+}
