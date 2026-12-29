@@ -1644,6 +1644,51 @@ def test_causal_result_requires_the_same_command_and_analysis(
             AssertionError, match="Amarth evidence does not match"
         ):
             exact_result()
+        reason = "insufficient_temporal_support"
+        skip = {
+            "status": "skipped",
+            "cache_key": "completed-analysis",
+            "reason": reason,
+        }
+        database.execute(
+            "UPDATE causal_runs SET status = 'skipped', result_summary = ? WHERE cache_key = ?",
+            (
+                json.dumps(
+                    {
+                        "gol_value": {**skip, "target": target},
+                        "gol_receipt": "fixture",
+                    }
+                ),
+                "completed-analysis",
+            ),
+        )
+        with pytest.raises(AssertionError, match="skip evidence differs"):
+            exact_result()
+        database.execute(
+            "UPDATE pipeline_executions SET result = json_set(result, '$.output.data', json(?)) "
+            "WHERE tenant_id = ? AND command_id = ?",
+            (json.dumps(skip), tenant, command),
+        )
+        with pytest.raises(e2e_clients.CausalSkipped, match=reason):
+            exact_result()
+        with pytest.raises(AssertionError, match="Unexpected Amarth"):
+            e2e_clients.CausalSkipped("completed-analysis", "unknown")
+
+        database.execute(
+            "UPDATE causal_runs SET status = 'success', result_summary = ? WHERE cache_key = ?",
+            (summary("completed-analysis", 30), "completed-analysis"),
+        )
+        with pytest.raises(AssertionError, match="abstention"):
+            exact_result()
+        with pytest.raises(AssertionError, match="abstention"):
+            asyncio.run(e2e_clients.read_causal_state(entity_id))
+        database.execute(
+            "UPDATE pipeline_executions SET result = json_set(result, '$.output.data.reason', ?) "
+            "WHERE tenant_id = ? AND command_id = ?",
+            ("cache_hit", tenant, command),
+        )
+        assert exact_result() == outcome
+
         database.execute(
             "DELETE FROM causal_runs WHERE cache_key = ?",
             ("completed-analysis",),

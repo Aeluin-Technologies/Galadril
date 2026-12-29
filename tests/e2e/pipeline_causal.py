@@ -18,6 +18,7 @@ from clients import (
     OUTSIDER_ID,
     TENANT_ID,
     UPLOADER_ID,
+    CausalSkipped,
     GatewayClient,
     GraphQLOperationError,
     PipelineExecutionError,
@@ -167,7 +168,7 @@ async def run_causal_cohort(
             ),
             timeout_seconds=300.0,
             description="real Amarth causal analysis of Gateway-derived entity",
-            abort_on=(PipelineExecutionError,),
+            abort_on=(CausalSkipped, PipelineExecutionError),
         )
     async with capture_tempo_failure(_CAUSAL_TRACE_ID):
         lineage = await consume_lineage(
