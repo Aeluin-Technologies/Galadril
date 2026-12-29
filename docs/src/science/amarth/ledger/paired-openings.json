@@ -81,6 +81,19 @@
         "paired/fit-3.raw": "3eee700bfdf9082d00405a8b0279865ad482f03cfd23176013c0e46939c2ae33",
         "paired/fit-check.json": "201323629790d8e346f61990377c8e5b9f28613e661680da12d957622e3794c6"
       }
+    },
+    {
+      "phase": "estimates",
+      "sha256": {
+        "../bb/adapt-fit-0/adapt_fit/digests.tsv": "83b93f46d49b88a3f5fc248a9f811fe12f060fc55d007190e1cc2e9837be997b",
+        "../bb/adapt-fit-1/adapt_fit/digests.tsv": "18be81f6c7b0c4d0dfa9b850a0f897ee334ef673c2691c47dd5bdb65ea1ea043",
+        "../bb/adapt-fit-2/adapt_fit/digests.tsv": "b74617089ddae74bac1c1a3110f2d52235ad6fe6d30adca7e3fdd7368ebc0966",
+        "../bb/adapt-fit-3/adapt_fit/digests.tsv": "42842c1cfc3915fcbc8ddaadebfb0f1303ede7701a1f8bbf9259ef7cff5b92a3",
+        "paired/check-posteriors.json": "7b4fd208cb8cc3bf5e63151c4662f4520b2402d7a8e49462c851dd421e2d21d0",
+        "paired/cost-check.json": "c118f9a5c3d8f3ac78600126ca5f76f521f5c4565bff266e37b6e97d1489538b",
+        "paired/fit-receipts.json": "54c91c26d6565a3448844056b1dab8eab39c279d829a54c5359becefa2d81285",
+        "paired/results.jsonl": "1648beb37441a65c492fdbab0375113bd932d5e3288f7a53682ec77ee60b69d6"
+      }
     }
   ]
 }
