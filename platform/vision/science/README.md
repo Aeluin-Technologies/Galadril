@@ -34,3 +34,33 @@ host may compose a recovery. A controlled authority and an in-process sink
 can test the worker protocol, including refusals between calls. They cannot
 establish distributed revocation or durable external delivery. Those gates
 remain closed. No Gateway call occurs inside a PostgreSQL transaction.
+
+## Checkpoint and observed lineage
+
+Each local recovery handle starts with an empty observation history. A
+running envelope may precede the result. A staged completion or a replay
+can start directly with the result. Both paths must observe a checkpointed
+result followed by exactly one completed lineage envelope. Failure, a
+missing terminal observation and any out-of-order publication prevent a
+successful return.
+
+The observer compares the decoded result with the durable checkpointed
+wire under the authorized transaction. Only after that transaction commits
+may the local session remember its event key. The lineage check independently
+reconstructs the expected envelope from the admission and this key, including
+the original causation reference, attempt, correlation, step, attributes,
+destination and deterministic lineage key. Running has no output. Completion
+has exactly the observed result as output. An observation timestamp has to
+round-trip in the wire format but carries no proof of freshness.
+
+A refusal between result and lineage leaves the durable completed row in
+place. A new handle must restore the same checkpoint and pass both current
+authorizations again. The local observation sequence is discarded when the
+handle returns. It cannot certify delivery, revoke an earlier result, or
+make the two checks one transaction.
+
+The `vision_test` suite includes a literal causal envelope and independent
+changes to the references, scope, attempt and transport metadata. The
+`atomic_test` suite checks denial at terminal lineage after a result check,
+then restoration without issuing another checkpoint. Its authority and
+Gateway port are controlled fixtures.
