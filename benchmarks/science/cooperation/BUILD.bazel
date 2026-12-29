@@ -19,6 +19,7 @@ py_test(
 
 py_library(
     name = "projection",
+    visibility = ["//benchmarks/science/cooperation/batching:__pkg__"],
     testonly = True,
     srcs = ["projection.py"],
     imports = ["../.."],
@@ -53,6 +54,7 @@ _ENV = {
 
 py_library(
     name = "linker",
+    visibility = ["//benchmarks/science/cooperation/batching:__pkg__"],
     testonly = True,
     srcs = ["linker.py"],
     data = [
