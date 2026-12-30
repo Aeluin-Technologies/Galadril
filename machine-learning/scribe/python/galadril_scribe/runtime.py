@@ -155,8 +155,13 @@ from galadril_scribe.teams import (
     TeamRegistry,
     TeamReports,
     WorkflowSkill,
+    defers_references,
 )
-from galadril_scribe.workflow_execution import ReviewRelease, WorkflowExecutor
+from galadril_scribe.workflow_execution import (
+    ReviewRelease,
+    SkillReferences,
+    WorkflowExecutor,
+)
 from galadril_scribe.workflows import (
     Consumption,
     StateAccess,
@@ -2341,6 +2346,34 @@ class Runtime:
                                 "[Report title](#report-REPORT_ID), replacing REPORT_ID with its exact report_id. "
                                 "Never cite internal agent identifiers as references. Cite original external sources alongside the report when available."
                             )
+                    deferred: tuple[str, ...] = ()
+                    if (
+                        workflow is not None
+                        and team is not None
+                        and defers_references(workflow)
+                    ):
+                        deferred = self.teams.reference_scope(
+                            team,
+                            self.capabilities,
+                            request.execution_context,
+                            workflow.skill_ids,
+                        )
+                        if (
+                            deferred
+                            and self.settings.models[alias].provider
+                            != "registry"
+                        ):
+                            reader = SkillReferences(
+                                self.teams,
+                                self.capabilities,
+                                request.execution_context,
+                                deferred,
+                            )
+                            orchestrator_tools.append(
+                                FunctionToolset(
+                                    tools=[reader.read_skill_reference]
+                                )
+                            )
                     coordination = unique_blocks(
                         (
                             *(
@@ -2348,6 +2381,7 @@ class Runtime:
                                     team,
                                     self.capabilities,
                                     request.execution_context,
+                                    deferred=deferred,
                                 )
                                 if team is not None
                                 else ()

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import TYPE_CHECKING, Annotated
+from typing import TYPE_CHECKING, Annotated, Protocol, runtime_checkable
 
 from galadril_pipeline.capabilities import (
     Capability,
@@ -17,6 +17,22 @@ from pydantic_ai.capabilities import Capability as NativeCapability
 
 if TYPE_CHECKING:
     from galadril_scribe.dependencies import Dependencies
+
+
+@runtime_checkable
+class DeferredReferences(Protocol):
+    """Opt in only when all mandatory guidance is in the primary text."""
+
+    @property
+    def defer_skill_references(self) -> bool: ...
+
+
+def defers_references(workflow: object) -> bool:
+    """Keep legacy workflows eager until the plugin declares compact primaries."""
+    return (
+        isinstance(workflow, DeferredReferences)
+        and workflow.defer_skill_references is True
+    )
 
 
 class AgentDefinition(BaseModel):
@@ -270,13 +286,13 @@ class TeamRegistry:
             for key in identifiers
         )
 
-    def orchestrator_instructions(
+    def coordinator_ids(
         self,
         team: TeamDefinition,
         catalog: CapabilityCatalog,
         execution_context: str | None,
     ) -> tuple[str, ...]:
-        """Load coordination only from plugins contributing selected workers."""
+        """Resolve coordination only from plugins contributing selected workers."""
         plugins = {
             self._skills[identifier].capability.plugin_id
             for member in team.agents
@@ -284,7 +300,7 @@ class TeamRegistry:
             if identifier in self._skills
         }
         return tuple(
-            skill.instructions
+            skill.capability.id
             for skill in self._skills.values()
             if skill.capability.plugin_id in plugins
             and skill.capability.execution_profile.role == "orchestrator"
@@ -292,6 +308,42 @@ class TeamRegistry:
                 skill.capability.id, execution_context
             )
         )
+
+    def orchestrator_instructions(
+        self,
+        team: TeamDefinition,
+        catalog: CapabilityCatalog,
+        execution_context: str | None,
+        *,
+        deferred: tuple[str, ...] = (),
+    ) -> tuple[str, ...]:
+        """Only opted-in skills may omit their registered appendices."""
+        return tuple(
+            self.instructions(
+                (key,),
+                catalog,
+                execution_context,
+                include_references=key not in deferred,
+            )
+            for key in self.coordinator_ids(team, catalog, execution_context)
+        )
+
+    def reference_scope(
+        self,
+        team: TeamDefinition,
+        catalog: CapabilityCatalog,
+        context: str | None,
+        workflow_skills: tuple[str, ...],
+    ) -> tuple[str, ...]:
+        """Intersect the active workflow with visible skills, excluding sealed reviews."""
+        assigned = {
+            key
+            for member in team.agents
+            if not self.sealed_member(member)
+            for key in member.skill_ids
+        }
+        assigned.update(self.coordinator_ids(team, catalog, context))
+        return tuple(key for key in workflow_skills if key in assigned)
 
     def skills(
         self, identifiers: tuple[str, ...]

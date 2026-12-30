@@ -38,7 +38,11 @@ from galadril_scribe.teams import (
     AgentDefinition,
     TeamDefinition,
 )
-from galadril_scribe.workflow_execution import TaskScope, WorkflowExecutor
+from galadril_scribe.workflow_execution import (
+    SkillReferences,
+    TaskScope,
+    WorkflowExecutor,
+)
 from galadril_scribe.workflows import (
     Question,
     TaskCheckpoint,
@@ -593,6 +597,25 @@ class CabinetTransportTest(unittest.IsolatedAsyncioTestCase):
             "# Raisonnement juridique et prose contentieuse",
         ):
             self.assertEqual(mission.count(header), 1, (role, header))
+        for requirement in (
+            "Barel",
+            "Cordière",
+            "Romieu",
+            "Blum",
+            "Hauriou",
+            "Danthony",
+            "L. 911-1",
+            "L. 911-2",
+            "seriously_supported",
+            "corroborated",
+        ):
+            self.assertIn(requirement, mission)
+        for appendix in (
+            "### Jean Lessi",
+            "The renumbering blind spot",
+            "FR.TA.JUGE_REFERES",
+        ):
+            self.assertNotIn(appendix, mission)
         self.assertNotIn("# Composer avec recoursadmin.cls", mission)
         if role.endswith("_refere_suspension"):
             self.assertIn("# Référé-suspension", mission)
@@ -609,6 +632,7 @@ class CabinetTransportTest(unittest.IsolatedAsyncioTestCase):
         if role == "fixture":
             return ModelResponse(parts=[TextPart(self.draft)])
         if role in _ROLES | {"procedure"}:
+            self.assertIn("read_skill_reference", tools)
             self.assertIn("search_official_law", tools)
         return ModelResponse(parts=[TextPart(await self._answer(role, prompt))])
 
@@ -895,6 +919,40 @@ class CabinetTransportTest(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn(content, str(denied.exception))
                 self.assertNotIn(content, str(self.activities))
         self.assertEqual(self.calls, {"fixture": 3})
+
+    async def test_reference_reads_are_bounded_and_scoped(self) -> None:
+        context = "contentieux_administratif.administratif"
+        prefix = "contentieux_administratif.skill."
+        teams = self.runtime.teams
+        workflow = self.extensions.workflow(_SELECTION)
+        if workflow is None:
+            self.fail("Missing application workflow")
+        admitted = teams.reference_scope(
+            self.team, self.runtime.capabilities, context, workflow.skill_ids
+        )
+        self.assertIn(prefix + "raisonnement", admitted)
+        self.assertNotIn(prefix + "partie-adverse", admitted)
+        self.assertNotIn(prefix + "jurisprudence", admitted)
+        reader = SkillReferences(
+            teams, self.runtime.capabilities, context, admitted
+        )
+        for term in ("Jean Lessi", "The renumbering blind spot"):
+            result = await reader.read_skill_reference(term)
+            text = result.get("text")
+            if not isinstance(text, str):
+                self.fail("Missing targeted reference")
+            self.assertIn(term, text)
+            self.assertLessEqual(len(text), 1600)
+        for term in ("FR.TA.JUGE_REFERES", "Jean.*Lessi", "", "a" * 97):
+            self.assertEqual(
+                await reader.read_skill_reference(term),
+                {"status": "unavailable"},
+            )
+        denied = SkillReferences(
+            teams, self.runtime.capabilities, None, admitted
+        )
+        with self.assertRaises(ValueError):
+            await denied.read_skill_reference("Jean Lessi")
 
     async def test_native_workers_select_one_route_and_preserve_scope(
         self,

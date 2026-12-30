@@ -22,7 +22,11 @@ from galadril_scribe.context_budget import ContextBudget
 from galadril_scribe.contracts import Attachment, ProjectedPdf, RunRequest
 from galadril_scribe.dependencies import Dependencies
 from galadril_scribe.media import StorageMedia
-from galadril_scribe.teams import AgentDefinition, TeamRegistry
+from galadril_scribe.teams import (
+    AgentDefinition,
+    TeamRegistry,
+    defers_references,
+)
 from galadril_scribe.workflows import (
     PdfReviewMode,
     ProviderDeferred,
@@ -138,6 +142,48 @@ class ArtifactReader:
         }
 
 
+@dataclass(frozen=True, slots=True, repr=False)
+class SkillReferences:
+    """Search packaged appendices within an already admitted mission only."""
+
+    teams: TeamRegistry
+    catalog: CapabilityCatalog
+    context: str | None
+    identifiers: tuple[str, ...]
+
+    async def read_skill_reference(
+        self, term: str, offset: int = 0
+    ) -> dict[str, JsonValue]:
+        """Find a literal term in the assigned skill references. Continue with next_offset."""
+        term = term.strip()
+        if not 2 <= len(term) <= 96 or not 0 <= offset < 262144:
+            return {"status": "unavailable"}
+        pattern = re.compile(re.escape(term), re.IGNORECASE)
+        base = 0
+        for identifier in self.identifiers:
+            complete = self.teams.instructions(
+                (identifier,), self.catalog, self.context
+            )
+            primary = self.teams.instructions(
+                (identifier,),
+                self.catalog,
+                self.context,
+                include_references=False,
+            )
+            appendix = complete[len(primary) :]
+            match = pattern.search(appendix, max(0, offset - base))
+            if match:
+                start = max(0, match.start() - 320)
+                end = min(len(appendix), start + 1600)
+                return {
+                    "skill": identifier,
+                    "text": appendix[start:end],
+                    "next_offset": base + end,
+                }
+            base += len(appendix)
+        return {"status": "unavailable"}
+
+
 @dataclass(slots=True, kw_only=True, repr=False)
 class TaskScope:
     """Host-admitted instructions and evidence shared by both execution adapters."""
@@ -187,7 +233,10 @@ class TaskScope:
         if spec.question and spec.question.bind(self.workflow.workers) != spec:
             raise ValueError("Invalid worker delegation")
         mission = self.teams.instructions(
-            spec.skill_ids, self.catalog, self.request.execution_context
+            spec.skill_ids,
+            self.catalog,
+            self.request.execution_context,
+            include_references=not defers_references(self.workflow),
         )
         member = AgentDefinition(
             id=spec.id, mission=mission[:8192], skill_ids=spec.skill_ids
@@ -259,6 +308,15 @@ class TaskScope:
         sources = tuple(request.attachments[index] for index in spec.evidence)
         scope = (
             "workflow-v2",
+            *(
+                (
+                    self.teams.instructions(
+                        spec.skill_ids, self.catalog, request.execution_context
+                    ),
+                )
+                if defers_references(self.workflow)
+                else ()
+            ),
             self.team_id,
             request.execution_context,
             request.tool_ids,
@@ -354,6 +412,14 @@ class WorkflowExecutor(TaskScope):
         ]
         if self._restricted(spec):
             return tools
+        if defers_references(self.workflow):
+            reader = SkillReferences(
+                self.teams,
+                self.catalog,
+                self.request.execution_context,
+                spec.skill_ids,
+            )
+            tools.append(FunctionToolset(tools=[reader.read_skill_reference]))
         tools.append(self.base_tools)
         if spec.question is None or spec.role in self.workflow.research_workers:
             tools.append(self.workflow.research_factory())
