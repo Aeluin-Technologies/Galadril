@@ -209,7 +209,12 @@ rust_test(
 rust_test(
     name = "registry_test",
     crate = ":registry",
-    compile_data = glob(["tests/unit/**/*.rs"]) + ["//infrastructure/gol:ingestion", "//schemas:avro_schema"],
+    compile_data = glob(["tests/unit/**/*.rs"]) + [
+        "//infrastructure/gol:ingestion",
+        "//platform/plugin_sdk/examples:science/plugin.json",
+        "//platform/plugin_sdk/examples:science/weather.gol",
+        "//schemas:avro_schema",
+    ],
     proc_macro_deps = all_crate_deps(proc_macro = True),
     deps = all_crate_deps(normal_dev = True),
 )

@@ -1,3 +1,4 @@
+import { compareRuns } from "../app/utils/analytics/study.ts";
 import {
   knowledgeSelector,
   previousProof,
@@ -1298,4 +1299,89 @@ test("a saved proof follows only one correction of the exact source and record",
     { revision: 9 },
   ])
     assert.equal(previousProof(saved, { ...root, ...change }), undefined);
+});
+
+test("approved comparative studies require complete bilingual aligned runs", () => {
+  const title = { en: "Rain", fr: "Pluie" };
+  const run = { id: "dry", name: title, note: title, values: [0, 1] };
+  const study = {
+    id: "weather",
+    title,
+    context: title,
+    assumptions: title,
+    uncertainty: title,
+    source: title,
+    unit: title,
+    periods: ["A", "B"],
+    runs: [run, { ...run, id: "wet", name: { en: "Wet", fr: "Humide" } }],
+  };
+  const parse = (patch: object, entry: object = {}) =>
+    parseExtensionUi([
+      {
+        ...neutral,
+        frontend: {
+          ...neutral.frontend,
+          entries: [
+            {
+              id: "station",
+              title: "Station",
+              kind: "page",
+              studies: [{ ...study, ...patch }],
+              ...entry,
+            },
+          ],
+        },
+      },
+    ]);
+  assert.equal(parse({}).length, 1);
+  assert.equal(parse({}, { action: "save" }).length, 0);
+  for (const patch of [
+    { title: { en: "Only" } },
+    { title: { ...title, fr: "<svg>" } },
+    { unit: { ...title, en: "https://example.org" } },
+    { periods: ["A", "A"] },
+    { runs: [run, run] },
+    { execute: "alert()" },
+  ]) {
+    assert.deepEqual(parse(patch), []);
+  }
+  for (const values of [
+    [],
+    [1],
+    [1, 2, 3],
+    [1, Number.NaN],
+    [1, null],
+    [1, "1"],
+    [false, 2],
+  ]) {
+    assert.deepEqual(parse({ runs: [{ ...run, values }] }), []);
+  }
+});
+
+test("a linear draft edits only the chosen run within the declared range", () => {
+  const title = { en: "Rain", fr: "Pluie" };
+  const data = {
+    id: "sky",
+    title,
+    context: title,
+    unit: title,
+    assumptions: title,
+    source: title,
+    uncertainty: title,
+    linear: true,
+    details: [],
+    periods: ["A", "B"],
+    runs: [
+      { id: "a", name: title, note: title, values: [0, 1] },
+      { id: "b", name: title, note: title, values: [3, 2] },
+    ],
+  };
+  for (let step = -20; step <= 20; step++) {
+    const actual = compareRuns(data, "a", "b", step / 10);
+    assert.equal(actual?.rows[1]?.difference, step / 5 - 1);
+  }
+  for (const factor of [NaN, Infinity, -2.01, 2.01, "1", null])
+    assert.equal(compareRuns(data, "a", "b", factor), undefined);
+  assert.equal(compareRuns({ ...data, linear: false }, "a", "b", 0), undefined);
+  assert.equal(compareRuns(data, "a", "c", 1), undefined);
 });

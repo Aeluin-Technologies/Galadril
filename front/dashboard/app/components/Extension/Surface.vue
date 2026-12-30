@@ -449,6 +449,7 @@ const submit = async () => {
             <bdi>{{ entry.description }}</bdi>
           </p>
         </header>
+        <LazyExtensionStudies v-if="entry.studies" :studies="entry.studies" />
         <template v-if="current">
           <div v-if="steps.length > 1" class="studio-extension-progress">
             <p role="status" class="studio-extension-description">

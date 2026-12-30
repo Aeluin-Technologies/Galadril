@@ -1,14 +1,20 @@
 # GOL in Galadril
 
-[The GOL project](https://github.com/Aeluin-Technologies/GOL/blob/e27d955f0ba812b97ff6047ca79a2f8abc5fe3ac/README.md) maintains the [language specification](https://github.com/Aeluin-Technologies/GOL/blob/e27d955f0ba812b97ff6047ca79a2f8abc5fe3ac/docs/specification.md),
+[The GOL project](https://github.com/Aeluin-Technologies/GOL/blob/615ddd2f99bf76baa701cb89a7366b8d6f3de1ff/README.md) maintains the [language specification](https://github.com/Aeluin-Technologies/GOL/blob/615ddd2f99bf76baa701cb89a7366b8d6f3de1ff/docs/specification.md),
 compiler, authorization kernel, verified archive reader and projection SDK.
 The historical Rust name `galadril-ontology` remains stable.
-The host pins [merged revision e27d955](https://github.com/Aeluin-Technologies/GOL/commit/e27d955f0ba812b97ff6047ca79a2f8abc5fe3ac)
-after [release 0.3.0](https://github.com/Aeluin-Technologies/GOL/tree/v0.3.0).
-The crate version remains 0.3.0. [Upstream CI](https://github.com/Aeluin-Technologies/GOL/actions/runs/51983696357)
-covers the identical source tree at [d53d82c](https://github.com/Aeluin-Technologies/GOL/commit/d53d82c69cd9cca5135d4db4e8500e8c621ecb47). The optional [scientific contracts](https://github.com/Aeluin-Technologies/GOL/blob/e27d955f0ba812b97ff6047ca79a2f8abc5fe3ac/docs/knowledge-standard.md)
-require separate host approval. The pin alone never admits a result.
-See [flow proofs](https://github.com/Aeluin-Technologies/GOL/blob/e27d955f0ba812b97ff6047ca79a2f8abc5fe3ac/docs/proof-model.md)
+The host pins [revision 615ddd2](https://github.com/Aeluin-Technologies/GOL/commit/615ddd2f99bf76baa701cb89a7366b8d6f3de1ff)
+for the [scalar scientific composition profile](https://github.com/Aeluin-Technologies/GOL/blob/615ddd2f99bf76baa701cb89a7366b8d6f3de1ff/docs/scientific.md).
+The crate still reports 0.3.0. Use the commit and archive digest for identity.
+Read the [proof boundary](https://github.com/Aeluin-Technologies/GOL/blob/615ddd2f99bf76baa701cb89a7366b8d6f3de1ff/docs/scientific-proofs.md)
+alongside [Registry admission](../../../platform/registry/README.md).
+The compiler checks the effective contributions. Host admission, execution
+of an approved numerical implementation and empirical acceptance are distinct.
+The [SDK](../../../platform/plugin_sdk/README.md#scientific-proposals) exposes
+scoped selection. [Vision](../../../platform/vision/execution_adapter/README.md)
+qualifies a worker protocol and [Amarth](../../../platform/amarth/COOPERATION.md)
+retains alternatives and proposes bounded follow-ups.
+See [flow proofs](https://github.com/Aeluin-Technologies/GOL/blob/615ddd2f99bf76baa701cb89a7366b8d6f3de1ff/docs/proof-model.md)
 and [command recovery](gol-command-invariants.md). The extraction evidence
 below covers the earlier 0.1.1 release.
 
@@ -23,7 +29,7 @@ stores use cold decoding. Every read still verifies the pin and bytes.
 Permissions, computed labels and authorization decisions stay outside this
 cache.
 
-The native [GOLC v2 profiles](https://github.com/Aeluin-Technologies/GOL/blob/e27d955f0ba812b97ff6047ca79a2f8abc5fe3ac/docs/knowledge-archive.md)
+The native [GOLC v2 profiles](https://github.com/Aeluin-Technologies/GOL/blob/615ddd2f99bf76baa701cb89a7366b8d6f3de1ff/docs/knowledge-archive.md)
 bind typed schemas, finite rules and action-level composition plans. Published
 v1 archives retain their interpretation. Recompile sources and rebind deployments
 under the [new authority](gol-runtime-effects.md#registry-upgrade). See the

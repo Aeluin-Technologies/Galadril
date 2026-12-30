@@ -1300,6 +1300,15 @@
           "title": "Steps",
           "type": "array"
         },
+        "studies": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/FrontendStudy"
+          },
+          "maxItems": 24,
+          "title": "Studies",
+          "type": "array"
+        },
         "target": {
           "anyOf": [
             {
@@ -1628,6 +1637,79 @@
         "title"
       ],
       "title": "FrontendStep",
+      "type": "object"
+    },
+    "FrontendStudy": {
+      "additionalProperties": false,
+      "description": "Release-owned reference data. A linear response permits signed scaling by at most two.",
+      "properties": {
+        "assumptions": {
+          "$ref": "#/$defs/StudyText"
+        },
+        "context": {
+          "$ref": "#/$defs/StudyText"
+        },
+        "details": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/StudyDetail"
+          },
+          "maxItems": 16,
+          "title": "Details",
+          "type": "array"
+        },
+        "id": {
+          "$ref": "#/$defs/FrontendIdentifier"
+        },
+        "linear": {
+          "default": false,
+          "title": "Linear",
+          "type": "boolean"
+        },
+        "periods": {
+          "items": {
+            "pattern": "^[A-Za-z0-9+._/-]{1,32}$",
+            "type": "string"
+          },
+          "maxItems": 64,
+          "minItems": 1,
+          "title": "Periods",
+          "type": "array"
+        },
+        "runs": {
+          "items": {
+            "$ref": "#/$defs/StudyRun"
+          },
+          "maxItems": 12,
+          "minItems": 1,
+          "title": "Runs",
+          "type": "array"
+        },
+        "source": {
+          "$ref": "#/$defs/StudyText"
+        },
+        "title": {
+          "$ref": "#/$defs/StudyText"
+        },
+        "uncertainty": {
+          "$ref": "#/$defs/StudyText"
+        },
+        "unit": {
+          "$ref": "#/$defs/StudyText"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "context",
+        "assumptions",
+        "uncertainty",
+        "unit",
+        "source",
+        "periods",
+        "runs"
+      ],
+      "title": "FrontendStudy",
       "type": "object"
     },
     "GolPackageManifest": {
@@ -2113,6 +2195,82 @@
     "SourceReference": {
       "pattern": "^[a-z][a-z0-9_-]{0,62}$",
       "type": "string"
+    },
+    "StudyDetail": {
+      "additionalProperties": false,
+      "description": "One comparable specification field, in the same order as the runs.",
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/StudyText"
+        },
+        "values": {
+          "items": {
+            "$ref": "#/$defs/StudyText"
+          },
+          "maxItems": 12,
+          "minItems": 1,
+          "title": "Values",
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "values"
+      ],
+      "title": "StudyDetail",
+      "type": "object"
+    },
+    "StudyRun": {
+      "additionalProperties": false,
+      "description": "One approved numeric trajectory, in the study's common unit and calendar.",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/FrontendIdentifier"
+        },
+        "name": {
+          "$ref": "#/$defs/StudyText"
+        },
+        "note": {
+          "$ref": "#/$defs/StudyText"
+        },
+        "values": {
+          "items": {
+            "$ref": "#/$defs/Number",
+            "ge": -1000000000000.0,
+            "le": 1000000000000.0
+          },
+          "maxItems": 64,
+          "minItems": 1,
+          "title": "Values",
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "note",
+        "values"
+      ],
+      "title": "StudyRun",
+      "type": "object"
+    },
+    "StudyText": {
+      "additionalProperties": false,
+      "description": "Paired plain-language text in the two supported Studio locales.",
+      "properties": {
+        "en": {
+          "$ref": "#/$defs/Description"
+        },
+        "fr": {
+          "$ref": "#/$defs/Description"
+        }
+      },
+      "required": [
+        "en",
+        "fr"
+      ],
+      "title": "StudyText",
+      "type": "object"
     },
     "Unit": {
       "maxLength": 32,

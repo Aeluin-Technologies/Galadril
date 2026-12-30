@@ -103,7 +103,7 @@ fn valid_symbol_selector(value: &str) -> bool {
         symbol.split('.').all(valid_gol_name)
 }
 
-fn valid_gol_name(name: &str) -> bool {
+pub(super) fn valid_gol_name(name: &str) -> bool {
     let mut bytes = name.bytes();
     bytes
         .next()

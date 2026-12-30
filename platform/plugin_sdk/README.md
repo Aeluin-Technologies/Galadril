@@ -15,6 +15,30 @@ Declare source field mappings, dimensions, measures and visualization kinds.
 Studio supplies data selectors under the current actor's authority.
 The package round-trip and validation tests run in `//plugins/tests:frontend_contract_test`.
 
+## Release studies
+
+A `FrontendEntry` of kind `page` can carry up to 24 `FrontendStudy` objects
+from [the frontend module](src/galadril_plugin_sdk/frontend.py). Use a dedicated
+page with no actions, children, fields, layout, steps or results. Only include
+public release material. Anyone with the package can inspect it. Studio lists
+activated concrete study routes in the command palette under the current
+actor’s authority. It uses the approved route and a local `study` identifier.
+
+Each study pairs English and French context, assumptions, uncertainty, source
+and units. Use 1–64 unique, ordered period labels, with one finite value per
+period in each of 1–12 uniquely identified runs. Optional `StudyDetail`
+rows each carry one translated cell per run in the same order. Authors must
+keep time steps, populations and units comparable. Studio draws equally
+spaced trajectories and shows the signed difference B minus A. It makes
+no inference about causality, model equivalence or uncertainty.
+
+Keep `linear` false unless the output is a verified zero-intercept response
+to a single impulse. When true, the reader may multiply B by a signed factor
+from −2 through 2. Compare full solves across that range before release.
+The browser evaluates no expressions and cannot publish changes through
+this contract. The 64 KiB descriptor cap and activation checks still apply.
+Existing entries omit empty studies on serialization.
+
 ## Acquisition source contributions
 
 The [sample manifest](examples/acquisition/plugin.json) declares an inert
@@ -294,3 +318,78 @@ Export the projection from the exact SDK version under review. Serialize
 Review compatibility before changing the versioned projection and run
 `//platform/plugin_sdk:wire_schema_test` on BuildBuddy. Supply verified
 bytes to consumers together with the SDK wheel.
+
+## Scientific proposals
+
+The [weather manifest](examples/science/plugin.json) and its
+[GOL package](examples/science/weather.gol) describe a one-period persistence
+forecast. Place both in `galadril_plugins/weather/` in an external wheel.
+Add the following `handlers.py` there for the Python proposal worker.
+
+```python
+from galadril_plugin_sdk import ProposalHandler
+from pydantic import JsonValue
+
+
+async def propose(
+    data: JsonValue, parameters: dict[str, JsonValue]
+) -> dict[str, JsonValue]:
+    """Carry one nonnegative whole observation forward."""
+    if type(data) is not int or not 0 <= data < 2**64 or parameters:
+        raise ValueError("Expected one unsigned observation")
+    return {"value": data}
+
+
+handler: ProposalHandler = propose
+```
+
+Use the ordinary registered pipeline algorithm with an isolated `proposal`
+binding and closed output schema. Under its `parameters_schema` use exactly
+`type: object`, `additionalProperties: false` and the
+[`x-galadril-science` annotation](science-v1.schema.json). Its operation is
+a discovery label. The manifest ties the local target to exactly one required
+contract in a packaged ontology. Each dependency of that package must be
+pinned in the release. The SDK and Registry check the declaration. GOL
+compilation, publication and linking resolve actual definitions and effects.
+In particular, `contribute` cannot replace a model component on its own and
+`certify` does not prove a result.
+
+Discovery uses the capability catalog already visible to the caller.
+For example, given an authorized `catalog` and the matching approved release
+`manifest`, select a forecast and author its pipeline step as follows.
+
+```python
+from galadril_plugin_sdk import ScientificOperation, scientific_providers
+
+forecast = next(
+    entry for entry in scientific_providers(catalog)
+    if entry.operation is ScientificOperation.FORECAST
+    and entry.capability.id == "weather.forecast"
+    and entry.capability.plugin_version == manifest.version
+)
+step = manifest.scientific_step(
+    forecast.capability.id, step="predict", input_from=("rain",)
+)
+```
+
+The step pins the capability release and selects
+`weather.core::Forecast` for transfer. Projection v2 uses manual execution,
+zero retries and no business parameters. Supply the observation through the
+approved input projection. The host binds the immutable publication, GOL
+projection, worker artifact and output key separately. Only an approved
+worker can run the packaged implementation. Its output remains a proposal.
+Each subsequent effect requires host authorization under the active tenant.
+
+The annotation is language independent. The Python entry point above is
+specific to the Python worker. Another worker must independently implement
+the approved isolated invocation protocol and pass host qualification.
+The manifest cannot install an interpreter, select an endpoint, grant
+storage access or supply an executable command. Large samples belong in
+authorized storage behind a reviewed projection. This example only handles
+a scalar. It does not configure checkpointing, job scheduling or data access.
+
+Keep acquisition in `acquisition_sources`, model deployment in Model Registry,
+logical inference in `model_requirements`, and visualizations under `frontend`.
+Releases without the annotation retain their existing behavior. Exercise the
+example and rejection cases with `//platform/plugin_sdk:science_test`,
+`//plugins/tests:plugin_registry_test` and `//platform/registry:registry_test`.

@@ -29,3 +29,8 @@ py_test(
 )
 
 exports_files(["acquisition/plugin.json"], visibility = ["//platform/plugin_sdk:__pkg__"])
+
+exports_files(
+    ["science/plugin.json", "science/weather.gol"],
+    visibility = ["//platform/plugin_sdk:__pkg__", "//platform/registry:__pkg__"],
+)

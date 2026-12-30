@@ -56,3 +56,19 @@ py_test(
     data = ["manifest-v1.schema.json"],
     deps = [":plugin_sdk", "@pip//pydantic"],
 )
+
+exports_files(["science-v1.schema.json"])
+
+py_test(
+    name = "science_test",
+    srcs = ["science_test.py"],
+    data = [
+        "science-v1.schema.json",
+        "//platform/plugin_sdk/examples:science/plugin.json",
+    ],
+    deps = [
+        ":plugin_sdk",
+        "//platform/pipeline/src/galadril_pipeline",
+        "@pip//pydantic",
+    ],
+)

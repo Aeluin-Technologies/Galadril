@@ -1,0 +1,43 @@
+{
+  "id": "weather",
+  "version": "1.0.0",
+  "capabilities": [{
+    "id": "weather.forecast",
+    "plugin_id": "weather",
+    "plugin_version": "1.0.0",
+    "kind": "algorithm",
+    "targets": ["pipeline"],
+    "step_type": "algorithm",
+    "name": "Persistence forecast",
+    "description": "Carry the latest observation forward one period.",
+    "parameters_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "x-galadril-science": {
+        "operation": "forecast",
+        "ontology_id": "weather.core",
+        "target": "Forecast"
+      }
+    }
+  }],
+  "bindings": {
+    "weather.forecast": {
+      "proposal": "galadril_plugins.weather.handlers.propose",
+      "proposal_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {"value": {"type": "integer", "minimum": 0}},
+        "required": ["value"]
+      }
+    }
+  },
+  "ontologies": [{
+    "id": "weather.core",
+    "name": "Weather forecasts",
+    "version": "1.0.0",
+    "files": ["weather.gol"],
+    "contracts": {
+      "weather.forecast": {"mode": "required", "targets": ["weather.core::Forecast"]}
+    }
+  }]
+}

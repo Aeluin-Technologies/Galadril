@@ -24,7 +24,7 @@ from galadril_plugin_sdk import (
 )
 from galadril_plugin_sdk.approval import bind_ontology
 from galadril_plugin_sdk.contracts import HandlerFactory, StepHandler
-from pydantic import JsonValue
+from pydantic import JsonValue, TypeAdapter
 
 
 def _manifest(
@@ -329,6 +329,68 @@ def _proposal_manifest() -> dict[str, JsonValue]:
         }
     }
     return manifest
+
+
+def test_scientific_proposal_requires_exact_projection(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    manifest = _proposal_manifest()
+    capabilities = manifest["capabilities"]
+    assert isinstance(capabilities, list)
+    (capability,) = capabilities
+    assert isinstance(capability, dict)
+    capability["parameters_schema"] = {
+        "type": "object",
+        "additionalProperties": False,
+        "x-galadril-science": {
+            "operation": "diagnose",
+            "ontology_id": "geometry.core",
+            "target": "Count",
+        },
+    }
+    manifest["ontologies"] = [
+        {
+            "id": "geometry.core",
+            "name": "Geometry",
+            "version": "1.0.0",
+            "files": ["geometry.gol"],
+            "contracts": {
+                _PROPOSAL_ID: {
+                    "mode": "required",
+                    "targets": ["geometry.core::Count"],
+                }
+            },
+        }
+    ]
+    (tmp_path / "geometry.gol").write_text(
+        'ontology geometry.core version "1.0.0" { entity Count { field n: u64; } }',
+        encoding="utf-8",
+    )
+
+    def package(_name: str) -> Path:
+        return tmp_path
+
+    monkeypatch.setattr(module, "files", package)
+    registry = PluginRegistry.from_manifests([manifest])
+    step = TypeAdapter(dict[str, JsonValue]).validate_python(
+        PluginManifest.model_validate(manifest)
+        .scientific_step(_PROPOSAL_ID, step="measure", input_from=("input",))
+        .model_dump(mode="json", exclude_none=True)
+    )
+    registry.validate_pipeline(_model_definition(step))
+    rejected: tuple[dict[str, JsonValue], ...] = (
+        {},
+        {"gol_transfer_symbol_key": "geometry.core::Other"},
+        {
+            "gol_transfer_symbol_key": "geometry.core::Count",
+            "retry_policy": {"max_retries": 1},
+        },
+    )
+    for params in rejected:
+        with pytest.raises(ValueError, match="Scientific step"):
+            registry.validate_pipeline(
+                _model_definition({**step, "params": params})
+            )
 
 
 def test_proposal_resolves_only_the_exact_version_and_closed_shapes(

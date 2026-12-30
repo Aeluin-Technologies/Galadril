@@ -124,3 +124,88 @@ exit. Run it explicitly in the intended environment.
 ```sh
 bazel test --lockfile_mode=error //platform/vision/execution_adapter/tests:test_managed_ray
 ```
+
+## Private scientific qualification
+
+[QualificationSession](galadril_execution_adapter/qualification.py) drives one
+operator-provisioned guest over dedicated pipes. It uses Vision's version 1
+request and response records and the existing
+[proposal binding](../../proposal_worker/README.md). A guest may implement
+these records in any language. The host supplies every profile, entrypoint,
+resource limit, capability ID, release version, publication and artifact pin.
+
+| Environment | Owner and boundary |
+| --- | --- |
+| Development | The [test](tests/test_qualification.py) installs a fixture in the Python proposal worker and starts a [JavaScript guest](tests/square_guest.mjs) with the same input. It exercises transport and decisions with a controlled authority. Neither process proves confinement. |
+| Qualification | A trusted supervisor verifies the approved image and publication, supplies a fresh isolated generation and dedicated bounded pipes, imposes physical CPU and memory limits and retains the reservation until it attests exit. Keep credentials, network access, host paths and tenant storage outside the guest. The caller implements the live authority, snapshot and quarantine ports. |
+| Production execution | [Vision](../rust/src/remote_plugin.rs) uses the execution service and [sealed static binaries](../plugin_launcher/README.md). This adapter cannot register dynamic images there. Local and Ray retain their operator-installed scientific workers. Neither backend may import a plugin selected by a caller. |
+| Publication | Registry owns the immutable publication and GOL projection. The effect owner verifies current authority, schema, destination and provenance before committing an immutable output. A private proposal or an artifact hash grants no permission. |
+
+### Host protocol
+
+Pass a frozen, independently approved `Scope`, an asyncio stream reader with
+a 1 MiB limit, a private writer and an `Authority` to `QualificationSession`.
+The deadline uses the host event loop's absolute monotonic clock. The input
+digest covers the exact UTF-8 bytes supplied to `invoke`. The host parses these
+bytes as one JSON value with unique keys and finite numbers, then serializes
+that value inside the execution frame. Reusing the session is forbidden.
+
+Use one LF-terminated UTF-8 JSON record per exchange, at most 1 MiB before LF.
+The guest must flush each answer immediately. Requests and replies use
+`version=1` and the same integer `id`. Other output must stay off stdout.
+
+| ID | Operation | Expected outcome |
+| --- | --- | --- |
+| 1 | After `Authority.admit` accepts the reservation, send `start` with worker generation, profile and resources. | `ack` |
+| 2 | Send `load` for `no-model`. | `ack` |
+| 3 | Check `admit` again against the exact generation, live tenant grant, publication, GOL input and resource reservation. Only then send `execute` with entrypoint and input. | `result` containing a completed object proposal |
+| 4 | Send `destroy` to the same worker, then close the request pipe after acknowledgement. | `ack` followed by EOF |
+
+Example exchange at step 3, with illustrative pins:
+
+```json
+{"version":1,"id":3,"operation":{"type":"execute","worker":"generation-1","entrypoint":"square","input":{"plugin_binding":{"capability_id":"example.square","capability_version":"1.0.0","publication_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","artifact_sha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},"data":{"value":6},"parameters":{}}}}
+{"version":1,"id":3,"outcome":{"type":"result","output":{"type":"completed","output":{"proposal":{"square":36}}}}}
+```
+
+The trusted `Authority.release` receives the original scope and the serialized
+proposal after EOF. Require the exact approved output projection, live release
+permission, staged evidence where applicable and independent confirmation of
+physical exit. A guest acknowledgement cannot establish physical exit.
+The same-generation host must discard private staging after a refusal or
+timeout, including partial results. A cancelled call propagates cancellation.
+Quarantine unresolved generations. Never infer that a lost response permits
+redispatch, releases resources or advances a ledger.
+
+### Bulk input, results and checkpoint resume
+
+The optional `artifact` field directly inside data or proposal is reserved.
+Each direction supports one separately authorized snapshot per generation.
+The descriptor has `role` (`input`, `result` or `checkpoint`), `format`
+(`arrow_ipc`, `parquet` or `float64_le`), positive byte `size` up to 64 GiB
+and lowercase hexadecimal `sha256`. Use a smaller workload quota when needed.
+The trusted owner validates types, dimensions, schema and scientific metadata.
+The adapter verifies byte count and identity and checks binary64 alignment.
+
+* Input requires the exact descriptor in the scope and an `ArtifactChannel`.
+  The snapshot port reauthorizes each range. The first pass hashes the entire
+  input and records a digest per 1 MiB block. The second pass verifies each
+  block again before writing it. This costs two reads and retains at most
+  65,536 hashes. After receiving the execute frame, read exactly `size` bytes
+  from the dedicated input pipe before replying. Do not wait for EOF.
+* Output requires an independent `OutputLimit` and `OutputChannel`. Send the
+  result frame, then exactly the declared bytes on the separate output pipe
+  and close that pipe before waiting for destroy. The host stages consecutive
+  offsets privately under the same tenant and generation. It verifies the
+  digest and EOF before the final exchange. The stage must remain invisible
+  until the owner performs a separately authorized commit.
+* To resume, the owner must pin a verified immutable checkpoint in a new
+  reservation and authorize reading it. The adapter supplies the verified
+  bytes to the guest. Scientific continuation remains the guest's responsibility.
+  This is separate from the [Gateway effect checkpoint](../science/README.md).
+
+The qualification tests cover a 1,048,584-byte binary64 checkpoint in both
+directions, stale and changed bytes, foreign scope, missing bindings,
+revocation, deadlines, cancellation, bad frames and duplicate use. A live VM,
+production artifact store, authenticated remote Ray placement, scientific
+equivalence across engines and durable recovery require separate evidence.

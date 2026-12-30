@@ -173,6 +173,7 @@ impl Linked {
                 &package.plan,
                 &plan,
                 &package.flow,
+                &symbol_key(&package.anchor),
                 &package.guard,
             )?;
             publications.insert(

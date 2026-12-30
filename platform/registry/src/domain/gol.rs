@@ -2,6 +2,7 @@
 
 pub(crate) mod linkage;
 pub mod projection;
+pub(crate) mod scientific;
 mod source;
 
 use std::borrow::Cow;

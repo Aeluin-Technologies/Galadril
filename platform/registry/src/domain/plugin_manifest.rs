@@ -18,6 +18,8 @@ use crate::domain::gol::GolPackageOrigin;
 use crate::domain::ontology_binding::OntologyBinding;
 use crate::domain::source_plugin::SourceContribution;
 
+mod science;
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Manifest {
@@ -67,8 +69,7 @@ struct Capability {
     _origin: Option<CapabilityOrigin>,
     plugin_id: Option<String>,
     plugin_version: Option<String>,
-    #[serde(rename = "execution")]
-    _execution: Option<Execution>,
+    execution: Option<Execution>,
     compatibility: Option<Value>,
     execution_profile: Option<Value>,
     kind: CapabilityKind,
@@ -172,8 +173,7 @@ struct Ontology {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct OntologyContract {
-    #[serde(rename = "mode")]
-    _mode: Option<ContractMode>,
+    mode: Option<ContractMode>,
     #[serde(default)]
     targets: Vec<String>,
 }
@@ -196,6 +196,7 @@ pub(super) struct ManifestInventory {
     pub(super) plugin_id: String,
     pub(super) version: String,
     pub(super) capabilities: BTreeSet<String>,
+    pub(super) scientific_anchors: BTreeMap<String, String>,
     pub(super) external_contexts: BTreeMap<String, OntologyBinding>,
 }
 
@@ -204,11 +205,14 @@ pub(super) fn validate_manifest(
     files: &BTreeMap<String, String>,
 ) -> Result<ManifestInventory> {
     let manifest = Manifest::parse(manifest_text.as_bytes())?;
-    let external_contexts = manifest.validate(files)?;
+    let mut scientific_anchors = BTreeMap::new();
+    let external_contexts =
+        manifest.validate(files, &mut scientific_anchors)?;
     Ok(ManifestInventory {
         plugin_id: manifest.id,
         version: manifest.version,
         external_contexts,
+        scientific_anchors,
         capabilities: manifest
             .capabilities
             .into_iter()
@@ -260,6 +264,7 @@ impl Manifest {
     fn validate(
         &self,
         files: &BTreeMap<String, String>,
+        scientific_anchors: &mut BTreeMap<String, String>,
     ) -> Result<BTreeMap<String, OntologyBinding>> {
         let mut slots = BTreeSet::new();
         ensure!(
@@ -284,6 +289,9 @@ impl Manifest {
         let mut capabilities = BTreeSet::new();
         for item in &self.capabilities {
             item.validate(self, &prefix)?;
+            if let Some(key) = science::validate(item, self)? {
+                scientific_anchors.insert(item.id.clone(), key);
+            }
             ensure!(
                 capabilities.insert(item.id.as_str()),
                 "Repeated plugin capability"
