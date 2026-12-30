@@ -5,8 +5,10 @@ from itertools import product
 
 from business_references import (
     MandateItem,
+    SubmissionPoint,
     dump_mandate,
     parse_mandate,
+    public_discussion,
     resolve,
     review_annulment_requests,
     review_decisions,
@@ -88,7 +90,7 @@ class MandateReviewTest(unittest.TestCase):
         for change in (
             {"decisions": [_decision(0, "retain", "1")]},
             {"relief": _RELIEF},
-            {"mandate": []},
+            {"mandate": list[dict[str, str]]()},
             {"relief": ["de rejeter la requête"]},
         ):
             with self.assertRaises(ValueError):
@@ -283,6 +285,53 @@ class MandateReviewTest(unittest.TestCase):
         ):
             with self.assertRaises(ValueError):
                 parse_mandate(value)
+
+
+class ResponseProjectionTests(unittest.TestCase):
+    def test_internal_review_has_no_public_body_or_authorities(self) -> None:
+        reply = SubmissionPoint(
+            "answer", "Sur le rejet", "La preuve manque [a1].", (_FIRST,)
+        )
+        private = SubmissionPoint(
+            "internal", "Sur la réserve", "Vérifier le risque [a1].", (_SECOND,)
+        )
+        concession = SubmissionPoint(
+            "support",
+            "Sur la portée",
+            "La date est admise. La remise reste contestée.",
+            (),
+        )
+        for order in ((reply, private), (private, reply)):
+            output = public_discussion((*order, concession), _LABELS)
+            self.assertEqual(output.authorities, (_FIRST,))
+            self.assertNotIn(_SECOND, output.body)
+            self.assertNotIn("réserve", output.body)
+            self.assertNotIn("risque", output.body)
+            self.assertIn("La date est admise", output.body)
+            self.assertIn("La preuve manque", output.body)
+
+    def test_internal_citation_cannot_supply_a_public_source(self) -> None:
+        reply = SubmissionPoint(
+            "answer", "Sur le point décisif", "Une réponse seule.", ()
+        )
+        private = SubmissionPoint(
+            "internal", "Sur la réserve", "Analyse interne [a1].", (_SECOND,)
+        )
+        with self.assertRaises(ValueError):
+            public_discussion((reply, private), _LABELS)
+        with self.assertRaises(ValueError):
+            public_discussion((private,), _LABELS)
+
+    def test_requires_an_explicit_audience_and_distinct_prose(self) -> None:
+        reply = SubmissionPoint(
+            "answer", "Sur le refus", "Une réponse [a1].", (_FIRST,)
+        )
+        for use in ("", "hidden", "support", "internal"):
+            extra = SubmissionPoint(
+                use, "Sur un point", "Une  réponse [a1].", (_FIRST,)
+            )
+            with self.assertRaises(ValueError):
+                public_discussion((reply, extra), _LABELS)
 
 
 if __name__ == "__main__":

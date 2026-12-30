@@ -428,6 +428,67 @@ def _captioned(captions: object, used: dict[str, str]) -> dict[str, str]:
     return filed
 
 
+@dataclass(frozen=True, slots=True, repr=False)
+class SubmissionPoint:
+    """One position and its intended use, independent of evidentiary strength."""
+
+    use: str
+    heading: str
+    body: str
+    basis: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class PublicDiscussion:
+    """Text and ordered legal sources for the author’s public filing only."""
+
+    body: str
+    authorities: tuple[str, ...]
+
+
+def public_discussion(
+    points: tuple[SubmissionPoint, ...], labels: dict[str, str]
+) -> PublicDiscussion:
+    """Keep the internal review and its research out of the court-facing scope.
+
+    A concession can be part of a reply. Neither a concession nor an internal
+    risk review implies that a client has withdrawn a claim. Use the independent
+    mandate check for the disposition. Never trim prose to a page quota.
+    """
+    paragraphs: list[str] = []
+    authorities: dict[str, None] = {}
+    seen: set[str] = set()
+    for point in points:
+        if point.use not in ("answer", "support", "internal"):
+            raise ValueError("Unknown use of a position")
+        key = " ".join(point.body.casefold().split())
+        if not key or key in seen or any(k not in labels for k in point.basis):
+            raise ValueError("Unbound or duplicate position")
+        seen.add(key)
+        if point.use == "internal":
+            continue
+        heading = _prose(point.heading)
+        if "\n" in heading or "\r" in heading:
+            raise ValueError("Multiline heading")
+        if any(
+            tag in text
+            for text in (heading, point.body)
+            for tag in ("[[", "]]", "LEGIARTI", "CETATEXT", "JURITEXT")
+        ):
+            raise ValueError("Reserved reference syntax")
+        body = (
+            cite({"body": point.body, "basis": list(point.basis)}, labels)
+            if point.basis
+            else cite(point.body, None)
+        )
+        paragraphs.extend(("[moyen]" + heading, body))
+        for authority in point.basis:
+            authorities[authority] = None
+    if not authorities:
+        raise ValueError("Missing legal support for public submissions")
+    return PublicDiscussion("\n\n".join(paragraphs), tuple(authorities))
+
+
 def _exhibit_numbers(first_number: int, count: int) -> range:
     if type(first_number) is not int or not 1 <= first_number <= 9999:
         raise ValueError("Invalid first exhibit number")
