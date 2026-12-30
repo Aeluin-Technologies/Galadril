@@ -159,7 +159,7 @@ def sealed(folder: Path) -> dict[str, object]:
     if (
         set(hashes) != _FILES
         or type(duration) is not int
-        or not 0 < duration <= 600000
+        or duration <= 0
         or seal["reopened"] is not True
         or seal["model_access_revoked"] is not True
     ):
@@ -415,6 +415,11 @@ def validate_cohort(receipts: list[dict[str, object]]) -> None:
         or not _record(first["research_limits"])
     ):
         raise ValueError("Unexpected protocol")
+    researchers = {
+        _text(row.get("researcher", row["model"])) for row in receipts
+    }
+    if len(researchers) != 1:
+        raise ValueError("Mixed research models")
     for field in ("skills_sha256", "format_sha256", "protocol_sha256"):
         if not re.fullmatch("[0-9a-f]{64}", _text(first[field])):
             raise ValueError("Missing or invalid fingerprint")

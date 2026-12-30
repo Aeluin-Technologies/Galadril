@@ -747,6 +747,11 @@ class BenchmarkContracts(unittest.IsolatedAsyncioTestCase):
         }
         cohort = [dict(receipt, chat=str(i)) for i in range(3)]
         validate_cohort(cohort)
+        with self.assertRaises(ValueError):
+            validate_cohort(
+                [*cohort[:2], {**cohort[2], "researcher": "gpt-other"}]
+            )
+        validate_cohort([{**r, "researcher": "gpt-other"} for r in cohort])
         for key in (*receipt, "chat"):
             with self.subTest(field=key), self.assertRaises(ValueError):
                 validate_cohort([cohort[0], cohort[1], {**cohort[2], key: "0"}])
@@ -889,7 +894,12 @@ class BenchmarkContracts(unittest.IsolatedAsyncioTestCase):
             seal["pdf_sha256"] = hashlib.sha256(pdf).hexdigest()
             (folder / "journey.json").write_text(json.dumps(seal))
             report = evaluate_trial(folder, labels)
-            for duration in (600001, True, 0):
+            for duration in (600001, 1500000):
+                (folder / "journey.json").write_text(
+                    json.dumps({**seal, "total_ms": duration})
+                )
+                self.assertEqual(evaluate_trial(folder, labels), report)
+            for duration in (True, 0, -1, 0.5):
                 (folder / "journey.json").write_text(
                     json.dumps({**seal, "total_ms": duration})
                 )

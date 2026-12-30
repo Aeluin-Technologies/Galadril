@@ -1,6 +1,6 @@
 # Immutable interoperability examples. No install or activation actions.
 _fixture = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
-_baseline = "https://raw.githubusercontent.com/Aeluin-Technologies/plugins/04fef4beadd078640ab13f372aaf86f6de6d9e6e/qualification/v3/"
+_baseline = "https://raw.githubusercontent.com/Aeluin-Technologies/plugins/21fe06e489c58a3874b6aeee73e213aeb96b486e/qualification/v4/"
 
 _fixture(
     name = "extension_contracts",
@@ -32,7 +32,7 @@ _fixture(
     name = "application_contentieux_administratif",
     dev_dependency = True,
     urls = [_baseline + "galadril_plugin_contentieux_administratif-0.5.0-py3-none-any.whl"],
-    sha256 = "13caf4d70397b8d13aa664c912c3096edd60fded4e9060e3c28555f65b3878fc",
+    sha256 = "0fe67e061d481b7ef59e814b32c3a96d2f32af271185c73d49f4fe4408ee75be",
     type = "zip",
     build_file = "//tests/compatibility:wheel.BUILD.bazel",
 )

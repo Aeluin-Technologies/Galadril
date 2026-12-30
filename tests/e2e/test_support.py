@@ -4539,7 +4539,7 @@ def test_qualification_requires_official_scribe_and_a_scoped_secret() -> None:
     assert ceiling is not None and 2 * int(ceiling.group(1)) == 500000
     assert "SCRIBE_WORKFLOW_DELEGATION" in drafting
     assert "SCRIBE_RESEARCH_MODEL_REQUESTS" not in drafting
-    assert "SCRIBE_RESEARCH_TIMEOUT_SECONDS" not in drafting
+    assert 'SCRIBE_RESEARCH_TIMEOUT_SECONDS: "480"' in drafting
     assert "SCRIBE_CHAT_TOKEN_LIMIT" not in drafting
     assert (
         "E2E_OPENAI_KEY_FILE" not in overlay

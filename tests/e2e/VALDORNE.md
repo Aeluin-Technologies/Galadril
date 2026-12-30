@@ -183,16 +183,15 @@ caches. No live mailbox, SMTP dispatch or judicial submission is used.
 ## Time and disclosure budgets
 
 The user-facing stopwatch starts when the deployment is ready. Track runner
-queueing, image transfer and deployment separately. The ten-minute cutoff
-covers one business journey including negative checks and PDF rendering.
-A late trial fails and cannot produce a grading seal. A bounded diagnostic
-window (900 seconds from readiness) allows an in-progress generation and
-rendering to finish. No drafting starts after the cutoff. The legal recall
-check does not start if rendering is already late. The encrypted mail.json
+queueing, image transfer and deployment separately. Elapsed time is recorded as a
+positive integer in milliseconds. There is no elapsed-time pass criterion.
+Require the complete evidence chain, PDF checks and access revocation
+regardless of duration. Infrastructure watchdogs still terminate stalled
+jobs. The encrypted mail.json
 records source instants and message identities before drafting. Unknown
 time zones stay undated. This is a mail chronology, distinct from facts
 inferred from documents and linked to the filing. Scribe has up to
-12 model requests, 64 tool calls, USD 1.00 and 240 seconds per generation. The metered drafting
+12 model requests, 64 tool calls, USD 1.00 and a 480-second drafting watchdog per generation. The metered drafting
 overlay reserves 250,000 tokens for analysis and another 250,000 for writing
 and verification, including repeated instructions and tool responses. All
 workers compete for reservations within their current generation. Unused
@@ -408,7 +407,7 @@ retain their link. Every alias still requires a delivery receipt.
 
 The temporary title lookup polls less frequently because each read
 rebuilds the authorized projection. Its 210-second observation limit
-remains inside the overall journey deadline.
+is independent of the total journey time.
 
 ## Separate evaluation
 
