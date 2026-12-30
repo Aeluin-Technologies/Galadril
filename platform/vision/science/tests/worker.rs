@@ -190,18 +190,24 @@ async fn recovery_ledger(
     .await?)
 }
 
+// Keep the runtime definition and its serialization together. Publication
+// identity includes a digest of the original bytes.
+fn trial_catalog(id: PublicationId) -> Result<PublicationCatalog> {
+    let pipeline = json!({"sources":[{"id":"trial","topic":"raw","schema_path":"trial.avsc"}],
+        "pipeline":[{"step":"estimate","type":"causal","input_from":["trial"],
+            "params":{"gol_transfer_symbol_key":"trial::Study"}}]});
+    let publication = Publication::from_runtime_definition(
+        id,
+        &serde_json::to_vec(&pipeline)?,
+    )?;
+    Ok(PublicationCatalog::new([publication])?)
+}
+
 fn causal_execution()
 -> Result<(PublicationCatalog, ScientificBinding, ExecutionCommand)> {
     let event = input("oats", "authorized")?;
     let id = event.identity().clone();
-    let pipeline = json!({"sources":[{"id":"trial","topic":"raw","schema_path":"trial.avsc"}],
-        "pipeline":[{"step":"estimate","type":"causal","input_from":["trial"],
-            "params":{"gol_transfer_symbol_key":"trial::Study"}}]});
-    let catalog =
-        PublicationCatalog::new([Publication::from_runtime_definition(
-            id.clone(),
-            &serde_json::to_vec(&pipeline)?,
-        )?])?;
+    let catalog = trial_catalog(id.clone())?;
     let binding = ScientificBinding::causal(
         id.clone(),
         RuntimeName::try_from("estimate")?,
