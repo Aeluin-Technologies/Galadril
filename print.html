@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "light";
-            window.path_to_searchindex_js = "searchindex-da35990a.js";
+            window.path_to_searchindex_js = "searchindex-c326516f.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-a206963c.js"></script>
@@ -5445,11 +5445,11 @@ invoke the other chat tools and expire after Gateway restarts.</p>
 <p>The root CI publication target includes <code>//services/mcp:push</code>.
 Build <code>//services/mcp:images</code> on BuildBuddy. The normal Compose configuration
 includes the read-only unprivileged Workspace MCP service through
-<code>infrastructure/docker/mcp.yaml</code>. To serve Law, deploy its reviewed MCP image
-and the optional <a href="https://github.com/Aeluin-Technologies/plugins/blob/d1119500d0db2c7cb33c297aa92eb5229941c138/plugins/recours_contentieux_administratif/deploy/compose/law-provider.yaml">law-provider.yaml</a> overlay. Configure
+<code>infrastructure/docker/mcp.yaml</code>. To serve French administrative research, use the reviewed
+<code>contentieux_administratif</code> 0.5.0 image with the optional <code>plugins/contentieux_administratif/deploy/compose/law-provider.yaml</code> overlay. Configure
 each enabled namespace with its existing path and registered OAuth audience.
-The <code>/law/mcp</code> namespace requires the Law provider and its authorization
-configuration.
+The <code>/law/mcp</code> namespace requires
+<code>contentieux_administratif.mcp.research@0.5.0</code> and its authorization configuration.
 The existing API Envoy process owns the
 loopback MCP listener on port 8098, with an exact host match for
 <code>mcp.gravitalia.com</code>. No additional proxy or tunnel container is needed.</p>
@@ -7383,9 +7383,9 @@ the required GOL modules. Tenants then activate specific releases.</p>
 <tbody>
 <tr><td><code>galadril-plugin-sdk</code></td><td>Typed manifests, schemas, extension bindings and resource provenance contracts.</td><td>Shared dependency of plugins and hosts.</td></tr>
 <tr><td><code>galadril-plugin-runtime</code></td><td>Discovery and validation, factory loading, generic worker lifecycle and ingestion support.</td><td>Shared host infrastructure. An empty inventory is valid.</td></tr>
-<tr><td><a href="https://github.com/Aeluin-Technologies/plugins/blob/d1119500d0db2c7cb33c297aa92eb5229941c138/plugins/law/src/galadril_plugins/law/README.md">Law</a></td><td>Legal vocabulary, neutral case opening and case records.</td><td>Independent foundation. An optional correspondence module uses Utils.</td></tr>
-<tr><td><a href="https://github.com/Aeluin-Technologies/plugins/blob/d1119500d0db2c7cb33c297aa92eb5229941c138/plugins/recours_contentieux_administratif/src/galadril_plugins/recours_contentieux_administratif/README.md">Administrative litigation</a></td><td>French procedure, evidence proposals, research provider, specialist teams, pleadings and templates.</td><td>Install alongside Law. Load the provider only on a host intended for legal research.</td></tr>
-<tr><td><a href="https://github.com/Aeluin-Technologies/plugins/blob/d1119500d0db2c7cb33c297aa92eb5229941c138/plugins/contentieux_judiciaire/src/galadril_plugins/contentieux_judiciaire/ontologies/README.md">Civil and criminal litigation</a></td><td>Separate judicial and criminal modules and isolated review contexts.</td><td>Install alongside Law, independently of administrative litigation.</td></tr>
+<tr><td><a href="https://github.com/Aeluin-Technologies/plugins/blob/e047a807864fd1f3b8b93c77cb4f99c278a4cf8c/plugins/law/src/galadril_plugins/law/README.md"><code>law</code></a> 0.5.0</td><td>Legal vocabulary, neutral case opening and case records.</td><td>Independent foundation. An optional correspondence module uses Utils.</td></tr>
+<tr><td><a href="https://github.com/Aeluin-Technologies/plugins/blob/e047a807864fd1f3b8b93c77cb4f99c278a4cf8c/plugins/contentieux_administratif/src/galadril_plugins/contentieux_administratif/README.md"><code>contentieux_administratif</code></a> 0.5.0</td><td>French procedure, evidence proposals, research provider, specialist teams, pleadings and templates.</td><td>Install alongside Law. Load the provider only on a host intended for legal research.</td></tr>
+<tr><td><a href="https://github.com/Aeluin-Technologies/plugins/blob/e047a807864fd1f3b8b93c77cb4f99c278a4cf8c/plugins/contentieux_judiciaire/src/galadril_plugins/contentieux_judiciaire/ontologies/README.md"><code>contentieux_judiciaire</code></a> 0.5.0</td><td>Separate judicial and criminal modules and isolated review contexts.</td><td>Install alongside Law, independently of administrative litigation.</td></tr>
 <tr><td><a href="#mail-collection-and-communication-records">Utils</a></td><td>Mailbox configuration, connectors, message and attachment records, delivery and mail ontology.</td><td>Activate the descriptor and deploy the reviewed worker with its own credential authority.</td></tr>
 <tr><td><a href="../../integrations/chatgpt">ChatGPT client</a></td><td>Portable connection to the deployed workspace and its authorized tools.</td><td>Build separately from the server and from application distributions.</td></tr>
 </tbody>
@@ -7414,7 +7414,9 @@ with a model requires a separate user decision and transfer approval.
 Recheck document and retrieval permissions before returning any result.</li>
 </ul>
 <h3 id="installing-a-specialization"><a class="header" href="#installing-a-specialization">Installing a specialization</a></h3>
-<p>In the <a href="https://github.com/Aeluin-Technologies/plugins/blob/d1119500d0db2c7cb33c297aa92eb5229941c138/README.md">distributions repository</a>, review the BuildBuddy image digests. Run <code>//:law_approval</code> with
+<p>In the <a href="https://github.com/Aeluin-Technologies/plugins/blob/e047a807864fd1f3b8b93c77cb4f99c278a4cf8c/README.md">distributions repository</a>,
+select the exact reviewed sources for these versions and verify the BuildBuddy
+image digests. The test corpus is not a release or a tenant grant. Run <code>//:law_approval</code> with
 <code>--image-digest</code> and the neutral proposal digest. Pass the resulting catalog
 on standard input to <code>//:administrative_approval</code> with
 <code>--existing-catalog</code> and its own <code>--image-digest</code>. Both commands generate
@@ -7422,7 +7424,7 @@ operator review material only. Review the merged catalog and deploy it using
 Registry’s ordinary approval configuration. Keep existing releases needed for
 rollback. Never replace an approved digest in place.</p>
 <p>Publish the reviewed Law modules and activate <code>law.algorithm.open_case</code>
-0.4.0 before activating the dependent application. Publish the administrative
+0.5.0 before activating the dependent application. Publish the administrative
 module with its exact imports. The provider owns type definitions. Each
 application has its own record namespace. The administrative workspace opens
 its own cases using those public definitions. It does not automatically see
@@ -9757,11 +9759,11 @@ Imports use explicit module aliases to avoid collisions between local labels and
 imported type names. Local permissions are <code>read_access</code> and <code>write_access</code> because
 <code>read</code> and <code>write</code> are reserved GOL words; their external bindings remain <code>read</code>
 and <code>write</code>.</p>
-<p>Law owns the shared legal modules <code>law.socle</code>, <code>law.ecritures</code>,
-<code>law.moyens</code>, <code>law.preuves</code> and <code>law.contentieux</code>. The identifiers retain
-their historical spelling to preserve generation identity. The optional
-<code>law.correspondence</code> integration requires Utils. Two dependent distributions
-own the French modules. <code>recours_contentieux_administratif</code> publishes
+<p>Law 0.5.0 owns the shared modules <code>law.core</code>, <code>law.filings</code>, <code>law.arguments</code>,
+<code>law.evidence</code> and <code>law.litigation</code>. They and the three French modules use
+GOL version 0.8.0. The optional <code>law.correspondence</code> 1.2.0 integration
+requires Utils 1.1.0. Both French distributions pin Law 0.5.0 exactly.
+<code>contentieux_administratif</code> publishes
 <code>law.administratif</code>. <code>contentieux_judiciaire</code> publishes <code>law.judiciaire</code>
 and <code>law.penal</code>. Legal fields use the Restricted classification and the
 Legal compartment. Authenticated identities remain external to those types.</p>
@@ -9801,11 +9803,11 @@ to list and no generation for RustFS or IFC to disclose.</p>
 draft in the standard GOL editor. The same authorization, validation and
 publication workflow applies to all installed drafts. The standard pipeline
 editor can bind a published generation after its independent authorization
-checks. Law’s current publication order is <code>law.socle</code>, <code>law.ecritures</code>,
-<code>law.moyens</code>, <code>law.preuves</code> and <code>law.contentieux</code>. Publish a specialist
-module only after its approved dependencies are available.
-Utils has one package with the original five mail modules and
-<code>communication.delivery</code>.</p>
+checks. Start a fresh installation with <code>law.core</code>, <code>law.filings</code>,
+<code>law.arguments</code>, <code>law.evidence</code> and <code>law.litigation</code>, in that order.
+Publish each selected specialist module after its dependencies. Install
+and publish the Utils mail package, including <code>communication.delivery</code>,
+before enabling <code>law.correspondence</code>.</p>
 <p>Installation takes place on explicit request from a tenant administrator.
 Gateway establishes the tenant parent relationship before the initial source
 commit. That relationship derives authority from the tenant and assigns no
@@ -9826,9 +9828,41 @@ plugin-specific workers. The package catalog follows the new inventory.
 Tenant-authored revisions, published artifacts and their evidence are retained.
 Automated tenant activation, identity revocation and draining in-flight work
 remain separate lifecycle work.</p>
-<h2 id="migrating-earlier-specialist-packages"><a class="header" href="#migrating-earlier-specialist-packages">Migrating earlier specialist packages</a></h2>
-<p>Existing tenant drafts of <code>law.administratif</code>, <code>law.judiciaire</code> and
-<code>law.penal</code> can carry the previous <code>law</code> origin. Registry’s
+<h2 id="transition-from-earlier-packages"><a class="header" href="#transition-from-earlier-packages">Transition from earlier packages</a></h2>
+<p>Use independent installations for the current and historical fixtures.
+The distribution name changed from <code>recours_contentieux_administratif</code> to
+<code>contentieux_administratif</code>. Its historical execution context, capabilities
+and installation ID confer no access to the renamed application.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Historical module</th><th>New module</th></tr>
+</thead>
+<tbody>
+<tr><td><code>law.socle</code></td><td><code>law.core</code></td></tr>
+<tr><td><code>law.ecritures</code></td><td><code>law.filings</code></td></tr>
+<tr><td><code>law.moyens</code></td><td><code>law.arguments</code></td></tr>
+<tr><td><code>law.preuves</code></td><td><code>law.evidence</code></td></tr>
+<tr><td><code>law.contentieux</code></td><td><code>law.litigation</code></td></tr>
+</tbody>
+</table>
+</div>
+<p>The host and E2E authority profiles at 1.0.3 replace the old module names
+without aliases. Each new name owns itself and has the same Restricted
+classification and Legal compartment. Correspondence additionally requires
+Mailbox. The complete profile participates in the GOLC fingerprint. Keep
+historical archives, receipts and grants with their original profile. They
+cannot be used as approved generations under the new authority. Follow
+<a href="#registry-upgrade">Registry upgrade</a> before changing
+an existing configuration, including unrelated publications that share the
+profile. The linked instance migration service requires the same ontology
+identity and cannot move an instance to a differently named module.
+Follow the <a href="https://github.com/Aeluin-Technologies/plugins/blob/e047a807864fd1f3b8b93c77cb4f99c278a4cf8c/migration/README.md">reviewed migration procedure</a>
+for authorized synthetic fixtures.
+Never rewrite a historical pin, reassign a grant or reuse a permission after
+a failed source, generation or instance check.</p>
+<p>Earlier drafts of <code>law.administratif</code>, <code>law.judiciaire</code> and <code>law.penal</code>
+can carry the previous <code>law</code> or administrative distribution origin. Registry’s
 <a href="../../platform/registry/src/domain/gol/source.rs">package upgrade check</a>
 requires the same plugin identity and an untouched package digest. A new
 distribution with the same ontology ID cannot take over a prior draft.</p>
@@ -9856,7 +9890,7 @@ event records the underlying document, the observed instant when known and
 the recording instant. Notifications carry separate dispatch and receipt
 evidence. Deadline assessments keep their assumptions and the verified
 versions of normative sources. The administrative plugin uses
-<a href="https://github.com/Aeluin-Technologies/plugins/blob/d1119500d0db2c7cb33c297aa92eb5229941c138/plugins/law/src/galadril_plugins/law/ontologies/README.md">law.socle 0.7.0</a>
+<code>law.core</code> 0.8.0
 as its Studio workspace. Invariants check positive filing revisions and
 nonempty evidence spans on positive page numbers. Representation belongs to
 a participation in a particular proceeding.</p>

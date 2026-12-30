@@ -35,7 +35,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "light";
-            window.path_to_searchindex_js = "../searchindex-da35990a.js";
+            window.path_to_searchindex_js = "../searchindex-c326516f.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-a206963c.js"></script>
@@ -190,11 +190,11 @@ Imports use explicit module aliases to avoid collisions between local labels and
 imported type names. Local permissions are <code>read_access</code> and <code>write_access</code> because
 <code>read</code> and <code>write</code> are reserved GOL words; their external bindings remain <code>read</code>
 and <code>write</code>.</p>
-<p>Law owns the shared legal modules <code>law.socle</code>, <code>law.ecritures</code>,
-<code>law.moyens</code>, <code>law.preuves</code> and <code>law.contentieux</code>. The identifiers retain
-their historical spelling to preserve generation identity. The optional
-<code>law.correspondence</code> integration requires Utils. Two dependent distributions
-own the French modules. <code>recours_contentieux_administratif</code> publishes
+<p>Law 0.5.0 owns the shared modules <code>law.core</code>, <code>law.filings</code>, <code>law.arguments</code>,
+<code>law.evidence</code> and <code>law.litigation</code>. They and the three French modules use
+GOL version 0.8.0. The optional <code>law.correspondence</code> 1.2.0 integration
+requires Utils 1.1.0. Both French distributions pin Law 0.5.0 exactly.
+<code>contentieux_administratif</code> publishes
 <code>law.administratif</code>. <code>contentieux_judiciaire</code> publishes <code>law.judiciaire</code>
 and <code>law.penal</code>. Legal fields use the Restricted classification and the
 Legal compartment. Authenticated identities remain external to those types.</p>
@@ -234,11 +234,11 @@ to list and no generation for RustFS or IFC to disclose.</p>
 draft in the standard GOL editor. The same authorization, validation and
 publication workflow applies to all installed drafts. The standard pipeline
 editor can bind a published generation after its independent authorization
-checks. Law’s current publication order is <code>law.socle</code>, <code>law.ecritures</code>,
-<code>law.moyens</code>, <code>law.preuves</code> and <code>law.contentieux</code>. Publish a specialist
-module only after its approved dependencies are available.
-Utils has one package with the original five mail modules and
-<code>communication.delivery</code>.</p>
+checks. Start a fresh installation with <code>law.core</code>, <code>law.filings</code>,
+<code>law.arguments</code>, <code>law.evidence</code> and <code>law.litigation</code>, in that order.
+Publish each selected specialist module after its dependencies. Install
+and publish the Utils mail package, including <code>communication.delivery</code>,
+before enabling <code>law.correspondence</code>.</p>
 <p>Installation takes place on explicit request from a tenant administrator.
 Gateway establishes the tenant parent relationship before the initial source
 commit. That relationship derives authority from the tenant and assigns no
@@ -259,9 +259,41 @@ plugin-specific workers. The package catalog follows the new inventory.
 Tenant-authored revisions, published artifacts and their evidence are retained.
 Automated tenant activation, identity revocation and draining in-flight work
 remain separate lifecycle work.</p>
-<h2 id="migrating-earlier-specialist-packages"><a class="header" href="#migrating-earlier-specialist-packages">Migrating earlier specialist packages</a></h2>
-<p>Existing tenant drafts of <code>law.administratif</code>, <code>law.judiciaire</code> and
-<code>law.penal</code> can carry the previous <code>law</code> origin. Registry’s
+<h2 id="transition-from-earlier-packages"><a class="header" href="#transition-from-earlier-packages">Transition from earlier packages</a></h2>
+<p>Use independent installations for the current and historical fixtures.
+The distribution name changed from <code>recours_contentieux_administratif</code> to
+<code>contentieux_administratif</code>. Its historical execution context, capabilities
+and installation ID confer no access to the renamed application.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Historical module</th><th>New module</th></tr>
+</thead>
+<tbody>
+<tr><td><code>law.socle</code></td><td><code>law.core</code></td></tr>
+<tr><td><code>law.ecritures</code></td><td><code>law.filings</code></td></tr>
+<tr><td><code>law.moyens</code></td><td><code>law.arguments</code></td></tr>
+<tr><td><code>law.preuves</code></td><td><code>law.evidence</code></td></tr>
+<tr><td><code>law.contentieux</code></td><td><code>law.litigation</code></td></tr>
+</tbody>
+</table>
+</div>
+<p>The host and E2E authority profiles at 1.0.3 replace the old module names
+without aliases. Each new name owns itself and has the same Restricted
+classification and Legal compartment. Correspondence additionally requires
+Mailbox. The complete profile participates in the GOLC fingerprint. Keep
+historical archives, receipts and grants with their original profile. They
+cannot be used as approved generations under the new authority. Follow
+<a href="gol-runtime-effects.html#registry-upgrade">Registry upgrade</a> before changing
+an existing configuration, including unrelated publications that share the
+profile. The linked instance migration service requires the same ontology
+identity and cannot move an instance to a differently named module.
+Follow the <a href="https://github.com/Aeluin-Technologies/plugins/blob/e047a807864fd1f3b8b93c77cb4f99c278a4cf8c/migration/README.md">reviewed migration procedure</a>
+for authorized synthetic fixtures.
+Never rewrite a historical pin, reassign a grant or reuse a permission after
+a failed source, generation or instance check.</p>
+<p>Earlier drafts of <code>law.administratif</code>, <code>law.judiciaire</code> and <code>law.penal</code>
+can carry the previous <code>law</code> or administrative distribution origin. Registry’s
 <a href="../../../platform/registry/src/domain/gol/source.rs">package upgrade check</a>
 requires the same plugin identity and an untouched package digest. A new
 distribution with the same ontology ID cannot take over a prior draft.</p>
@@ -289,7 +321,7 @@ event records the underlying document, the observed instant when known and
 the recording instant. Notifications carry separate dispatch and receipt
 evidence. Deadline assessments keep their assumptions and the verified
 versions of normative sources. The administrative plugin uses
-<a href="https://github.com/Aeluin-Technologies/plugins/blob/d1119500d0db2c7cb33c297aa92eb5229941c138/plugins/law/src/galadril_plugins/law/ontologies/README.md">law.socle 0.7.0</a>
+<code>law.core</code> 0.8.0
 as its Studio workspace. Invariants check positive filing revisions and
 nonempty evidence spans on positive page numbers. Representation belongs to
 a participation in a particular proceeding.</p>

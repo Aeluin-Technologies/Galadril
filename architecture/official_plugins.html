@@ -35,7 +35,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "light";
-            window.path_to_searchindex_js = "../searchindex-da35990a.js";
+            window.path_to_searchindex_js = "../searchindex-c326516f.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-a206963c.js"></script>
@@ -192,9 +192,9 @@ the required GOL modules. Tenants then activate specific releases.</p>
 <tbody>
 <tr><td><code>galadril-plugin-sdk</code></td><td>Typed manifests, schemas, extension bindings and resource provenance contracts.</td><td>Shared dependency of plugins and hosts.</td></tr>
 <tr><td><code>galadril-plugin-runtime</code></td><td>Discovery and validation, factory loading, generic worker lifecycle and ingestion support.</td><td>Shared host infrastructure. An empty inventory is valid.</td></tr>
-<tr><td><a href="https://github.com/Aeluin-Technologies/plugins/blob/d1119500d0db2c7cb33c297aa92eb5229941c138/plugins/law/src/galadril_plugins/law/README.md">Law</a></td><td>Legal vocabulary, neutral case opening and case records.</td><td>Independent foundation. An optional correspondence module uses Utils.</td></tr>
-<tr><td><a href="https://github.com/Aeluin-Technologies/plugins/blob/d1119500d0db2c7cb33c297aa92eb5229941c138/plugins/recours_contentieux_administratif/src/galadril_plugins/recours_contentieux_administratif/README.md">Administrative litigation</a></td><td>French procedure, evidence proposals, research provider, specialist teams, pleadings and templates.</td><td>Install alongside Law. Load the provider only on a host intended for legal research.</td></tr>
-<tr><td><a href="https://github.com/Aeluin-Technologies/plugins/blob/d1119500d0db2c7cb33c297aa92eb5229941c138/plugins/contentieux_judiciaire/src/galadril_plugins/contentieux_judiciaire/ontologies/README.md">Civil and criminal litigation</a></td><td>Separate judicial and criminal modules and isolated review contexts.</td><td>Install alongside Law, independently of administrative litigation.</td></tr>
+<tr><td><a href="https://github.com/Aeluin-Technologies/plugins/blob/e047a807864fd1f3b8b93c77cb4f99c278a4cf8c/plugins/law/src/galadril_plugins/law/README.md"><code>law</code></a> 0.5.0</td><td>Legal vocabulary, neutral case opening and case records.</td><td>Independent foundation. An optional correspondence module uses Utils.</td></tr>
+<tr><td><a href="https://github.com/Aeluin-Technologies/plugins/blob/e047a807864fd1f3b8b93c77cb4f99c278a4cf8c/plugins/contentieux_administratif/src/galadril_plugins/contentieux_administratif/README.md"><code>contentieux_administratif</code></a> 0.5.0</td><td>French procedure, evidence proposals, research provider, specialist teams, pleadings and templates.</td><td>Install alongside Law. Load the provider only on a host intended for legal research.</td></tr>
+<tr><td><a href="https://github.com/Aeluin-Technologies/plugins/blob/e047a807864fd1f3b8b93c77cb4f99c278a4cf8c/plugins/contentieux_judiciaire/src/galadril_plugins/contentieux_judiciaire/ontologies/README.md"><code>contentieux_judiciaire</code></a> 0.5.0</td><td>Separate judicial and criminal modules and isolated review contexts.</td><td>Install alongside Law, independently of administrative litigation.</td></tr>
 <tr><td><a href="../operations/utils_email.html">Utils</a></td><td>Mailbox configuration, connectors, message and attachment records, delivery and mail ontology.</td><td>Activate the descriptor and deploy the reviewed worker with its own credential authority.</td></tr>
 <tr><td><a href="../../../integrations/chatgpt/">ChatGPT client</a></td><td>Portable connection to the deployed workspace and its authorized tools.</td><td>Build separately from the server and from application distributions.</td></tr>
 </tbody>
@@ -223,7 +223,9 @@ with a model requires a separate user decision and transfer approval.
 Recheck document and retrieval permissions before returning any result.</li>
 </ul>
 <h3 id="installing-a-specialization"><a class="header" href="#installing-a-specialization">Installing a specialization</a></h3>
-<p>In the <a href="https://github.com/Aeluin-Technologies/plugins/blob/d1119500d0db2c7cb33c297aa92eb5229941c138/README.md">distributions repository</a>, review the BuildBuddy image digests. Run <code>//:law_approval</code> with
+<p>In the <a href="https://github.com/Aeluin-Technologies/plugins/blob/e047a807864fd1f3b8b93c77cb4f99c278a4cf8c/README.md">distributions repository</a>,
+select the exact reviewed sources for these versions and verify the BuildBuddy
+image digests. The test corpus is not a release or a tenant grant. Run <code>//:law_approval</code> with
 <code>--image-digest</code> and the neutral proposal digest. Pass the resulting catalog
 on standard input to <code>//:administrative_approval</code> with
 <code>--existing-catalog</code> and its own <code>--image-digest</code>. Both commands generate
@@ -231,7 +233,7 @@ operator review material only. Review the merged catalog and deploy it using
 Registry’s ordinary approval configuration. Keep existing releases needed for
 rollback. Never replace an approved digest in place.</p>
 <p>Publish the reviewed Law modules and activate <code>law.algorithm.open_case</code>
-0.4.0 before activating the dependent application. Publish the administrative
+0.5.0 before activating the dependent application. Publish the administrative
 module with its exact imports. The provider owns type definitions. Each
 application has its own record namespace. The administrative workspace opens
 its own cases using those public definitions. It does not automatically see

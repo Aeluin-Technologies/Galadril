@@ -35,7 +35,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "light";
-            window.path_to_searchindex_js = "../searchindex-da35990a.js";
+            window.path_to_searchindex_js = "../searchindex-c326516f.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-a206963c.js"></script>
@@ -221,11 +221,11 @@ invoke the other chat tools and expire after Gateway restarts.</p>
 <p>The root CI publication target includes <code>//services/mcp:push</code>.
 Build <code>//services/mcp:images</code> on BuildBuddy. The normal Compose configuration
 includes the read-only unprivileged Workspace MCP service through
-<code>infrastructure/docker/mcp.yaml</code>. To serve Law, deploy its reviewed MCP image
-and the optional <a href="https://github.com/Aeluin-Technologies/plugins/blob/d1119500d0db2c7cb33c297aa92eb5229941c138/plugins/recours_contentieux_administratif/deploy/compose/law-provider.yaml">law-provider.yaml</a> overlay. Configure
+<code>infrastructure/docker/mcp.yaml</code>. To serve French administrative research, use the reviewed
+<code>contentieux_administratif</code> 0.5.0 image with the optional <code>plugins/contentieux_administratif/deploy/compose/law-provider.yaml</code> overlay. Configure
 each enabled namespace with its existing path and registered OAuth audience.
-The <code>/law/mcp</code> namespace requires the Law provider and its authorization
-configuration.
+The <code>/law/mcp</code> namespace requires
+<code>contentieux_administratif.mcp.research@0.5.0</code> and its authorization configuration.
 The existing API Envoy process owns the
 loopback MCP listener on port 8098, with an exact host match for
 <code>mcp.gravitalia.com</code>. No additional proxy or tunnel container is needed.</p>
