@@ -28,6 +28,7 @@ build-backend = "hatchling.build"
 [tool.hatch.build.targets.wheel]
 packages = ["src/amarth"]
 exclude = [
+    "/src/amarth/reassessment",
     "/src/amarth/trials/assignment.py",
     "/src/amarth/trials/assignment_test.py",
 ]
