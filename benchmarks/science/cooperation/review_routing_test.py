@@ -6,6 +6,8 @@ from io import BytesIO
 from unittest.mock import patch
 from zlib import compress
 
+from amarth.reassessment.calibration import Calibration, Method
+from amarth.reassessment.selection import Basis
 from science.cooperation.review_analysis import analyze, main
 from science.cooperation.review_packet import read_packet
 from science.cooperation.review_packet_test import fixture
@@ -31,6 +33,37 @@ class RoutingTest(unittest.TestCase):
         self.assertEqual(replay(review, policy).calls, ("A",))
         self.assertEqual(replay(review, policy).selected, "A")
 
+    def test_comparison_requires_reproducible_fit_and_valid_premises(
+        self,
+    ) -> None:
+        review, _ = read_packet(*fixture())[0]
+        rows = read_packet(*fixture(200))
+        policy = qualify(observations(rows), expected=200)
+        with patch.object(
+            Calibration, "choose", return_value=Method("challenge", 3)
+        ):
+            trace = replay(review, policy)
+            self.assertEqual(trace.calls, ("A", "challenge"))
+            self.assertEqual(trace.state, "agreement")
+            with patch(
+                "science.cooperation.review_routing._Reader.examine",
+                return_value=Basis.DISPUTED,
+            ):
+                with self.assertRaisesRegex(ValueError, "disposition"):
+                    replay(review, policy)
+            review.scores["challenge"] = (0.75, 0.25) * 12
+            with self.assertRaisesRegex(ValueError, "Lazy fit"):
+                replay(review, policy)
+            review.results["challenge"] = review.results[
+                "challenge"
+            ].model_copy(update={"estimate": -1.0, "direct": -1.0})
+            self.assertEqual(replay(review, policy).state, "revised")
+        with patch.object(Calibration, "choose", return_value=Method("A", 0)):
+            with self.assertRaisesRegex(ValueError, "repeated analysis"):
+                replay(review, policy)
+        with patch.object(Calibration, "choose", return_value=Method("AL", 1)):
+            self.assertEqual(replay(review, policy).state, "retained")
+
     def test_truncated_duplicated_or_cross_phase_envelopes(self) -> None:
         fields = (b"calibrate", *fixture() * 8)
         body = compress(b"\x00".join(fields))
@@ -40,6 +73,8 @@ class RoutingTest(unittest.TestCase):
             (sealed[:-1], "calibrate"),
             (sealed, "calibrate"),
             (sealed, "test"),
+            (sha256(b"bad").digest() + b"bad", "calibrate"),
+            (sha256(body + body).digest() + body + body, "calibrate"),
         ):
             with self.assertRaises(ValueError):
                 decode(data, phase)

@@ -133,15 +133,7 @@ class Calibration:
             or scope.snapshot in self.snapshots
         ):
             return None
-        candidates = [
-            item
-            for item in self.certificates
-            if item.supported == supported
-            and item.shifted_schema == shifted_schema
-            and item.method.cost <= budget
-            and item.effect > 0
-            and item.auxiliary > 0
-        ]
+        candidates = self._eligible(supported, shifted_schema, budget)
         if not candidates:
             return None
         return min(
@@ -152,6 +144,20 @@ class Calibration:
                 item.method.name,
             ),
         ).method
+
+    def _eligible(
+        self, supported: bool, shifted_schema: bool, budget: int
+    ) -> list[Certificate]:
+        """Keep affordable certificates positive on both endpoints."""
+        return [
+            item
+            for item in self.certificates
+            if item.supported == supported
+            and item.shifted_schema == shifted_schema
+            and item.method.cost <= budget
+            and item.effect > 0
+            and item.auxiliary > 0
+        ]
 
 
 def calibrate(
@@ -179,12 +185,34 @@ def calibrate(
     require_exact_type(observations, tuple)
     if not 1 <= len(methods) <= 64 or not observations or baseline.cost:
         raise ValueError("Invalid calibration design")
+    _validate_methods(methods, baseline)
+    snapshots = _validate_observations(observations, methods)
+    critical = log(8 * len(methods) / 0.05)
+    entries = _certificates(methods, observations, critical)
+    return Calibration(
+        scope.tenant,
+        scope.estimand,
+        domain,
+        baseline,
+        snapshots,
+        tuple(entries),
+    )
+
+
+def _validate_methods(methods: tuple[Method, ...], baseline: Method) -> None:
+    """Check registered costs and identities before inspecting observations."""
     for method in methods:
         require_exact_type(method, Method)
         if not method.cost:
             raise ValueError("Supplement requires a positive cost")
     if len({m.name for m in (*methods, baseline)}) != len(methods) + 1:
         raise ValueError("Duplicate method")
+
+
+def _validate_observations(
+    observations: tuple[Observation, ...], methods: tuple[Method, ...]
+) -> frozenset[str]:
+    """Require complete pairs and one snapshot per calibration environment."""
     for obs in observations:
         require_exact_type(obs, Observation)
         if len(obs.gains) != len(methods):
@@ -192,7 +220,15 @@ def calibrate(
     snapshots = frozenset(obs.snapshot for obs in observations)
     if len(snapshots) != len(observations):
         raise ValueError("Repeated environment")
-    critical = log(8 * len(methods) / 0.05)
+    return snapshots
+
+
+def _certificates(
+    methods: tuple[Method, ...],
+    observations: tuple[Observation, ...],
+    critical: float,
+) -> list[Certificate]:
+    """Process all four strata in the registered method order."""
     entries: list[Certificate] = []
     for supported in (False, True):
         for shifted in (False, True):
@@ -216,11 +252,4 @@ def calibrate(
                         ),
                     )
                 )
-    return Calibration(
-        scope.tenant,
-        scope.estimand,
-        domain,
-        baseline,
-        snapshots,
-        tuple(entries),
-    )
+    return entries

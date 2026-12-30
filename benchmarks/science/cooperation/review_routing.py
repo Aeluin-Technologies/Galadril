@@ -62,17 +62,8 @@ _OBSERVATIONS = TypeAdapter(list[_Contrast])
 _LIMIT = 40 * 1024**2
 
 
-def decode(raw: bytes, phase: str) -> tuple[tuple[Pair, ...], bytes | None]:
-    """Check the bounded transfer after custody verifies all remote digests.
-
-    The caller pins bytes to signed invocations. A self-contained digest
-    detects corruption but does not authenticate any run.
-
-    Raises:
-        ValueError: Invalid framing, committed observations or roster.
-    """
-    if phase not in ("calibrate", "evaluate") or len(raw) > _LIMIT:
-        raise ValueError("Invalid transfer")
+def _unpack(raw: bytes) -> bytes:
+    """Check integrity and refuse trailing, truncated or oversized payloads."""
     body = raw[32:]
     if sha256(body).digest() != raw[:32]:
         raise ValueError("Corrupt transfer")
@@ -88,6 +79,21 @@ def decode(raw: bytes, phase: str) -> tuple[tuple[Pair, ...], bytes | None]:
         or content.count(b"\0") > 17
     ):
         raise ValueError("Incomplete or oversized review transfer")
+    return content
+
+
+def decode(raw: bytes, phase: str) -> tuple[tuple[Pair, ...], bytes | None]:
+    """Check the bounded transfer after custody verifies all remote digests.
+
+    The caller pins bytes to signed invocations. A self-contained digest
+    detects corruption but does not authenticate any run.
+
+    Raises:
+        ValueError: Invalid framing, committed observations or roster.
+    """
+    if phase not in ("calibrate", "evaluate") or len(raw) > _LIMIT:
+        raise ValueError("Invalid transfer")
+    content = _unpack(raw)
     fields = content.split(b"\0")
     count = 17 if phase == "calibrate" else 18
     if len(fields) != count or fields[0] != phase.encode():

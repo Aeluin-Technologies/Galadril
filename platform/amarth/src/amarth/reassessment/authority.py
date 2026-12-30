@@ -158,6 +158,18 @@ def validate_evidence(
     if evidence.method != method or len(prior) > _MAX_HISTORY:
         raise ValueError("Incompatible method or history size")
 
+    _validate_lineage(scope, prior, evidence)
+    inputs = evidence.roots | evidence.ancestors
+    return all(
+        inputs.isdisjoint(entry.roots) and inputs.isdisjoint(entry.ancestors)
+        for entry in prior
+    )
+
+
+def _validate_lineage(
+    scope: Scope, prior: tuple[Evidence, ...], evidence: Evidence
+) -> None:
+    """Reject reused conclusions before comparing possible shared inputs."""
     conclusions: set[str] = set()
     for entry in (*prior, evidence):
         require_exact_type(entry, Evidence)
@@ -173,9 +185,3 @@ def validate_evidence(
             raise ValueError("Conclusion reused as a source")
         if not conclusions.isdisjoint(entry.ancestors):
             raise ValueError("Conclusion reused as an ancestor")
-
-    inputs = evidence.roots | evidence.ancestors
-    return all(
-        inputs.isdisjoint(entry.roots) and inputs.isdisjoint(entry.ancestors)
-        for entry in prior
-    )

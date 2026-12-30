@@ -42,10 +42,8 @@ class _Interval(Protocol):
         """Expose the upper confidence limit."""
 
 
-def _upper(events: int, total: int) -> float | None:
-    """Upper Clopper-Pearson limit for independent, exchangeable harms."""
-    if not total:
-        return None
+def _binomial_interval(events: int, total: int) -> _Interval:
+    """Verify the SciPy interface before reading the one-sided limit."""
     stats = import_module("scipy.stats")
     if not isinstance(stats, _Stats):
         raise TypeError("Unavailable binomial test")
@@ -55,6 +53,14 @@ def _upper(events: int, total: int) -> float | None:
     bounds = test.proportion_ci(method="exact", confidence_level=0.95)
     if not isinstance(bounds, _Interval):
         raise TypeError("Missing upper confidence limit")
+    return bounds
+
+
+def _upper(events: int, total: int) -> float | None:
+    """Upper Clopper-Pearson limit for independent, exchangeable harms."""
+    if not total:
+        return None
+    bounds = _binomial_interval(events, total)
     value = bounds.high
     if not isinstance(value, float) or not 0.0 <= value <= 1.0:
         raise ValueError("Invalid upper confidence limit")
@@ -124,7 +130,9 @@ def _damage(pairs: list[_Pair]) -> dict[str, object]:
     }
 
 
-def _common(pairs: list[_Pair]) -> dict[str, object]:
+def _matched_samples(
+    pairs: list[_Pair],
+) -> tuple[list[tuple[float, float]], list[tuple[float, float]]]:
     """Match finite answers by environment and scores by booking separately."""
     errors: list[tuple[float, float]] = []
     briers: list[tuple[float, float]] = []
@@ -139,6 +147,12 @@ def _common(pairs: list[_Pair]) -> dict[str, object]:
                     a.assignments, a.scores, b.scores, strict=True
                 )
             )
+    return errors, briers
+
+
+def _common(pairs: list[_Pair]) -> dict[str, object]:
+    """Aggregate paired residuals and Brier losses on their own supports."""
+    errors, briers = _matched_samples(pairs)
     summary: dict[str, object] = {
         "common_answers": len(errors),
         "common_bookings": len(briers),
@@ -175,6 +189,17 @@ def _compare(pairs: list[_Pair], gains: list[float]) -> dict[str, object]:
     }
 
 
+def _validate_roster(
+    name: str, rows: list[Record], reference: list[Record]
+) -> None:
+    """Check one policy's population against the ordered baseline."""
+    if not name.strip() or len(rows) != len(reference):
+        raise ValueError("Missing policy or unpaired environments")
+    for a, b in zip(reference, rows, strict=True):
+        if a.effect != b.effect or a.assignments != b.assignments:
+            raise ValueError("Structural truth or ordered roster mismatch")
+
+
 def _validate(
     arms: dict[str, list[Record]], baseline: str, selected: str
 ) -> None:
@@ -186,11 +211,7 @@ def _validate(
     if any(row.effect not in (-1, 0, 1) for row in reference):
         raise ValueError("Unsupported simulation truth")
     for name, rows in arms.items():
-        if not name.strip() or len(rows) != len(reference):
-            raise ValueError("Missing policy or unpaired environments")
-        for a, b in zip(reference, rows, strict=True):
-            if a.effect != b.effect or a.assignments != b.assignments:
-                raise ValueError("Structural truth or ordered roster mismatch")
+        _validate_roster(name, rows, reference)
 
 
 def evaluate(

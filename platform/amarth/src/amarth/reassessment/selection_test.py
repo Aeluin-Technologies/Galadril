@@ -91,6 +91,88 @@ def _policy(gain: float) -> Calibration:
 class SelectionTest(unittest.TestCase):
     """No implicit access, statistical pooling, or recovery by voting."""
 
+    def test_interval_requires_a_finite_enclosed_estimate(self) -> None:
+        result = _result(_BASE, 0.25)
+        for point, bounds in (
+            (None, (0.0, 0.5)),
+            (0.25, (0.5, 0.0)),
+            (0.25, (0.0, float("inf"))),
+            (0.25, (0.0, 0.125)),
+        ):
+            with self.assertRaisesRegex(ValueError, "invalid uncertainty"):
+                replace(result, point=point, interval=bounds)
+        with self.assertRaisesRegex(ValueError, "Nonfinite estimate"):
+            replace(result, point=float("nan"), interval=(0.0, 0.5))
+        self.assertEqual(
+            replace(result, interval=(0.25, 0.25)).interval, (0.25, 0.25)
+        )
+
+    def test_design_rejections_precede_snapshot_checks(self) -> None:
+        row = Observation(_sha("1"), True, ())
+        with self.assertRaisesRegex(ValueError, "Incomplete paired"):
+            calibrate(_SCOPE, _sha("domain"), _BASE, (_ROUTE,), (row, row))
+        with self.assertRaisesRegex(ValueError, "positive cost"):
+            calibrate(_SCOPE, _sha("domain"), _BASE, (_BASE,), (row, row))
+        with self.assertRaisesRegex(ValueError, "Invalid calibration design"):
+            calibrate(_SCOPE, _sha("domain"), _BASE, (), (row, row))
+
+    def test_dispute_or_schema_mismatch_precedes_abstention(self) -> None:
+        for basis, shifted in (
+            (Basis.DISPUTED, False),
+            (Basis.COMPARABLE, True),
+        ):
+            source = _Source()
+            source.basis = basis
+            source.proposal = replace(
+                source.proposal, point=None, shifted_schema=shifted
+            )
+            result = investigate(
+                _SCOPE, _BASE, source, source, _policy(0.5), _sha("domain"), 2
+            )
+            self.assertIsNone(result.final)
+            self.assertEqual(result.disposition, Disposition.DISPUTED)
+
+    def test_touching_intervals_and_equal_repaired_points(self) -> None:
+        source = _Source()
+        source.first = replace(source.first, interval=(-0.4, -0.3))
+        source.proposal = replace(
+            source.proposal, point=-0.3, interval=(-0.3, 0.0)
+        )
+        with patch.object(source, "independent", side_effect=AssertionError):
+            result = investigate(
+                _SCOPE, _BASE, source, source, _policy(0.5), _sha("domain"), 2
+            )
+        self.assertEqual(result.disposition, Disposition.AGREEMENT)
+        self.assertEqual(result.final, source.proposal)
+
+    def test_all_rechecks_precede_release_even_after_withdrawal(self) -> None:
+        source = _Source()
+        source.revoke = True
+        events: list[tuple[str, Action]] = []
+
+        def permit(scope: Scope, method: str, action: Action) -> bool:
+            events.append((method, action))
+            return scope == _SCOPE
+
+        with patch.object(source, "permits", new=permit):
+            run = investigate(
+                _SCOPE, _BASE, source, source, _policy(0.5), _sha("domain"), 2
+            )
+        self.assertEqual(run.disposition, Disposition.INVALIDATED)
+        self.assertEqual(
+            events,
+            [
+                (_BASE.name, Action.READ),
+                (_BASE.name, Action.READ),
+                (_ROUTE.name, Action.READ),
+                (_ROUTE.name, Action.READ),
+                (_BASE.name, Action.READ),
+                (_ROUTE.name, Action.READ),
+                (_BASE.name, Action.RELEASE),
+                (_ROUTE.name, Action.RELEASE),
+            ],
+        )
+
     def test_retains_standalone_without_verified_gain_or_budget(self) -> None:
         for gain, budget in ((0.0, 3), (-0.5, 3), (0.5, 0)):
             with self.subTest(gain=gain, budget=budget):

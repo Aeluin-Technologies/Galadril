@@ -43,6 +43,10 @@ class Analysis:
             require_exact_type(self.point, float)
             if not isfinite(self.point):
                 raise ValueError("Nonfinite estimate")
+        self._validate_interval()
+
+    def _validate_interval(self) -> None:
+        """Only finite bounds enclosing an available point are comparable."""
         if self.interval is not None:
             require_exact_type(self.interval, tuple)
             if (
@@ -138,14 +142,38 @@ def _compare(
     if a is not None and b is not None:
         if max(a[0], b[0]) > min(a[1], b[1]):
             return None, Disposition.DISPUTED
-        directional = (a[0] > 0 and b[0] > 0) or (a[1] < 0 and b[1] < 0)
-        if (
-            disjoint
-            and directional
-            and basis is Basis.COMPARABLE
-            and source.independent(initial.evidence, review.evidence) is True
-        ):
+        directional = _same_direction(a, b)
+        if _corroborates(disjoint, directional, basis, source, initial, review):
             return initial, Disposition.CORROBORATED
+    return _compare_measurements(initial, review, basis)
+
+
+def _same_direction(a: tuple[float, float], b: tuple[float, float]) -> bool:
+    """Require both intervals to exclude zero on the same side."""
+    return (a[0] > 0 and b[0] > 0) or (a[1] < 0 and b[1] < 0)
+
+
+def _corroborates(
+    disjoint: bool,
+    directional: bool,
+    basis: Basis,
+    source: Source,
+    initial: Analysis,
+    review: Analysis,
+) -> bool:
+    """Consult independent support only after all prerequisites pass."""
+    return (
+        disjoint
+        and directional
+        and basis is Basis.COMPARABLE
+        and source.independent(initial.evidence, review.evidence) is True
+    )
+
+
+def _compare_measurements(
+    initial: Analysis, review: Analysis, basis: Basis
+) -> tuple[Analysis | None, Disposition]:
+    """Distinguish a changed measurement from agreement on the same basis."""
     if (
         basis is Basis.REVISED_MEASUREMENT
         and review.measurement is not None
@@ -232,6 +260,22 @@ def investigate(
             require_exact_type(basis, Basis)
             final, state = _compare(initial, review, basis, disjoint, source)
 
+    final, state = _recheck_and_release(
+        scope, history, source, authority, withdrawn, final, state
+    )
+    return Investigation(initial, review, final, state, basis, charged)
+
+
+def _recheck_and_release(
+    scope: Scope,
+    history: list[tuple[Method, Analysis]],
+    source: Source,
+    authority: Authority,
+    withdrawn: bool,
+    final: Analysis | None,
+    state: Disposition,
+) -> tuple[Analysis | None, Disposition]:
+    """Recheck every premise before requesting release of any result."""
     for method, result in history:
         authorize(authority, scope, method.name, Action.READ)
         if (
@@ -242,4 +286,4 @@ def investigate(
             final, state = None, Disposition.INVALIDATED
     for method, _ in history:
         authorize(authority, scope, method.name, Action.RELEASE)
-    return Investigation(initial, review, final, state, basis, charged)
+    return final, state

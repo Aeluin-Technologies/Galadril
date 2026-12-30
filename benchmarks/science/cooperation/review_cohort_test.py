@@ -6,6 +6,7 @@ from dataclasses import replace
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from pydantic import TypeAdapter
@@ -162,6 +163,120 @@ class CohortTest(unittest.TestCase):
                 b'"assignments"', (home / "grades.jsonl").read_bytes()
             )
             self.assertIn(sha256(review).hexdigest().encode(), manifest)
+
+    def test_refusal_retains_failed_manifest_and_both_outputs(self) -> None:
+        """A missing provider score must invalidate even a complete trace."""
+        scores = self.scores.copy()
+        del scores["AL"]
+        block = replace(
+            self.block, scores=scores, refusals={"AL": "provider_error"}
+        )
+        truth = Truth(
+            (0, 1) * 12,
+            0.0,
+            "stable",
+            (1, 0) * 12,
+            ((1.0, 1.0),) * 24,
+            "R",
+            fingerprint(self.visible),
+        )
+        case = Trial(self.visible, truth)
+        prefix = "science.cooperation.review_cohort."
+
+        def rotate(
+            panels: tuple[SealedPanel, ...],
+            names: tuple[str, ...],
+            *,
+            record: Callable[[int, str], None],
+        ) -> dict[str, Batch]:
+            (panel,) = panels
+            digest = sha256(panel.wire + b"\n").hexdigest()
+            batches: dict[str, Batch] = {}
+            for name in names:
+                record(0, name)
+                status = "provider_error" if name == "AL" else "no_overlap"
+                result = Result(panel.source, status, None, None, 0, 0)
+                batches[name] = Batch((result,), digest, 5, 7, 9)
+            return batches
+
+        with TemporaryDirectory() as scratch:
+            home = Path(scratch).resolve()
+            for name in (
+                "projected.jsonl",
+                "decisions.jsonl",
+                "model.json",
+                "flat.json",
+                "linking.json",
+                "wires.bin",
+                "receipts.jsonl",
+            ):
+                (home / name).write_bytes(b"fixture")
+            with (
+                patch(
+                    prefix + "coordinates", return_value=(b"fixture", range(1))
+                ),
+                patch(prefix + "generate", return_value=case),
+                patch(prefix + "freeze", return_value=((block,), (scores,))),
+                patch(prefix + "rotating", side_effect=rotate),
+                patch(prefix + "sample", return_value={}),
+                patch(prefix + "output_directory", return_value=home),
+                patch("science.evidence.output_directory", return_value=home),
+                self.assertRaisesRegex(RuntimeError, "Retained incomplete"),
+            ):
+                main("evaluation", 0)
+            manifest = (home / "manifest.json").read_bytes()
+            self.assertIn(b'"valid":false', manifest)
+            self.assertIn(b'"failure":"RuntimeError"', manifest)
+            self.assertIn(b'"completed":[[0,"A"],[0,"AG"]', manifest)
+            review = (home / "review.jsonl").read_bytes()
+            grades = (home / "grades.jsonl").read_bytes()
+            self.assertIn(b'"AL":{"status":"provider_error"', review)
+            for payload in (review, grades):
+                self.assertIn(sha256(payload).hexdigest().encode(), manifest)
+
+    def test_incomplete_wave_invalidates_before_release(self) -> None:
+        """A missing selector cannot yield a grade or a successful manifest."""
+        prefix = "science.cooperation.review_cohort."
+
+        def partial(
+            panels: tuple[SealedPanel, ...],
+            names: tuple[str, ...],
+            *,
+            record: Callable[[int, str], None],
+        ) -> dict[str, Batch]:
+            self.assertEqual(len(panels), 1)
+            for name in names:
+                record(0, name)
+            return {}
+
+        with TemporaryDirectory() as scratch:
+            home = Path(scratch).resolve()
+            with (
+                patch(
+                    prefix + "coordinates", return_value=(b"fixture", range(1))
+                ),
+                patch(
+                    prefix + "generate",
+                    return_value=SimpleNamespace(visible=self.visible),
+                ),
+                patch(
+                    prefix + "freeze",
+                    return_value=((self.block,), (self.scores,)),
+                ),
+                patch(prefix + "rotating", side_effect=partial),
+                patch(prefix + "sample", return_value={}),
+                patch("science.evidence.output_directory", return_value=home),
+                self.assertRaisesRegex(
+                    ValueError, "Invalid reassessment roster"
+                ),
+            ):
+                main("evaluation", 0)
+            manifest = (home / "manifest.json").read_bytes()
+            self.assertIn(b'"valid":false', manifest)
+            self.assertIn(b'"failure":"ValueError"', manifest)
+            self.assertNotIn(b'"digests"', manifest)
+            self.assertFalse((home / "review.jsonl").exists())
+            self.assertFalse((home / "grades.jsonl").exists())
 
 
 if __name__ == "__main__":

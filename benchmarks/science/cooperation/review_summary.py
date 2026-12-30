@@ -113,6 +113,17 @@ def _interval(
         return "unanswered"
     if not isclose(center, row.estimate, rel_tol=0.0, abs_tol=1e-9):
         raise ValueError("Estimate inconsistent with reconstructed groups")
+    return _welch_coverage(student, row, outcomes, labels, center)
+
+
+def _welch_coverage(
+    student: _Student,
+    row: Record,
+    outcomes: tuple[float, ...],
+    labels: tuple[int | None, ...],
+    center: float,
+) -> tuple[bool, float] | str:
+    """Measure coverage only after validating the reconstructed contrast."""
     treated = [y for z, y in zip(labels, outcomes, strict=True) if z == 1]
     control = [y for z, y in zip(labels, outcomes, strict=True) if z == 0]
     if min(len(treated), len(control)) < 2:
@@ -149,6 +160,20 @@ def _coverage(
     }
 
 
+def _validate_fallback(
+    base: Record, challenge: Record, fallback: Record
+) -> None:
+    """Require the sealed fallback to preserve the supported policy record."""
+    expected = challenge if _answered(challenge) else base
+    if (
+        fallback.status != expected.status
+        or fallback.scores != expected.scores
+        or (_answered(fallback) or _answered(expected))
+        and fallback.estimate != expected.estimate
+    ):
+        raise ValueError("Invalid flat fallback")
+
+
 def _validate(
     arms: dict[str, list[Record]],
     profiles: tuple[str, ...],
@@ -170,14 +195,7 @@ def _validate(
             isinstance(y, bool) or not isfinite(y) for y in outcomes
         ):
             raise ValueError("Invalid ordered responses")
-        expected = challenge if _answered(challenge) else base
-        if (
-            fallback.status != expected.status
-            or fallback.scores != expected.scores
-            or (_answered(fallback) or _answered(expected))
-            and fallback.estimate != expected.estimate
-        ):
-            raise ValueError("Invalid flat fallback")
+        _validate_fallback(base, challenge, fallback)
 
 
 def summarize(

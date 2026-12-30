@@ -48,16 +48,23 @@ class Fit(_Record):
         assigned = tuple(choice(p) for p in scores)
         estimate = contrast(assigned, responses)
         if estimate is None:
-            reason = "unresolved" if None in assigned else "no_overlap"
-            if (
-                self.status != reason
-                or self.estimate is not None
-                or self.direct is not None
-                or self.amarth_ns
-                or self.direct_ns
-            ):
-                raise ValueError("Invalid reassessment refusal")
-        elif (
+            self._verify_refusal(assigned)
+        else:
+            self._verify_estimate(estimate)
+
+    def _verify_refusal(self, assigned: tuple[int | None, ...]) -> None:
+        reason = "unresolved" if None in assigned else "no_overlap"
+        if (
+            self.status != reason
+            or self.estimate is not None
+            or self.direct is not None
+            or self.amarth_ns
+            or self.direct_ns
+        ):
+            raise ValueError("Invalid reassessment refusal")
+
+    def _verify_estimate(self, estimate: float) -> None:
+        if (
             self.status != "conditional"
             or self.estimate is None
             or self.direct is None
