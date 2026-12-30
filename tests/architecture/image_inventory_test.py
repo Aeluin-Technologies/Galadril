@@ -80,13 +80,17 @@ def inspect_image(layout: Path, expected: str) -> None:
         runtime = Runtime.model_validate_json(config.read_bytes())
         required = runtime.bronze(profile, machine)
         expected = "core"
-    assert expected in {"core", "studio"}
+    assert expected in {"core", "studio", "mcp"}
+    if expected == "mcp":
+        required.add("galadril_plugin_clients/mcp.py")
     studio = expected == "studio"
     chunks = 0
     for layer in manifest.layers:
         with tarfile.open(layer.verify(layout), mode="r|*") as archive:
             for member in archive:
                 path = PurePosixPath(member.name)
+                if expected == "mcp" and member.isfile():
+                    required.discard("/".join(path.parts[-2:]))
                 if bronze:
                     assert str(path) != "intake"
                     if str(path) in required:

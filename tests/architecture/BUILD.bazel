@@ -86,7 +86,7 @@ _INVENTORY_IMAGES = [
     ("intake_arm64", "//services/intake/runtime:jvm_arm64", "bronze-jvm-arm64"),
     ("intake_native", "//services/intake/runtime:native_amd64", "bronze-native-amd64"),
     ("registry", "//services/registry:linux", "core"),
-    ("mcp", "//services/mcp:service_linux", "core"),
+    ("mcp", "//services/mcp:service_linux", "mcp"),
     ("scribe", "//machine-learning/scribe/python/galadril_scribe:linux", "core"),
     ("vision", "//platform/vision/rust:local_linux", "core"),
     ("vision_ingress", "//platform/vision/rust:ingress_linux", "core"),

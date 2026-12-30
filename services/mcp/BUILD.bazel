@@ -15,6 +15,7 @@ py_library(
     visibility = ["//visibility:public"],
     deps = [
         "//platform/mcp:galadril_mcp_core",
+        "//platform/plugin_clients:mcp",
         "//platform/plugin_runtime",
         "//platform/plugin_runtime:telemetry",
         "//platform/plugin_sdk",
