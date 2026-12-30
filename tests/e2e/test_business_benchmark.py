@@ -85,6 +85,33 @@ class BenchmarkContracts(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ValueError):
                 cite(value, labels)
 
+    def test_scoped_support_is_bound_to_the_sentence_and_verified_page(
+        self,
+    ) -> None:
+        from business_references import cite, evidence_locators, verify_pages
+
+        labels = {"LEGIARTI000000000123": "art. R. 10 du CJA"}
+        self.assertEqual(
+            cite(
+                {
+                    "body": "La règle [a1]. Son application.",
+                    "basis": list(labels),
+                },
+                labels,
+            ),
+            "La règle (art. R. 10 du CJA). Son application.",
+        )
+        with self.assertRaises(ValueError):
+            cite({"body": "La règle [a2].", "basis": list(labels)}, labels)
+        bound = evidence_locators("Le rapport [p2:3].", {"D02": "Rapport"})
+        self.assertEqual(bound, "Le rapport [piece:1:3].")
+        verify_pages(bound, [{3}])
+        for bad in ("[p1:3]", "[p2:0]", "[piece:1:3]", "[p2:erreur]"):
+            with self.assertRaises(ValueError):
+                evidence_locators(bad, {"D02": "Rapport"})
+        with self.assertRaises(ValueError):
+            verify_pages(bound, [{2}])
+
     def test_follow_up_can_retrieve_the_end_of_an_already_seen_message(
         self,
     ) -> None:
@@ -398,6 +425,61 @@ class BenchmarkContracts(unittest.IsolatedAsyncioTestCase):
         )
         self.assertNotIn("[externe]", str(result["discussion"]))
         self.assertNotIn("captions", result)
+        missing_address = {
+            key: value for key, value in owner.items() if key != "seat"
+        }
+        projection = resolve(
+            data,
+            (mail,),
+            (first, second),
+            owner=missing_address,
+            titles=labels,
+        )
+        self.assertIn("seat", projection)
+        self.assertIsNone(projection["seat"])
+        with self.assertRaises(ValueError):
+            resolve(
+                {**data, "seat": "Adresse inventée"},
+                (mail,),
+                (first, second),
+                owner=missing_address,
+                titles=labels,
+            )
+        selection = [
+            {
+                **row,
+                "production": "internal" if row["source"] == "D01" else "file",
+                "reason": "Contrôle de cohérence"
+                if row["source"] == "D01"
+                else "Preuve de la notification",
+            }
+            for row in captions
+        ]
+        narrowed = resolve(
+            {**data, "captions": selection},
+            (mail,),
+            (first, second),
+            owner=owner,
+            titles=labels,
+        )
+        self.assertEqual(
+            narrowed["exhibits"],
+            [{"digest": second, "title": captions[1]["title"]}],
+        )
+        self.assertIn(first, str(narrowed["grounds"]))
+        self.assertNotIn(first, str(narrowed["exhibits"]))
+        with self.assertRaises(ValueError):
+            resolve(
+                {
+                    **data,
+                    "captions": selection,
+                    "relief": ["d’annuler le refus [a1]"],
+                },
+                (mail,),
+                (first, second),
+                owner=owner,
+                titles=labels,
+            )
         without_titles = {k: v for k, v in data.items() if k != "captions"}
         with self.assertRaises(ValueError):
             resolve(

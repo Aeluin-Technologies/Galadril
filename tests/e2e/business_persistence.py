@@ -1,6 +1,6 @@
 """Persist only authenticated Pengolo proposals, using host-selected identities."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 from typing import Literal
 
@@ -23,6 +23,7 @@ class Saved:
     case: Instance
     selection: Selection
     records: tuple[Instance, ...]
+    projected_body: str = field(repr=False)
 
 
 @dataclass
@@ -307,7 +308,8 @@ async def persist(
     draft = await prepare_pleading(app.store, selection)
     if (
         draft.variables["number"]
-        or draft.variables["body"] != answer.discussion
+        or draft.literal_body != answer.discussion
+        or not draft.variables["body"]
     ):
         raise ValueError("Unexpected pleading projection")
-    return Saved(case, selection, tuple(saved))
+    return Saved(case, selection, tuple(saved), draft.variables["body"])

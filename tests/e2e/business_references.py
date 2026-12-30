@@ -39,11 +39,14 @@ def _array(value: object) -> TypeIs[list[object]]:
     return isinstance(value, list)
 
 
-def _prose(value: object) -> str:
+def _prose(value: object, *, inline: bool = False) -> str:
     if (
         not isinstance(value, str)
         or not value.strip()
         or _REFERENCE.search(value)
+        or "||" in value
+        or "[piece:" in value
+        or (not inline and re.search(r"\[[ap](?![a-z])", value))
         or any(
             tag in value
             for tag in (
@@ -75,16 +78,32 @@ def cite(value: object, labels: dict[str, str] | None) -> str:
             if not isinstance(key, str) or key not in labels or key in keys:
                 raise ValueError("Unbound legal reference")
             keys.append(key)
-        body = _prose(value["body"])
+        body = _prose(value["body"], inline=True)
         if "[[" in body or "]]" in body:
             raise ValueError("Mixed citation formats")
-        value = (
-            body.removesuffix(".")
-            + " "
-            + " ".join("[[" + key + "]]" for key in keys)
-            + "."
-        )
-    text = _prose(value)
+        if re.search(r"\[a\d", body):
+            placed: set[int] = set()
+
+            def anchor(match: re.Match[str]) -> str:
+                index = int(match.group(1))
+                if not 1 <= index <= len(keys):
+                    raise ValueError("Invalid authority offset")
+                placed.add(index)
+                return "[[" + keys[index - 1] + "]]"
+
+            value = re.sub(r"\[a([1-9][0-9]?)\]", anchor, body)
+            if len(placed) != len(keys) or re.search(r"\[a\d", value):
+                raise ValueError("Incomplete authority placement")
+        else:
+            value = (
+                body.removesuffix(".")
+                + " "
+                + " ".join("[[" + key + "]]" for key in keys)
+                + "."
+            )
+    text = _prose(value, inline=True)
+    if re.search(r"\[a(?![a-z])", text):
+        raise ValueError("Invalid authority offset")
     if labels is None:
         return text
 
@@ -183,8 +202,13 @@ def _captioned(captions: object, used: dict[str, str]) -> dict[str, str]:
         raise ValueError("Missing or surplus exhibit titles")
     result: dict[str, str] = {}
     seen: set[str] = set()
+    internal: set[str] = set()
+    explicit: bool | None = None
     for row in captions:
-        if not _record(row) or set(row) != {"source", "title"}:
+        if not _record(row) or set(row) not in (
+            {"source", "title"},
+            {"source", "title", "production", "reason"},
+        ):
             raise ValueError("Invalid caption")
         source = row["source"]
         title = _prose(row["title"])
@@ -204,9 +228,55 @@ def _captioned(captions: object, used: dict[str, str]) -> dict[str, str]:
             )
         ):
             raise ValueError("Invalid exhibit description")
+        if explicit is None:
+            explicit = "production" in row
+        if explicit != ("production" in row):
+            raise ValueError("Mixed inventory policies")
+        if explicit:
+            reason = _prose(row["reason"])
+            if (
+                row["production"] not in ("file", "internal")
+                or not 1 <= len(reason) <= 512
+            ):
+                raise ValueError("Invalid production rationale")
+            if row["production"] == "internal":
+                internal.add(source)
         result[source] = title
         seen.add(normalized.casefold())
-    return {source: result[source] for source in used}
+    filed = {
+        source: result[source] for source in used if source not in internal
+    }
+    if not filed:
+        raise ValueError("No exhibit selected for production")
+    return filed
+
+
+def evidence_locators(body: str, filed: dict[str, str]) -> str:
+    """Bind local document ordinals to actual ordered exhibit numbers."""
+    if "[piece:" in body or "||" in body:
+        raise ValueError("Reserved print control")
+    numbers = {key: n for n, key in enumerate(filed, 1)}
+
+    def place(match: re.Match[str]) -> str:
+        alias = f"D{int(match.group(1)):02}"
+        if alias not in numbers:
+            raise ValueError("Unfiled citation")
+        return f"[piece:{numbers[alias]}{match.group(2) or ''}]"
+
+    projected = re.sub(
+        r"\[p([1-9][0-9]{0,2})(:[1-9][0-9]{0,3})?\]", place, body
+    )
+    if re.search(r"\[p(?![a-z])", projected):
+        raise ValueError("Invalid exhibit locator")
+    return projected
+
+
+def verify_pages(body: str, pages: list[set[int]]) -> None:
+    """Reject page claims not present in the selected original's extraction."""
+    for match in re.finditer(r"\[piece:(\d+):(\d+)\]", body):
+        exhibit, page = map(int, match.groups())
+        if not 1 <= exhibit <= len(pages) or page not in pages[exhibit - 1]:
+            raise ValueError("Unsupported page reference")
 
 
 def _filing(
@@ -232,13 +302,15 @@ def _filing(
         | {"seat", "discussion", "exhibits", "title", "review_note"}
     ) & proposal.keys():
         raise ValueError("Writer cannot change filing metadata")
-    result = {**proposal, **owner}
+    # Owner.fields omits an unknown public address. Draft serializes it as
+    # null. Reconstruct that exact value without accepting a writer override.
+    result: dict[str, object] = {**proposal, **owner, "seat": owner.get("seat")}
     act = _prose(result.get("contested")).rstrip(".")
     if not act.startswith(("du ", "de ", "des ", "d’", "d'")):
         raise ValueError("Invalid contested act")
     result["title"] = "Annulation " + act
     result["contested"] = act
-    result["discussion"] = _discussion(result, labels)
+    discussion = _discussion(result, labels)
     result["relief"] = _conclusions(result.get("relief"))
     aliases = {f"D{i:02}": key for i, key in enumerate(documents, 1)}
     used: dict[str, str] = {}
@@ -256,6 +328,7 @@ def _filing(
                 if isinstance(ref, str) and ref in aliases:
                     used[ref] = titles[aliases[ref]]
     used = _captioned(result.pop("captions", None), used)
+    result["discussion"] = evidence_locators(discussion, used)
     result["exhibits"] = [
         {"digest": key, "title": title} for key, title in used.items()
     ]

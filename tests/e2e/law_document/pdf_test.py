@@ -150,6 +150,11 @@ def inspect_pleading(
 
 
 def _check_sections(main: str, variables: dict[str, str]) -> None:
+    if re.search(
+        r"sources citées|(?:cetatext|legiarti|juritext)\d|\|\||\[piece:|\[[ap]\d",
+        main,
+    ):
+        raise ValueError("Technical reference leaked into pleading")
     facts = main.find("faits et procédure")
     discussion = main.find("discussion")
     relief = _closing(main, variables)
@@ -262,8 +267,8 @@ if __name__ == "__main__":
                 "document_date": "13/12/2026",
                 "signature_city": "",
                 "facts": "1|2 janvier 2026. Acte de test.\n\n2|3 janvier 2026. Notification.",
-                "body": "[recevabilite]\n\nTexte de contrôle.\n\n[interne]\n\n[moyen]Sur la qualification retenue\n\nÉchantillon de vérification typographique.",
-                "references": "",
+                "body": "[recevabilite]\n\nTexte de contrôle.\n\n[interne]\n\n[moyen]Sur la qualification retenue\n\nÉchantillon de vérification typographique (||P|2|1||). Voir ||N|LEGIARTI000006449326|art. L. 521-1 du CJA||.",
+                "references": "LEGIARTI000006449326 (version de contrôle)",
                 "relief": "d’annuler cet acte ;\n\nde rejeter le surplus.",
                 "exhibits": "1. Acte de test\n\n2. Notification de test",
             },
