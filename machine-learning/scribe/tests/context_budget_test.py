@@ -13,6 +13,30 @@ from pydantic_ai.messages import ModelRequest, ToolReturnPart
 
 
 class PlanningTests(unittest.TestCase):
+    def test_structured_closing_reserves_recent_evidence_growth(self) -> None:
+        def forecast(growth: int) -> Forecast:
+            return Forecast.plan(
+                limit=250000,
+                spent=84000,
+                incoming=66000,
+                maximum=8192,
+                calls=4,
+                window=TokenWindow(context=400000, output=128000),
+                recent_growth=growth,
+            )
+
+        stable = forecast(0)
+        self.assertFalse(stable.final)
+        self.assertEqual(stable, forecast(-100))
+        for growth in range(0, 80001, 1000):
+            plan = forecast(growth)
+            self.assertLessEqual(plan.output + plan.reserved, 100000)
+            if plan.final:
+                self.assertEqual(plan.reserved, 0)
+            else:
+                self.assertGreaterEqual(plan.reserved, 66000 + 16384 + growth)
+        self.assertTrue(forecast(40000).final)
+
     def test_structured_clock_reserves_review_then_synthesis(self) -> None:
         def forecast(elapsed: float, calls: int = 9) -> Forecast:
             return Forecast.plan(

@@ -77,6 +77,7 @@ class Forecast:
         calls: int,
         window: TokenWindow | None = None,
         elapsed_fraction: float = 0.0,
+        recent_growth: int = 0,
     ) -> Forecast:
         """Reserve the last half of an opted-in deadline for structured synthesis.
 
@@ -97,7 +98,10 @@ class Forecast:
         if ceiling < min(maximum, 512):
             raise UsageLimitExceeded("Model context window exhausted")
         writing = maximum if window is None else min(ceiling, 2 * maximum)
-        closing = incoming + writing + max(512, incoming // 5)
+        # A second batch of similar size must still leave room for synthesis.
+        # Shrinking history never earns credit against future provider usage.
+        headroom = max(512, incoming // 5, recent_growth)
+        closing = incoming + writing + headroom
         verification = incoming + min(maximum, 1536)
         final = (
             calls == 1
@@ -519,8 +523,10 @@ class ContextBudget(AbstractCapability[Dependencies]):
             0,
         )
         estimate = components.total
+        growth = 0
         if self.previous and last:
-            estimate = max(last, last + components.total - self.previous)
+            growth = max(0, components.total - self.previous)
+            estimate = last + growth
         self.previous = components.total
         estimate += max(128, estimate // 10)
         settings: ModelSettings = {**(context.model_settings or {})}
@@ -534,6 +540,9 @@ class ContextBudget(AbstractCapability[Dependencies]):
         usage = ctx.usage
         structured = self.output is not None and parameters.allow_text_output
         plan = Forecast.plan(
+            recent_growth=growth
+            if structured and self.reserve_structured_output
+            else 0,
             elapsed_fraction=self.elapsed_fraction()
             if structured
             and self.reserve_structured_output
