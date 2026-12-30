@@ -13,7 +13,7 @@ from pathlib import Path
 import pypdfium2 as pdfium
 from galadril_plugin_runtime import PluginRegistry
 
-from tests.e2e.law_document.render_exchange import exchange
+from tests.e2e.law_document.render_exchange import exchange, has_inventory
 
 
 def render(
@@ -88,9 +88,8 @@ def verify(content: bytes) -> None:
 
 def compile_pleading(variables: dict[str, str], output: Path) -> None:
     """Compile the reviewed public fields and inspect each rendered page offline."""
-    if not variables.get("exhibits") or any(
-        key.startswith("vault_") for key in variables
-    ):
+    _ = has_inventory(variables)
+    if any(key.startswith("vault_") for key in variables):
         raise ValueError("Invalid public variables")
     if spool := os.environ.get("GALADRIL_RENDER_DIR"):
         inspect_pleading(exchange(Path(spool), variables), output, variables)
@@ -121,11 +120,12 @@ def normalized(text: str) -> str:
 def inspect_pleading(
     content: bytes, output: Path, variables: dict[str, str]
 ) -> None:
-    """Verify page numbers and a detached inventory on either compilation path."""
+    """Verify pagination and require a detached inventory exactly when declared."""
+    expected = has_inventory(variables)
     document = pdfium.PdfDocument(content)
     try:
-        if len(document) < 2:
-            raise ValueError("Missing detached inventory")
+        if not len(document) or (expected and len(document) < 2):
+            raise ValueError("Missing pleading or detached inventory")
         inventories: list[int] = []
         pages: list[str] = []
         for index in range(len(document)):
@@ -139,9 +139,14 @@ def inspect_pleading(
             page.render(scale=1.5).to_pil().save(
                 output / f"page-{index + 1:03}.png"
             )
-        if len(inventories) != 1 or inventories[0] == 0:
-            raise ValueError("Missing or repeated inventory")
-        main = " ".join(pages[: inventories[0]])
+        if expected:
+            if len(inventories) != 1 or inventories[0] == 0:
+                raise ValueError("Missing or repeated inventory")
+            main = " ".join(pages[: inventories[0]])
+        elif inventories:
+            raise ValueError("Unexpected inventory")
+        else:
+            main = " ".join(pages)
         _check_sections(main, variables)
         with (output / "requete.pdf").open("xb") as stream:
             stream.write(content)

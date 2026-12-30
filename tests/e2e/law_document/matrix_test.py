@@ -161,6 +161,18 @@ def trials() -> tuple[Trial, ...]:
             markers=("référé-suspension", "au juge des référés"),
         ),
         Trial(
+            "reply_without_new_evidence",
+            fields={
+                **_MEMOIR,
+                "brief": "replique",
+                "brief_number": "",
+                "facts": "0|La défense a été communiquée.",
+                "exhibits": "",
+                "relief": "d’annuler la décision.",
+            },
+            markers=("Mémoire en réplique",),
+        ),
+        Trial(
             "numbered",
             fields=_MEMOIR,
             markers=(

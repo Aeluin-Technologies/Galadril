@@ -23,6 +23,29 @@ class ExchangeTests(unittest.TestCase):
                     ).encode()
                 )
 
+    def test_explicit_follow_up_without_new_exhibits(self) -> None:
+        fields = {
+            "nature": "memoire",
+            "brief": "replique",
+            "body": "Le premier moyen demeure fondé.",
+            "facts": "0|La défense a été communiquée.",
+            "exhibits": "",
+        }
+        self.assertEqual(public_fields(json.dumps(fields).encode()), fields)
+        for override in (
+            {"nature": "requete"},
+            {"exhibits": "  "},
+            {"body": "Renvoi||P|1|1"},
+            {"facts": "1|Production."},
+            {"body": "[piece:3]"},
+            {"vault_name": "secret"},
+        ):
+            with self.subTest(override=override), self.assertRaises(ValueError):
+                public_fields(json.dumps({**fields, **override}).encode())
+        del fields["exhibits"]
+        with self.assertRaises(ValueError):
+            public_fields(json.dumps(fields).encode())
+
     def test_brief_number_is_checked_before_transport(self) -> None:
         fields = {
             "exhibits": "1. Exemple",

@@ -51,6 +51,32 @@ class Receipt(BaseModel):
         )
 
 
+def has_inventory(fields: dict[str, str]) -> bool:
+    """Distinguish a missing inventory from an explicit filing without exhibits.
+
+    A reference to a prior production can remain in prose. Structured exhibit
+    locators and numbered chronology entries belong to this filing only.
+    """
+    exhibits = fields.get("exhibits")
+    if exhibits and exhibits.strip():
+        return True
+    if exhibits != "" or fields.get("nature") not in {
+        "memoire",
+        "note-delibere",
+    }:
+        raise ValueError("Invalid public variables")
+    body = fields.get("body", "")
+    facts = fields.get("facts", "")
+    if (
+        not body.strip()
+        or "||P|" in body
+        or "[piece:" in body
+        or any(row and not row.startswith("0|") for row in facts.split("\n\n"))
+    ):
+        raise ValueError("Unbound exhibit reference")
+    return False
+
+
 def public_fields(payload: bytes) -> dict[str, str]:
     """Accept only a bounded projection without late-bound fields."""
     if len(payload) > 500_000:
@@ -59,7 +85,8 @@ def public_fields(payload: bytes) -> dict[str, str]:
         fields = TypeAdapter(dict[str, str]).validate_json(payload, strict=True)
     except ValueError:
         raise ValueError("Invalid pleading projection") from None
-    if not fields.get("exhibits") or not _PUBLIC_FIELDS.issuperset(fields):
+    _ = has_inventory(fields)
+    if not _PUBLIC_FIELDS.issuperset(fields):
         raise ValueError("Invalid public variables")
     if number := fields.get("brief_number"):
         if fields.get("nature") != "memoire" or not re.fullmatch(
