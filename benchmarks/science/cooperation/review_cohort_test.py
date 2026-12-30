@@ -1,12 +1,18 @@
 """Contract checks with fabricated registers and no generated cohort."""
 
 import unittest
+from collections.abc import Callable
 from dataclasses import replace
 from hashlib import sha256
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from pydantic import TypeAdapter
 from science.allocation.generator import Pair, Panel, Row
+from science.allocation.grading import Trial, Truth, fingerprint
+from science.cooperation.isolation import Batch, Result
+from science.cooperation.isolation import Panel as SealedPanel
 from science.cooperation.projection import Projected
 from science.cooperation.review_cohort import coordinates, fit_panel, main
 from science.cooperation.seal import NAMES, Block
@@ -93,6 +99,69 @@ class CohortTest(unittest.TestCase):
             fit_panel(
                 replace(self.visible, audits=(6, 5)), self.block, self.scores
             )
+
+    def test_acquisition_retains_only_checked_pairs(self) -> None:
+        """Exercise actual artifact writes without creating a study subject."""
+        truth = Truth(
+            (0, 1) * 12,
+            0.0,
+            "stable",
+            (1, 0) * 12,
+            ((1.0, 1.0),) * 24,
+            "R",
+            fingerprint(self.visible),
+        )
+        case = Trial(self.visible, truth)
+        prefix = "science.cooperation.review_cohort."
+
+        def rotate(
+            panels: tuple[SealedPanel, ...],
+            names: tuple[str, ...],
+            *,
+            record: Callable[[int, str], None],
+        ) -> dict[str, Batch]:
+            for name in names:
+                record(0, name)
+            digest = sha256(panels[0].wire + b"\n").hexdigest()
+            result = Result(panels[0].source, "no_overlap", None, None, 0, 0)
+            return {k: Batch((result,), digest, 5, 7, 9) for k in names}
+
+        with TemporaryDirectory() as scratch:
+            home = Path(scratch).resolve()
+            for name in (
+                "projected.jsonl",
+                "decisions.jsonl",
+                "model.json",
+                "flat.json",
+                "linking.json",
+                "wires.bin",
+                "receipts.jsonl",
+            ):
+                (home / name).write_bytes(b"fixture")
+            with (
+                patch(
+                    prefix + "coordinates", return_value=(b"fixture", range(1))
+                ),
+                patch(prefix + "generate", return_value=case),
+                patch(
+                    prefix + "freeze",
+                    return_value=((self.block,), (self.scores,)),
+                ),
+                patch(prefix + "rotating", side_effect=rotate),
+                patch(prefix + "sample", return_value={}),
+                patch(prefix + "output_directory", return_value=home),
+                patch("science.evidence.output_directory", return_value=home),
+            ):
+                main("calibration", 0)
+            manifest = (home / "manifest.json").read_bytes()
+            self.assertIn(b'"valid":true', manifest)
+            review = (home / "review.jsonl").read_bytes()
+            self.assertEqual(review.count(b'"direct":null'), len(NAMES))
+            self.assertNotIn(b'"assignments"', review)
+            self.assertIn(
+                b'"assignments"', (home / "grades.jsonl").read_bytes()
+            )
+            self.assertIn(sha256(review).hexdigest().encode(), manifest)
 
 
 if __name__ == "__main__":

@@ -1,5 +1,6 @@
 """Read the standalone analysis first and review it at most once."""
 
+from abc import abstractmethod
 from dataclasses import dataclass
 from enum import Enum
 from math import isfinite
@@ -67,25 +68,25 @@ class Basis(Enum):
 class Source(Protocol):
     """Trusted, scoped scientific adapter. Denial must never be inferred away."""
 
+    @abstractmethod
     def admissible(self, scope: Scope, method: Method) -> bool:
         """Check the method's scientific assumptions independently of rank."""
-        ...
 
+    @abstractmethod
     def analyze(self, scope: Scope, method: Method) -> Analysis:
         """Run or retrieve this one analysis from the authorized snapshot."""
-        ...
 
+    @abstractmethod
     def examine(self, initial: Analysis, review: Analysis) -> Basis:
         """Verify validity, data alignment and any proposed measurement repair."""
-        ...
 
+    @abstractmethod
     def independent(self, first: Evidence, second: Evidence) -> bool:
         """Require a separately substantiated independence assessment."""
-        ...
 
+    @abstractmethod
     def withdrawn(self, evidence: Evidence) -> bool:
         """Check for revoked scientific premises in the current revision."""
-        ...
 
 
 class Disposition(Enum):

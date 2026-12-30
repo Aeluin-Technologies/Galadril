@@ -735,6 +735,7 @@ py_test(
     imports = ["../.."],
     legacy_create_init = False,
     deps = [
+        ":isolation",
         ":review_cohort",
         ":projection",
         ":seal",

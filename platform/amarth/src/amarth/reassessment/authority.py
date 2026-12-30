@@ -7,6 +7,7 @@ supply the entire comparison history. Hash syntax alone establishes none of
 these properties. This module issues no credentials or certificates.
 """
 
+from abc import abstractmethod
 from dataclasses import dataclass
 from enum import Enum
 from re import compile
@@ -80,9 +81,9 @@ class Action(Enum):
 class Authority(Protocol):
     """Caller-bound port for a live upstream authorization decision."""
 
+    @abstractmethod
     def permits(self, scope: Scope, method: str, action: Action) -> bool:
         """Check current permission for this exact scope, method and action."""
-        ...
 
 
 @dataclass(frozen=True, slots=True)

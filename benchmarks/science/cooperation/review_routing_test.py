@@ -2,10 +2,11 @@
 
 import unittest
 from hashlib import sha256
+from io import BytesIO
 from unittest.mock import patch
 from zlib import compress
 
-from science.cooperation.review_analysis import analyze
+from science.cooperation.review_analysis import analyze, main
 from science.cooperation.review_packet import read_packet
 from science.cooperation.review_packet_test import fixture
 from science.cooperation.review_routing import (
@@ -53,6 +54,31 @@ class RoutingTest(unittest.TestCase):
             self.assertEqual(publish.call_count, 1)
         self.assertEqual(report["environments"], 4)
         self.assertEqual(report["selected"], "selective")
+
+    def test_disclose_certificate_before_grade(self) -> None:
+        prefix = "science.cooperation.review_analysis."
+        cases = read_packet(*fixture())[:2]
+        policy = qualify(observations(cases), expected=2)
+        published: list[str] = []
+
+        def collect(name: str, data: bytes) -> None:
+            self.assertTrue(data)
+            published.append(name)
+
+        with (
+            patch(prefix + "sample", return_value={}),
+            patch(prefix + "Path.open", return_value=BytesIO(b"fixture")),
+            patch(prefix + "decode", return_value=(cases, b"prior")),
+            patch(prefix + "qualify", return_value=policy),
+            patch(prefix + "analyze", return_value={}),
+            patch(prefix + "publish", side_effect=collect),
+        ):
+            main("evaluate")
+        self.assertEqual(
+            published, ["certificate.json", "evaluation.json", "stage.json"]
+        )
+        with self.assertRaises(ValueError):
+            main("test")
 
     def test_intershard_roster(self) -> None:
         parts = [b"calibrate"]

@@ -5,6 +5,7 @@ the policy. Welch coverage here probes a naive interval conditional on the
 reconstructed labels. Its standard error omits allocation uncertainty.
 """
 
+from abc import abstractmethod
 from collections import Counter
 from importlib import import_module
 from math import isclose, isfinite, sqrt
@@ -23,13 +24,17 @@ _NAMES = (*NAMES, "selective", "flat_fallback")
 
 @runtime_checkable
 class _Student(Protocol):
-    def ppf(self, q: float, df: float) -> object: ...
+    @abstractmethod
+    def ppf(self, q: float, df: float) -> object:
+        """Compute a Student quantile."""
 
 
 @runtime_checkable
 class _Stats(Protocol):
     @property
-    def t(self) -> object: ...
+    @abstractmethod
+    def t(self) -> object:
+        """Return the Student reference distribution."""
 
 
 def _answered(row: Record) -> bool:

@@ -5,6 +5,7 @@ a causal effect nor tests its direction. These diagnostics must never enter
 policy selection, scientific evidence, or a subsequent identity update.
 """
 
+from abc import abstractmethod
 from collections import Counter
 from importlib import import_module
 from math import hypot, isfinite, sqrt
@@ -21,20 +22,24 @@ type _Pair = tuple[Record, Record]
 
 @runtime_checkable
 class _Stats(Protocol):
-    def binomtest(self, k: int, n: int, *, alternative: str) -> object: ...
+    @abstractmethod
+    def binomtest(self, k: int, n: int, *, alternative: str) -> object:
+        """Construct the one-sided exact test."""
 
 
 @runtime_checkable
 class _Binomial(Protocol):
-    def proportion_ci(
-        self, *, method: str, confidence_level: float
-    ) -> object: ...
+    @abstractmethod
+    def proportion_ci(self, *, method: str, confidence_level: float) -> object:
+        """Return the requested interval for one proportion."""
 
 
 @runtime_checkable
 class _Interval(Protocol):
     @property
-    def high(self) -> object: ...
+    @abstractmethod
+    def high(self) -> object:
+        """Expose the upper confidence limit."""
 
 
 def _upper(events: int, total: int) -> float | None:
