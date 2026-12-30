@@ -22,7 +22,7 @@ async fn endpoints_are_admitted_before_graph_disclosure() -> Result<()> {
         "participants".into(),
         vec![root.instance_id.clone(), other.instance_id.clone()],
     );
-    let rows = vec![root.clone(), other.clone(), edge];
+    let rows = vec![root.clone(), other.clone(), edge.clone()];
     let context = QueryContext::default();
     let user = actor(&context);
     let (api, _) = service(rows.clone(), 3, Some(other.instance_id.clone()));
@@ -41,6 +41,36 @@ async fn endpoints_are_admitted_before_graph_disclosure() -> Result<()> {
             .await
             .is_err()
     );
+    for row in [&other, &edge] {
+        let (limited, store) =
+            service(rows.clone(), 2, Some(row.instance_id.clone()));
+        let view = limited
+            .model_context(&user, &installation, &root.instance_id)
+            .await?;
+        let nodes = view
+            .get("instances")
+            .and_then(Value::as_array)
+            .context("No context")?;
+        assert_eq!(nodes.len(), 1);
+        assert!(!view.to_string().contains(&row.instance_id));
+        store
+            .revoked_read
+            .set(row.instance_id.clone())
+            .map_err(|_| anyhow::anyhow!("Already revoked"))?;
+        ensure!(
+            limited
+                .model_context(&user, &installation, &root.instance_id)
+                .await
+                .is_err()
+        );
+        let (full, _) =
+            service(rows.clone(), 3, Some(row.instance_id.clone()));
+        ensure!(
+            full.model_context(&user, &installation, &root.instance_id)
+                .await
+                .is_err()
+        );
+    }
     for capacity in 1..=4 {
         let (api, _) = service(rows.clone(), capacity, None);
         let view = api

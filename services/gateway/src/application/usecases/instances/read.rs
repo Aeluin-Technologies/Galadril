@@ -477,13 +477,17 @@ impl Session<'_> {
             };
             let edges = self.service.store.search(&self.scope, &query).await?;
             for batch in edges.chunks(PROJECTION_BATCH) {
+                // Discover candidates under the actor's read permission.
+                // An edge and its new endpoints must fit together. Require
+                // transfer on the retained graph during the fresh check
+                // below, never on a discarded candidate.
                 let checks = batch.iter().map(|edge| async move {
                     ensure!(
                         edge.definition.symbol == *relation &&
                             edge.state == "active",
                         "Invalid relation"
                     );
-                    self.admit(edge, operation).await
+                    self.admit(edge, InstanceOperation::Read).await
                 });
                 for (edge, validated) in
                     batch.iter().zip(try_join_all(checks).await?)
@@ -499,7 +503,7 @@ impl Session<'_> {
                         .checked_endpoints(
                             edge,
                             &validated,
-                            operation,
+                            InstanceOperation::Read,
                             &[],
                             &projection.rows,
                             PROJECTION_BATCH,
