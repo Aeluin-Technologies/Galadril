@@ -162,6 +162,7 @@ class PluginApplication:
         installation: str,
         workspace: str,
         *,
+        tenant_id: str = TENANT_ID,
         revision: str | None = None,
         workspace_kind: Literal["personal", "project"] = "personal",
     ) -> GatewayInstances:
@@ -173,7 +174,7 @@ class PluginApplication:
         return GatewayInstances(
             InstanceSettings(
                 gateway_url=GATEWAY_URL,
-                tenant_id=TENANT_ID,
+                tenant_id=tenant_id,
                 actor_id=UPLOADER_ID,
                 capability_id=self.capability,
                 version=self.version,
@@ -195,6 +196,7 @@ def resource_id(
     instance: str,
     pin: DefinitionPin,
     *,
+    tenant_id: str = TENANT_ID,
     owner: str = UPLOADER_ID,
 ) -> str:
     """Derive the isolated operator's concrete resource for an independent grant."""
@@ -205,7 +207,7 @@ def resource_id(
     return "-".join(
         part.encode().hex()
         for part in (
-            TENANT_ID,
+            tenant_id,
             pin.ontology_id,
             pin.symbol,
             "instance:" + hashlib.sha256(identity).hexdigest(),
@@ -215,17 +217,19 @@ def resource_id(
 
 async def grant_project(scenario: GatewayScenario, installation: str) -> None:
     """Enable installation-scoped authoring without granting the source."""
-    project = f"{TENANT_ID}/gol-{installation}"
+    project = f"{scenario.tenant_id}/gol-{installation}"
     await scenario.spicedb.touch(
-        RelationshipSpec("project", project, "parent", "tenant", TENANT_ID),
+        RelationshipSpec(
+            "project", project, "parent", "tenant", scenario.tenant_id
+        ),
         RelationshipSpec("project", project, "editor", "user", UPLOADER_ID),
     )
 
 
 async def grant_source(scenario: GatewayScenario, installation: str) -> None:
     """Bind the host-selected raw authoring source to the same tenant and user."""
-    source = f"{TENANT_ID}/gol-authoring/{installation}"
+    source = f"{scenario.tenant_id}/gol-authoring/{installation}"
     await scenario.spicedb.touch(
-        RelationshipSpec("raw", source, "parent", "tenant", TENANT_ID),
+        RelationshipSpec("raw", source, "parent", "tenant", scenario.tenant_id),
         RelationshipSpec("raw", source, "reader", "user", UPLOADER_ID),
     )

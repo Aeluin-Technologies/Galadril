@@ -133,7 +133,8 @@ def test_pengolo_follows_backend_events_with_the_initiating_actor(
             }
             return {"pengoloEvents": {"status": "completed", "events": []}}
 
-    def fixture_token(actor: str) -> str:
+    def fixture_token(actor: str, *, tenant_id: str) -> str:
+        assert tenant_id == pengolo.TENANT_ID
         return f"token:{actor}"
 
     monkeypatch.setattr(pengolo, "authenticated_token", fixture_token)
@@ -150,6 +151,7 @@ def test_pengolo_reads_past_a_full_page_to_the_terminal_state(
     class PagedGateway(GatewayClient):
         def __init__(self) -> None:
             self.cursors: list[object] = []
+            self.tenant = pengolo.TENANT_ID
 
         async def execute(
             self,
@@ -159,7 +161,7 @@ def test_pengolo_reads_past_a_full_page_to_the_terminal_state(
             *,
             trace_id: str | None = None,
         ) -> dict[str, object]:
-            assert token == "member-token"
+            assert token == f"member-token:{self.tenant}"
             assert variables is not None
             after = variables.get("after", 0)
             assert isinstance(after, int)
@@ -175,8 +177,9 @@ def test_pengolo_reads_past_a_full_page_to_the_terminal_state(
                 },
             }
 
-    def fixture_token(actor: str) -> str:
-        return "member-token"
+    def fixture_token(actor: str, *, tenant_id: str = pengolo.TENANT_ID) -> str:
+        assert actor == "member"
+        return f"member-token:{tenant_id}"
 
     monkeypatch.setattr(pengolo, "authenticated_token", fixture_token)
     gateway = PagedGateway()
@@ -190,9 +193,14 @@ def test_pengolo_reads_past_a_full_page_to_the_terminal_state(
         {"sequence": sequence} for sequence in range(1, 131)
     ]
     assert gateway.cursors == [0, 64, 128]
+    gateway.tenant = "isolated_e2e_tenant"
     tail = asyncio.run(
         pengolo.read_pengolo_events(
-            gateway, "generation", actor="member", after=127
+            gateway,
+            "generation",
+            actor="member",
+            tenant=gateway.tenant,
+            after=127,
         )
     )
     assert tail["events"] == [{"sequence": i} for i in range(128, 131)]

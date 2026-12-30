@@ -67,6 +67,7 @@ class ApplicationSession:
             self.workspace,
             row.instance_id,
             row.definition,
+            tenant_id=self.scenario.tenant_id,
             owner=row.actor_id,
         )
         return RelationshipSpec(
@@ -94,6 +95,7 @@ class ApplicationSession:
                 self.workspace,
                 identifier,
                 pin,
+                tenant_id=self.scenario.tenant_id,
                 owner=self.selector if self.project else UPLOADER_ID,
             )
             await self.scenario.spicedb.touch(
@@ -185,6 +187,7 @@ async def install(
         scenario.uploader_token,
         installation,
         workspace,
+        tenant_id=scenario.tenant_id,
         workspace_kind="project" if project else "personal",
     )
     return ApplicationSession(
