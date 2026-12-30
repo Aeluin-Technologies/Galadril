@@ -1,5 +1,6 @@
 """Contract tests with artificial documents and no reference labels."""
 
+import hashlib
 import unittest
 from datetime import UTC, datetime
 
@@ -16,6 +17,119 @@ def view(side: Side, documents: dict[str, str]) -> View:
         deadlines={},
         documents=documents,
     )
+
+
+class PublicationTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.pdf = b"%PDF-1.7\nbrief\n%%EOF"
+        self.original = b"%PDF-1.5\noriginal\n%%EOF"
+        self.photo = b"\x89PNG\r\n\x1a\nphoto"
+        self.pin = hashlib.sha256(self.original).hexdigest()
+        self.image_pin = hashlib.sha256(self.photo).hexdigest()
+        self.exchange = Exchange(
+            {
+                Side.CITY: Bundle.freeze(
+                    {
+                        "A.pdf": self.original,
+                        "copy.pdf": self.original,
+                        "B.png": self.photo,
+                        "private/notes.pdf": self.original,
+                        "mission.md": self.original,
+                        "wrong.png": self.original,
+                        "false.pdf": b"text",
+                        "unlisted.pdf": b"%PDF-1.7\nprivate note\n%%EOF",
+                    }
+                ),
+                Side.CLAIMANT: Bundle.freeze(
+                    {"A.pdf": self.pdf, "other.pdf": self.original}
+                ),
+            }
+        )
+
+    def test_only_selected_originals_reach_the_other_party_after_service(
+        self,
+    ) -> None:
+        result = self.exchange.publication(
+            Side.CITY,
+            self.pdf,
+            [(1, "B.png", self.image_pin), (2, "A.pdf", self.pin)],
+        )
+        self.assertEqual(
+            dict(result.entries),
+            {
+                "brief.pdf": self.pdf,
+                "E01.png": self.photo,
+                "E02.pdf": self.original,
+            },
+        )
+        served = view(Side.CLAIMANT, {"response": result.digest()})
+        with self.assertRaises(ValueError):
+            self.exchange.issue(Side.CLAIMANT, served)
+        self.exchange.deposit("response", result)
+        before = self.exchange.issue(Side.CLAIMANT, view(Side.CLAIMANT, {}))
+        self.assertFalse(any(key.startswith("response/") for key in before))
+        after = self.exchange.issue(Side.CLAIMANT, served)
+        self.assertEqual(
+            {key: after[key] for key in after.keys() - before.keys()},
+            {"response/" + name: value for name, value in result.entries},
+        )
+
+    def test_follow_up_numbering_and_no_attachments(self) -> None:
+        brief = self.exchange.publication(Side.CLAIMANT, self.pdf, [])
+        self.assertEqual(brief.entries, (("brief.pdf", self.pdf),))
+        for start in (1, 9, 10, 19, 100, 9999):
+            files = self.exchange.publication(
+                Side.CITY,
+                self.pdf,
+                [(start, "A.pdf", self.pin)],
+                first_number=start,
+            )
+            self.assertEqual(
+                dict(files.entries)[f"E{start:02}.pdf"], self.original
+            )
+        for start in (True, 0, -1, 10000):
+            with self.assertRaises(ValueError):
+                self.exchange.publication(
+                    Side.CITY, self.pdf, [], first_number=start
+                )
+        with self.assertRaises(ValueError):
+            self.exchange.publication(
+                Side.CITY,
+                self.pdf,
+                [(9999, "A.pdf", self.pin), (10000, "B.png", self.image_pin)],
+                first_number=9999,
+            )
+
+    def test_wrong_owner_paths_content_and_inventory_fail_closed(self) -> None:
+        first = (1, "A.pdf", self.pin)
+        for key in (
+            "mission.md",
+            "private/notes.pdf",
+            "../A.pdf",
+            "other.pdf",
+            "wrong.png",
+        ):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                self.exchange.publication(
+                    Side.CITY, self.pdf, [(1, key, self.pin)]
+                )
+        with self.assertRaises(ValueError):
+            self.exchange.publication(Side.CLAIMANT, self.pdf, [first])
+        for rows in (
+            [(True, "A.pdf", self.pin)],
+            [(2, "A.pdf", self.pin)],
+            [(1, "A.pdf", self.image_pin)],
+            [(1, "false.pdf", hashlib.sha256(b"text").hexdigest())],
+            [first, (2, "A.pdf", self.pin)],
+            [first, (2, "copy.pdf", self.pin)],
+            [first, (1, "B.png", self.image_pin)],
+            [first, (3, "B.png", self.image_pin)],
+        ):
+            with self.assertRaises(ValueError):
+                self.exchange.publication(Side.CITY, self.pdf, rows)
+        for invalid in (b"", self.photo, b"internal"):
+            with self.assertRaises(ValueError):
+                self.exchange.publication(Side.CITY, invalid, [])
 
 
 class ExchangeTest(unittest.TestCase):

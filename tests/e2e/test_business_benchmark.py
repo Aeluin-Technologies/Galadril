@@ -302,6 +302,42 @@ class BenchmarkContracts(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             verify_pages(bound, [{2}])
 
+    def test_follow_up_exhibits_keep_their_filing_numbers(self) -> None:
+        from business_references import evidence_locators, verify_pages
+
+        filed = {"D04": "Plan", "D01": "Lettre"}
+        for start in (1, 2, 19, 9998):
+            with self.subTest(start=start):
+                body = evidence_locators(
+                    "[p1:5] [p4:2] [p1]", filed, first_number=start
+                )
+                self.assertEqual(
+                    body,
+                    f"[piece:{start + 1}:5] [piece:{start}:2] [piece:{start + 1}]",
+                )
+                verify_pages(body, [{2}, {5}], first_number=start)
+                with self.assertRaises(ValueError):
+                    verify_pages(body, [{5}, {2}], first_number=start)
+                for outside in (start - 1, start + 2):
+                    with self.assertRaises(ValueError):
+                        verify_pages(
+                            f"[piece:{outside}:5]",
+                            [{2}, {5}],
+                            first_number=start,
+                        )
+
+    def test_invalid_exhibit_ranges_are_rejected(self) -> None:
+        from business_references import evidence_locators, verify_pages
+
+        for start in (True, False, -1, 0, 9999, 10000):
+            with self.subTest(start=start):
+                with self.assertRaises(ValueError):
+                    evidence_locators(
+                        "", {"D01": "Avis", "D02": "Plan"}, first_number=start
+                    )
+                with self.assertRaises(ValueError):
+                    verify_pages("", [{1}, {2}], first_number=start)
+
     def test_follow_up_can_retrieve_the_end_of_an_already_seen_message(
         self,
     ) -> None:

@@ -110,6 +110,18 @@ class Bundle:
         return value.hexdigest()
 
 
+def _original_suffix(key: str, data: bytes) -> str:
+    """Check a flat original's media signature after upstream content validation."""
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", key):
+        raise ValueError("Invalid exhibit key")
+    suffix = key.rpartition(".")[2].lower()
+    if suffix == "pdf" and data.startswith(b"%PDF-"):
+        return suffix
+    if suffix == "png" and data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return suffix
+    raise ValueError("Unsupported exhibit")
+
+
 class Exchange:
     """Export a new allowlisted packet from the controller's current view."""
 
@@ -121,6 +133,49 @@ class Exchange:
             raise ValueError("Missing or shared mandates")
         self._own = dict(mandates)
         self._received: dict[str, Bundle] = {}
+
+    def publication(
+        self,
+        side: Side,
+        pleading: bytes,
+        exhibits: Sequence[tuple[int, str, str]],
+        *,
+        first_number: int = 1,
+    ) -> Bundle:
+        """Freeze only the authorised brief and the author's numbered originals.
+
+        The trusted controller supplies the checked PDF and the approved schedule
+        of (number, original key, SHA-256). Neither deposit nor service occurs here.
+        """
+        if (
+            not isinstance(side, Side)
+            or type(pleading) is not bytes
+            or not pleading.startswith(b"%PDF-")
+        ):
+            raise ValueError("Expected an author and a PDF brief")
+        if (
+            type(first_number) is not int
+            or not 1 <= first_number <= 9999
+            or len(exhibits) > 511
+        ):
+            raise ValueError("Invalid schedule bounds")
+
+        owned = dict(self._own[side].entries)
+        selected = {"brief.pdf": pleading}
+        seen = {hashlib.sha256(pleading).hexdigest()}
+        for expected, (number, key, pin) in enumerate(exhibits, first_number):
+            if type(number) is not int or number != expected or number > 9999:
+                raise ValueError("Discontinuous exhibit schedule")
+            original = owned.get(key)
+            if original is None:
+                raise ValueError("Exhibit outside author scope")
+            suffix = _original_suffix(key, original)
+            digest = hashlib.sha256(original).hexdigest()
+            if digest != pin or digest in seen:
+                raise ValueError("Unverified or duplicate exhibit")
+            seen.add(digest)
+            selected[f"E{number:02}.{suffix}"] = original
+        return Bundle.freeze(selected)
 
     def deposit(self, name: str, publications: Bundle) -> str:
         """Register public bytes once. Service remains a distinct court act."""

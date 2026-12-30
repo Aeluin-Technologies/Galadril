@@ -8,6 +8,7 @@ from business_references import (
     dump_mandate,
     parse_mandate,
     resolve,
+    review_annulment_requests,
     review_decisions,
 )
 
@@ -79,6 +80,20 @@ def _resolve(
 
 
 class MandateReviewTest(unittest.TestCase):
+    def test_follow_up_must_review_every_original_objective(self) -> None:
+        proposal = _draft()
+        public, internal = review_annulment_requests(proposal, _MANDATE)
+        self.assertEqual(public, "d’annuler le refus.")
+        self.assertEqual([row["key"] for row in internal], ["r1", "r2", "r3"])
+        for change in (
+            {"decisions": [_decision(0, "retain", "1")]},
+            {"relief": _RELIEF},
+            {"mandate": []},
+            {"relief": ["de rejeter la requête"]},
+        ):
+            with self.assertRaises(ValueError):
+                review_annulment_requests({**proposal, **change}, _MANDATE)
+
     def test_owner_controls_mandate_and_internal_review_stays_private(
         self,
     ) -> None:

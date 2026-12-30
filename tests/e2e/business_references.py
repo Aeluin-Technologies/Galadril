@@ -359,6 +359,20 @@ def _conclusions(value: object) -> str:
     return " ;\n\n".join(requests) + "."
 
 
+def review_annulment_requests(
+    proposal: object, mandate: tuple[MandateItem, ...]
+) -> tuple[str, list[dict[str, str]]]:
+    """Bind a follow-up annulment brief to the client's original instructions.
+
+    Keep the ordered requests separate from all explanations and deferrals.
+    Reopening a prior brief is never a substitute for rechecking the mandate.
+    """
+    if not _record(proposal) or "mandate" in proposal:
+        raise ValueError("Invalid review proposal")
+    decisions = _dispositions(proposal, mandate)
+    return _conclusions(proposal.get("relief")), decisions
+
+
 def _captioned(captions: object, used: dict[str, str]) -> dict[str, str]:
     """Accept descriptive titles only for cited originals, in first-citation order."""
     if not _array(captions) or len(captions) != len(used):
@@ -414,11 +428,23 @@ def _captioned(captions: object, used: dict[str, str]) -> dict[str, str]:
     return filed
 
 
-def evidence_locators(body: str, filed: dict[str, str]) -> str:
-    """Bind local document ordinals to actual ordered exhibit numbers."""
+def _exhibit_numbers(first_number: int, count: int) -> range:
+    if type(first_number) is not int or not 1 <= first_number <= 9999:
+        raise ValueError("Invalid first exhibit number")
+    stop = first_number + count
+    if stop > 10000:
+        raise ValueError("Exhibit numbering exceeds the inventory limit")
+    return range(first_number, stop)
+
+
+def evidence_locators(
+    body: str, filed: dict[str, str], *, first_number: int = 1
+) -> str:
+    """Bind aliases to the current filing, continuing the party's exhibit numbers."""
     if "[piece:" in body or "||" in body:
         raise ValueError("Reserved print control")
-    numbers = {key: n for n, key in enumerate(filed, 1)}
+    sequence = _exhibit_numbers(first_number, len(filed))
+    numbers = dict(zip(filed, sequence, strict=True))
 
     def place(match: re.Match[str]) -> str:
         alias = f"D{int(match.group(1)):02}"
@@ -434,11 +460,14 @@ def evidence_locators(body: str, filed: dict[str, str]) -> str:
     return projected
 
 
-def verify_pages(body: str, pages: list[set[int]]) -> None:
-    """Reject page claims not present in the selected original's extraction."""
+def verify_pages(
+    body: str, pages: list[set[int]], *, first_number: int = 1
+) -> None:
+    """Check page claims against this filing's originals in inventory order."""
+    numbers = _exhibit_numbers(first_number, len(pages))
     for match in re.finditer(r"\[piece:(\d+):(\d+)\]", body):
         exhibit, page = map(int, match.groups())
-        if not 1 <= exhibit <= len(pages) or page not in pages[exhibit - 1]:
+        if exhibit not in numbers or page not in pages[exhibit - first_number]:
             raise ValueError("Unsupported page reference")
 
 
