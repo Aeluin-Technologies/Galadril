@@ -10,7 +10,7 @@ fallback. A malformed, partial or unsupported generation fails the trial.
 
 This revision uses the supplied Valdorne v2 scenario. Historical PR #204
 receipts belong to a different corpus. Never pool them or reuse that
-extraction snapshot. The independently versioned plugin fixture v3 pins
+extraction snapshot. The independently versioned plugin fixture v6 pins
 the administrative wheel at 0.5.0 with compact procedural guidance.
 
 | Input | SHA-256 |
@@ -184,7 +184,7 @@ caches. No live mailbox, SMTP dispatch or judicial submission is used.
 
 The user-facing stopwatch starts when the deployment is ready. Track runner
 queueing, image transfer and deployment separately. Elapsed time is recorded as a
-positive integer in milliseconds. There is no elapsed-time pass criterion.
+positive integer in milliseconds. The initial qualification ceiling is 600,000 ms per trial, including rendering and revocation. A longer run can retain its evidence as a diagnostic.
 Require the complete evidence chain, PDF checks and access revocation
 regardless of duration. Infrastructure watchdogs still terminate stalled
 jobs. The encrypted mail.json
@@ -333,7 +333,7 @@ which arguments succeed or whether any legal proposition is correct.
 
 The host binds referenced documents to their authorized Library originals.
 The structured answer must supply one descriptive caption per cited original.
-A caption cannot add a source or change its position. Raw file names stay
+An explicit production decision and reason accompany every caption. Only filed originals are numbered. A caption cannot add a source or change its position. Raw file names stay
 in the receipt and never act as fallback titles. Reject missing, duplicate,
 unbound or technical captions. Number exhibits by first citation across
 events and grounds. The writer cannot change the party and court fields.
@@ -435,7 +435,7 @@ and limits across all three. Fingerprints identify installed inputs.
 Actual instructions, model cache reads and delegation require separate
 observations. Shorter or mixed runs can only be reported as diagnostics.
 The judge returns aggregate metrics only. Exit 0 requires at least
-85% recall in every trial. The target is 90%. Precision, F1, average precision,
+85% recall and a complete initial journey within 600 seconds in every trial. The target is 90%. Precision, F1, average precision,
 binary nDCG@50 and critical recall use the full relevant pool. The two lexical
 service probes return up to 20 hits each. Their metrics describe restricted
 search results and cannot replace the final ranking. Compare the original
@@ -458,3 +458,34 @@ page render and both screenshots before accepting legal or visual quality.
 CPU and memory are Docker samples after generation. They do not measure peak usage.
 Report both generation usage receipts. Infrastructure cost remains unknown
 without billing data.
+
+## Review and adversarial qualification
+
+The public mission determines an ordered list of owner objectives. The
+model cannot replace this list. Each decision retains a numbered request
+or records a motivated dismissal or deferral. Surface all unresolved
+objectives to the owner. The judge independently pins the list, replays
+the binding, and checks the ordered disposition against the GOL projection.
+No automated check decides whether a legal justification is persuasive.
+
+Fact status, reason, date, service and timeline kind come from distinct
+validated fields. Evidence assertions name the supported field. Internal
+positions carry issue, objection, gaps and assessment. Their authority
+edges follow the explicit paragraph and the writer's verified citations.
+The single position of the filing indexes the printed sources for the
+renderer. It does not assert that every source supports every request.
+The underlying legal ontology stays at its existing version.
+
+The private v3 schedule is never mounted in a worker. Advance the court
+at each notice and submission, export only the authenticated side's packet
+and keep an append-only history. The operator verifies every pin. Future
+notices, private analysis, and independent grading stay outside the packet.
+Use the separate 3.1 schedule to distinguish limited production and general
+reopening. A simulation yields mutation plans. Live persistence requires
+a separately authorized session and a successful revision readback.
+
+The deterministic targets are business_review_test, valdorne_court_test,
+valdorne_exchange_test, valdorne_history_test, valdorne_incidents_test and
+valdorne_incident_history_test. Keep v2 historical results in their original
+scope. A three-by-three experiment additionally requires identical opposition,
+three distinct trials per arm, and independent legal review.

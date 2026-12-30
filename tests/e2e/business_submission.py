@@ -1,13 +1,14 @@
 """Validate outputs from an authenticated generation, never a hand-written answer file."""
 
 import json
+import re
 from datetime import date
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal, Self
 
-from business_references import resolve
+from business_references import MandateItem, resolve
 from evidence_budget import EvidenceBudget
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 
 type Key = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
 type Label = Annotated[str, Field(min_length=1, max_length=512)]
@@ -37,20 +38,128 @@ class Event(Contract):
     sources: list[Key] = Field(min_length=1, max_length=12)
 
 
-class Submission(Contract):
+def _justified(value: str) -> bool:
+    return bool(value.strip()) and not re.search(
+        r"(?i)(?:[a-f0-9]{64}|(?<!\w)[MD]\d{2,3}(?!\w))", value
+    )
+
+
+class Assessment(Event):
+    """Keep author-assigned evidentiary force distinct from the event type."""
+
+    kind: Literal[
+        "filing", "hearing", "decision", "notification", "appeal", "other"
+    ]
+    status: Literal[
+        "alleged", "contested", "documented", "corroborated", "inferred"
+    ]
+    rationale: Label
+    channel: str = Field(max_length=100)
+    receipt_on: str = Field(pattern=r"^(?:\d{4}-\d{2}-\d{2})?$")
+
+    @model_validator(mode="after")
+    def review(self) -> Self:
+        """A sender's timestamp cannot silently become proof of delivery."""
+        if (
+            not _justified(self.rationale)
+            or (self.status == "corroborated" and len(set(self.sources)) < 2)
+            or (self.channel and not self.channel.strip())
+            or (
+                self.receipt_on
+                and date.fromisoformat(self.receipt_on)
+                < date.fromisoformat(self.date)
+            )
+        ):
+            raise ValueError("Invalid assessment or receipt")
+        return self
+
+
+class _Submission[Occurrence: Event](Contract):
     """Bind the frozen retrieval order to the live sourced events."""
 
     ranking: list[Key] = Field(min_length=1, max_length=50)
-    events: list[Event] = Field(min_length=1, max_length=64)
+    events: list[Occurrence] = Field(min_length=1, max_length=64)
+
+
+class Submission(_Submission[Event]):
+    """Basic retrieval contract independent of litigation-specific assessments."""
 
 
 class Ground(Contract):
-    status: Annotated[
-        str, Field(pattern=r"^(serious|weak|alternative|irrelevant)$")
+    """Separate issue, force, applicability, effect and the author's choice."""
+
+    topic: Literal[
+        "venue", "admissibility", "power", "procedure", "merits", "relief"
     ]
+    status: Literal["serious", "weak", "alternative", "irrelevant"]
+    point: str = Field(
+        pattern=r"^(?:(?:admissibility|external|internal|ancillary):[1-9][0-9]?)?$"
+    )
+    disposition: Literal["retain", "dismiss", "defer"]
+    conditions: Label
+    operance: Label
+    incidence: Label
+    gap: str = Field(max_length=512)
     argument: Label
     objection: Label
     sources: list[Key] = Field(min_length=1, max_length=12)
+    against: list[Key] = Field(max_length=12)
+
+    @model_validator(mode="after")
+    def review(self) -> Self:
+        """No withdrawn argument or contrary material becomes support by default."""
+        section = self.point.partition(":")[0]
+        if (
+            bool(self.point) != (self.disposition == "retain")
+            or (
+                section == "admissibility"
+                and self.topic not in ("venue", "admissibility")
+            )
+            or (section == "ancillary" and self.topic != "relief")
+            or not set(self.against) <= set(self.sources)
+            or len(self.against) != len(set(self.against))
+            or not all(
+                _justified(x)
+                for x in (
+                    self.conditions,
+                    self.operance,
+                    self.incidence,
+                    self.argument,
+                    self.objection,
+                )
+            )
+        ):
+            raise ValueError("Invalid assessment of argument")
+        return self
+
+
+class Placement(Contract):
+    """An offset into an authenticated proposal, before trusted typesetting."""
+
+    section: Literal["admissibility", "external", "internal", "ancillary"]
+    paragraph: int = Field(ge=1, le=12)
+    authority: str = Field(pattern=r"^(LEGIARTI|CETATEXT|JURITEXT)[0-9]{12}$")
+    offset: int = Field(ge=0, lt=18000)
+
+
+def bind_placements(
+    grounds: list[Ground], placements: object, eligible: set[str]
+) -> dict[str, tuple[str, ...]]:
+    """Bind printed authorities to unique retained propositions, never by common files."""
+    indexed: dict[str, list[str]] = {}
+    for use in TypeAdapter(list[Placement]).validate_python(placements):
+        if use.authority not in eligible:
+            raise ValueError("Authority is outside the verified directory")
+        key = f"{use.section}:{use.paragraph}"
+        indexed.setdefault(key, []).append(use.authority)
+    retained = [g.point for g in grounds if g.point]
+    if (
+        not indexed
+        or set(indexed) != set(retained)
+        or len(indexed) != len(retained)
+    ):
+        raise ValueError("Unbound or ambiguous proposition")
+    return {key: tuple(dict.fromkeys(notes)) for key, notes in indexed.items()}
 
 
 class Exhibit(Contract):
@@ -91,7 +200,7 @@ class Owner(Contract):
         }
 
 
-class Draft(Submission, Owner):
+class Draft(_Submission[Assessment], Owner):
     """Only proposed data. Authorization, identities and links belong to Gateway."""
 
     title: Label
@@ -113,6 +222,7 @@ def model_output(
     owner: Owner | None = None,
     titles: dict[str, str] | None = None,
     labels: dict[str, str] | None = None,
+    mandate: tuple[MandateItem, ...] | None = None,
 ) -> Draft:
     """Parse only the assistant's final answer and report no model content on failure."""
     payload = text.strip()
@@ -130,6 +240,7 @@ def model_output(
                     owner=owner.fields() if owner else None,
                     titles=titles,
                     labels=labels,
+                    mandate=mandate,
                 )
             )
         )
@@ -139,7 +250,7 @@ def model_output(
 
 def close_trial(
     budget: EvidenceBudget,
-    answer: Submission,
+    answer: Submission | Draft,
     *,
     documents: tuple[str, ...] = (),
     additional: tuple[str, ...] = (),

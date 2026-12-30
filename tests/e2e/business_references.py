@@ -1,8 +1,10 @@
 """Expand trial-local citations without allowing the writer to change retrieval."""
 
 import re
+from dataclasses import dataclass, field
 from typing import TypeIs
 
+_AUTHORITY_ANCHOR = re.compile(r"\[a([1-9][0-9]?)\]")
 _REFERENCE = re.compile(r"(?<!\w)[MD][0-9]{2,3}(?!\w)", re.IGNORECASE)
 
 
@@ -37,6 +39,112 @@ def _record(value: object) -> TypeIs[dict[str, object]]:
 
 def _array(value: object) -> TypeIs[list[object]]:
     return isinstance(value, list)
+
+
+def _review_text(value: object) -> str:
+    if (
+        not isinstance(value, str)
+        or not 1 <= len(value) <= 512
+        or not any(c.isalnum() for c in value)
+        or not " ".join(value.split()).isprintable()
+    ):
+        raise ValueError("Invalid review text")
+    return value
+
+
+@dataclass(frozen=True, slots=True)
+class MandateItem:
+    """An owner-authorized objective, independent of the writer's disposition."""
+
+    key: str
+    kind: str
+    objective: str = field(repr=False)
+
+    def __post_init__(self) -> None:
+        if not re.fullmatch(
+            r"[A-Za-z][A-Za-z0-9._-]{0,63}", self.key
+        ) or self.kind not in ("principal", "subsidiary", "accessory"):
+            raise ValueError("Invalid mandate item")
+        _review_text(self.objective)
+
+
+def dump_mandate(mandate: tuple[MandateItem, ...]) -> list[dict[str, str]]:
+    """Freeze the ordered scope provided by the owner before drafting."""
+    if not 1 <= len(mandate) <= 12 or len(
+        {item.key for item in mandate}
+    ) != len(mandate):
+        raise ValueError("Invalid mandate")
+    return [
+        {"key": item.key, "kind": item.kind, "objective": item.objective}
+        for item in mandate
+    ]
+
+
+def parse_mandate(value: object) -> tuple[MandateItem, ...]:
+    """Recover only a sealed owner scope in the standard-library-only judge."""
+    if not _array(value) or not 1 <= len(value) <= 12:
+        raise ValueError("Invalid mandate")
+    result: list[MandateItem] = []
+    for row in value:
+        if not _record(row) or set(row) != {"key", "kind", "objective"}:
+            raise ValueError("Invalid mandate item")
+        result.append(
+            MandateItem(
+                _review_text(row["key"]),
+                _review_text(row["kind"]),
+                _review_text(row["objective"]),
+            )
+        )
+    mandate = tuple(result)
+    dump_mandate(mandate)
+    return mandate
+
+
+def _dispositions(
+    proposal: dict[str, object],
+    mandate: tuple[MandateItem, ...],
+) -> list[dict[str, str]]:
+    items = dump_mandate(mandate)
+    rows = proposal.get("decisions")
+    requests = proposal.get("relief")
+    if not _array(rows) or len(rows) != len(items) or not _array(requests):
+        raise ValueError("Incomplete review")
+    decisions: list[dict[str, str]] = []
+    retained = 0
+    for item, row in zip(items, rows, strict=True):
+        if not _record(row) or set(row) != {
+            "key",
+            "outcome",
+            "request",
+            "reason",
+        }:
+            raise ValueError("Invalid disposition")
+        outcome = row["outcome"]
+        if (
+            row["key"] != item["key"]
+            or not isinstance(outcome, str)
+            or outcome not in ("retain", "dismiss", "defer")
+        ):
+            raise ValueError("Unbound disposition")
+        if outcome == "retain":
+            retained += 1
+        request = str(retained) if outcome == "retain" else ""
+        if row["request"] != request:
+            raise ValueError("Mismatched request")
+        reason = _review_text(row["reason"])
+        if _REFERENCE.search(reason) or re.search(r"(?i)[a-f0-9]{64}", reason):
+            raise ValueError("Reference cannot justify a decision")
+        decisions.append(
+            {
+                **item,
+                "outcome": outcome,
+                "request": request,
+                "reason": reason,
+            }
+        )
+    if retained != len(requests):
+        raise ValueError("Inconsistent request inventory")
+    return decisions
 
 
 def _prose(value: object, *, inline: bool = False) -> str:
@@ -91,7 +199,7 @@ def cite(value: object, labels: dict[str, str] | None) -> str:
                 placed.add(index)
                 return "[[" + keys[index - 1] + "]]"
 
-            value = re.sub(r"\[a([1-9][0-9]?)\]", anchor, body)
+            value = _AUTHORITY_ANCHOR.sub(anchor, body)
             if len(placed) != len(keys) or re.search(r"\[a\d", value):
                 raise ValueError("Incomplete authority placement")
         else:
@@ -122,6 +230,61 @@ def cite(value: object, labels: dict[str, str] | None) -> str:
     ):
         raise ValueError("Incomplete legal basis")
     return printed
+
+
+def _placements(
+    section: str, paragraph: int, point: object, labels: dict[str, str]
+) -> list[dict[str, object]]:
+    if not _record(point):
+        raise ValueError("Missing supported proposition")
+    body, basis = point.get("body"), point.get("basis")
+    if not isinstance(body, str) or not _array(basis):
+        raise ValueError("Invalid proposition")
+    cite({"body": body, "basis": basis}, labels)
+    anchors = list(_AUTHORITY_ANCHOR.finditer(body))
+    if not anchors or not any(c.isalpha() for c in body[: anchors[0].start()]):
+        raise ValueError("Missing proposition anchor")
+    return [
+        {
+            "section": section,
+            "paragraph": paragraph,
+            "authority": basis[int(match.group(1)) - 1],
+            "offset": match.start(),
+        }
+        for match in anchors
+    ]
+
+
+def review_decisions(
+    proposal: object,
+    mandate: tuple[MandateItem, ...],
+    labels: dict[str, str],
+) -> dict[str, object]:
+    """Bind all objectives and explicit authority occurrences to the original answer.
+
+    Paragraphs and retained requests are one-based ordinals. Offsets count
+    Unicode code points in the unmodified body, before expansion. The ledger
+    records what the author asserted. Legal fit still requires independent review.
+    """
+    if not _record(proposal) or "mandate" in proposal:
+        raise ValueError("Invalid review proposal")
+    decisions = _dispositions(proposal, mandate)
+    placements = _placements(
+        "admissibility", 1, proposal.get("admissibility"), labels
+    )
+    for section in ("external", "internal", "ancillary"):
+        rows = proposal.get(section)
+        if not _array(rows):
+            raise ValueError("Missing discussion section")
+        for index, row in enumerate(rows, 1):
+            placements.extend(_placements(section, index, row, labels))
+    return {
+        "decisions": decisions,
+        "placements": placements,
+        "unresolved_objectives": [
+            item["key"] for item in decisions if item["outcome"] != "retain"
+        ],
+    }
 
 
 def _discussion(
@@ -335,6 +498,23 @@ def _filing(
     return result
 
 
+def _expanded_sources(
+    value: object, directory: dict[str, str]
+) -> dict[str, str]:
+    if not _array(value):
+        raise ValueError("Missing evidence")
+    sources: dict[str, str] = {}
+    for item in value:
+        if (
+            not isinstance(item, str)
+            or item not in directory
+            or item in sources
+        ):
+            raise ValueError("Invalid source or opposing evidence")
+        sources[item] = directory[item]
+    return sources
+
+
 def resolve(
     value: object,
     mail: tuple[str, ...],
@@ -344,12 +524,20 @@ def resolve(
     owner: dict[str, str] | None = None,
     titles: dict[str, str] | None = None,
     labels: dict[str, str] | None = None,
+    mandate: tuple[MandateItem, ...] | None = None,
 ) -> dict[str, object]:
     """Bind short citations to ordered, pre-generation lexical results."""
     if not _record(value) or "ranking" in value or not 1 <= len(mail) <= 50:
         raise ValueError("Invalid live draft")
     if (owner is None) != (titles is None):
         raise ValueError("Incomplete filing context")
+    if mandate is not None:
+        if labels is None or owner is None:
+            raise ValueError("Incomplete mandate context")
+        review_decisions(value, mandate, labels)
+        value = {key: item for key, item in value.items() if key != "decisions"}
+    elif "decisions" in value or "mandate" in value:
+        raise ValueError("Missing owner mandate")
     if owner is not None and titles is not None:
         value = _filing(value, owner, titles, documents, labels)
     result = dict(value)
@@ -380,14 +568,11 @@ def resolve(
                     raise ValueError("Unselected exhibit")
                 expanded.append({**row, "digest": exhibits[key]})
             else:
-                sources = row.get("sources")
-                if not _array(sources):
-                    raise ValueError("Missing evidence")
-                keys: list[str] = []
-                for item in sources:
-                    if not isinstance(item, str) or item not in citations:
-                        raise ValueError("Unselected citation")
-                    keys.append(citations[item])
-                expanded.append({**row, "sources": keys})
+                sources = _expanded_sources(row.get("sources"), citations)
+                entry = {**row, "sources": list(sources.values())}
+                if name == "grounds" and "against" in row:
+                    opposing = _expanded_sources(row["against"], sources)
+                    entry["against"] = list(opposing.values())
+                expanded.append(entry)
         result[name] = expanded
     return result

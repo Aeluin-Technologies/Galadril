@@ -19,6 +19,196 @@ def sample(uid: int) -> bytes:
 
 
 class BenchmarkContracts(unittest.IsolatedAsyncioTestCase):
+    def test_grading_scope_is_bound_before_drafting(self) -> None:
+        from score_business import verify_objectives
+
+        rows = [
+            {
+                "key": "claim",
+                "kind": "principal",
+                "objective": "Contester la décision de refus.",
+            },
+            {
+                "key": "follow_up",
+                "kind": "accessory",
+                "objective": "Obtenir un nouvel examen de notre demande avant la manifestation.",
+            },
+        ]
+        verify_objectives(rows)
+        for changed in (rows[:1], rows[::-1], [], None):
+            with self.assertRaises(ValueError):
+                verify_objectives(changed)
+
+    def test_assessment_is_explicit_and_never_uses_an_identifier_as_reason(
+        self,
+    ) -> None:
+        from business_submission import Assessment
+
+        digest = "f" * 64
+        event: dict[str, object] = dict(
+            date="2026-03-20",
+            statement="Une remise est invoquée.",
+            kind="notification",
+            status="contested",
+            rationale="Le reçu ne porte aucune signature.",
+            sources=[digest],
+            channel="courrier",
+            receipt_on="",
+        )
+        self.assertEqual(Assessment.model_validate(event).status, "contested")
+        for patch in (
+            {"rationale": digest},
+            {"rationale": " D01 "},
+            {"rationale": " "},
+            {"status": "judicially_found"},
+            {"status": "corroborated"},
+            {"kind": "letter"},
+            {"receipt_on": "2026-02-31"},
+        ):
+            with self.subTest(patch=patch), self.assertRaises(ValueError):
+                Assessment.model_validate({**event, **patch})
+        for key in ("kind", "status", "rationale"):
+            with self.assertRaises(ValueError):
+                Assessment.model_validate(
+                    {k: v for k, v in event.items() if k != key}
+                )
+
+    def test_same_document_cannot_create_a_legal_citation(self) -> None:
+        from business_submission import Ground, bind_placements
+
+        document = "b" * 64
+        first, second = "LEGIARTI000000000121", "CETATEXT000000000322"
+        placements = [
+            {
+                "section": "admissibility",
+                "paragraph": 1,
+                "authority": first,
+                "offset": 20,
+            },
+            {
+                "section": "internal",
+                "paragraph": 1,
+                "authority": second,
+                "offset": 73,
+            },
+        ]
+        shared: dict[str, object] = dict(
+            status="serious",
+            argument="Critère applicable.",
+            objection="Une exception est invoquée.",
+            sources=[document],
+            against=[],
+            conditions="Examen de la date.",
+            gap="",
+            operance="Le texte s’applique.",
+            incidence="Le sens de la décision peut changer.",
+            disposition="retain",
+        )
+        a = Ground.model_validate(
+            {**shared, "topic": "admissibility", "point": "admissibility:1"}
+        )
+        b = Ground.model_validate(
+            {**shared, "topic": "merits", "point": "internal:1"}
+        )
+        c = Ground.model_validate(
+            {
+                **shared,
+                "topic": "procedure",
+                "point": "",
+                "disposition": "defer",
+                "against": [document],
+            }
+        )
+        for ordered in ([a, b, c], [c, b, a], [b, c, a]):
+            bound = bind_placements(ordered, placements, {first, second})
+            self.assertEqual(
+                bound, {"admissibility:1": (first,), "internal:1": (second,)}
+            )
+        for invalid in ([a, c], [a, a, b], [a, b, b]):
+            with self.assertRaises(ValueError):
+                bind_placements(invalid, placements, {first, second})
+        with self.assertRaises(ValueError):
+            bind_placements([a, b], placements, {first})
+        for patch in (
+            {"point": ""},
+            {"disposition": "defer"},
+            {"topic": "merits"},
+            {"against": ["f" * 64]},
+            {"against": [document, document]},
+            {"incidence": "  "},
+        ):
+            with self.assertRaises(ValueError):
+                Ground.model_validate({**a.model_dump(), **patch})
+
+    def test_receipt_requires_same_timeline_type_rationale_and_assertions(
+        self,
+    ) -> None:
+        from score_business import verify_timeline
+
+        key = "a" * 64
+        search: dict[str, object] = dict(
+            messages={"mail": key},
+            originals={},
+            admitted=[key],
+            selected_documents=[],
+        )
+        event: dict[str, object] = dict(
+            statement="Affirmation.",
+            date="2026-02-02",
+            sources=[key],
+            kind="filing",
+            status="inferred",
+            rationale="Le reçu est indirect.",
+            channel="",
+            receipt_on="",
+        )
+        timeline = {
+            "description": event["statement"],
+            "occurred_on": event["date"],
+            "kind": event["kind"],
+        }
+        fact = {k: event[k] for k in ("statement", "status", "rationale")}
+
+        def data(
+            date_fields: dict[str, object],
+            fact_fields: dict[str, object],
+            file: str = "mail",
+        ) -> dict[str, object]:
+            return {
+                "instances.json": [
+                    {
+                        "symbol": "TimelineEntry",
+                        "body": {
+                            "fields": date_fields,
+                            "documents": ["mail"],
+                            "assertions": [
+                                {"field": "description", "document": file}
+                            ],
+                        },
+                    },
+                    {
+                        "symbol": "FactAssessment",
+                        "body": {
+                            "fields": fact_fields,
+                            "documents": ["mail"],
+                            "assertions": [
+                                {"field": "statement", "document": file}
+                            ],
+                        },
+                    },
+                ]
+            }
+
+        verify_timeline(data(timeline, fact), search, [event])
+        for mutation in (
+            data(timeline, {**fact, "rationale": key}),
+            data({**timeline, "kind": "other"}, fact),
+            data(timeline, {**fact, "status": "documented"}),
+            data(timeline, fact, "foreign"),
+        ):
+            with self.assertRaises(ValueError):
+                verify_timeline(mutation, search, [event])
+
     def test_supplementary_queries_preserve_primary_and_find_distinct_records(
         self,
     ) -> None:
@@ -786,7 +976,7 @@ class BenchmarkContracts(unittest.IsolatedAsyncioTestCase):
         from business_references import writing_directory
 
         aliases = {"M01": "first", "D01": "second", "M02": "unseen"}
-        links = {
+        links: dict[str, set[str]] = {
             "active": {"first", "second"},
             "unread": {"unseen"},
             "foreign": {"outside"},
@@ -909,6 +1099,14 @@ class BenchmarkContracts(unittest.IsolatedAsyncioTestCase):
         ):
             with self.assertRaises(ValueError):
                 evaluate_selection(invalid, labels)
+
+    def test_slow_initial_diagnostics_do_not_qualify(self) -> None:
+        from score_business import within_initial_limit
+
+        for duration in (1, 599_999, 600_000):
+            self.assertTrue(within_initial_limit(duration))
+        for duration in (False, True, None, -1, 0, 600_001, 1_500_000, 20.0):
+            self.assertFalse(within_initial_limit(duration))
 
     def test_judge_requires_the_identical_live_answer(self) -> None:
         import hashlib

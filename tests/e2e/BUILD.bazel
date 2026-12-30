@@ -1724,3 +1724,74 @@ py_test(
         "@pip//pytest",
     ],
 )
+
+py_test(
+    name = "business_review_test",
+    srcs = ["test_business_review.py"],
+    main = "test_business_review.py",
+    deps = [":business_mail"],
+)
+
+py_library(
+    name = "valdorne_court",
+    testonly = True,
+    srcs = ["valdorne_court.py"],
+    imports = ["."],
+    deps = ["@pip//pydantic"],
+)
+
+py_test(
+    name = "valdorne_court_test",
+    srcs = ["test_valdorne_court.py"],
+    main = "test_valdorne_court.py",
+    deps = [":valdorne_court", "@pip//pydantic"],
+)
+
+py_test(
+    name = "valdorne_history_test",
+    legacy_create_init = False,
+    srcs = ["test_valdorne_history.py", "valdorne_history.py"],
+    main = "test_valdorne_history.py",
+    deps = [
+        ":business_journey",
+        ":business_mail",
+        ":official_applications",
+        ":valdorne_court",
+        "//platform/plugin_sdk",
+        "@pip//pydantic",
+    ],
+)
+
+py_test(
+    name = "valdorne_exchange_test",
+    srcs = ["test_valdorne_exchange.py", "valdorne_exchange.py"],
+    main = "test_valdorne_exchange.py",
+    deps = [":valdorne_court"],
+)
+
+py_library(
+    name = "valdorne_incidents",
+    testonly = True,
+    srcs = ["valdorne_incidents.py"],
+    imports = ["."],
+    deps = [":valdorne_court", "@pip//pydantic"],
+)
+
+py_test(
+    name = "valdorne_incidents_test",
+    srcs = ["test_valdorne_incidents.py"],
+    main = "test_valdorne_incidents.py",
+    deps = [":valdorne_court", ":valdorne_incidents", "@pip//pydantic"],
+)
+
+py_test(
+    name = "valdorne_incident_history_test",
+    srcs = [
+        "test_valdorne_incident_history.py",
+        "valdorne_exchange.py",
+        "valdorne_history.py",
+        "valdorne_incident_history.py",
+    ],
+    main = "test_valdorne_incident_history.py",
+    deps = [":valdorne_court", ":valdorne_incidents", "@pip//pydantic"],
+)

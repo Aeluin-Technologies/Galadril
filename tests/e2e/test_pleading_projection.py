@@ -16,6 +16,7 @@ from assertions import eventually, require_json_object, require_mapping
 from authentication import login_user
 from business_library import Library, require_rejection
 from business_persistence import OpenCase, Saved, Writer, open_case, persist
+from business_references import MandateItem, review_decisions
 from business_submission import Owner, close_trial, model_output
 from clients import (
     UPLOADER_ID,
@@ -309,8 +310,21 @@ async def _exercise() -> None:
         )
         prepared = await _instruct(app, library, opened)
         print("E2E stage: independent propositions persisted", flush=True)
+        mandate = (
+            MandateItem("claim", "principal", "Contester le refus fictif."),
+            MandateItem("other", "accessory", "Traiter le surplus."),
+        )
         proposal = json.dumps(
             {
+                "decisions": [
+                    {
+                        "key": item.key,
+                        "outcome": "retain",
+                        "request": str(index),
+                        "reason": "Demande de contrôle conforme à la mission.",
+                    }
+                    for index, item in enumerate(mandate, 1)
+                ],
                 "captions": [
                     {"source": "D01", "title": "Refus du 4 mars 2026"}
                 ],
@@ -320,24 +334,46 @@ async def _exercise() -> None:
                     {
                         "date": "2026-03-05",
                         "statement": "L’association reçoit le refus.",
+                        "kind": "notification",
+                        "channel": "courriel",
+                        "receipt_on": "2026-03-05",
+                        "status": "documented",
+                        "rationale": "Le reçu porte la date de remise.",
                         "sources": ["D01", "M01"],
                     }
                 ],
-                "admissibility": "La réception du refus est documentée [[LEGIARTI000000000123]].",
+                "admissibility": {
+                    "body": "La réception du refus est documentée [a1].",
+                    "basis": ["LEGIARTI000000000123"],
+                },
                 "external": [],
-                "ancillary": "",
+                "ancillary": [],
                 "grounds": [
                     {
                         "status": "weak",
+                        "topic": topic,
+                        "point": point,
+                        "disposition": "retain" if point else "defer",
+                        "conditions": "Date et contenu de la notification.",
+                        "operance": "La règle régit le refus.",
+                        "incidence": "L’exception changerait la solution.",
+                        "gap": "Pièce complémentaire à rechercher.",
+                        "against": ["D01"],
                         "argument": "Motivation à vérifier.",
                         "objection": "Dossier fictif incomplet.",
-                        "sources": ["M01"],
+                        "sources": ["M01", "D01"],
                     }
+                    for topic, point in (
+                        ("admissibility", "admissibility:1"),
+                        ("merits", "internal:1"),
+                        ("procedure", ""),
+                    )
                 ],
                 "internal": [
                     {
                         "heading": "Sur le motif retenu",
-                        "body": "Document de contrôle interne. La pièce produite sert uniquement à contrôler la chaîne de génération [[LEGIARTI000000000123]].",
+                        "body": "Document de contrôle interne. La pièce produite sert uniquement à contrôler la chaîne de génération [a1].",
+                        "basis": ["LEGIARTI000000000123"],
                     }
                 ],
                 "relief": [
@@ -351,6 +387,7 @@ async def _exercise() -> None:
             tuple(library.mail.values()),
             library.selected_documents,
             owner=owner_data,
+            mandate=mandate,
             labels=prepared.labels,
             titles={library.selected_documents[0]: "scan_09"},
         )
@@ -362,7 +399,34 @@ async def _exercise() -> None:
             date(2026, 3, 6),
             opened=opened,
             research=prepared,
+            review=review_decisions(
+                require_json_object(proposal, "proposal"),
+                mandate,
+                prepared.labels,
+            ),
         )
+        first, second, withdrawn = saved.position_ids
+        linked = {
+            row.body.roles["position"][0]
+            for row in saved.records
+            if row.definition.symbol == "CaseResearch"
+        }
+        assert first in linked and second in linked and withdrawn not in linked
+        assert (
+            sum(
+                row.body.fields.get("relief") == draft.relief
+                for row in saved.records
+            )
+            == 1
+        )
+        for row in saved.records:
+            if row.instance_id in saved.position_ids:
+                assert [a.field for a in row.body.assertions] == [
+                    "argument",
+                    "counterargument",
+                ]
+            if row.definition.symbol == "TimelineEntry":
+                assert row.body.fields["kind"] == "notification"
         print("E2E stage: persisted independent control", flush=True)
         owner = await login_user(UPLOADER_ID)
         async with httpx.AsyncClient(
@@ -377,7 +441,8 @@ async def _exercise() -> None:
             assert projection.variables["facts"].startswith(
                 "1|Le 5 mars 2026, l’association"
             )
-            assert projection.variables["body"] == draft.discussion
+            assert projection.literal_body == draft.discussion
+            assert "||N|LEGIARTI000000000123|" in projection.variables["body"]
             assert draft.exhibits[0].title == "Refus du 4 mars 2026"
             assert draft.exhibits[0].title in projection.variables["exhibits"]
             assert (

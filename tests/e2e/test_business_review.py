@@ -1,0 +1,274 @@
+"""Regression tests for the sealed mandate and proposition-level authority ledger."""
+
+import unittest
+from itertools import product
+
+from business_references import (
+    MandateItem,
+    dump_mandate,
+    parse_mandate,
+    resolve,
+    review_decisions,
+)
+
+_MANDATE = (
+    MandateItem("r1", "principal", "Contester la décision"),
+    MandateItem("r2", "subsidiary", "Demander une mesure subsidiaire"),
+    MandateItem("r3", "accessory", "Demander les frais justifiés"),
+)
+_FIRST = "LEGIARTI000000000001"
+_SECOND = "CETATEXT000000000002"
+_LABELS = {_FIRST: "Article vérifié", _SECOND: "Arrêt vérifié"}
+_BODY = "Le critère est double [a2]. Sa portée dépend des faits [a1] [a2]."
+_RELIEF = ["d’annuler le refus", "de prononcer la mesure", "de fixer les frais"]
+
+
+def _decision(index: int, outcome: str, request: str) -> dict[str, str]:
+    return {
+        "key": _MANDATE[index].key,
+        "outcome": outcome,
+        "request": request,
+        "reason": "Appréciation au jour de la rédaction.",
+    }
+
+
+def _draft() -> dict[str, object]:
+    return {
+        "events": [{"sources": ["M01"]}],
+        "grounds": [{"sources": ["D01"]}],
+        "captions": [{"source": "D01", "title": "Lettre de refus"}],
+        "contested": "du refus de délivrer le titre",
+        "admissibility": {"body": "Le délai court [a1].", "basis": [_FIRST]},
+        "external": [],
+        "internal": [
+            {
+                "heading": "Sur le droit applicable",
+                "body": _BODY,
+                "basis": [_FIRST, _SECOND],
+            }
+        ],
+        "ancillary": [],
+        "relief": _RELIEF[:1],
+        "decisions": [
+            _decision(0, "retain", "1"),
+            _decision(1, "dismiss", ""),
+            _decision(2, "defer", ""),
+        ],
+    }
+
+
+def _resolve(
+    proposal: dict[str, object], mandate: tuple[MandateItem, ...] | None
+) -> dict[str, object]:
+    return resolve(
+        proposal,
+        ("a" * 64,),
+        ("b" * 64,),
+        owner={
+            "claimant": "Partie requérante",
+            "respondent": "Défendeur",
+            "court": "Tribunal",
+            "court_address": "Adresse du tribunal",
+            "claimant_representative": "sa direction",
+            "respondent_representative": "son président",
+        },
+        titles={"b" * 64: "Lettre"},
+        labels=_LABELS,
+        mandate=mandate,
+    )
+
+
+class MandateReviewTest(unittest.TestCase):
+    def test_owner_controls_mandate_and_internal_review_stays_private(
+        self,
+    ) -> None:
+        self.assertEqual(parse_mandate(dump_mandate(_MANDATE)), _MANDATE)
+        draft = _draft()
+        projection = _resolve(draft, _MANDATE)
+        self.assertEqual(draft, _draft())
+        self.assertNotIn("decisions", projection)
+        self.assertNotIn("Appréciation", str(projection))
+        legacy = dict(draft)
+        del legacy["decisions"]
+        self.assertEqual(_resolve(legacy, None), projection)
+        for proposal, mandate in (
+            (draft, None),
+            (legacy, _MANDATE),
+            (draft, ()),
+            ({**draft, "mandate": dump_mandate(_MANDATE)}, _MANDATE),
+        ):
+            with self.assertRaises(ValueError):
+                _resolve(proposal, mandate)
+
+    def test_ledger_keeps_each_occurrence_at_its_original_offset(self) -> None:
+        ledger = review_decisions(_draft(), _MANDATE, _LABELS)
+        self.assertEqual(
+            ledger["placements"],
+            [
+                {
+                    "section": "admissibility",
+                    "paragraph": 1,
+                    "authority": _FIRST,
+                    "offset": len("Le délai court "),
+                },
+                {
+                    "section": "internal",
+                    "paragraph": 1,
+                    "authority": _SECOND,
+                    "offset": _BODY.index("[a2]"),
+                },
+                {
+                    "section": "internal",
+                    "paragraph": 1,
+                    "authority": _FIRST,
+                    "offset": _BODY.index("[a1]"),
+                },
+                {
+                    "section": "internal",
+                    "paragraph": 1,
+                    "authority": _SECOND,
+                    "offset": _BODY.rindex("[a2]"),
+                },
+            ],
+        )
+
+    def test_all_dispositions_cover_exactly_the_retained_requests(self) -> None:
+        for pair in product(("retain", "dismiss", "defer"), repeat=2):
+            rows: list[dict[str, str]] = []
+            retained: list[str] = []
+            for index, outcome in enumerate(("retain", *pair)):
+                if outcome == "retain":
+                    retained.append(_RELIEF[index])
+                rows.append(
+                    _decision(
+                        index,
+                        outcome,
+                        str(len(retained)) if outcome == "retain" else "",
+                    )
+                )
+            draft = {**_draft(), "relief": retained, "decisions": rows}
+            ledger = review_decisions(draft, _MANDATE, _LABELS)
+            self.assertEqual(
+                ledger["decisions"],
+                [
+                    {**item, **row}
+                    for item, row in zip(
+                        dump_mandate(_MANDATE), rows, strict=True
+                    )
+                ],
+            )
+            for index, row in enumerate(rows):
+                for invalid in (
+                    rows[:index] + rows[index + 1 :],
+                    rows + [row],
+                    [
+                        *rows[:index],
+                        {**row, "request": "" if row["request"] else "1"},
+                        *rows[index + 1 :],
+                    ],
+                ):
+                    with self.assertRaises(ValueError):
+                        _resolve({**draft, "decisions": invalid}, _MANDATE)
+
+    def test_rejects_spurious_requests_rebinding_and_silent_omissions(
+        self,
+    ) -> None:
+        for change in (
+            {"reason": "   "},
+            {"reason": "\u200b"},
+            {"reason": "x" * 513},
+            {"reason": "f" * 64},
+            {"reason": "D02"},
+            {"request": True},
+            {"request": 1},
+            {"request": "01"},
+            {"request": "2"},
+            {"key": "other"},
+            {"key": "r3"},
+            {"outcome": "ignore"},
+            {"objective": "Nouvel objectif"},
+        ):
+            with self.assertRaises(ValueError):
+                _resolve(
+                    {
+                        **_draft(),
+                        "decisions": [
+                            {**_decision(0, "retain", "1"), **change},
+                            _decision(1, "dismiss", ""),
+                            _decision(2, "defer", ""),
+                        ],
+                    },
+                    _MANDATE,
+                )
+        with self.assertRaises(ValueError):
+            _resolve({**_draft(), "relief": _RELIEF}, _MANDATE)
+        for body in (
+            "Aucune ancre.",
+            "Référence [a2].",
+            "[a1]",
+            "Forme [a01].",
+        ):
+            point = {"body": body, "basis": [_FIRST]}
+            with self.assertRaises(ValueError):
+                _resolve({**_draft(), "admissibility": point}, _MANDATE)
+        with self.assertRaises(ValueError):
+            review_decisions(
+                _draft(), _MANDATE, {_FIRST: "Seul texte disponible"}
+            )
+
+    def test_counterevidence_must_be_a_unique_subset_of_ground_sources(
+        self,
+    ) -> None:
+        def resolve_objection(against: object) -> object:
+            ground = {"sources": ["D01"], "against": against}
+            return _resolve({**_draft(), "grounds": [ground]}, _MANDATE)[
+                "grounds"
+            ]
+
+        self.assertEqual(
+            resolve_objection(["D01"]),
+            [{"sources": ["b" * 64], "against": ["b" * 64]}],
+        )
+        for bad in (None, "D01", ["D01", "D01"], ["M01"], ["D02"], [False]):
+            with self.assertRaises(ValueError):
+                resolve_objection(bad)
+
+    def test_unresolved_objectives_cannot_disappear_in_the_projection(
+        self,
+    ) -> None:
+        ledger = review_decisions(_draft(), _MANDATE, _LABELS)
+        self.assertEqual(ledger["unresolved_objectives"], ["r2", "r3"])
+        for request in ("", " ", "2", "1"):
+            with self.assertRaises(ValueError):
+                review_decisions(
+                    {
+                        **_draft(),
+                        "decisions": [
+                            _decision(0, "retain", "1"),
+                            _decision(1, "retain", request),
+                            _decision(2, "dismiss", ""),
+                        ],
+                    },
+                    _MANDATE,
+                    _LABELS,
+                )
+
+    def test_rejects_ambiguous_mandate(self) -> None:
+        item = dump_mandate(_MANDATE)[0]
+        for value in (
+            None,
+            dict[str, object](),
+            list[object](),
+            [item, item],
+            [item] * 13,
+            [{**item, "kind": "other"}],
+            [{**item, "key": ""}],
+            [{**item, "objective": None}],
+            [{**item, "extra": True}],
+        ):
+            with self.assertRaises(ValueError):
+                parse_mandate(value)
+
+
+if __name__ == "__main__":
+    unittest.main()
