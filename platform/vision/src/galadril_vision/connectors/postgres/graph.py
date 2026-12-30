@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from functools import lru_cache
 from hashlib import sha256
 from typing import TYPE_CHECKING, LiteralString, cast
@@ -42,6 +42,8 @@ from galadril_vision.common.types import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     from galadril_vision.common.config import PostgresConnectorConfig
     from galadril_vision.connectors.postgres.client import PostgresClient
 
@@ -142,6 +144,77 @@ def _permitted_relations(
     except ValueError as exc:
         raise GraphOperationError("graph_contract", str(exc)) from exc
     return tuple(dict.fromkeys(values))
+
+
+def _check_cut(end: datetime, start: datetime | None = None) -> None:
+    """Require absolute instants before asking PostgreSQL to compare clocks."""
+    if end.utcoffset() is None or (
+        start is not None
+        and (
+            start.utcoffset() is None
+            or start.astimezone(UTC) > end.astimezone(UTC)
+        )
+    ):
+        raise GraphOperationError("graph_contract", "invalid graph time bounds")
+
+
+def _vertex_ids(rows: list[tuple[object, ...]]) -> Iterator[str]:
+    """Preserve decoded PostgreSQL text verbatim, including literal quotes."""
+    for row in rows:
+        if row and isinstance(row[0], str) and row[0]:
+            yield row[0]
+
+
+# The first two bound values after the AGE parameters are the optional
+# measurement floor and inclusive cutoff. Project only IDs, roles and clocks.
+# Do not compare ISO strings in Cypher: equivalent instants can have different
+# offsets. An explicit clock on an event or its link must be readable even if
+# a different clock would admit the same path.
+_PATH_CUT = sql.SQL("""
+    AS paths(id agtype, left_kind agtype, left_time agtype, left_seen agtype,
+             right_kind agtype, right_time agtype, right_seen agtype,
+             link_time agtype, link_seen agtype)
+    CROSS JOIN (VALUES (%s::timestamptz, %s::timestamptz)) AS bounds(lo, hi)
+    CROSS JOIN LATERAL (
+        SELECT ag_catalog.agtype_to_jsonb(left_kind) = '"Event"'::jsonb AS left_event,
+               ag_catalog.agtype_to_jsonb(right_kind) = '"Event"'::jsonb AS right_event
+    ) AS roles
+    WHERE NOT EXISTS (
+        SELECT 1
+        FROM (VALUES
+            (left_time, left_event, TRUE), (left_seen, left_event, FALSE),
+            (right_time, right_event, TRUE), (right_seen, right_event, FALSE),
+            (link_time, TRUE, FALSE), (link_seen, TRUE, FALSE)
+        ) AS clocks(raw, applicable, event_clock)
+        CROSS JOIN LATERAL (
+            SELECT ag_catalog.agtype_to_jsonb(raw) #>> '{}' AS stamp
+        ) AS decoded
+        WHERE applicable AND CASE
+            WHEN stamp IS NULL THEN event_clock
+            WHEN regexp_replace(stamp, 'Z$', '+00:00') ~
+                '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-5][0-9]:[0-5][0-9]([.][0-9]{1,6})?[+-][0-9]{2}:[0-5][0-9]$'
+                AND substr(stamp, 12, 2) < '24'
+                AND pg_input_is_valid(stamp, 'timestamp with time zone')
+            THEN stamp::timestamptz > hi OR
+                 (event_clock AND lo IS NOT NULL AND stamp::timestamptz < lo)
+            ELSE TRUE
+        END
+    )
+""")
+
+
+def _hop_projection(
+    as_of: datetime | None,
+) -> tuple[sql.SQL, sql.SQL, tuple[datetime | None, ...]]:
+    """Pair the AGE projection with its SQL filter and matching bound values."""
+    if as_of is None:
+        return sql.SQL("n.id"), sql.SQL("AS (id agtype)"), ()
+    _check_cut(as_of)
+    projection = sql.SQL(
+        "n.id, label(e), e.timestamp, e.observed_at, "
+        "label(n), n.timestamp, n.observed_at, r.timestamp, r.observed_at"
+    )
+    return projection, _PATH_CUT, (None, as_of)
 
 
 @dataclass(frozen=True, slots=True)
@@ -761,7 +834,11 @@ class GraphStore:
                 }
             ).decode()
             query = sql.SQL("""
-            SELECT * FROM cypher({graph}, $$
+            SELECT ag_catalog.agtype_to_jsonb(source_id) #>> '{{}}',
+                   ag_catalog.agtype_to_jsonb(target_id) #>> '{{}}',
+                   ag_catalog.agtype_to_jsonb(relationship_type) #>> '{{}}',
+                   properties
+            FROM cypher({graph}, $$
                 MATCH (a)-[r]->(b)
                 WHERE a.tenant_id = $tenant_id
                   AND b.tenant_id = $tenant_id
@@ -813,9 +890,9 @@ class GraphStore:
                     properties = {}
                 observations.append(
                     (
-                        str(row[0]).strip('"'),
-                        str(row[1]).strip('"'),
-                        str(row[2]).strip('"'),
+                        str(row[0]),
+                        str(row[1]),
+                        str(row[2]),
                         properties,
                     )
                 )
@@ -829,6 +906,8 @@ class GraphStore:
         max_vertices: int,
         relationship_types: list[str],
         tenant_id: str,
+        *,
+        as_of: datetime | None = None,
     ) -> list[str]:
         """Finds tenant-scoped neighbors with a bounded breadth-first traversal.
 
@@ -840,6 +919,9 @@ class GraphStore:
                 Hops below `k_min` may each expand up to this limit.
             relationship_types: Permitted relationship names to traverse.
             tenant_id: Tenant context filtering identifier.
+            as_of: Inclusive upper bound for event pivots and explicit clocks.
+                An older pivot can still supply context. Absence requests the
+                current structural graph, without historical guarantees.
 
         Returns:
             Unique neighbor IDs ordered by hop, then by ID using the PostgreSQL
@@ -866,13 +948,14 @@ class GraphStore:
                     "get_entity_k_hop_neighbors", "invalid traversal bounds"
                 )
             tenant_id_val = normalize_tenant_id(tenant_id)
+            projection, path_filter, bounds = _hop_projection(as_of)
             try:
                 async with self._client.tenant_connection(
                     tenant_id_val
                 ) as conn:
                     # AGE cannot alternate relationship labels in a variable-length pattern.
                     query = sql.SQL("""
-                          SELECT (ag_catalog.agtype_to_jsonb(id) #>> '{{}}')
+                          SELECT DISTINCT (ag_catalog.agtype_to_jsonb(id) #>> '{{}}')
                               COLLATE "C" AS vertex_id
                           FROM cypher({graph}, $$
                               MATCH (e)-[r]->(n)
@@ -883,8 +966,8 @@ class GraphStore:
                                 AND r.tenant_id = $tenant_id
                                 AND ({contract})
                                 AND NOT (n.id IN $seen_ids)
-                              RETURN DISTINCT n.id
-                              UNION
+                              RETURN {projection}
+                              UNION ALL
                               MATCH (n)-[r]->(e)
                               WHERE e.tenant_id = $tenant_id
                                 AND e.id IN $frontier_ids
@@ -893,12 +976,14 @@ class GraphStore:
                                 AND label(r) IN $relationship_types
                                 AND ({reverse_contract})
                                 AND NOT (n.id IN $seen_ids)
-                              RETURN DISTINCT n.id
-                          $$, %s::agtype) AS (id agtype)
+                              RETURN {projection}
+                          $$, %s::agtype) {path_filter}
                           ORDER BY vertex_id
                           LIMIT %s
                     """).format(
                         graph=sql.Literal(self._graph_name),
+                        projection=projection,
+                        path_filter=path_filter,
                         contract=_relation_predicate("e", "n", "r"),
                         reverse_contract=_relation_predicate("n", "e", "r"),
                     )
@@ -919,20 +1004,15 @@ class GraphStore:
                                     "relationship_types": permitted,
                                 }
                             ).decode()
-                            await cur.execute(query, (params, remaining))
+                            await cur.execute(
+                                query, (params, *bounds, remaining)
+                            )
                             rows: list[
                                 tuple[object, ...]
                             ] = await cur.fetchall()
                             next_frontier: list[str] = []
-                            for row in rows:
-                                if not row:
-                                    continue
-                                node_id = row[0]
-                                if (
-                                    not isinstance(node_id, str)
-                                    or not node_id
-                                    or node_id in seen
-                                ):
+                            for node_id in _vertex_ids(rows):
+                                if node_id in seen:
                                     continue
                                 seen.add(node_id)
                                 visited_ids.append(node_id)
@@ -967,7 +1047,8 @@ class GraphStore:
             tenant_id: Tenant context filtering identifier.
 
         Returns:
-            A list of matching event IDs.
+            Matching event IDs in C collation order. Event times must be
+            inside the closed interval. Later evidence cannot fill a slot.
 
         Raises:
             GraphOperationError: If the query execution fails.
@@ -987,14 +1068,13 @@ class GraphStore:
                 raise GraphOperationError(
                     "get_event_ids_for_entities", "invalid event limit"
                 )
+            _check_cut(window_end, window_start)
             tenant_id_val = normalize_tenant_id(tenant_id)
             params = orjson.dumps(
                 {
                     "entity_ids": entity_ids,
                     "tenant_id": tenant_id_val,
                     "relationship_types": permitted,
-                    "window_start": window_start.isoformat(),
-                    "window_end": window_end.isoformat(),
                 }
             ).decode()
 
@@ -1003,7 +1083,9 @@ class GraphStore:
                     tenant_id_val
                 ) as conn:
                     query = sql.SQL("""
-                          SELECT * FROM cypher({graph_name}, $$
+                          SELECT DISTINCT (ag_catalog.agtype_to_jsonb(id) #>> '{{}}')
+                              COLLATE "C" AS event_id
+                          FROM cypher({graph_name}, $$
                               UNWIND $entity_ids AS eid
                               MATCH (ent:Entity {{tenant_id: $tenant_id, id: eid}})-[r]->(ev:Event)
                               WHERE exists(ev.timestamp)
@@ -1011,40 +1093,40 @@ class GraphStore:
                                 AND label(r) IN $relationship_types
                                 AND r.tenant_id = $tenant_id
                                 AND ({contract})
-                                AND ev.timestamp >= $window_start
-                                AND ev.timestamp <= $window_end
-                            RETURN DISTINCT ev.id
-                            UNION
+                            RETURN {projection}
+                            UNION ALL
                               UNWIND $entity_ids AS eid
                               MATCH (ev:Event)-[r]->(ent:Entity {{tenant_id: $tenant_id, id: eid}})
                               WHERE ev.tenant_id = $tenant_id
                                 AND r.tenant_id = $tenant_id
                                 AND label(r) IN $relationship_types
                                 AND ({reverse_contract})
-                                AND ev.timestamp >= $window_start
-                                AND ev.timestamp <= $window_end
-                              RETURN DISTINCT ev.id
-                        $$, %s::agtype) AS (id agtype)
+                              RETURN {projection}
+                        $$, %s::agtype) {path_filter}
+                        ORDER BY event_id
                         LIMIT {max_events}
                     """).format(
                         graph_name=sql.Literal(self._graph_name),
+                        projection=sql.SQL(
+                            "ev.id, label(ent), ent.timestamp, ent.observed_at, "
+                            "label(ev), ev.timestamp, ev.observed_at, r.timestamp, r.observed_at"
+                        ),
+                        path_filter=_PATH_CUT,
                         max_events=sql.Literal(max_events_val),
                         contract=_relation_predicate("ent", "ev", "r"),
                         reverse_contract=_relation_predicate("ev", "ent", "r"),
                     )
                     async with conn.cursor() as cur:
-                        await cur.execute(query, (params,))
-                        rows = await cur.fetchall()
+                        await cur.execute(
+                            query, (params, window_start, window_end)
+                        )
+                        rows: list[tuple[object, ...]] = await cur.fetchall()
             except Exception as exc:
                 raise GraphOperationError(
                     "get_event_ids_for_entities", str(exc)
                 ) from exc
 
-            return [
-                str(row[0]).strip('"')
-                for row in cast("list[tuple[object, ...]]", rows)
-                if row and row[0] is not None
-            ]
+            return list(_vertex_ids(rows))
 
     async def insert_event_on_connection(
         self, conn: AsyncConnection[TupleRow], event: EventRecord

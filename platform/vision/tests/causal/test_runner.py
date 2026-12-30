@@ -122,7 +122,7 @@ def _causal_runner(
             {
                 "target": "entity:one",
                 "bucket": "1s",
-                "k_min": 0,
+                "k_min": 1 if k_max else 0,
                 "k_max": k_max,
             }
         ),
@@ -178,6 +178,38 @@ async def test_causal_graph_without_approved_space_omits_vectors() -> None:
         "FROM entity_embeddings" not in query
         for query, _ in client.connection.calls
     )
+
+
+@pytest.mark.anyio
+@pytest.mark.usefixtures("admitted_sql_transport")
+async def test_neighborhood_uses_the_closed_bucket_before_cache_lookup() -> (
+    None
+):
+    """A later event must not choose an earlier cohort or reuse an open traversal."""
+    at = datetime.fromisoformat("2026-10-05T05:30:00.900000+05:30")
+    cutoff = datetime(2026, 10, 5, tzinfo=UTC)
+    graph = _graph_scope()
+    payloads: list[dict[str, object]] = []
+
+    def record(payload: dict[str, object]) -> str:
+        payloads.append(payload.copy())
+        return "key"
+
+    with (
+        patch.object(
+            graph, "get_entity_k_hop_neighbors", return_value=()
+        ) as hops,
+        patch.object(
+            graph, "get_event_ids_for_entities", return_value=()
+        ) as events,
+        patch("galadril_vision.causal.runner._make_cache_key", new=record),
+    ):
+        await _causal_runner(_Client(), graph=graph, k_max=2).run(at=at)
+    assert hops.await_args is not None and events.await_args is not None
+    assert hops.await_args.kwargs.get("as_of") == cutoff
+    assert events.await_args.kwargs["window_end"] == cutoff
+    (payload,) = payloads
+    assert payload["graph_selection"] == "event-cut/v1"
 
 
 @pytest.mark.anyio
@@ -1574,6 +1606,13 @@ async def test_temporal_abstention_does_not_cache_a_negative_result() -> None:
 
 def _cache_revision(payload: dict[str, object]) -> str:
     """Expose the evidence generation used for the real cache lookup."""
+    if payload["k_max"] == 0:
+        assert "graph_selection" not in payload
+    else:
+        assert payload["graph_selection"] == "event-cut/v1"
+        assert payload["entity_scope_size"] == 1
+        assert payload["event_scope_size"] == 256
+        assert payload["relationship_count"] == 0
     return f"revision-{payload['v']}"
 
 

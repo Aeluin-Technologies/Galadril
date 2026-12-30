@@ -95,10 +95,29 @@ Reprocessing requires a new admitted calculation and an approved profile.
 
 ## ESKG causal analysis
 
-Scheduled workers materialize a tenant-scoped `ObservationWindow`. Timestamped
+Scheduled workers materialize a tenant-scoped `ObservationWindow`. For a
+positive-hop graph slice, Vision applies the inclusive window end at each
+hop in both directions, including intermediate hops. An Event needs a
+timestamp. Its optional `observed_at` and both clocks on the link, when
+present, must also be readable and no later than the cutoff. The graph
+filter accepts calendar timestamps with a T separator, seconds, up to six
+fractional digits and Z or a numeric ±HH:MM offset. Only Event vertices
+supply these clocks. Entity and State properties can have other meanings.
+
+An older Event may supply structural context. Measured events must also
+meet the inclusive lower bound. One eligible path suffices. Distinct IDs
+are ordered with C collation before each limit, so an excluded path
+cannot spend a slot. The limits bound returned IDs, not database work.
+This ordering can change an earlier capped sample. Traversed cache keys
+include `event-cut/v1` and the entity, event and relationship counts. These
+describe the projection and do not authenticate the set of paths. Old
+receipts, zero-hop and standalone partition keys are unchanged.
+
+Undated links can provide context. Late writes, overwritten properties
+and separate reads prevent reconstruction of a historical snapshot.
+The cutoff applies to the whole slice, not to each earlier bucket. Timestamped
 relationships enter the numerical frame at the latest supplied event or
 observation instant. Unknown, offset-free and out-of-slice times are excluded.
-This filter does not provide a historical snapshot of the neighborhood.
 The worker excludes historical CAUSES edges from both traversal and
 relationship features to avoid feeding earlier conclusions back as evidence.
 

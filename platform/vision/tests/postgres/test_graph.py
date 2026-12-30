@@ -6,7 +6,7 @@ import pickle
 from collections.abc import AsyncGenerator, Iterator, Sequence
 from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta, tzinfo
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -417,7 +417,8 @@ async def test_relationship_observations_decode_age_rows(
 ) -> None:
     """Keep structural observations across AGE's JSON representations."""
     rows: list[tuple[object, ...]] = [
-        ('"a"', '"b"', '"DERIVED_FROM"', {"confidence": 0.8}),
+        ("a", "b", "DERIVED_FROM", {"confidence": 0.8}),
+        ("a", '"b"', "DERIVED_FROM", {}),
         ("b", "c", "DERIVED_FROM", '{"confidence":0.5}'),
         ("c", "d", "DERIVED_FROM", "invalid"),
         ("d", "e", "DERIVED_FROM", "[]"),
@@ -441,6 +442,7 @@ async def test_relationship_observations_decode_age_rows(
     tenant_connection.assert_called_once_with("tenant-a")
     assert observations == (
         ("a", "b", "DERIVED_FROM", {"confidence": 0.8}),
+        ("a", '"b"', "DERIVED_FROM", {}),
         ("b", "c", "DERIVED_FROM", {"confidence": 0.5}),
         ("c", "d", "DERIVED_FROM", {}),
         ("d", "e", "DERIVED_FROM", {}),
@@ -792,6 +794,19 @@ async def test_causal_graph_rejects_invalid_bounds(
             ("DERIVED_FROM",),
             "tenant-1",
         )
+    at = datetime(2026, 10, 5, tzinfo=UTC)
+    naive = at.replace(tzinfo=None)
+    with pytest.raises(GraphOperationError, match="invalid graph time bounds"):
+        await store.get_entity_k_hop_neighbors(
+            "ent-1", 1, 2, 5, ["DERIVED_FROM"], "tenant-1", as_of=naive
+        )
+    for lower, upper in ((at, naive), (naive, at), (at.replace(day=6), at)):
+        with pytest.raises(
+            GraphOperationError, match="invalid graph time bounds"
+        ):
+            await store.get_event_ids_for_entities(
+                ["ent-1"], lower, upper, 5, ("DERIVED_FROM",), "tenant-1"
+            )
     mock_postgres_client.tenant_connection.assert_not_called()
 
 
@@ -802,7 +817,10 @@ async def test_get_event_ids_for_entities_routing(
 ) -> None:
     """Verifies that multi-entity contextual query loops aggregate values accurately."""
     execute = AsyncMock()
-    fetchall = AsyncMock(return_value=[('"ev-123"',), ('"ev-456"',), (None,)])
+    # PostgreSQL already decoded the agtype string. Quotes in an ID are data.
+    fetchall = AsyncMock(
+        return_value=[('"ev-123"',), ("ev-123",), ("ev-456",), (None,)]
+    )
     mock_cursor = MagicMock(execute=execute, fetchall=fetchall)
 
     mock_conn = _ConnectionMock()
@@ -818,21 +836,34 @@ async def test_get_event_ids_for_entities_routing(
     )
     assert empty_res == []
 
+    class RepeatedHour(tzinfo):
+        """Two occurrences of the same hour, independent of system tzdata."""
+
+        def utcoffset(self, dt: datetime | None) -> timedelta:
+            return timedelta(hours=-5 if dt and dt.fold else -4)
+
+    before = datetime(2026, 11, 1, 1, 45, tzinfo=RepeatedHour())
+    after = before.replace(minute=15, fold=1)
+    with pytest.raises(GraphOperationError, match="invalid graph time bounds"):
+        await store.get_event_ids_for_entities(
+            ["ent-1"], after, before, 10, ("DERIVED_FROM",), "tenant-1"
+        )
     res = await store.get_event_ids_for_entities(
         ["ent-1"],
-        datetime.now(),
-        datetime.now(),
+        before,
+        after,
         10,
         ("DERIVED_FROM",),
         "tenant-1",
     )
-    assert res == ["ev-123", "ev-456"]
+    assert res == ['"ev-123"', "ev-123", "ev-456"]
     query = _sql_text(_executed_args(execute)[0])
     assert "(ev:Event)" in query
     assert "label(r) IN $relationship_types" in query
     assert "|" not in query
     assert "LIMIT 10" in query
     assert "$max_events" not in query
+    assert "ORDER BY event_id" in query
 
 
 @pytest.mark.anyio
@@ -851,8 +882,8 @@ async def test_get_event_ids_for_entities_error_handling(
     with pytest.raises(GraphOperationError, match="get_event_ids_for_entities"):
         await store.get_event_ids_for_entities(
             ["e"],
-            datetime.now(),
-            datetime.now(),
+            datetime.now(UTC),
+            datetime.now(UTC),
             5,
             ("DERIVED_FROM",),
             "tenant-1",
