@@ -13,6 +13,31 @@ from pydantic_ai.messages import ModelRequest, ToolReturnPart
 
 
 class PlanningTests(unittest.TestCase):
+    def test_structured_clock_reserves_review_then_synthesis(self) -> None:
+        def forecast(elapsed: float, calls: int = 9) -> Forecast:
+            return Forecast.plan(
+                limit=250000,
+                spent=20000,
+                incoming=12000,
+                maximum=4096,
+                calls=calls,
+                window=TokenWindow(context=400000, output=128000),
+                elapsed_fraction=elapsed,
+            )
+
+        self.assertFalse(forecast(0.24).review)
+        self.assertTrue(forecast(0.25).review)
+        self.assertTrue(forecast(0.49).review)
+        for seconds in range(120, 241):
+            closing = forecast(seconds / 240)
+            self.assertTrue(closing.final)
+            self.assertFalse(closing.review)
+            self.assertEqual(closing.reserved, 0)
+            self.assertLessEqual(closing.output + 32000, 250000)
+        self.assertTrue(forecast(0.1, 1).final)
+        with self.assertRaises(UsageLimitExceeded):
+            forecast(0.99, 0)
+
     def test_instruction_receipts_only_match_delivered_blocks(self) -> None:
         import hashlib
 

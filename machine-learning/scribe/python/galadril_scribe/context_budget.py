@@ -76,7 +76,14 @@ class Forecast:
         maximum: int,
         calls: int,
         window: TokenWindow | None = None,
+        elapsed_fraction: float = 0.0,
     ) -> Forecast:
+        """Reserve the last half of an opted-in deadline for structured synthesis.
+
+        Request limits do not account for time spent persisting tool effects.
+        Signal review after the first quarter so another evidence round can
+        finish before the midpoint. The outer timeout remains authoritative.
+        """
         available = limit - spent - incoming
         if calls < 1 or available < min(maximum, 512):
             raise UsageLimitExceeded("Insufficient budget for the next answer")
@@ -94,12 +101,14 @@ class Forecast:
         verification = incoming + min(maximum, 1536)
         final = (
             calls == 1
+            or elapsed_fraction >= 0.5
             or available < closing + min(1024, maximum)
             or (window is not None and conclusion_due(calls))
         )
         reserve = 0 if final else closing
         if (
             not final
+            and elapsed_fraction < 0.25
             and calls > 2
             and not (window is not None and conclusion_due(calls - 1))
             and available >= closing + verification + maximum
@@ -441,6 +450,7 @@ class ContextBudget(AbstractCapability[Dependencies]):
     output: OutputObjectDefinition | None = None
     reserve_structured_output: bool = False
     window: TokenWindow | None = None
+    elapsed_fraction: Callable[[], float] | None = None
     cache_key: str = field(
         default_factory=lambda: uuid4().hex, init=False, repr=False
     )
@@ -524,6 +534,12 @@ class ContextBudget(AbstractCapability[Dependencies]):
         usage = ctx.usage
         structured = self.output is not None and parameters.allow_text_output
         plan = Forecast.plan(
+            elapsed_fraction=self.elapsed_fraction()
+            if structured
+            and self.reserve_structured_output
+            and usage.requests > 0
+            and self.elapsed_fraction is not None
+            else 0.0,
             window=self.window
             if structured and limits.total_tokens_limit is not None
             else None,

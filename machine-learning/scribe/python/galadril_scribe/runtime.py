@@ -2552,6 +2552,10 @@ class Runtime:
                                 coordination,
                                 facts.check if facts is not None else None,
                                 output=output_contract,
+                                elapsed_fraction=lambda: (
+                                    accounting.elapsed_seconds()
+                                    / budget.timeout_seconds
+                                ),
                                 window=self.settings.models[
                                     alias
                                 ].structured_window
