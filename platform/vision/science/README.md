@@ -64,3 +64,13 @@ changes to the references, scope, attempt and transport metadata. The
 `atomic_test` suite checks denial at terminal lineage after a result check,
 then restoration without issuing another checkpoint. Its authority and
 Gateway port are controlled fixtures.
+
+The recovery test uses the same 60-second lease as the activation test.
+The previous eight-second lease could expire inside the 15-second
+contender rendezvous or during a later checkpoint call. The test still
+waits for PostgreSQL to observe each expiry, with 20 seconds of additional
+time for observation. It never advances the server clock or rewrites a
+bound lease. After the result permit refuses access, a separate scoped
+transaction checks that the original prepared bytes were committed and
+staging was cleared. A lease failure before that permit is a test failure.
+The runtime lease policy and the timeout on the contenders are unchanged.

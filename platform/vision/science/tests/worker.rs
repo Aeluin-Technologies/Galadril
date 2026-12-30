@@ -15,6 +15,12 @@ use vision_science::{RecoveryAuthority, RecoveryStep, RecoveryWorker};
 
 use super::*;
 
+// Match the adjacent activation fixture. The lease must outlive the entire
+// contender rendezvous and the separate transactions before checkpointing.
+const CLAIM_LIFETIME: Duration = Duration::from_secs(60);
+const CONTENDER_BUDGET: Duration = Duration::from_secs(15);
+const EXPIRY_GRACE: Duration = Duration::from_secs(20);
+
 #[derive(Default)]
 struct Owner {
     deny_commit: AtomicBool,
@@ -113,7 +119,7 @@ async fn expired(
         FROM public.pipeline_executions
         WHERE idempotency_key=$1 AND status='running' AND study_anchor IS NOT NULL
           AND result IS NULL AND result_checkpoint IS NULL";
-    tokio::time::timeout(Duration::from_secs(20), async {
+    tokio::time::timeout(CLAIM_LIFETIME + EXPIRY_GRACE, async {
         loop {
             let mut tx = tenant(conn, "tenant0").await?;
             sqlx::query("SELECT set_config('app.eskg_domain','oats',true)")
@@ -134,6 +140,36 @@ async fn expired(
     .await?
 }
 
+// A denied observation must leave the exact durable completion visible to
+// the study owner. An earlier failure (including lease loss) is not evidence
+// that the publication boundary rejected the observation.
+async fn verify_committed(
+    conn: &mut sqlx::PgConnection,
+    execution: &ExecutionCommand,
+    prepared: &str,
+) -> Result<()> {
+    let mut tx = tenant(conn, "tenant0").await?;
+    sqlx::query("SELECT set_config('app.eskg_domain','oats',true)")
+        .execute(&mut *tx)
+        .await?;
+    let committed: bool = sqlx::query_scalar(
+        "SELECT status='completed' AND result_wire=$2
+             AND result_checkpoint IS NOT NULL AND prepared_result_wire IS NULL
+         FROM public.pipeline_executions
+         WHERE idempotency_key=$1 AND study_anchor IS NOT NULL",
+    )
+    .bind(execution.idempotency_key())
+    .bind(prepared)
+    .fetch_one(&mut *tx)
+    .await?;
+    ensure!(
+        committed,
+        "observation denial must preserve the sealed result"
+    );
+    tx.commit().await?;
+    Ok(())
+}
+
 #[tokio::test]
 async fn recover_pending_checkpoint_and_completed_study() -> Result<()> {
     let (old, new) = dossiers().await?;
@@ -150,7 +186,8 @@ async fn recover_pending_checkpoint_and_completed_study() -> Result<()> {
         db.get_host().await?,
         options.get_port()
     );
-    let duration = LeaseDuration::new(Duration::from_secs(8))?;
+    const { assert!(CLAIM_LIFETIME.as_secs() > CONTENDER_BUDGET.as_secs()) };
+    let duration = LeaseDuration::new(CLAIM_LIFETIME)?;
     let ledger = PostgresExecutionLedger::connect(
         &url,
         NonZeroU32::new(2).ok_or(Refused)?,
@@ -207,7 +244,7 @@ async fn recover_pending_checkpoint_and_completed_study() -> Result<()> {
     let first_input = input("oats", "authorized")?;
     let second_input = input("oats", "authorized")?;
     let (first_try, competitor) =
-        tokio::time::timeout(Duration::from_secs(15), async {
+        tokio::time::timeout(CONTENDER_BUDGET, async {
             tokio::join!(recover(first_input), async {
                 gate.issuing.notified().await;
                 let other = recover(second_input).await;
@@ -244,10 +281,14 @@ async fn recover_pending_checkpoint_and_completed_study() -> Result<()> {
     owner.deny_commit.store(true, Ordering::SeqCst);
     ensure!(recover().await.is_err());
     ensure!(!owner.deny_commit.load(Ordering::SeqCst));
-    ensure!(expired(&mut conn, &execution).await? == Some(prepared));
+    ensure!(expired(&mut conn, &execution).await?.as_ref() == Some(&prepared));
     owner.deny_send.store(true, Ordering::SeqCst);
     ensure!(recover().await.is_err());
-    ensure!(!owner.deny_send.load(Ordering::SeqCst));
+    ensure!(
+        !owner.deny_send.load(Ordering::SeqCst),
+        "recovery stopped before the result authorization"
+    );
+    verify_committed(&mut conn, &execution, &prepared).await?;
     // Interrupt only the lineage following a verified result. An earlier
     // running event cannot consume the refusal or count as a terminal check.
     ensure!(!owner.result_checked.load(Ordering::SeqCst));
