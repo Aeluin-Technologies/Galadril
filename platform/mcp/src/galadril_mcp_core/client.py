@@ -6,8 +6,9 @@ import json
 import re
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from enum import StrEnum
 from functools import partial
-from typing import Literal
+from typing import Literal, TypeIs
 from urllib.parse import urlsplit
 
 import httpx
@@ -37,8 +38,88 @@ _MAX_TOOLS = 64
 _JSON_OBJECT = TypeAdapter(dict[str, JsonValue])
 
 
+class _Cause(StrEnum):
+    """Closed operational categories shared by discovery and tool invocation."""
+
+    ACCESS = "access_denied"
+    AUTH = "authentication"
+    CATALOGUE = "catalogue_mismatch"
+    CONNECTION = "connection"
+    ENCODING = "unsupported_encoding"
+    EXPIRED = "authority_expired"
+    HTTP = "http_error"
+    INVALID = "invalid_response"
+    LIMIT = "response_too_large"
+    MULTIPLE = "multiple_failures"
+    PROTOCOL = "protocol"
+    RATE = "rate_limited"
+    REDIRECT = "redirect"
+    TIMEOUT = "timeout"
+    TRANSPORT = "transport"
+    UNAVAILABLE = "unavailable"
+    UNCONFIRMED = "unconfirmed"
+    UPSTREAM = "upstream"
+
+
 class MCPUnavailable(RuntimeError):
     """An MCP call failed without confirming any result."""
+
+    def __init__(
+        self,
+        message: str = "MCP unavailable",
+        *,
+        kind: _Cause = _Cause.UNCONFIRMED,
+        status: int | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.kind = kind
+        self.status = status
+
+
+def _http_cause(status: int) -> _Cause:
+    match status:
+        case 401:
+            return _Cause.AUTH
+        case 403:
+            return _Cause.ACCESS
+        case 408 | 504:
+            return _Cause.TIMEOUT
+        case 429:
+            return _Cause.RATE
+        case _ if 300 <= status < 400:
+            return _Cause.REDIRECT
+        case _ if 500 <= status < 600:
+            return _Cause.UPSTREAM
+        case _:
+            return _Cause.HTTP
+
+
+def _is_group(error: Exception) -> TypeIs[ExceptionGroup[Exception]]:
+    """ExceptionGroup admits only Exception children, including nested groups."""
+    return isinstance(error, ExceptionGroup)
+
+
+def _failure_info(error: Exception) -> tuple[_Cause, int | None]:
+    """Classify a failure without formatting exceptions, request URLs or responses."""
+    if _is_group(error):
+        causes = {_failure_info(child) for child in error.exceptions}
+        return causes.pop() if len(causes) == 1 else (_Cause.MULTIPLE, None)
+    if isinstance(error, MCPUnavailable):
+        return error.kind, error.status
+    if isinstance(error, (httpx.HTTPStatusError, httpx2.HTTPStatusError)):
+        status = error.response.status_code
+        return _http_cause(status), status
+    if isinstance(
+        error, (TimeoutError, httpx.TimeoutException, httpx2.TimeoutException)
+    ):
+        return _Cause.TIMEOUT, None
+    if isinstance(error, (httpx.ConnectError, httpx2.ConnectError)):
+        return _Cause.CONNECTION, None
+    if isinstance(error, (MCPError, httpx.ProtocolError, httpx2.ProtocolError)):
+        return _Cause.PROTOCOL, None
+    if isinstance(error, (ValueError, RecursionError)):
+        return _Cause.INVALID, None
+    return _Cause.TRANSPORT, None
 
 
 class McpToolContract(BaseModel):
@@ -122,13 +203,17 @@ def _public_result(result: CallToolResult) -> dict[str, JsonValue]:
                 item.text for item in result.content if item.type == "text"
             ]
             if len(texts) != 1 or len(texts[0]) > _MAX_RESULT_SIZE:
-                raise MCPUnavailable("MCP result exceeds limit")
+                raise MCPUnavailable(
+                    "MCP result exceeds limit", kind=_Cause.LIMIT
+                )
             value = _JSON_OBJECT.validate_json(texts[0], strict=True)
 
         if len(json.dumps(value, allow_nan=False)) > _MAX_RESULT_SIZE:
-            raise MCPUnavailable("MCP result exceeds limit")
+            raise MCPUnavailable("MCP result exceeds limit", kind=_Cause.LIMIT)
     except ValueError:
-        raise MCPUnavailable("MCP result is invalid") from None
+        raise MCPUnavailable(
+            "MCP result is invalid", kind=_Cause.INVALID
+        ) from None
 
     return value
 
@@ -142,7 +227,9 @@ class _BoundedProviderStream(httpx2.AsyncByteStream):
         async for part in self._response.aiter_raw():
             total += len(part)
             if total > _MAX_PROVIDER_RESPONSE_BYTES:
-                raise MCPUnavailable("MCP provider response exceeds limit")
+                raise MCPUnavailable(
+                    "MCP provider response exceeds limit", kind=_Cause.LIMIT
+                )
             yield part
 
     async def aclose(self) -> None:
@@ -156,13 +243,18 @@ class _ProviderTransport(httpx2.AsyncHTTPTransport):
         response = await super().handle_async_request(request)
         if response.is_redirect:
             await response.aclose()
-            raise MCPUnavailable("MCP provider changed its approved route")
+            raise MCPUnavailable(
+                "MCP provider changed its approved route", kind=_Cause.REDIRECT
+            )
         if any(
             encoding.lower() != "identity"
             for encoding in response.headers.get_list("content-encoding")
         ):
             await response.aclose()
-            raise MCPUnavailable("MCP provider response encoding unavailable")
+            raise MCPUnavailable(
+                "MCP provider response encoding unavailable",
+                kind=_Cause.ENCODING,
+            )
         return httpx2.Response(
             response.status_code,
             headers=response.headers,
@@ -238,17 +330,22 @@ def _require_approved_tools(
         or listing.next_cursor is not None
         or len(listing.tools) > _MAX_TOOLS
     ):
-        raise MCPUnavailable("MCP provider catalogue exceeds limit")
+        raise MCPUnavailable(
+            "MCP provider catalogue exceeds limit", kind=_Cause.LIMIT
+        )
     by_name = {item.name: item for item in listing.tools}
     if len(by_name) != len(listing.tools):
-        raise MCPUnavailable("MCP provider catalogue is ambiguous")
+        raise MCPUnavailable(
+            "MCP provider catalogue is ambiguous", kind=_Cause.CATALOGUE
+        )
     for approved in approved_tools:
         candidate = by_name.get(approved.name)
         if candidate is None or _canonical_schema(
             _JSON_OBJECT.validate_python(candidate.input_schema, strict=True)
         ) != _canonical_schema(approved.input_schema):
             raise MCPUnavailable(
-                "MCP provider input schema does not match approval"
+                "MCP provider input schema does not match approval",
+                kind=_Cause.CATALOGUE,
             )
 
         output = candidate.output_schema
@@ -262,7 +359,8 @@ def _require_approved_tools(
             != _canonical_schema(expected)
         ):
             raise MCPUnavailable(
-                "MCP provider output schema does not match approval"
+                "MCP provider output schema does not match approval",
+                kind=_Cause.CATALOGUE,
             )
 
 
@@ -357,7 +455,10 @@ async def delegated_tool_call(
             resource=resource,
         )
         if identity is None:
-            raise MCPUnavailable("MCP authority expired before result release")
+            raise MCPUnavailable(
+                "MCP authority expired before result release",
+                kind=_Cause.EXPIRED,
+            )
         return result
 
     return await _delegated_request(
@@ -413,7 +514,9 @@ async def delegated_call(
     )
 
 
-async def _delegated_request[T](
+async def _delegated_request[
+    T: (dict[str, JsonValue], tuple[McpToolContract, ...])
+](
     http: httpx.AsyncClient,
     gateway: str,
     generation_capability: str,
@@ -458,10 +561,11 @@ async def _delegated_request[T](
             ) as response:
                 if response.status_code != 200:
                     reason = "delegation_rejected"
-                    span.set_attribute(
-                        "mcp.failure.http_status", response.status_code
+                    raise MCPUnavailable(
+                        "MCP delegation unavailable",
+                        kind=_http_cause(response.status_code),
+                        status=response.status_code,
                     )
-                    raise MCPUnavailable("MCP delegation unavailable")
                 if any(
                     encoding.lower() != "identity"
                     for encoding in response.headers.get_list(
@@ -469,18 +573,32 @@ async def _delegated_request[T](
                     )
                 ):
                     reason = "delegation_rejected"
-                    raise MCPUnavailable("MCP delegation unavailable")
+                    raise MCPUnavailable(
+                        "MCP delegation unavailable", kind=_Cause.ENCODING
+                    )
                 async for chunk in response.aiter_bytes():
                     if len(body) + len(chunk) > 4096:
                         reason = "delegation_rejected"
-                        raise MCPUnavailable("MCP delegation unavailable")
+                        raise MCPUnavailable(
+                            "MCP delegation unavailable", kind=_Cause.LIMIT
+                        )
                     body.extend(chunk)
 
             reason = "delegation_response"
             grant = _Grant.model_validate_json(body)
 
             reason = "provider_transport"
-            return await perform(grant)
+            result = await perform(grant)
+            if isinstance(result, dict):
+                outcome = result.get("status")
+                if isinstance(outcome, str) and outcome in (
+                    _Cause.UNAVAILABLE,
+                    _Cause.RATE,
+                ):
+                    span.set_attribute("mcp.failure.reason", "provider_result")
+                    span.set_attribute("error.type", _Cause(outcome).value)
+                    span.set_status(trace.StatusCode.ERROR)
+            return result
         except (
             MCPUnavailable,
             httpx.HTTPError,
@@ -488,6 +606,7 @@ async def _delegated_request[T](
             ValueError,
             MCPError,
             RecursionError,
+            TimeoutError,
             ExceptionGroup,
         ) as error:
             if (
@@ -495,8 +614,14 @@ async def _delegated_request[T](
                 and reason == "provider_transport"
             ):
                 reason = "provider_result"
+            kind, status = _failure_info(error)
             span.set_attribute("mcp.failure.reason", reason)
+            span.set_attribute("error.type", kind.value)
+            if status is not None and 100 <= status <= 599:
+                span.set_attribute("mcp.failure.http_status", status)
             span.set_status(trace.StatusCode.ERROR)
             if isinstance(error, MCPUnavailable):
                 raise
-            raise MCPUnavailable("MCP transport unavailable") from None
+            raise MCPUnavailable(
+                "MCP transport unavailable", kind=kind, status=status
+            ) from None

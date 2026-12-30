@@ -125,6 +125,31 @@ OAuth tokens and no redirects. Search results are leads, not verified citations.
 it never certifies legal applicability. OTLP spans record provider operation and
 authorization outcomes without prompts, document text, query bodies or tokens.
 
+## Diagnosing delegated calls
+
+Filter the `galadril.mcp` spans by `mcp.id` and, for calls, `mcp.tool`.
+Use `mcp.failure.reason` to locate the failed step and `error.type` to
+distinguish its cause. The public exception remains `MCPUnavailable`.
+
+| Failed step | First check |
+| --- | --- |
+| `gateway_transport` | Gateway connectivity and deadline |
+| `delegation_rejected` | Gateway response status, encoding and size |
+| `delegation_response` | Grant shape and lifetime |
+| `provider_transport` | Provider readiness, route, deadline and MCP protocol |
+| `provider_result` | Catalogue, result validation, expired authority or explicit provider outage |
+
+For example, distinguish `connection` from `timeout`, and `authentication`
+from `access_denied`. An HTTP 429 maps to `rate_limited`. An explicit
+top-level tool status of `unavailable` or `rate_limited` also marks the
+span as failed while preserving the original tool response. Inspect child
+provider spans for partial results from combined searches.
+
+Use `mcp.failure.http_status` only when present. Mixed failures in a task
+group produce `multiple_failures` without an inferred HTTP status. Keep
+queries, arguments, URLs, credentials, exception text and response bodies
+out of traces. Never replay a mutation on the basis of a failed span.
+
 ## Verification
 
 Tests use synthetic credentials and mock official API responses. MCP transport
