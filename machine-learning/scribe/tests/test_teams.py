@@ -151,6 +151,7 @@ async def test_survey_workers_are_scoped_and_defense_sees_only_shared_exhibits()
                 "PRIVATE_PROJECT",
                 "PRIVATE_PROMPT",
                 "PRIVATE_EXHIBIT",
+                "d" * 32,
                 "ANALYST_REPORT",
             ):
                 assert marker not in context
@@ -269,7 +270,11 @@ async def test_survey_workers_are_scoped_and_defense_sees_only_shared_exhibits()
                 "user_instructions": "FOREIGN_PERSONAL_CONTEXT",
                 "history": [{"role": "user", "content": "PRIVATE_HISTORY"}],
                 "attachments": [
-                    {"kind": "text", "text": "COMMUNICATED_EXHIBIT"},
+                    {
+                        "kind": "text",
+                        "text": "COMMUNICATED_EXHIBIT",
+                        "file_id": "d" * 32,
+                    },
                     {"kind": "text", "text": "PRIVATE_EXHIBIT"},
                 ],
                 "defense_attachment_indices": [0],

@@ -6,8 +6,9 @@ import asyncio
 import hashlib
 import time
 from collections.abc import Awaitable, Callable
+from contextlib import AsyncExitStack
 from decimal import Decimal
-from typing import Literal
+from typing import Literal, Protocol, runtime_checkable
 
 from galadril_plugin_sdk.scribe import (
     Question as Question,
@@ -69,6 +70,44 @@ ExecuteTask = Callable[
 StateAccess = Callable[[str, JsonValue | None], Awaitable[JsonValue]]
 
 
+type PdfReviewMode = Literal["projected_text", "document", "unavailable"]
+
+
+@runtime_checkable
+class PdfReviewSource(Protocol):
+    """Expose the review modality without the file handle, label or digest."""
+
+    def pdf_review_mode(self, index: int) -> PdfReviewMode: ...
+
+
+@runtime_checkable
+class TaskAuthority(Protocol):
+    """A server executor must re-admit its task before any cached disclosure."""
+
+    def checkpoint_scope(
+        self, spec: TaskSpec, inputs: tuple[TaskResult, ...]
+    ) -> str: ...
+
+
+def _validate_report(spec: TaskSpec, checkpoint: TaskCheckpoint) -> None:
+    """A stored report cannot change its producer or become a released draft."""
+    result = checkpoint.result
+    if checkpoint.status != "complete":
+        if result is not None:
+            raise ValueError("Unfinished task contains a report")
+        return
+    if (
+        result is None
+        or result.id != spec.id
+        or result.output_kind != spec.output_kind
+        or result.report_id
+        != hashlib.sha256(
+            (spec.id + "\0" + result.content).encode()
+        ).hexdigest()
+    ):
+        raise ValueError("Task report changed")
+
+
 class TaskGraph:
     """Reserve model capacity before concurrency and persist each immutable scope."""
 
@@ -83,6 +122,7 @@ class TaskGraph:
         "max_nodes",
         "results",
         "specs",
+        "fingerprints",
         "locks",
         "pending_siblings",
         "held_requests",
@@ -123,6 +163,7 @@ class TaskGraph:
         self.reserve, self.max_nodes = coordinator_reserve, max_nodes
         self.results: dict[str, TaskResult] = {}
         self.specs: dict[str, TaskSpec] = {}
+        self.fingerprints: dict[str, str] = {}
         self.locks: dict[str, asyncio.Lock] = {}
         self.pending_siblings: set[str] = set()
         self.waiting: dict[str, float] = {}
@@ -133,6 +174,12 @@ class TaskGraph:
         self.prior = prior_consumption or Consumption()
         self.recovered, self.spent = Consumption(), Consumption()
         self.charged: set[str] = set()
+
+    def pdf_review_mode(self, index: int) -> PdfReviewMode:
+        """Only server-identified PDF evidence may support a rendering review."""
+        if isinstance(self.execute, PdfReviewSource):
+            return self.execute.pdf_review_mode(index)
+        return "unavailable"
 
     def consumption(self) -> Consumption:
         """Reconcile child checkpoints with the last coordinator usage snapshot."""
@@ -266,27 +313,7 @@ class TaskGraph:
                 )
                 if not batch:
                     continue
-                self._require_capacity(len(batch))
-                available = (
-                    (self.limits.request_limit or 65536)
-                    - self.usage.requests
-                    - self.held_requests
-                    - self.reserve
-                )
-                if (
-                    sum(1 for spec in batch if spec.id not in self.results)
-                    > available
-                ):
-                    raise ValueError("Reserve final review and synthesis")
-                self.pending_siblings = {
-                    spec.id for spec in batch if spec.id not in self.results
-                }
-                try:
-                    async with asyncio.TaskGroup() as group:
-                        for spec in batch:
-                            group.create_task(self._answer(spec))
-                finally:
-                    self.pending_siblings.clear()
+                await self._batch(batch, questions=True)
         return tuple(
             self.results[q.id] for q in questions if q.id in self.results
         )
@@ -304,20 +331,66 @@ class TaskGraph:
         ):
             raise ValueError("Tool budget exhausted")
 
-    async def _answer(self, spec: TaskSpec) -> None:
-        """A missing provider suspends a branch without cancelling independent work."""
-        try:
-            await self.run(spec)
-        except ProviderDeferred:
-            return
+    def _reserve_siblings(self, keys: set[str]) -> None:
+        """Keep capacity for every remaining independent question."""
+        self._require_capacity(len(keys))
+        available = (
+            (self.limits.request_limit or 65536)
+            - self.usage.requests
+            - self.held_requests
+            - self.reserve
+        )
+        if len(keys) > available:
+            raise ValueError("Reserve final review and synthesis")
+        self.pending_siblings = keys
+
+    async def _batch(
+        self, specs: tuple[TaskSpec, ...], *, questions: bool
+    ) -> None:
+        """Recover the entire batch ledger before admitting new model work.
+
+        Lock in a stable order across overlapping batches. Keep the locks through
+        execution so a single task cannot invalidate a preloaded checkpoint.
+        """
+        unique: dict[str, TaskSpec] = {}
+        for spec in specs:
+            if unique.setdefault(spec.id, spec) != spec:
+                raise ValueError("Task scope changed; create a new revision")
+        async with AsyncExitStack() as locks:
+            for key in sorted(unique):
+                await locks.enter_async_context(self._task_lock(key))
+            async with asyncio.TaskGroup() as group:
+                reads = {
+                    key: group.create_task(self._prepare(spec))
+                    for key, spec in unique.items()
+                }
+            pending = {
+                key: checkpoint
+                for key, read in reads.items()
+                if (checkpoint := read.result()) is not None
+            }
+            if not pending:
+                return
+            if questions:
+                self._reserve_siblings(set(pending))
+            try:
+                async with asyncio.TaskGroup() as group:
+                    for key, checkpoint in pending.items():
+                        group.create_task(
+                            self._resume(
+                                unique[key], checkpoint, questions=questions
+                            )
+                        )
+            finally:
+                if questions:
+                    self.pending_siblings.clear()
 
     async def run_many(
         self, specs: tuple[TaskSpec, ...]
     ) -> tuple[TaskResult, ...]:
         """Cancel and join sibling tasks before propagating an interrupted batch."""
-        async with asyncio.TaskGroup() as group:
-            tasks = [group.create_task(self.run(spec)) for spec in specs]
-        return tuple(task.result() for task in tasks)
+        await self._batch(specs, questions=False)
+        return tuple(self.results[spec.id] for spec in specs)
 
     def _recover_consumption(
         self, identifier: str, checkpoint: TaskCheckpoint
@@ -415,12 +488,6 @@ class TaskGraph:
                 or spec.id != key
                 or question.bind(workers) != spec
                 or result is None
-                or result.id != key
-                or result.output_kind != spec.output_kind
-                or result.report_id
-                != hashlib.sha256(
-                    (key + "\0" + result.content).encode()
-                ).hexdigest()
             ):
                 raise ValueError("Question scope or report changed")
             if question.reopens:
@@ -456,6 +523,28 @@ class TaskGraph:
         inputs: tuple[TaskResult, ...],
         checkpoint: TaskCheckpoint | None,
     ) -> TaskCheckpoint:
+        fingerprint = self._fingerprint(spec, inputs)
+        if checkpoint is None:
+            return TaskCheckpoint(
+                fingerprint=fingerprint, status="running", spec=spec
+            )
+        if checkpoint.fingerprint != fingerprint or (
+            checkpoint.spec is not None and checkpoint.spec != spec
+        ):
+            raise ValueError("Task scope changed; create a new revision")
+        _validate_report(spec, checkpoint)
+        self._recover_consumption(spec.id, checkpoint)
+        return checkpoint
+
+    def _fingerprint(
+        self, spec: TaskSpec, inputs: tuple[TaskResult, ...]
+    ) -> str:
+        """Recheck host permissions and pin the material actually made available."""
+        scope = (
+            "\0" + self.execute.checkpoint_scope(spec, inputs)
+            if isinstance(self.execute, TaskAuthority)
+            else ""
+        )
         fingerprint = hashlib.sha256(
             (
                 spec.model_dump_json(
@@ -463,16 +552,12 @@ class TaskGraph:
                 )
                 + "\0"
                 + "\0".join(item.model_dump_json() for item in inputs)
+                + scope
             ).encode()
         ).hexdigest()
-        if checkpoint is None:
-            return TaskCheckpoint(
-                fingerprint=fingerprint, status="running", spec=spec
-            )
-        if checkpoint.fingerprint != fingerprint:
+        if self.fingerprints.setdefault(spec.id, fingerprint) != fingerprint:
             raise ValueError("Task scope changed; create a new revision")
-        self._recover_consumption(spec.id, checkpoint)
-        return checkpoint
+        return fingerprint
 
     def _reservation(self, spec: TaskSpec) -> UsageLimits:
         """Reserve model capacity before yielding so concurrent tasks cannot overspend.
@@ -641,30 +726,49 @@ class TaskGraph:
             ValueError: A scope, dependency or consumption limit is invalid.
         """
         async with self._task_lock(spec.id):
-            previous = self.specs.get(spec.id)
-            if previous is not None and previous != spec:
-                raise ValueError("Task scope changed; create a new revision")
-            self.specs[spec.id] = spec
-            if spec.id in self.results:
-                return self.results[spec.id]
-            inputs = self._inputs(spec)
+            checkpoint = await self._prepare(spec)
+            if checkpoint is not None:
+                await self._resume(spec, checkpoint, questions=False)
+            return self.results[spec.id]
+
+    async def _prepare(self, spec: TaskSpec) -> TaskCheckpoint | None:
+        """Validate and recover a locked task without reserving any new capacity."""
+        previous = self.specs.get(spec.id)
+        if previous is not None and previous != spec:
+            raise ValueError("Task scope changed; create a new revision")
+        self.specs[spec.id] = spec
+        inputs = self._inputs(spec)
+        if spec.id in self.results:
+            self._fingerprint(spec, inputs)
+            return None
+        async with self.semaphore:
             checkpoint = await self._checkpoint(spec, inputs)
+        if checkpoint.status == "complete" and checkpoint.result is not None:
+            self.results[spec.id] = checkpoint.result
+            return None
+        return checkpoint
+
+    async def _resume(
+        self, spec: TaskSpec, checkpoint: TaskCheckpoint, *, questions: bool
+    ) -> None:
+        """Only independent questions may suspend without cancelling siblings."""
+        try:
             if (
                 checkpoint.status == "waiting"
                 and checkpoint.retry_at
                 and checkpoint.retry_at > time.time()
             ):
                 self.waiting[spec.id] = checkpoint.retry_at
+                self.pending_siblings.discard(spec.id)
                 raise ProviderDeferred(
                     int(checkpoint.retry_at - time.time()) + 1
                 )
-            if (
-                checkpoint.status == "complete"
-                and checkpoint.result is not None
-            ):
-                self.results[spec.id] = checkpoint.result
-                return checkpoint.result
             async with self.semaphore:
-                result = await self._execute(spec, inputs, checkpoint)
-            self.results[spec.id] = result
-            return result
+                inputs = self._inputs(spec)
+                self._fingerprint(spec, inputs)
+                self.results[spec.id] = await self._execute(
+                    spec, inputs, checkpoint
+                )
+        except ProviderDeferred:
+            if not questions:
+                raise

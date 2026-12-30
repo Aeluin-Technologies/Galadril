@@ -46,17 +46,17 @@ from clients import (
     gateway_tls_context,
 )
 from galadril_plugin_runtime.instances import InstanceRejected
-from galadril_plugins.recours_contentieux_administratif.litigation.inquiry import (
+from galadril_plugins.contentieux_administratif.litigation.inquiry import (
     Inquiry,
     PreparationRejected,
 )
-from galadril_plugins.recours_contentieux_administratif.litigation.research_graph import (
+from galadril_plugins.contentieux_administratif.litigation.research_graph import (
     record_inquiry,
 )
-from galadril_plugins.recours_contentieux_administratif.pleadings import (
+from galadril_plugins.contentieux_administratif.pleadings import (
     prepare_pleading,
 )
-from galadril_plugins.recours_contentieux_administratif.research.piste_references import (
+from galadril_plugins.contentieux_administratif.research.piste_references import (
     OfficialVersion,
 )
 from galadril_plugins.utils.models import Principal
@@ -71,7 +71,7 @@ from valdorne_inputs import Scenario, reference_day, verify_public_mail
 from tests.e2e.law_document.pdf_test import compile_pleading
 
 _TENANT = "isolated_e2e_tenant"
-_SPECIALIST = "recours_contentieux_administratif.algorithm.propose_evidence"
+_SPECIALIST = "contentieux_administratif.algorithm.propose_evidence"
 _OWNER = Owner(
     claimant="Les Traverses de Valdorne",
     respondent="Ville de Valdorne",
@@ -119,10 +119,10 @@ async def generate(
         )
         specialists: dict[str, str] = {}
         required = (
-            "recours_contentieux_administratif.skill.faits",
-            "recours_contentieux_administratif.skill.recevabilite",
-            "recours_contentieux_administratif.skill.redaction",
-            "recours_contentieux_administratif.skill.jurisprudence",
+            "contentieux_administratif.skill.faits",
+            "contentieux_administratif.skill.procedure",
+            "contentieux_administratif.skill.redaction",
+            "contentieux_administratif.skill.jurisprudence",
         )
         for item in require_sequence(agents.get("pengoloAgents"), "agents"):
             agent = require_mapping(item, "specialist")
@@ -307,7 +307,7 @@ async def exercise(
         "law", "law.algorithm.open_case", session, http, workspace
     )
     law = await install(
-        "recours_contentieux_administratif",
+        "contentieux_administratif",
         _SPECIALIST,
         session,
         http,
@@ -338,7 +338,7 @@ async def exercise(
             "shared": False,
             "roles": [],
             "contextMode": "project",
-            "executionContext": "recours_contentieux_administratif.administratif",
+            "executionContext": "contentieux_administratif.administratif",
         },
     )
     project_id = string(project, "id")
@@ -519,7 +519,7 @@ async def exercise(
             "shared": False,
             "roles": [],
             "contextMode": "project",
-            "executionContext": "recours_contentieux_administratif.administratif",
+            "executionContext": "contentieux_administratif.administratif",
         },
     )
     if string(updated, "id") != project_id:
@@ -898,7 +898,7 @@ def test_valdorne(trial: int) -> None:
                 scribe_plugins=(
                     "utils",
                     "law",
-                    "recours_contentieux_administratif",
+                    "contentieux_administratif",
                 ),
                 approved_catalog=official_catalog(),
                 qualification_key="lexical"

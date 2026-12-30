@@ -62,7 +62,7 @@
     "purposes": null
   },
   "module_floors": {
-    "law.socle": {
+    "law.core": {
       "classification": "Restricted",
       "compartments": [
         "Legal"
@@ -70,7 +70,7 @@
       "destinations": null,
       "purposes": null
     },
-    "law.ecritures": {
+    "law.filings": {
       "classification": "Restricted",
       "compartments": [
         "Legal"
@@ -78,7 +78,7 @@
       "destinations": null,
       "purposes": null
     },
-    "law.moyens": {
+    "law.arguments": {
       "classification": "Restricted",
       "compartments": [
         "Legal"
@@ -86,7 +86,7 @@
       "destinations": null,
       "purposes": null
     },
-    "law.preuves": {
+    "law.evidence": {
       "classification": "Restricted",
       "compartments": [
         "Legal"
@@ -94,7 +94,7 @@
       "destinations": null,
       "purposes": null
     },
-    "law.contentieux": {
+    "law.litigation": {
       "classification": "Restricted",
       "compartments": [
         "Legal"
@@ -299,41 +299,41 @@
   "revision": {
     "version": {
       "name": "galadril.gol.host",
-      "version": "1.0.2"
+      "version": "1.0.3"
     },
     "sha256": [
-      210,
+      188,
+      40,
+      89,
+      87,
+      31,
+      179,
+      194,
+      41,
+      218,
+      113,
+      199,
+      148,
+      52,
+      84,
+      222,
+      131,
+      212,
+      12,
+      3,
       128,
-      39,
-      33,
-      114,
-      46,
-      171,
-      132,
-      178,
-      251,
-      130,
-      94,
+      231,
+      85,
+      27,
       191,
-      26,
-      217,
-      23,
+      162,
+      183,
+      25,
+      190,
       11,
-      101,
-      126,
-      243,
-      119,
-      102,
-      158,
-      193,
-      169,
-      64,
-      60,
-      68,
-      111,
-      24,
-      159,
-      175
+      138,
+      164,
+      251
     ]
   },
   "relationship_schema": {
@@ -457,11 +457,12 @@
     ]
   },
   "module_owners": {
-    "law.socle": "law.socle",
-    "law.ecritures": "law.ecritures",
-    "law.moyens": "law.moyens",
-    "law.preuves": "law.preuves",
-    "law.contentieux": "law.contentieux",
+    "law.core": "law.core",
+    "law.filings": "law.filings",
+    "law.arguments": "law.arguments",
+    "law.evidence": "law.evidence",
+    "law.litigation": "law.litigation",
+    "law.correspondence": "law.correspondence",
     "law.administratif": "law.administratif",
     "law.judiciaire": "law.judiciaire",
     "law.penal": "law.penal",

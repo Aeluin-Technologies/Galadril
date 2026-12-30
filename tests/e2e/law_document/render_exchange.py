@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import re
 import time
 from pathlib import Path
 
@@ -12,6 +13,7 @@ _PUBLIC_FIELDS = frozenset(
         "procedure",
         "nature",
         "brief",
+        "brief_number",
         "position",
         "quality",
         "address_intro",
@@ -59,6 +61,11 @@ def public_fields(payload: bytes) -> dict[str, str]:
         raise ValueError("Invalid pleading projection") from None
     if not fields.get("exhibits") or not _PUBLIC_FIELDS.issuperset(fields):
         raise ValueError("Invalid public variables")
+    if number := fields.get("brief_number"):
+        if fields.get("nature") != "memoire" or not re.fullmatch(
+            r"[1-9][0-9]{0,3}", number
+        ):
+            raise ValueError("Invalid brief number")
     return fields
 
 

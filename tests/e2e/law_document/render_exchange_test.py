@@ -23,6 +23,21 @@ class ExchangeTests(unittest.TestCase):
                     ).encode()
                 )
 
+    def test_brief_number_is_checked_before_transport(self) -> None:
+        fields = {
+            "exhibits": "1. Exemple",
+            "nature": "memoire",
+            "brief_number": "4",
+        }
+        self.assertEqual(public_fields(json.dumps(fields).encode()), fields)
+        for number in ("00", "1a", "12345", r"\input{hidden}", "4\n"):
+            with self.subTest(number=number), self.assertRaises(ValueError):
+                public_fields(
+                    json.dumps({**fields, "brief_number": number}).encode()
+                )
+        with self.assertRaises(ValueError):
+            public_fields(json.dumps({**fields, "nature": "requete"}).encode())
+
     def test_validate_receipt_and_require_fresh_spool(self) -> None:
         for changed in ("request", "document", "none"):
             with (

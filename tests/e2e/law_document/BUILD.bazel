@@ -20,6 +20,17 @@ rust_binary(
     ],
 )
 
+rust_binary(
+    name = "inspect_pdf",
+    testonly = True,
+    srcs = ["inspect_pdf.rs"],
+    edition = "2024",
+    deps = [
+        "@crates//:anyhow",
+        "@crates//:lopdf",
+    ],
+)
+
 _ASSETS = [
     ":compile_letter",
     "//build/document_compiler:marker",
@@ -64,6 +75,26 @@ py_test(
     },
     legacy_create_init = False,
     deps = ["//tests/compatibility:applications", "@pip//pypdfium2", "@pip//pillow", "@pip//pydantic"],
+)
+
+py_test(
+    name = "matrix_test",
+    size = "large",
+    srcs = ["matrix_test.py"],
+    args = ["$(rootpath :inspect_pdf)"],
+    data = [":inspect_pdf"],
+    exec_properties = {
+        "test.EstimatedCPU": "2",
+        "test.EstimatedMemory": "3GB",
+        "test.network": "off",
+        "test.workload-isolation-type": "firecracker",
+    },
+    legacy_create_init = False,
+    deps = [
+        ":native_pleading",
+        "@pip//pillow",
+        "@pip//pypdfium2",
+    ],
 )
 
 py_test(

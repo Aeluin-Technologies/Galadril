@@ -6,7 +6,7 @@ from collections.abc import Iterable
 from pathlib import Path
 
 _ROOTS = {"platform", "services", "front", "machine-learning", "infrastructure"}
-_DISTRIBUTION = r"(?:law|utils|recours[._-]contentieux[._-]administratif|contentieux[._-]judiciaire)"
+_DISTRIBUTION = r"(?:law|utils|(?:recours[._-])?contentieux[._-]administratif|contentieux[._-]judiciaire)"
 _PACKAGE = re.compile(
     r"galadril[._-]plugin[._-]" + _DISTRIBUTION + r"\b"
     r"|galadril_plugins[./][a-zA-Z0-9_]|(?:from|import)\s+galadril_plugins\b"

@@ -119,7 +119,7 @@ def inspect_image(layout: Path, expected: str) -> None:
                             b"utils.input.email",
                             b"utils.skill.email",
                             b"law.mcp.research",
-                            b"recours_contentieux_administratif",
+                            b"contentieux_administratif",
                             b"contentieux_judiciaire",
                             b"settings_update_servers",
                             b"settings_account_grants",

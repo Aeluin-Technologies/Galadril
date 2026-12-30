@@ -186,10 +186,20 @@ test("provisions deployed GOL packages as authorized, editable drafts", async ({
     )
     .toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ ontologyId: "law.socle", pluginId: "law" }),
+        ...["core", "filings", "arguments", "evidence", "litigation"].map(
+          (module) =>
+            expect.objectContaining({
+              ontologyId: "law." + module,
+              pluginId: "law",
+              pluginVersion: "0.5.0",
+              packageVersion: "0.8.0",
+            }),
+        ),
         expect.objectContaining({
           ontologyId: "law.administratif",
-          pluginId: "recours_contentieux_administratif",
+          pluginId: "contentieux_administratif",
+          pluginVersion: "0.5.0",
+          packageVersion: "0.8.0",
         }),
         expect.objectContaining({
           ontologyId: "communication.mail",
@@ -197,6 +207,8 @@ test("provisions deployed GOL packages as authorized, editable drafts", async ({
         }),
         expect.objectContaining({
           ontologyId: "law.correspondence",
+          pluginVersion: "0.5.0",
+          packageVersion: "1.2.0",
           requiredPlugins: [{ pluginId: "utils", pluginVersion: "1.1.0" }],
         }),
       ]),
@@ -216,7 +228,7 @@ test("provisions deployed GOL packages as authorized, editable drafts", async ({
     ).toEqual([]);
     const denied = await graphqlEnvelope(
       memberContext,
-      'mutation{installGolOntologyPackage(ontologyId:"law.socle",pluginId:"law",pluginVersion:"0.4.0",packageVersion:"0.7.0"){ontologyId}}',
+      'mutation{installGolOntologyPackage(ontologyId:"law.core",pluginId:"law",pluginVersion:"0.5.0",packageVersion:"0.8.0"){ontologyId}}',
     );
     expect(denied.errors).toBeDefined();
   } finally {
@@ -226,9 +238,18 @@ test("provisions deployed GOL packages as authorized, editable drafts", async ({
   await page.goto("/ontology");
   let mailGeneration: string | undefined;
   for (const [id, name, plugin] of [
-    ["law.socle", "Legal case foundations", "law"],
-    ["law.ecritures", "Pleadings and filings", "law"],
+    ["law.core", "Legal case foundations", "law"],
+    ["law.filings", "Pleadings and filings", "law"],
+    ["law.arguments", "Grounds and legal citations", "law"],
+    ["law.evidence", "Exhibits and source documents", "law"],
+    ["law.litigation", "Shared litigation layers", "law"],
+    [
+      "law.administratif",
+      "Administrative litigation",
+      "contentieux_administratif",
+    ],
     ["communication.mail", "Email and documents", "utils"],
+    ["law.correspondence", "Case correspondence evidence", "law"],
   ]) {
     const installed = await mutationResult(
       page,

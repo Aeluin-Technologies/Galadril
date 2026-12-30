@@ -105,6 +105,7 @@ impl ObjectStore for Objects {
 
 struct Authority {
     synthetic_case: bool,
+    profile: bool,
     pin: TemplateRef,
     bound: AtomicBool,
     revoked: AtomicBool,
@@ -132,8 +133,7 @@ impl Authorizer for Authority {
         if request.action == Action::Bind {
             let policy = request.template.context("Missing template")?;
             ensure!(
-                policy.plugin.as_deref() ==
-                    Some("recours_contentieux_administratif") &&
+                policy.plugin.as_deref() == Some("contentieux_administratif") &&
                     !self.bound.swap(true, Ordering::AcqRel),
                 "Wrong binding"
             );
@@ -145,8 +145,25 @@ impl Authorizer for Authority {
             } else {
                 (NAME, ADDRESS)
             };
-            bindings.insert("vault_party_name".into(), json!(signer));
-            bindings.insert("vault_party_address".into(), json!(address));
+            if self.profile {
+                for (key, value) in [
+                    ("profile_first_name", signer),
+                    ("profile_last_name", "FICTIF"),
+                    ("profile_address", address),
+                    ("project_administration_name", "ORGANISME167"),
+                    ("project_administration_address", "ADRESSE682"),
+                    ("project_administration_representative", "AGENT514"),
+                    ("project_court_name", "Tribunal administratif de test"),
+                    ("project_court_registry_address", "GREFFE491"),
+                    ("project_document_date", "13/12/2026"),
+                    ("project_case_number", "2677123"),
+                ] {
+                    bindings.insert(key.into(), json!(value));
+                }
+            } else {
+                bindings.insert("vault_party_name".into(), json!(signer));
+                bindings.insert("vault_party_address".into(), json!(address));
+            }
         }
         Ok(Grant {
             tenant: TENANT.into(),
@@ -162,11 +179,14 @@ impl Authorizer for Authority {
 fn document(
     pin: TemplateRef,
     public: Option<&BTreeMap<String, String>>,
+    source: Option<&str>,
 ) -> Result<CompileRequest> {
     Ok(CompileRequest {
         template: Some(pin),
         document_json: match public {
-            Some(fields) => serde_json::to_vec(&json!({"variables":fields}))?,
+            Some(fields) => serde_json::to_vec(&json!({
+                "variables":fields, "source":source
+            }))?,
             None => serde_json::to_vec(&json!({"variables":{
                 "court":"GREFFE491","registry_address":"Paris","number":"12345",
                 "subject":"Notification","body":"REQUETE294","document_date":"2026-12-13"
@@ -178,10 +198,16 @@ fn document(
 
 #[tokio::main(worker_threads = 2)]
 async fn main() -> Result<()> {
-    let (package, public): (PluginTemplate, Option<BTreeMap<String, String>>) =
-        serde_json::from_reader(io::stdin().lock())?;
+    let (package, public, source): (
+        PluginTemplate,
+        Option<BTreeMap<String, String>>,
+        Option<String>,
+    ) = serde_json::from_reader(io::stdin().lock())?;
+    let profile = package.key == "recoursadmin.json";
+    ensure!(profile || source.is_none(), "No source on GOL path");
     let template = package.installed(TENANT)?;
     let authority = Arc::new(Authority {
+        profile,
         synthetic_case: public.is_some() &&
             std::env::var("GALADRIL_TEST_SIGNER").as_deref() ==
                 Ok("valdorne"),
@@ -205,23 +231,19 @@ async fn main() -> Result<()> {
         .await?;
     let mut stale = pin.clone();
     stale.version = "0".repeat(64);
+    let request = |pin| document(pin, public.as_ref(), source.as_deref());
     ensure!(
-        compiler
-            .submit("owner", document(stale, public.as_ref())?)
-            .await
-            .is_err(),
+        compiler.submit("owner", request(stale)?).await.is_err(),
         "Stale digest accepted"
     );
     ensure!(
         compiler
-            .submit("outsider", document(pin.clone(), public.as_ref())?)
+            .submit("outsider", request(pin.clone())?)
             .await
             .is_err(),
         "Outsider submitted"
     );
-    let ticket = compiler
-        .submit("owner", document(pin, public.as_ref())?)
-        .await?;
+    let ticket = compiler.submit("owner", request(pin)?).await?;
     ensure!(
         !authority.bound.load(Ordering::Acquire),
         "Premature binding"

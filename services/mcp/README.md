@@ -92,15 +92,16 @@ single reference or an ordered list of up to 16 references. Put the optional
 The compatibility spelling `workspace+<capability>@<version>` is also
 accepted for one added provider.
 
-The [French research overlay](https://github.com/Aeluin-Technologies/plugins/blob/d1119500d0db2c7cb33c297aa92eb5229941c138/plugins/recours_contentieux_administratif/deploy/compose/law-provider.yaml)
-uses the single-provider spelling for compatibility. The equivalent root
+The French research overlay in the distributions repository,
+`plugins/contentieux_administratif/deploy/compose/law-provider.yaml`,
+uses the compatibility spelling on the root namespace. The equivalent root
 namespace uses this list.
 
 ```json
 {
   "provider": [
     "workspace",
-    "recours_contentieux_administratif.mcp.research@0.4.0"
+    "contentieux_administratif.mcp.research@0.5.0"
   ],
   "capability_id": "core.mcp.workspace",
   "path": "/",
@@ -118,7 +119,7 @@ for `provider`.
 ```json
 [
   "workspace",
-  "recours_contentieux_administratif.mcp.research@0.4.0",
+  "contentieux_administratif.mcp.research@0.5.0",
   "example.mcp.index@1.2.0+build"
 ]
 ```
@@ -243,7 +244,7 @@ LibreJustice concurrently. It returns up to five hits in each provider’s
 ranking and skips cross-provider duplicates identified by official document ID. LibreJustice uses its reranker
 for decisions and the requested version date for dated normative searches.
 Enable the separately built French administrative MCP image with
-[law-provider.yaml](https://github.com/Aeluin-Technologies/plugins/blob/d1119500d0db2c7cb33c297aa92eb5229941c138/plugins/recours_contentieux_administratif/deploy/compose/law-provider.yaml) and its operator-owned MCP namespace
+`plugins/contentieux_administratif/deploy/compose/law-provider.yaml` and its operator-owned MCP namespace
 configuration. The development CLI action `mcp-keys` can add the LibreJustice
 and PISTE keys. For LibreJustice, set
 `LIBREJUSTICE_API_KEY_FILE` to a mounted private file or supply
@@ -295,13 +296,13 @@ without PISTE credentials so previously connected clients can recover
 gracefully. Missing, invalid or unavailable credentials produce a normal `status: unavailable` tool result, with no verified
 source or citation. Other tools and agent iterations remain available.
 
-Use [law-mcp.yaml](https://github.com/Aeluin-Technologies/plugins/blob/d1119500d0db2c7cb33c297aa92eb5229941c138/plugins/recours_contentieux_administratif/deploy/compose/law-mcp.yaml) after the provider overlay to mount
+Use `plugins/contentieux_administratif/deploy/compose/law-mcp.yaml` after the provider overlay to mount
 the PISTE credential files read-only. Enable the separate
-[law-scribe.yaml](https://github.com/Aeluin-Technologies/plugins/blob/d1119500d0db2c7cb33c297aa92eb5229941c138/plugins/recours_contentieux_administratif/deploy/compose/law-scribe.yaml) overlay when Scribe must load the
-reviewed Law foundation and `recours_contentieux_administratif` for local
+`plugins/contentieux_administratif/deploy/compose/law-scribe.yaml` overlay when Scribe must load the
+reviewed Law foundation and `contentieux_administratif` for local
 Skills, profiles and templates. The historical URLs, overlay names and
 credential variables remain stable for existing clients. The MCP overlay
-allows only these two plugins and resolves `recours_contentieux_administratif.mcp.research`.
+allows only these two plugins and resolves `contentieux_administratif.mcp.research`.
 Law alone publishes no French provider or document template.
 Credentials are loaded lazily, outside discovery. After an initially missing
 configuration becomes available, a subsequent call can activate the provider.

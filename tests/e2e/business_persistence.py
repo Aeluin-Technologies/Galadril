@@ -7,10 +7,10 @@ from typing import Literal
 from business_library import Library
 from business_submission import Draft, Owner
 from galadril_plugin_sdk.instances import Instance, InstanceBody
-from galadril_plugins.recours_contentieux_administratif.litigation.research_graph import (
+from galadril_plugins.contentieux_administratif.litigation.research_graph import (
     WorkingRecord,
 )
-from galadril_plugins.recours_contentieux_administratif.pleadings import (
+from galadril_plugins.contentieux_administratif.pleadings import (
     Selection,
     prepare_pleading,
 )

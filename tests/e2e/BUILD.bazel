@@ -1199,7 +1199,7 @@ pipeline_e2e_test(
     vision = True,
     tags = ["periodic"],
     deps = [
-        "//tests/compatibility:recours_contentieux_administratif",
+        "//tests/compatibility:contentieux_administratif",
         ":chatbot_support",
         ":empirical_scenario_support",
         ":gateway_scenario",
@@ -1219,7 +1219,7 @@ pipeline_e2e_test(
     vision = True,
     tags = ["benchmark", "manual"],
     deps = [
-        "//tests/compatibility:recours_contentieux_administratif",
+        "//tests/compatibility:contentieux_administratif",
         ":chatbot_support",
         ":empirical_scenario_support",
         ":gateway_scenario",
@@ -1267,7 +1267,7 @@ pipeline_e2e_test(
         "dashboard/package-lock.json",
         "dashboard/package.json",
     ],
-    deps = ["//tests/compatibility:recours_contentieux_administratif", "//tests/compatibility:utils", ":e2e_assertions", ":e2e_authentication", ":e2e_browser", ":e2e_clients"],
+    deps = ["//tests/compatibility:contentieux_administratif", "//tests/compatibility:utils", ":e2e_assertions", ":e2e_authentication", ":e2e_browser", ":e2e_clients"],
 )
 
 pipeline_e2e_test(
@@ -1330,7 +1330,7 @@ py_library(
         "//platform/plugin_runtime:instances",
         "//platform/plugin_sdk",
         "//tests/compatibility:law",
-        "//tests/compatibility:recours_contentieux_administratif",
+        "//tests/compatibility:contentieux_administratif",
         "//tests/compatibility:utils",
         "@pip//httpx",
         "@pip//pydantic",
@@ -1351,7 +1351,7 @@ py_library(
         ":official_applications",
         ":pengolo_library",
         "//platform/plugin_sdk",
-        "//tests/compatibility:recours_contentieux_administratif",
+        "//tests/compatibility:contentieux_administratif",
         "//tests/compatibility:utils",
         "@pip//pydantic",
     ],
@@ -1379,7 +1379,7 @@ pipeline_e2e_test(
         ":pengolo_support",
         "//platform/plugin_runtime:instances",
         "//tests/compatibility:law",
-        "//tests/compatibility:recours_contentieux_administratif",
+        "//tests/compatibility:contentieux_administratif",
         "//tests/compatibility:utils",
         "@pip//httpx",
     ],
@@ -1399,7 +1399,7 @@ pipeline_e2e_test(
         ":gateway_scenario",
         ":official_applications",
         ":pengolo_library",
-        "//tests/compatibility:recours_contentieux_administratif",
+        "//tests/compatibility:contentieux_administratif",
         "//tests/e2e/law_document:native_pleading",
         "@pip//httpx",
     ],
@@ -1634,6 +1634,7 @@ py_test(
     ],
     deps = [
         ":e2e_environment",
+        "//platform/plugin_runtime",
         "//platform/plugin_sdk",
         "//tests/compatibility:applications",
     ],

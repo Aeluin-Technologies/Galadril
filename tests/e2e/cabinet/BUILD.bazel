@@ -1,0 +1,18 @@
+# gazelle:ignore
+load("@rules_python//python:defs.bzl", "py_test")
+
+py_test(
+    name = "transport_test",
+    size = "medium",
+    srcs = ["transport_test.py"],
+    env = {"GALADRIL_PLUGIN_ALLOWLIST": "law,contentieux_administratif"},
+    legacy_create_init = False,
+    deps = [
+        "//machine-learning/scribe/python/galadril_scribe",
+        "//platform/pipeline/src/galadril_pipeline",
+        "//tests/compatibility:applications",
+        "@pip//httpx",
+        "@pip//pydantic",
+        "@pip//pydantic_ai_slim",
+    ],
+)

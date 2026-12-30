@@ -12,7 +12,7 @@ from galadril_model_client import ModelClient
 from galadril_pipeline.model_contracts import PrivateTarget
 from pydantic import BaseModel
 
-from galadril_scribe.contracts import Attachment, RunRequest
+from galadril_scribe.contracts import Attachment, ProjectedPdf, RunRequest
 from galadril_scribe.media import StorageMedia
 from galadril_scribe.model_gateway import model_identity
 from galadril_scribe.redaction import (
@@ -188,7 +188,14 @@ class PrivateContextProcessor:
             indices: list[int], originals: list[Attachment]
         ) -> list[Attachment]:
             return [
-                Attachment(
+                ProjectedPdf(
+                    kind="text",
+                    text=values[index].replace("\f", "\n"),
+                    file_id=original.file_id,
+                    sha256=original.sha256,
+                )
+                if original.kind == "document"
+                else Attachment(
                     kind="text",
                     text=values[index].replace("\f", "\n"),
                     file_id=original.file_id,

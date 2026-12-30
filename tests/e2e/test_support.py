@@ -4647,6 +4647,40 @@ def test_gol_package_profiles_match_their_deployed_authority(
     for field in ("module_owners", "module_floors", "target_floors"):
         assert host[field] == authority[field], field
     floors = require_mapping(host["module_floors"], "floors")
+    revision = require_mapping(authority["revision"], "GOL profile revision")
+    profile_bytes = runfile(prefix + "host-profile.json").read_bytes()
+    assert revision["sha256"] == list(hashlib.sha256(profile_bytes).digest())
+    owners = require_mapping(host["module_owners"], "owners")
+    for module in (
+        "law.core",
+        "law.filings",
+        "law.arguments",
+        "law.evidence",
+        "law.litigation",
+        "law.administratif",
+        "law.judiciaire",
+        "law.penal",
+        "law.correspondence",
+    ):
+        assert owners[module] == module
+        floor = require_mapping(floors[module], module)
+        assert floor["classification"] == "Restricted"
+        assert floor["compartments"] == (
+            ["Legal", "Mailbox"]
+            if module == "law.correspondence"
+            else ["Legal"]
+        )
+        assert floor["destinations"] is None and floor["purposes"] is None
+    # The migration changes only the logical names. A legacy module cannot
+    # acquire a new owner or become a second path to a current authorization.
+    legacy = {
+        "law.socle",
+        "law.ecritures",
+        "law.moyens",
+        "law.preuves",
+        "law.contentieux",
+    }
+    assert legacy.isdisjoint(owners) and legacy.isdisjoint(floors)
     mailbox = require_mapping(floors["communication.mail"], "mail aggregate")
     assert mailbox["classification"] == "Confidential"
     assert mailbox["compartments"] == ["Mailbox"]

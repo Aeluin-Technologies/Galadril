@@ -33,7 +33,8 @@ use crate::application::usecases::identity::{
 };
 use crate::application::usecases::mcp_delegation::McpAccess;
 use crate::application::usecases::pengolo::{
-    CompiledArtifact, PengoloService, Principal,
+    CompiledArtifact, PengoloService, Principal, TEXT_WORKFLOW_KEY,
+    TEXT_WORKFLOW_PIN,
 };
 use crate::application::usecases::search::{
     GlobalSearchHit, SearchService, StructuredSearchQuery,
@@ -296,6 +297,14 @@ pub enum ToolRequest {
     },
 }
 
+impl ToolRequest {
+    fn allowed_for_text_workflow(&self) -> bool {
+        matches!(self, Self::AgentState { key, value }
+            if key.starts_with("native:task:") ||
+                (key == TEXT_WORKFLOW_KEY && value.is_none()))
+    }
+}
+
 const fn default_limit() -> usize {
     10
 }
@@ -498,6 +507,11 @@ impl ChatTools {
         let service = self.pengolo_service()?;
         let (tenant, generation, temporary) =
             service.store.resolve_capability(token).await?;
+        ensure!(
+            generation.data.get(TEXT_WORKFLOW_PIN).is_none() ||
+                request.allowed_for_text_workflow(),
+            "Text workflows only allow scoped task state"
+        );
         ensure!(
             generation.data.pointer("/input/pluginContext").is_some() ==
                 matches!(
@@ -1370,6 +1384,37 @@ mod tests {
         identity,
     };
     use crate::chat_tools_test_fixture::tool_fixture;
+
+    #[test]
+    fn text_workflow_grants_only_task_state_and_read_only_admission() {
+        let state = |key: &str, value| ToolRequest::AgentState {
+            key: key.to_owned(),
+            value,
+        };
+        assert!(state(TEXT_WORKFLOW_KEY, None).allowed_for_text_workflow());
+        assert!(
+            state("native:task:survey", Some(json!("checkpoint")))
+                .allowed_for_text_workflow()
+        );
+        for request in [
+            state(TEXT_WORKFLOW_KEY, Some(json!("forged"))),
+            state("checkpoint", None),
+            state("public_report:other", None),
+            ToolRequest::ConversationMemory { id: None },
+            ToolRequest::Web {
+                query: "survey".into(),
+            },
+            ToolRequest::ReadFile {
+                file_id: "a".repeat(32),
+            },
+            ToolRequest::McpDelegate {
+                capability_id: "survey.mcp.read".into(),
+                resource: "https://example.invalid".into(),
+            },
+        ] {
+            assert!(!request.allowed_for_text_workflow());
+        }
+    }
 
     struct MixedGraph(GraphSubgraph);
 

@@ -9,6 +9,7 @@ from decimal import Decimal
 from time import perf_counter
 
 from galadril_scribe.dependencies import Dependencies, WebSearchBudget
+from galadril_scribe.extensions import MediatedToolset
 from galadril_scribe.workflow_execution import ArtifactReader, WorkflowExecutor
 from galadril_scribe.workflows import (
     Question,
@@ -466,7 +467,7 @@ class WorkflowTest(unittest.IsolatedAsyncioTestCase):
                 workflow=WorkflowToolset(
                     instructions="Research public sources.",
                     skill_ids=(skill.capability.id,),
-                    research_factory=FunctionToolset[Dependencies],
+                    research_factory=MediatedToolset,
                 ),
                 teams=runtime.teams,
                 catalog=runtime.capabilities,
@@ -605,7 +606,7 @@ class WorkflowTest(unittest.IsolatedAsyncioTestCase):
                     instructions="Find evidence",
                     skill_ids=workers["check"],
                     workers=workers,
-                    research_factory=FunctionToolset[Dependencies],
+                    research_factory=MediatedToolset,
                 ),
                 teams=runtime.teams,
                 catalog=runtime.capabilities,
@@ -659,7 +660,7 @@ class WorkflowTest(unittest.IsolatedAsyncioTestCase):
         workflow = WorkflowToolset(
             instructions="Review only the selected evidence.",
             skill_ids=(),
-            research_factory=FunctionToolset[Dependencies],
+            research_factory=MediatedToolset,
         )
 
         @workflow.instructions
@@ -815,6 +816,59 @@ class WorkflowTest(unittest.IsolatedAsyncioTestCase):
             )
         )
         self.assertEqual((await graph.run(task)).content, "Independent")
+
+    async def test_batch_recovers_slow_checkpoint_before_reserving(
+        self,
+    ) -> None:
+        stored: dict[str, JsonValue] = {}
+        reads_started, release = asyncio.Event(), asyncio.Event()
+        reservations: list[int] = []
+
+        async def storage(key: str, value: JsonValue | None) -> JsonValue:
+            if value is not None:
+                stored[key] = value
+            elif key == "native:task:saved" and key in stored:
+                reads_started.set()
+                await release.wait()
+            return stored.get(key)
+
+        async def execute(
+            spec: TaskSpec,
+            inputs: tuple[TaskResult, ...],
+            limits: UsageLimits,
+            usage: RunUsage,
+        ) -> str:
+            if spec.id == "pending" and not reservations:
+                raise RuntimeError("Interrupted before request")
+            usage.requests += limits.request_limit or 0
+            reservations.append(usage.requests)
+            return "Done"
+
+        saved = TaskSpec(
+            id="saved", skill_ids=("fixture.skill.norms",), request_budget=4
+        )
+        pending = TaskSpec(
+            id="pending", skill_ids=saved.skill_ids, request_budget=4
+        )
+        limits = UsageLimits(request_limit=7)
+        first = TaskGraph(execute, storage, RunUsage(), limits)
+        with self.assertRaisesRegex(RuntimeError, "Interrupted before request"):
+            await first.run(pending)
+        await first.run(saved)
+        resumed = TaskGraph(execute, storage, RunUsage(), limits)
+        async with asyncio.timeout(3):
+            batch = asyncio.create_task(resumed.run_many((pending, saved)))
+            await reads_started.wait()
+            await asyncio.sleep(0)
+            before_release = reservations.copy()
+            release.set()
+            results = await batch
+        self.assertEqual(before_release, [4])
+        self.assertEqual(reservations, [4, 1])
+        self.assertEqual(resumed.usage.requests, 5)
+        self.assertEqual(
+            tuple(result.id for result in results), ("pending", "saved")
+        )
 
     async def test_resume_charges_work_after_the_last_coordinator_checkpoint(
         self,

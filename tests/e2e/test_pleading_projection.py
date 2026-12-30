@@ -24,14 +24,14 @@ from clients import (
     gateway_tls_context,
 )
 from evidence_budget import EvidenceBudget
-from galadril_plugins.recours_contentieux_administratif.litigation.inquiry import (
+from galadril_plugins.contentieux_administratif.litigation.inquiry import (
     Inquiry,
 )
-from galadril_plugins.recours_contentieux_administratif.litigation.research_graph import (
+from galadril_plugins.contentieux_administratif.litigation.research_graph import (
     WorkingRecord,
     record_inquiry,
 )
-from galadril_plugins.recours_contentieux_administratif.pleadings import (
+from galadril_plugins.contentieux_administratif.pleadings import (
     prepare_pleading,
 )
 from gateway_scenario import GatewayScenario, gateway_scenario
@@ -256,7 +256,7 @@ async def _exercise() -> None:
             scribe_plugins=(
                 "utils",
                 "law",
-                "recours_contentieux_administratif",
+                "contentieux_administratif",
             ),
             approved_catalog=official_catalog(),
         ) as session,
@@ -269,8 +269,8 @@ async def _exercise() -> None:
             "law", "law.algorithm.open_case", session, http, workspace
         )
         specialist = await install(
-            "recours_contentieux_administratif",
-            "recours_contentieux_administratif.algorithm.propose_evidence",
+            "contentieux_administratif",
+            "contentieux_administratif.algorithm.propose_evidence",
             session,
             http,
             workspace,

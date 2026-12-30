@@ -565,8 +565,8 @@ async def _install_legal_apps(
     scenario: GatewayScenario, http: httpx.AsyncClient, workspace: str
 ) -> _Matter:
     specialist = application(
-        "recours_contentieux_administratif",
-        "recours_contentieux_administratif.algorithm.propose_evidence",
+        "contentieux_administratif",
+        "contentieux_administratif.algorithm.propose_evidence",
     )
     with pytest.raises(GraphQLOperationError) as rejected:
         await specialist.activate(scenario, "ACTIVE", installation_json="{}")
@@ -589,7 +589,7 @@ async def _install_legal_apps(
     )
     independent = await _opening(foundation)
     law = await install(
-        "recours_contentieux_administratif",
+        "contentieux_administratif",
         specialist.capability,
         scenario,
         http,

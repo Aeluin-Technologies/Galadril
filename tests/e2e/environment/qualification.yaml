@@ -10,8 +10,8 @@ services:
         target: /site-packages/galadril_plugins
         read_only: true
     environment:
-      GALADRIL_PLUGIN_ALLOWLIST: law,recours_contentieux_administratif
-      MCP_NAMESPACES: '[{"provider":"workspace","capability_id":"core.mcp.workspace","path":"/","scopes":["workspace:use"],"clients":["galadril-mcp-chatgpt"],"request_body_limit":1048576},{"provider":"workspace","capability_id":"core.mcp.workspace","path":"/workspace/mcp","scopes":["workspace:use"],"clients":["galadril-mcp-chatgpt-workspace"],"request_body_limit":1048576},{"provider":"recours_contentieux_administratif.mcp.research@0.4.0","capability_id":"recours_contentieux_administratif.mcp.research","path":"/law/mcp","scopes":["legal:read"],"clients":["galadril-mcp-chatgpt-law"]}]'
+      GALADRIL_PLUGIN_ALLOWLIST: law,contentieux_administratif
+      MCP_NAMESPACES: '[{"provider":"workspace","capability_id":"core.mcp.workspace","path":"/","scopes":["workspace:use"],"clients":["galadril-mcp-chatgpt"],"request_body_limit":1048576},{"provider":"workspace","capability_id":"core.mcp.workspace","path":"/workspace/mcp","scopes":["workspace:use"],"clients":["galadril-mcp-chatgpt-workspace"],"request_body_limit":1048576},{"provider":"contentieux_administratif.mcp.research@0.5.0","capability_id":"contentieux_administratif.mcp.research","path":"/law/mcp","scopes":["legal:read"],"clients":["galadril-mcp-chatgpt-law"]}]'
   scribe:
     mem_limit: 6g
     memswap_limit: 6g

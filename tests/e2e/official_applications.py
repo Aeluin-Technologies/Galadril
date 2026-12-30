@@ -27,7 +27,7 @@ from plugin_application import (
 )
 from pydantic import JsonValue, TypeAdapter
 
-type Distribution = Literal["law", "recours_contentieux_administratif", "utils"]
+type Distribution = Literal["law", "contentieux_administratif", "utils"]
 
 
 def official_catalog() -> bytes:

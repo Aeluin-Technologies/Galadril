@@ -49,11 +49,11 @@ invoke the other chat tools and expire after Gateway restarts.
 The root CI publication target includes `//services/mcp:push`.
 Build `//services/mcp:images` on BuildBuddy. The normal Compose configuration
 includes the read-only unprivileged Workspace MCP service through
-`infrastructure/docker/mcp.yaml`. To serve Law, deploy its reviewed MCP image
-and the optional [law-provider.yaml](https://github.com/Aeluin-Technologies/plugins/blob/d1119500d0db2c7cb33c297aa92eb5229941c138/plugins/recours_contentieux_administratif/deploy/compose/law-provider.yaml) overlay. Configure
+`infrastructure/docker/mcp.yaml`. To serve French administrative research, use the reviewed
+`contentieux_administratif` 0.5.0 image with the optional `plugins/contentieux_administratif/deploy/compose/law-provider.yaml` overlay. Configure
 each enabled namespace with its existing path and registered OAuth audience.
-The `/law/mcp` namespace requires the Law provider and its authorization
-configuration.
+The `/law/mcp` namespace requires
+`contentieux_administratif.mcp.research@0.5.0` and its authorization configuration.
 The existing API Envoy process owns the
 loopback MCP listener on port 8098, with an exact host match for
 `mcp.gravitalia.com`. No additional proxy or tunnel container is needed.
