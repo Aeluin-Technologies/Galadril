@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import UTC
 from hashlib import sha256
 from operator import not_
 from typing import TYPE_CHECKING, Annotated, Literal
@@ -372,9 +373,9 @@ def assemble(
     run: Projection, basis: Basis, cohorts: tuple[Cohort, ...]
 ) -> Dossier:
     """Partition every record exactly once and commit the complete run for replay."""
-    if basis.start >= basis.end or (run.plan.previous_run is None) != (
-        basis.predecessor is None
-    ):
+    if basis.start.astimezone(UTC) >= basis.end.astimezone(UTC) or (
+        run.plan.previous_run is None
+    ) != (basis.predecessor is None):
         raise ValueError("Incomplete investigation lineage")
     if len(run.methods) < 2 or len(
         {method.name for method in run.methods}

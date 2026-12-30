@@ -89,8 +89,7 @@ def study_summary(
         checked.plan != plan
         or checked.methods != method_identity(plan)
         or checked.bucket_seconds != window.bucket.total_seconds()
-        or checked.dossier.start != window.start
-        or checked.dossier.end != window.end
+        or not window.matches_bounds(checked.dossier.start, checked.dossier.end)
         or checked.dossier.source != source
         or checked.dossier.revision_plan != expected
         or checked.dossier.predecessor

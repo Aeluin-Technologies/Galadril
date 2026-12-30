@@ -1604,6 +1604,43 @@ async def test_legacy_router_uses_distinct_cache_revision() -> None:
 
 
 @pytest.mark.anyio
+@pytest.mark.usefixtures("admitted_sql_transport")
+@pytest.mark.parametrize("year", [1969, 2026, 2300, 2600])
+async def test_causal_cutoff_never_rounds_up_by_one_microsecond(
+    year: int,
+) -> None:
+    """The last microsecond belongs to the preceding bucket even far from epoch."""
+    boundary = datetime(year, 1, 1, tzinfo=UTC)
+    at = boundary - timedelta(microseconds=1)
+
+    def report_end(payload: dict[str, object]) -> str:
+        return str(payload["window_end"])
+
+    with patch("galadril_vision.causal.runner._make_cache_key", new=report_end):
+        run = await _causal_runner(_Client()).run(at=at)
+    assert run["cache_key"] == (boundary - timedelta(seconds=1)).isoformat()
+
+
+@pytest.mark.anyio
+@pytest.mark.usefixtures("admitted_sql_transport")
+@pytest.mark.parametrize(
+    "at",
+    [
+        datetime.min.replace(tzinfo=UTC),
+        datetime.max.replace(tzinfo=timezone(-timedelta(hours=1))),
+    ],
+)
+async def test_unrepresentable_causal_window_stops_before_io(
+    at: datetime,
+) -> None:
+    """Out-of-range UTC instants and lookbacks fail before consulting storage."""
+    client = _Client()
+    with pytest.raises(CausalJobError, match="UTC range"):
+        await _causal_runner(client).run(at=at)
+    assert client.connection.statements == 0
+
+
+@pytest.mark.anyio
 async def test_causal_admission_rejects_unpinned_or_foreign_occurrences() -> (
     None
 ):

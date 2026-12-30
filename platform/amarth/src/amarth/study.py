@@ -233,8 +233,7 @@ def verify_selection(report: Report, window: ObservationWindow) -> None:
     """
     dossier = report.dossier
     if (
-        dossier.start != window.start
-        or dossier.end != window.end
+        not window.matches_bounds(dossier.start, dossier.end)
         or report.bucket_seconds != window.bucket.total_seconds()
         or dossier.source != source_digest(window)
     ):

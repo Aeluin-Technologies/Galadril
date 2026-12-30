@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from importlib import import_module
 from importlib.metadata import version
 from math import isfinite
@@ -12,6 +12,16 @@ from typing import Literal, Protocol, runtime_checkable
 import numpy as np
 import pandas as pd
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+
+def _instant(value: datetime) -> datetime:
+    """Compare elapsed instants without altering signed timestamps or assuming local time."""
+    if value.utcoffset() is None:
+        raise ValueError("observation window timestamps must be timezone-aware")
+    try:
+        return value.astimezone(UTC)
+    except OverflowError as exc:
+        raise ValueError("observation time is outside the UTC range") from exc
 
 
 class GraphRelationshipObservation(BaseModel):
@@ -69,27 +79,49 @@ class ObservationWindow(BaseModel):
     @model_validator(mode="after")
     def validate_bounds(self) -> ObservationWindow:
         """Prevents temporal leakage and invalid sampling intervals."""
-        if self.start.utcoffset() is None or self.end.utcoffset() is None:
-            raise ValueError(
-                "observation window timestamps must be timezone-aware"
-            )
-        if self.end <= self.start:
+        start, end = _instant(self.start), _instant(self.end)
+        if end <= start:
             raise ValueError("observation window end must follow start")
-        if self.bucket.total_seconds() <= 0.0:
+        if self.bucket <= timedelta(0):
             raise ValueError("observation window bucket must be positive")
         for observation in self.observations:
-            if not self.start <= observation.observed_at <= self.end:
+            if not start <= _instant(observation.observed_at) <= end:
                 raise ValueError(
                     f"observation '{observation.observation_id}' is outside "
                     "the observation window"
                 )
         for relationship in self.relationships:
-            if not self.start <= relationship.observed_at <= self.end:
+            if not start <= _instant(relationship.observed_at) <= end:
                 raise ValueError(
                     f"relationship '{relationship.relationship_type}' is "
                     "outside the observation window"
                 )
         return self
+
+    def bucket_index(self, at: datetime) -> int:
+        """Return the zero-based elapsed tick for one admitted instant.
+
+        Aware times may have different offsets or share a zone with a clock
+        transition. Exact duration division keeps every left boundary and
+        the inclusive endpoint in the correct bucket.
+
+        Raises:
+            ValueError: The instant lacks an offset or lies outside the window.
+        """
+        start, current = _instant(self.start), _instant(at)
+        if not start <= current <= _instant(self.end):
+            raise ValueError("instant outside the observation window")
+        return (current - start) // self.bucket
+
+    def matches_bounds(self, start: datetime, end: datetime) -> bool:
+        """Compare a replay's aware bounds by instant, including a repeated local hour.
+
+        Raises:
+            ValueError: A timestamp has no offset or cannot be expressed in UTC.
+        """
+        return _instant(self.start) == _instant(start) and _instant(
+            self.end
+        ) == _instant(end)
 
 
 class PreparedObservationWindow(BaseModel):
@@ -244,7 +276,7 @@ class WindowEvidence(BaseModel):
         if (
             self.first_sample.utcoffset() is None
             or self.last_sample.utcoffset() is None
-            or self.first_sample > self.last_sample
+            or _instant(self.first_sample) > _instant(self.last_sample)
         ):
             raise ValueError("invalid discovery window bounds")
         if not self.supported and any(
@@ -335,7 +367,7 @@ class CausalLink(BaseModel):
         ):
             raise ValueError("inconsistent window support")
         if any(
-            a.last_sample >= b.first_sample
+            _instant(a.last_sample) >= _instant(b.first_sample)
             for a, b in zip(windows, windows[1:], strict=False)
         ):
             raise ValueError("discovery windows overlap or are out of order")
@@ -359,23 +391,32 @@ class CausalLink(BaseModel):
         return self
 
 
-def _bucket_index(
-    observed_at: datetime, start: datetime, bucket_seconds: float
-) -> int:
-    """Maps an in-window timestamp to its preallocated row."""
-    return int((observed_at - start).total_seconds() // bucket_seconds)
+type _FloatColumn = np.ndarray[tuple[int], np.dtype[np.float64]]
+
+
+def _relationship_counts(
+    window: ObservationWindow, bucket_count: int
+) -> dict[str, _FloatColumn]:
+    """Accumulate multiplicities into one zero-initialized array per relationship type."""
+    columns: dict[str, _FloatColumn] = {}
+    for relationship in window.relationships:
+        column = f"relationship.{relationship.relationship_type.upper()}"
+        if column not in columns:
+            columns[column] = np.zeros(bucket_count, dtype=np.float64)
+        row = window.bucket_index(relationship.observed_at)
+        columns[column][row] += 1.0
+    return columns
 
 
 def prepare_observation_window(
     window: ObservationWindow,
 ) -> PreparedObservationWindow:
     """Aligns heterogeneous ESKG evidence without unpacking dense vectors."""
-    bucket_seconds = window.bucket.total_seconds()
-    bucket_count = (
-        int((window.end - window.start).total_seconds() // bucket_seconds) + 1
-    )
+    origin = _instant(window.start)
+    bucket_count = window.bucket_index(window.end) + 1
     timestamps = [
-        window.start + (window.bucket * index) for index in range(bucket_count)
+        (origin + window.bucket * index).astimezone(window.start.tzinfo)
+        for index in range(bucket_count)
     ]
 
     scalar_accumulators: dict[tuple[str, int], list[float]] = {}
@@ -383,9 +424,7 @@ def prepare_observation_window(
     feature_nodes: dict[str, set[str]] = {}
 
     for observation in window.observations:
-        row = _bucket_index(
-            observation.observed_at, window.start, bucket_seconds
-        )
+        row = window.bucket_index(observation.observed_at)
         feature_nodes.setdefault(observation.observation_type, set()).add(
             observation.graph_node_id
         )
@@ -398,11 +437,10 @@ def prepare_observation_window(
                 np.asarray(vector, dtype=np.float64)
             )
 
-    columns: dict[str, np.ndarray] = {}
-    for column, _ in scalar_accumulators:
-        columns.setdefault(
-            column, np.full(bucket_count, np.nan, dtype=np.float64)
-        )
+    columns: dict[str, _FloatColumn] = {
+        column: np.full(bucket_count, np.nan, dtype=np.float64)
+        for column in dict.fromkeys(name for name, _ in scalar_accumulators)
+    }
     for (column, row), values in scalar_accumulators.items():
         columns[column][row] = float(np.mean(values))
 
@@ -429,23 +467,12 @@ def prepare_observation_window(
             )
         vector_data[column][row] = np.mean(vectors, axis=0)
 
-    relationship_columns: dict[str, np.ndarray] = {}
-    for relationship in window.relationships:
-        column = f"relationship.{relationship.relationship_type.upper()}"
-        data = relationship_columns.setdefault(
-            column, np.zeros(bucket_count, dtype=np.float64)
-        )
-        row = _bucket_index(
-            relationship.observed_at, window.start, bucket_seconds
-        )
-        data[row] += 1.0
-
     frame = pd.DataFrame(
         {
             "timestamp": timestamps,
             **columns,
             **vector_data,
-            **relationship_columns,
+            **_relationship_counts(window, bucket_count),
         }
     )
     return PreparedObservationWindow(
@@ -455,5 +482,5 @@ def prepare_observation_window(
             feature: tuple(sorted(node_ids))
             for feature, node_ids in feature_nodes.items()
         },
-        sampling_interval_seconds=bucket_seconds,
+        sampling_interval_seconds=window.bucket.total_seconds(),
     )
