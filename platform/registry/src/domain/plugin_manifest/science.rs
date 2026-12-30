@@ -125,9 +125,9 @@ mod tests {
     use crate::domain::plugin_manifest::validate_manifest;
 
     const MANIFEST: &str =
-        include_str!("../../../../plugin_sdk/examples/science/plugin.json");
+        include_str!("../../../../plugin_sdk/tests/science/plugin.json");
     const SOURCE: &str =
-        include_str!("../../../../plugin_sdk/examples/science/weather.gol");
+        include_str!("../../../../plugin_sdk/tests/science/weather.gol");
 
     #[test]
     fn scientific_projection_matches_the_sdk_fixture() -> Result<()> {

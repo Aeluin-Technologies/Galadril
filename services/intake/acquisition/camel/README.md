@@ -85,7 +85,7 @@ upstream source templates installed. This is historical image evidence.
    or normalize to a supported representation before serving. A new
    binary format never implicitly registers a Bronze parser.
 5. For a scientific service, declare an approved pipeline algorithm
-   (see the [SDK example](../../../../platform/plugin_sdk/examples/science/plugin.json)).
+   (see the [SDK example](../../../../platform/plugin_sdk/tests/science/plugin.json)).
    Materialize its step with
    `manifest.scientific_step("weather.forecast", step="project", input_from=("samples",))`.
    Require the current publication, transfer and artifact pins at execution.

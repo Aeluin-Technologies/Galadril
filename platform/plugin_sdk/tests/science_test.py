@@ -12,14 +12,14 @@ from galadril_plugin_sdk import (
 )
 from pydantic import JsonValue, TypeAdapter, ValidationError
 
-EXAMPLE = Path(__file__).parent / "examples/science/plugin.json"
+EXAMPLE = Path(__file__).parent / "science/plugin.json"
 
 
 class ScienceTest(TestCase):
     """Check release binding and closed metadata before provider dispatch."""
 
     def test_wire_schema(self) -> None:
-        path = Path(__file__).with_name("science-v1.schema.json")
+        path = Path(__file__).parents[1] / "science-v1.schema.json"
         schema = TypeAdapter(dict[str, JsonValue]).validate_json(
             path.read_bytes()
         )

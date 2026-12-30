@@ -321,8 +321,8 @@ bytes to consumers together with the SDK wheel.
 
 ## Scientific proposals
 
-The [weather manifest](examples/science/plugin.json) and its
-[GOL package](examples/science/weather.gol) describe a one-period persistence
+The [weather manifest](tests/science/plugin.json) and its
+[GOL package](tests/science/weather.gol) describe a one-period persistence
 forecast. Place both in `galadril_plugins/weather/` in an external wheel.
 Add the following `handlers.py` there for the Python proposal worker.
 

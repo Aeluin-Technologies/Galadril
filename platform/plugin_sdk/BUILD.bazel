@@ -59,12 +59,18 @@ py_test(
 
 exports_files(["science-v1.schema.json"])
 
+exports_files(
+    ["tests/science/plugin.json", "tests/science/weather.gol"],
+    visibility = ["//platform/registry:__pkg__"],
+)
+
 py_test(
     name = "science_test",
-    srcs = ["science_test.py"],
+    srcs = ["tests/science_test.py"],
+    main = "tests/science_test.py",
     data = [
         "science-v1.schema.json",
-        "//platform/plugin_sdk/examples:science/plugin.json",
+        "tests/science/plugin.json",
     ],
     deps = [
         ":plugin_sdk",
