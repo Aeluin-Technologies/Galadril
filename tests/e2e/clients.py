@@ -157,14 +157,32 @@ class RelationshipSpec:
 class GraphQLOperationError(AssertionError):
     """Preserves public GraphQL facts without coupling assertions to wording."""
 
-    __slots__ = ("errors", "status_code")
+    __slots__ = ("errors", "partial_data", "status_code")
 
-    def __init__(self, errors: Sequence[object], status_code: int) -> None:
+    def __init__(
+        self,
+        errors: Sequence[object],
+        status_code: int,
+        *,
+        partial_data: bool = False,
+    ) -> None:
+        self.partial_data = partial_data
         self.errors = tuple(
             require_mapping(error, "GraphQL error") for error in errors
         )
         self.status_code = status_code
         super().__init__(f"GraphQL operation failed: {list(self.errors)}")
+
+    def require_search_rejection(self) -> None:
+        """Check the public scope refusal only alongside a successful owner probe."""
+        assert self.status_code == 200 and not self.partial_data
+        assert len(self.errors) == 1
+        (denial,) = self.errors
+        assert denial.get("path") == ["documentSearch"]
+        code = require_mapping(denial.get("extensions"), "extensions").get(
+            "code"
+        )
+        assert code in ("REQUEST_FAILED", "DESTINATION_UNAVAILABLE")
 
     def require_forbidden(self, path: Sequence[str]) -> None:
         """Rejects outages and unrelated failures as evidence of authorization."""
@@ -230,7 +248,10 @@ class GatewayClient:
         errors = body.get("errors")
         if errors:
             raise GraphQLOperationError(
-                require_sequence(errors, "GraphQL errors"), response.status_code
+                require_sequence(errors, "GraphQL errors"),
+                response.status_code,
+                partial_data=body.get("data")
+                not in (None, {"documentSearch": None}),
             )
         response.raise_for_status()
         return require_mapping(body.get("data"), "GraphQL response data")

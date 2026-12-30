@@ -6,6 +6,7 @@ import json
 import os
 import tempfile
 from dataclasses import replace
+from importlib.resources import files
 from pathlib import Path
 from time import perf_counter
 from uuid import UUID, uuid4
@@ -61,12 +62,22 @@ from galadril_plugins.contentieux_administratif.research.piste_references import
 )
 from galadril_plugins.utils.models import Principal
 from galadril_scribe.activity import UsageActivity
-from gateway_scenario import GatewayScenario, gateway_scenario
+from gateway_scenario import (
+    GatewayScenario,
+    gateway_scenario,
+    provision_document_contract,
+)
 from gateway_scenario import require_nonempty_string_field as string
 from official_applications import install, official_catalog
 from pengolo import GenerationFailure, read_pengolo_events
 from pengolo_library import execute_pengolo_object_mutation
-from valdorne_inputs import Scenario, reference_day, verify_public_mail
+from valdorne_inputs import (
+    MANIFEST_SHA256,
+    Scenario,
+    reference_day,
+    specialist_skills,
+    verify_public_mail,
+)
 
 from tests.e2e.law_document.pdf_test import compile_pleading
 
@@ -96,11 +107,57 @@ contested (complète directement « Annulation » par un groupe nominal commenç
 Applique le Skill de rédaction au corps de la requête pour excès de pouvoir. Rédige en prose juridictionnelle précise et sobre, avec des paragraphes distincts, sans numérotation ni titre dans la prose. Traite la recevabilité dans admissibility. Développe seulement les moyens soutenables de légalité externe dans external et de légalité interne dans internal. Ces deux champs sont des listes, vides si sans fondement. Chaque moyen distinct possède un titre heading commençant par « Sur » (180 caractères maximum) et une démonstration développée body. Les textes de la discussion peuvent dépasser 512 caractères. Pour chaque moyen qualifie le grief, donne le critère de droit vérifié, applique-le aux faits sourcés, réponds à l’objection pertinente et déduis la conséquence juridique. Motive les demandes accessoires dans ancillary, sans inventaire de pièces, conseils au lecteur, codes de recherche ou commentaire interne. Laisse vide toute rubrique sans fondement. Limite ces quatre champs à 17 000 caractères au total. Dans relief donne une liste ordonnée de demandes précises commençant chacune par de ou d’ et un infinitif. Commence par « d’annuler » suivi de la désignation complète de la décision et de sa portée. Pour chaque mesure accessoire donne son fondement vérifié et des modalités précises. Pas de demande de frais non chiffrée, aucun montant inventé. Une demande par élément sans puce, ponctuation finale ni phrase introductive (1500 caractères au total). Relis les accords et la syntaxe. Vérifie que le texte s’adresse au tribunal et ne contient aucune note de travail."""
 
 
+def skill_fingerprint() -> str:
+    """Identify packaged inputs without exporting their content to the judge."""
+    root = files("galadril_plugins.contentieux_administratif")
+    digest = hashlib.sha256(root.joinpath("plugin.json").read_bytes())
+    pending = ["skills"]
+    while pending:
+        path = pending.pop()
+        node = root.joinpath(path)
+        if node.is_dir():
+            pending.extend(
+                sorted(path + "/" + child.name for child in node.iterdir())
+            )
+        elif path.endswith(".md"):
+            digest.update(
+                path.encode()
+                + b"\0"
+                + hashlib.sha256(node.read_bytes()).digest()
+            )
+    return digest.hexdigest()
+
+
+async def selected_agents(
+    session: GatewayScenario, *, writing: bool
+) -> list[str]:
+    """Require the installed specialists before admitting any provider request."""
+    agents = await session.gateway.execute(
+        session.uploader_token,
+        "query { pengoloAgents { id data { skillIds } } }",
+    )
+    specialists: dict[str, str] = {}
+    required = specialist_skills(writing=writing)
+    for item in require_sequence(agents.get("pengoloAgents"), "agents"):
+        agent = require_mapping(item, "specialist")
+        skills = require_sequence(
+            require_mapping(agent.get("data"), "agent data").get("skillIds"),
+            "skills",
+        )
+        for skill in required:
+            if skill in skills:
+                specialists.setdefault(skill, string(agent, "id"))
+    if set(specialists) != set(required):
+        raise ValueError("Missing installed writing or research specialist")
+    return list(dict.fromkeys(specialists[skill] for skill in required))
+
+
 async def generate(
     session: GatewayScenario,
     project: str,
     prompt: str,
     *,
+    writing: bool = False,
     context: dict[str, object] | None = None,
     calls: dict[str, int] | None = None,
 ) -> tuple[str, str, UsageActivity]:
@@ -113,35 +170,9 @@ async def generate(
     if context is not None:
         inputs.update(temporary=True, pluginContext=context)
     else:
-        agents = await session.gateway.execute(
-            session.uploader_token,
-            "query { pengoloAgents { id data { skillIds } } }",
-        )
-        specialists: dict[str, str] = {}
-        required = (
-            "contentieux_administratif.skill.faits",
-            "contentieux_administratif.skill.procedure",
-            "contentieux_administratif.skill.redaction",
-            "contentieux_administratif.skill.jurisprudence",
-        )
-        for item in require_sequence(agents.get("pengoloAgents"), "agents"):
-            agent = require_mapping(item, "specialist")
-            skills = require_sequence(
-                require_mapping(agent.get("data"), "agent data").get(
-                    "skillIds"
-                ),
-                "skills",
-            )
-            for skill in required:
-                if skill in skills:
-                    specialists.setdefault(skill, string(agent, "id"))
-        if set(specialists) != set(required):
-            raise ValueError("Missing installed writing or research specialist")
         inputs.update(
             projectId=project,
-            agentIds=list(
-                dict.fromkeys(specialists[skill] for skill in required)
-            ),
+            agentIds=await selected_agents(session, writing=writing),
         )
     sent = await execute_pengolo_object_mutation(
         session.gateway, "sendPengolo", inputs
@@ -202,6 +233,8 @@ async def generate(
                     "document_search",
                     "read_document",
                     "consult_specialist",
+                    "investigate_questions",
+                    "read_skill_reference",
                     "mcp",
                 ):
                     calls[tool] = calls.get(tool, 0) + 1
@@ -369,6 +402,19 @@ async def exercise(
         ),
     )
     mark("checking tenant boundaries")
+    bootstrap = RelationshipSpec(
+        "tenant", _TENANT, "administrator", "user", UPLOADER_ID
+    )
+    await session.spicedb.touch(bootstrap)
+    try:
+        await provision_document_contract(
+            session.gateway, session.spicedb, foreign, _TENANT
+        )
+    finally:
+        await session.spicedb.delete(bootstrap)
+    if await session.gateway.gol_authoring_ready(foreign):
+        raise AssertionError("Secondary bootstrap authorization retained")
+    mark("secondary publication ready and bootstrap revoked")
     await verify_isolation(session, _TENANT, foreign)
     mark("checking IMAP roundtrip")
     counts = await asyncio.to_thread(verify_public_mail, inputs, accounts)
@@ -393,9 +439,6 @@ async def exercise(
         session, engine, inputs.documents, inputs.mission, source_id, project_id
     )
     mark("Library indexed")
-    write_artifact(
-        output / "mail.json", engine.chronology(library.initial, library.budget)
-    )
     ready = perf_counter()
     if preflight:
         await compare(
@@ -405,6 +448,8 @@ async def exercise(
             library,
             inputs.mission,
         )
+        await selected_agents(session, writing=False)
+        await selected_agents(session, writing=True)
         mark("lexical preflight only")
         write_artifact(
             output / "preflight.json",
@@ -417,6 +462,9 @@ async def exercise(
             },
         )
         return
+    write_artifact(
+        output / "mail.json", engine.chronology(library.initial, library.budget)
+    )
     opened = await open_case(
         law,
         _OWNER,
@@ -540,6 +588,7 @@ async def exercise(
         + json.dumps(sorted(pending))
         + ". Le champ sources ne doit contenir que des codes dont le contenu figure dans un résultat. Pour chaque référence officielle, utilise les pièces associées à sa question. Vérifie que captions couvre exactement les Dxx de sources, sans omission ni ajout.",
         calls=calls,
+        writing=True,
     )
     usage = UsageActivity(
         requests=analysis_usage.requests + writing_usage.requests,
@@ -562,6 +611,8 @@ async def exercise(
     generation_ms = round((perf_counter() - started) * 1000)
     write_artifact(output / "answer.json", text)
     receipt: dict[str, object] = {
+        "manifest_sha256": MANIFEST_SHA256,
+        "skills_sha256": skill_fingerprint(),
         "provider": "openai",
         "model": os.environ["GALADRIL_DRAFT_MODEL"],
         "tool_attempts": calls,
@@ -591,7 +642,15 @@ async def exercise(
             "pooled_across_agents": True,
         },
         "protocol_sha256": hashlib.sha256(
-            (_RESEARCH + _FORMAT).encode()
+            json.dumps(
+                [
+                    _RESEARCH,
+                    _FORMAT,
+                    specialist_skills(writing=False),
+                    specialist_skills(writing=True),
+                ],
+                ensure_ascii=False,
+            ).encode()
         ).hexdigest(),
         "format_sha256": hashlib.sha256(
             (_RESEARCH_SHAPE + writing_shape).encode()

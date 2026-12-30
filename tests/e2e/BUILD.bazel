@@ -30,7 +30,7 @@ py_library(
         ":business_mail",
         ":retrieval_benchmark",
         "//machine-learning/scribe/python/galadril_scribe",
-        "//machine-learning/scribe/python/galadril_scribe:retrieval_benchmarks",
+        "//machine-learning/scribe/python/galadril_scribe:local_ocr",
         "//tests/compatibility:utils",
         "@pip//pydantic",
     ],

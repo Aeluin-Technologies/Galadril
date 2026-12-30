@@ -219,6 +219,7 @@ extraPaths = [
     "integrations/chatgpt/src",
     "services/document-compiler/tests",
     "services/mcp/src",
+    "tests/compatibility",
     "tests/e2e",
     "tests/e2e/fixtures",
     "tests/execution",

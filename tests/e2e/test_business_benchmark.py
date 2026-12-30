@@ -700,6 +700,63 @@ class BenchmarkContracts(unittest.IsolatedAsyncioTestCase):
                 '{"ranking":[],"events":[],"grade":1}'
             )
 
+    def test_valdorne_requests_only_the_specialists_for_the_phase(self) -> None:
+        from valdorne_inputs import specialist_skills
+
+        research = specialist_skills(writing=False)
+        drafting = specialist_skills(writing=True)
+        for group in (research, drafting):
+            self.assertLessEqual(len(group), 8)
+            self.assertEqual(len(group), len(set(group)))
+            self.assertIn("contentieux_administratif.skill.fond", group)
+            self.assertNotIn(
+                "contentieux_administratif.skill.partie-adverse", group
+            )
+        self.assertIn("contentieux_administratif.skill.normes", research)
+        self.assertNotIn("contentieux_administratif.skill.redaction", research)
+        self.assertIn("contentieux_administratif.skill.redaction", drafting)
+        self.assertNotIn(
+            "contentieux_administratif.skill.jurisprudence", drafting
+        )
+
+    def test_v2_judge_rejects_mixed_conditions_and_unverified_reference(
+        self,
+    ) -> None:
+        from score_business import (
+            MANIFEST_SHA256,
+            MISSION_SHA256,
+            validate_cohort,
+            verified_oracle,
+        )
+
+        with TemporaryDirectory() as work:
+            archive = Path(work) / "reference.zip"
+            archive.write_bytes(b"wrong archive")
+            with self.assertRaises(ValueError):
+                verified_oracle(archive, 1, 2)
+        receipt: dict[str, object] = {
+            "mission_sha256": MISSION_SHA256,
+            "manifest_sha256": MANIFEST_SHA256,
+            "architecture": "single",
+            "model": "gpt-test",
+            "effort_policy": "test",
+            "skills_sha256": "c" * 64,
+            "format_sha256": "a" * 64,
+            "protocol_sha256": "b" * 64,
+            "research_limits": {"requests_per_generation": 12},
+        }
+        cohort = [dict(receipt, chat=str(i)) for i in range(3)]
+        validate_cohort(cohort)
+        for key in (*receipt, "chat"):
+            with self.subTest(field=key), self.assertRaises(ValueError):
+                validate_cohort([cohort[0], cohort[1], {**cohort[2], key: "0"}])
+        with self.assertRaises(ValueError):
+            validate_cohort(cohort[:2])
+        with self.assertRaises(ValueError):
+            validate_cohort(
+                [{**r, "manifest_sha256": "0" * 64} for r in cohort]
+            )
+
     def test_judge_selects_only_the_designated_qrels(self) -> None:
         import hashlib
         import zipfile
@@ -795,6 +852,7 @@ class BenchmarkContracts(unittest.IsolatedAsyncioTestCase):
                 }
             )
             artifacts = {
+                "mail.json": [{"mail": "M01", "source_sha256": key}],
                 "answer.json": raw,
                 "generation.json": {
                     "provider": "openai",
@@ -822,6 +880,7 @@ class BenchmarkContracts(unittest.IsolatedAsyncioTestCase):
                     p.name: hashlib.sha256(p.read_bytes()).hexdigest()
                     for p in folder.iterdir()
                 },
+                "total_ms": 600000,
                 "reopened": True,
                 "model_access_revoked": True,
             }
@@ -830,6 +889,19 @@ class BenchmarkContracts(unittest.IsolatedAsyncioTestCase):
             seal["pdf_sha256"] = hashlib.sha256(pdf).hexdigest()
             (folder / "journey.json").write_text(json.dumps(seal))
             report = evaluate_trial(folder, labels)
+            for duration in (600001, True, 0):
+                (folder / "journey.json").write_text(
+                    json.dumps({**seal, "total_ms": duration})
+                )
+                with self.assertRaises(ValueError):
+                    evaluate_trial(folder, labels)
+            (folder / "journey.json").write_text(json.dumps(seal))
+            chronology = folder / "mail.json"
+            original = chronology.read_bytes()
+            chronology.write_text("[]")
+            with self.assertRaises(ValueError):
+                evaluate_trial(folder, labels)
+            chronology.write_bytes(original)
             self.assertEqual(report.scores.recall, 0.5)
             self.assertEqual(report.scores.critical_recall, 0)
             self.assertEqual(report.dated_sources, 1)

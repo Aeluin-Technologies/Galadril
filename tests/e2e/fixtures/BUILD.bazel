@@ -131,7 +131,7 @@ py_binary(
     srcs = ["e2e_scribe.py"],
     main = "e2e_scribe.py",
     testonly = True,
-    deps = ["//machine-learning/scribe/tests:fixture_runtime", ":workload_probe", "//tests/e2e:retrieval_benchmark", "//machine-learning/scribe/python/galadril_scribe", "@pip//httpx", "@pip//uvloop"],
+    deps = ["//machine-learning/scribe/python/galadril_scribe:local_ocr", "//machine-learning/scribe/tests:fixture_runtime", ":workload_probe", "//tests/e2e:retrieval_benchmark", "//machine-learning/scribe/python/galadril_scribe", "@pip//httpx", "@pip//uvloop"],
 )
 py_image_layer(name = "scribe_layers", testonly = True, binary = ":scribe_server", layer_tier = "//machine-learning/scribe/python/galadril_scribe:server_layer_tier")
 oci_image(name = "scribe_linux", testonly = True, base = "@bristroless_python",entrypoint = ["/app"],env = {"PYTHONPATH":"/site-packages"},tars = [":scribe_layers"],visibility = ["//tests/e2e:__pkg__"])

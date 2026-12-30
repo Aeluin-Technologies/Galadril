@@ -18,7 +18,22 @@ from galadril_plugins.utils.models import MailMessage
 from galadril_plugins.utils.sync.envelope import attachment_bytes
 from mail_fixture import LocalAccount
 
-_MANIFEST = "42789ba16bda2adaf56f5cf1672d4e80caa5b04c4915833294b8b40e45fe5776"
+MANIFEST_SHA256 = (
+    "2d7f24db2f56507e11ff2c1ab7076a02e6fbc444ea2049774e8a9ba77f71fd96"
+)
+
+
+def specialist_skills(*, writing: bool) -> tuple[str, ...]:
+    """Bind the public REP mission to a distinct research and writing scope."""
+    phase = (
+        ("redaction",)
+        if writing
+        else ("faits", "normes", "jurisprudence", "objections")
+    )
+    return tuple(
+        "contentieux_administratif.skill." + name
+        for name in ("fond", "procedure", *phase)
+    )
 
 
 def reference_day(mission: str) -> date:
@@ -54,7 +69,7 @@ class Scenario:
         if root.is_symlink() or manifest.is_symlink():
             raise ValueError("Unexpected corpus link")
         raw = manifest.read_bytes()
-        if hashlib.sha256(raw).hexdigest() != _MANIFEST:
+        if hashlib.sha256(raw).hexdigest() != MANIFEST_SHA256:
             raise ValueError("Unrecognized corpus version")
         folders: dict[str, list[bytes]] = {
             "mailboxes/traverses/INBOX": [],
@@ -170,7 +185,7 @@ def main() -> None:
         json.dumps(
             {
                 "stage": "imap_preflight",
-                "manifest_sha256": _MANIFEST,
+                "manifest_sha256": MANIFEST_SHA256,
                 **counts,
                 "load_ms": round((loaded - start) * 1000),
                 "sync_ms": round((collected - loaded) * 1000),

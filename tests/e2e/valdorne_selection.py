@@ -10,7 +10,7 @@ from benchmark_mail import collect_accounts
 from business_documents import DocumentIndex, ExtractionCache
 from business_retrieval import MailIndex
 from evidence_budget import EvidenceBudget
-from valdorne_inputs import Scenario, verify_public_mail
+from valdorne_inputs import MANIFEST_SHA256, Scenario, verify_public_mail
 
 
 async def replay() -> None:
@@ -41,7 +41,12 @@ async def replay() -> None:
         with output.open("x") as stream:
             output.chmod(0o600)
             json.dump(
-                {"ranking": ranking, "consulted": budget.consulted}, stream
+                {
+                    "manifest_sha256": MANIFEST_SHA256,
+                    "ranking": ranking,
+                    "consulted": budget.consulted,
+                },
+                stream,
             )
 
 

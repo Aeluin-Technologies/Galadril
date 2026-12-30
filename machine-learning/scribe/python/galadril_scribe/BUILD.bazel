@@ -166,15 +166,27 @@ oci_push(
 )
 
 py_library(
+    name = "local_ocr",
+    testonly = True,
+    srcs = ["retrieval_ocr.py"],
+    imports = [".."],
+    visibility = ["//tests/e2e:__pkg__", "//tests/e2e/fixtures:__pkg__"],
+    deps = [
+        "@pip//rapidocr",
+        "@pip//onnxruntime",
+        "@pip//opentelemetry_api",
+    ],
+)
+
+py_library(
     name = "retrieval_benchmarks",
     testonly = True,
-    srcs = ["retrieval_benchmarks.py", "retrieval_ocr.py"],
+    srcs = ["retrieval_benchmarks.py"],
     imports = [".."],
     visibility = ["//machine-learning/scribe/tests:__pkg__", "//tests/e2e:__pkg__", "//tests/e2e/fixtures:__pkg__"],
     deps = [
         ":galadril_scribe",
-        "@pip//rapidocr",
-        "@pip//onnxruntime",
+        ":local_ocr",
         "@pip//opentelemetry_api",
         "//machine-learning/galadril-inference/src/galadril_inference/models/embedding:observation",
         "//machine-learning/galadril-inference/src/galadril_inference/models/embedding:qwen",

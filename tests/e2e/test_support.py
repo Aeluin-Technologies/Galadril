@@ -809,6 +809,34 @@ def test_graphql_forbidden_requires_public_code_exact_path_and_successful_transp
             check()
 
 
+@pytest.mark.parametrize("code", ("REQUEST_FAILED", "DESTINATION_UNAVAILABLE"))
+def test_search_rejection_requires_an_empty_field_and_scoped_error(
+    code: str,
+) -> None:
+    error = {
+        "path": ["documentSearch"],
+        "extensions": {"code": code},
+    }
+    e2e_clients.GraphQLOperationError([error], 200).require_search_rejection()
+    for failure in (
+        e2e_clients.GraphQLOperationError([error], 503),
+        e2e_clients.GraphQLOperationError([error], 200, partial_data=True),
+        e2e_clients.GraphQLOperationError([{**error, "path": ["upload"]}], 200),
+        e2e_clients.GraphQLOperationError(
+            [
+                {
+                    "path": ["documentSearch"],
+                    "extensions": {"code": "UPLOAD_UNAVAILABLE"},
+                }
+            ],
+            200,
+        ),
+        e2e_clients.GraphQLOperationError([error, error], 200),
+    ):
+        with pytest.raises(AssertionError):
+            failure.require_search_rejection()
+
+
 @pytest.mark.parametrize("status", (200, 503))
 def test_gateway_client_preserves_structured_graphql_error_contract(
     monkeypatch: pytest.MonkeyPatch,

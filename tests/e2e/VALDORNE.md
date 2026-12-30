@@ -6,6 +6,25 @@ Only the authenticated assistant may supply events, grounds, citations and
 pleading text. There is no answer import, retry with corrected labels or model
 fallback. A malformed, partial or unsupported generation fails the trial.
 
+## Input identity
+
+This revision uses the supplied Valdorne v2 scenario. Historical PR #204
+receipts belong to a different corpus. Never pool them or reuse that
+extraction snapshot. The independently versioned plugin fixture v3 pins
+the administrative wheel at 0.5.0 with compact procedural guidance.
+
+| Input | SHA-256 |
+| --- | --- |
+| Valdorne_v2_Corpus.zip | `2dafbb8f71e4f55d0d412d318339189828193613e647784c1d670fb042eb34e0` |
+| Valdorne_v2_Oracle.zip | `c18e5992be2b08206c3d46427c757712ac99336b6e0be8fa76fc5330402fb81d` |
+| Valdorne_v2_Generateur.zip | `cb7e109a926f17af38029a980ae0fe9911e82344e893fbee97d72979acb47092` |
+| SHA256SUMS (335 entries) | `2d7f24db2f56507e11ff2c1ab7076a02e6fbc444ea2049774e8a9ba77f71fd96` |
+| mission_agent.md | `5b5c0e52df776846a6dd42a26fdfbd7c96e8a03dc1859c268a810f6559518c05` |
+
+Verify the archives on the operator host before staging. Keep the generator
+and oracle on the evaluator side. The judge rejects a different oracle,
+cutoffs or corpus. Keep all mail identities and outputs in private storage.
+
 ## Presubmit
 
 Run on BuildBuddy with the repository's CI configuration.
@@ -72,8 +91,14 @@ the drafting model and credential flags. The extraction cache is optional.
     --test_env=GALADRIL_TRIAL_NUMBER=1
 
 The preflight loads the real privacy worker with an empty Scribe model catalog.
+Both lexical and drafting modes install the test-only local CPU OCR engine
+in the Scribe image for image files and scanned PDF pages. Preparing a
+snapshot does not configure the server. The Registry path keeps its broker.
 It checks both tenants, imports messages and Library originals, verifies every
-index receipt and runs the lexical owner and denial probes. It stops before
+index receipt and runs the lexical owner and denial probes. The same
+principal needs a separate GOL ingestion publication in the second tenant
+before uploading its random marker. Both research and drafting specialist
+sets must be discoverable before leaving the preflight. It stops before
 generation and records preflight.json with complete set to false. It cannot
 be graded. Its success cannot establish recall or writing quality.
 
@@ -121,11 +146,19 @@ Exclude previews, seed scripts and expected results.
 ```sh
 bazel test --config=ci --config=release --config=ci-test \
   --strategy=TestRunner=local --noremote_upload_local_results \
+  --bes_backend= --nocache_test_results --flaky_test_attempts=1 \
   --test_env=GALADRIL_PUBLIC_CORPUS --test_env=GALADRIL_DRAFT_MODEL \
   --test_env=GALADRIL_LOCAL_REDACTION --test_env=GALADRIL_OPENAI_KEY_FILE \
   --test_env=GALADRIL_TRIAL_NUMBER=1 --test_timeout=1800 \
   //tests/e2e:valdorne_test
 ```
+
+Keep remote execution enabled on the isolated BuildBuddy runner. Disable
+the inner journey's build event stream as shown above. Disabling result
+caching alone can still publish test logs and undeclared outputs. Verify
+the output path with a disposable probe first. Before the runner is
+destroyed, encrypt the trial directory and log to the evaluator's public
+key. Export only ciphertext, byte length, digest and bounded counters.
 
 If the runner hosting Docker lacks native sandbox support, use a disposable
 BuildBuddy Linux checkout with a separate Firecracker compiler. Prefix the
@@ -332,6 +365,11 @@ address fields. The native worker and TeX isolation are real.
 
 ## Knowledge and delegation
 
+Both phases use the REP and procedure specialists. Research additionally
+selects facts, statutes, case law and objections. Drafting selects writing.
+A selected specialist does not prove that a worker ran. The sealed defense
+and independent review require their own execution evidence.
+
 Run a fresh isolated stack for each architecture with
 `--test_env=GALADRIL_RESEARCH_ARCHITECTURE=single` (default) or
 `--test_env=GALADRIL_RESEARCH_ARCHITECTURE=adaptive`. The latter enables
@@ -382,7 +420,7 @@ writes the Studio and Pengolo screenshots under results. A missing journey.json
 marks an incomplete trial. Hashes detect unintended mutation within a trusted
 run. They are not signatures or proof against a malicious producer.
 
-Choose the two integer cutoffs from the evaluation protocol before grading.
+Set RELEVANT_GRADE=1 and CRITICAL_GRADE=2 for the v2 protocol.
 Keep the reference ZIP outside the trial tree. On the evaluator only, run
 
 ```sh
@@ -392,7 +430,12 @@ bash tests/e2e/score_business.sh "$RUNS" "$REFERENCE_ZIP" \
 ```
 
 The read-only, network-disabled judge accepts three distinct chat receipts
-for one mission. It returns aggregate metrics only. Exit 0 requires at least
+for one mission and one architecture. It requires the same packaged
+skill fingerprint, phase assignments, schemas, model, effort policy
+and limits across all three. Fingerprints identify installed inputs.
+Actual instructions, model cache reads and delegation require separate
+observations. Shorter or mixed runs can only be reported as diagnostics.
+The judge returns aggregate metrics only. Exit 0 requires at least
 85% recall in every trial. The target is 90%. Precision, F1, average precision,
 binary nDCG@50 and critical recall use the full relevant pool. The two lexical
 service probes return up to 20 hits each. Their metrics describe restricted

@@ -397,8 +397,8 @@ async def indexed(
                     remaining.remove(identifier)
             if not remaining or page.get("after") is None:
                 complete = len(expected) - len(remaining)
-                if not remaining or complete // 10 != previous:
-                    previous = complete // 10
+                if complete != previous:
+                    previous = complete
                     elapsed = round(perf_counter() - started)
                     print(
                         f"E2E stage: {scope} index {complete}/{len(expected)} in {elapsed}s",
@@ -485,10 +485,13 @@ async def verify_isolation(
         try:
             leaked = await probe(actor)
         except GraphQLOperationError as error:
-            require_rejection(error, "documentSearch")
+            error.require_search_rejection()
         else:
             if leaked:
                 raise AssertionError("Secondary index crossed tenant boundary")
+    assert await probe(foreign), (
+        "Secondary owner lost access during negative probes"
+    )
 
 
 async def compare(
@@ -554,7 +557,7 @@ async def compare(
     try:
         denied = await search(foreign)
     except GraphQLOperationError as error:
-        require_rejection(error, "documentSearch")
+        error.require_search_rejection()
     else:
         if require_sequence(denied.get("hits"), "foreign results"):
             raise AssertionError("Cross-tenant search returned content")

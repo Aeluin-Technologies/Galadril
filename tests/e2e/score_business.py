@@ -13,7 +13,18 @@ from typing import TypeIs
 from business_metrics import Scores, score
 from business_references import resolve
 
+MANIFEST_SHA256 = (
+    "2d7f24db2f56507e11ff2c1ab7076a02e6fbc444ea2049774e8a9ba77f71fd96"
+)
+MISSION_SHA256 = (
+    "5b5c0e52df776846a6dd42a26fdfbd7c96e8a03dc1859c268a810f6559518c05"
+)
+_ORACLE_SHA256 = (
+    "c18e5992be2b08206c3d46427c757712ac99336b6e0be8fa76fc5330402fb81d"
+)
+
 _FILES = {
+    "mail.json",
     "answer.json",
     "generation.json",
     "search.json",
@@ -144,8 +155,11 @@ def sealed(folder: Path) -> dict[str, object]:
         pdf
     ).hexdigest() != seal.get("pdf_sha256"):
         raise ValueError("Missing or altered pleading")
+    duration = seal.get("total_ms")
     if (
         set(hashes) != _FILES
+        or type(duration) is not int
+        or not 0 < duration <= 600000
         or seal["reopened"] is not True
         or seal["model_access_revoked"] is not True
     ):
@@ -175,6 +189,18 @@ def sealed(folder: Path) -> dict[str, object]:
     if body.startswith("```json\n") and body.endswith("\n```"):
         body = body[8:-4]
     search = _record(data["search.json"])
+    frozen = _keys(search["admitted"])[:50]
+    chronology = _rows(data["mail.json"])
+    expected = {f"M{rank:02}": key for rank, key in enumerate(frozen, 1)}
+    if (
+        len(chronology) != len(expected)
+        or {
+            _text(row["mail"]): _text(row["source_sha256"])
+            for row in chronology
+        }
+        != expected
+    ):
+        raise ValueError("Mail chronology differs from the frozen ranking")
     if (
         resolve(
             _load(body),
@@ -368,24 +394,63 @@ def evaluate_selection(
     }
 
 
+def verified_oracle(archive: Path, positive: int, critical: int) -> Judgments:
+    """Bind the network-isolated judge to the reviewed v2 archive and cutoffs."""
+    if (positive, critical) != (1, 2) or hashlib.sha256(
+        _read(archive)
+    ).hexdigest() != _ORACLE_SHA256:
+        raise ValueError("Unexpected Valdorne reference or thresholds")
+    return Judgments.load(archive, positive, critical)
+
+
+def validate_cohort(receipts: list[dict[str, object]]) -> None:
+    """Reject repeated trials and changes in any controlled comparison variable."""
+    if len(receipts) != 3 or len({_text(r["chat"]) for r in receipts}) != 3:
+        raise ValueError("Three independent generations required")
+    first = receipts[0]
+    if (
+        first["manifest_sha256"] != MANIFEST_SHA256
+        or first["mission_sha256"] != MISSION_SHA256
+        or first["architecture"] not in ("single", "adaptive")
+        or not _record(first["research_limits"])
+    ):
+        raise ValueError("Unexpected protocol")
+    for field in ("skills_sha256", "format_sha256", "protocol_sha256"):
+        if not re.fullmatch("[0-9a-f]{64}", _text(first[field])):
+            raise ValueError("Missing or invalid fingerprint")
+    for field in (
+        "model",
+        "effort_policy",
+        "mission_sha256",
+        "manifest_sha256",
+        "skills_sha256",
+        "format_sha256",
+        "protocol_sha256",
+        "architecture",
+        "research_limits",
+    ):
+        if any(row[field] != first[field] for row in receipts[1:]):
+            raise ValueError("Mixed qualification conditions")
+
+
 def selection_diagnostic() -> None:
     """Expose aggregate mail metrics only on the isolated evaluator."""
-    judgments = Judgments.load(
+    judgments = verified_oracle(
         Path("/reference.zip"), int(sys.argv[1]), int(sys.argv[2])
     )
     receipt = _load(_read(Path("/selection.json")))
-    print(json.dumps(evaluate_selection(receipt, judgments)))
+    payload = _record(receipt)
+    if payload.pop("manifest_sha256", None) != MANIFEST_SHA256:
+        raise ValueError("Wrong selection corpus")
+    print(json.dumps(evaluate_selection(payload, judgments)))
 
 
 def main() -> int:
     """Read only fixed, read-only mounts from the separate grading container."""
     trials = [Path("/runs") / f"trial-{i}" for i in range(1, 4)]
     receipts = [_record(sealed(folder)["generation.json"]) for folder in trials]
-    identifiers = {_text(r["chat"]) for r in receipts}
-    missions = {_text(r["mission_sha256"]) for r in receipts}
-    if len(identifiers) != 3 or len(missions) != 1:
-        raise ValueError("Repeated trial or inconsistent mission")
-    reference = Judgments.load(
+    validate_cohort(receipts)
+    reference = verified_oracle(
         Path("/reference.zip"), int(sys.argv[1]), int(sys.argv[2])
     )
     reports = [evaluate_trial(folder, reference) for folder in trials]
