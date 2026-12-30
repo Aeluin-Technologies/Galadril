@@ -14,7 +14,7 @@ import httpx
 import pytest
 from assertions import eventually, require_json_object, require_mapping
 from authentication import login_user
-from business_library import Library, require_rejection
+from business_library import Library, require_rejection, working_rows
 from business_persistence import OpenCase, Saved, Writer, open_case, persist
 from business_references import MandateItem, review_decisions
 from business_submission import Owner, close_trial, model_output
@@ -140,7 +140,38 @@ async def _instruct(
         day=date(2026, 3, 6),
     )
     await prepared.recheck(app.store)
+    await _verify_reuse(app, prepared)
     return prepared
+
+
+async def _verify_reuse(app: ApplicationSession, graph: WorkingRecord) -> None:
+    """Concurrent recalls may share an active read, never the next request."""
+    from galadril_plugin_sdk.instances import Instance
+
+    class Meter:
+        def __init__(self) -> None:
+            self.reads: dict[str, int] = {}
+            self.revoked = False
+
+        async def get(self, identifier: str, /) -> Instance:
+            self.reads[identifier] = self.reads.get(identifier, 0) + 1
+            if self.revoked:
+                raise PermissionError("Changed consent")
+            return await app.store.get(identifier)
+
+    meter = Meter()
+    reports = await working_rows(graph, meter)
+    assert len(reports) == len(graph.questions) == 6
+    assert all(b"LEGIARTI000000000123" in report for report in reports)
+    assert all(meter.reads[p.instance_id] < len(reports) for p in graph.anchors)
+    assert len(graph.notes) == 1
+    assert meter.reads[graph.notes["LEGIARTI000000000123"].instance_id] >= 1
+    before = sum(meter.reads.values())
+    meter.revoked = True
+    with pytest.raises(ExceptionGroup) as rejected:
+        await working_rows(graph, meter)
+    assert rejected.value.subgroup(PermissionError) is not None
+    assert sum(meter.reads.values()) > before
 
 
 async def _recall(app: ApplicationSession, saved: Saved) -> None:
@@ -309,6 +340,22 @@ async def _exercise() -> None:
             respondent_kind="legal_person",
         )
         prepared = await _instruct(app, library, opened)
+        (approved,) = library.input_files
+        (omitted,) = library.mail
+        choices = Writer(app, [])
+        local = frozenset((approved, omitted))
+        reasons = ("Produire le refus reçu.", "Écarter le doublon privé.")
+        scope_args = (opened.case, opened.proceeding, opened.claimant, local)
+        for rejected in ((), ((approved, reasons[1]),), ((omitted, ""),)):
+            with pytest.raises(ValueError):
+                await choices.record_selection(
+                    *scope_args, ((approved, reasons[0]),), rejected
+                )
+        assert not choices.saved
+        await choices.record_selection(
+            *scope_args, ((approved, reasons[0]),), ((omitted, reasons[1]),)
+        )
+        assert len(choices.saved) == 4
         print("E2E stage: independent propositions persisted", flush=True)
         mandate = (
             MandateItem("claim", "principal", "Contester le refus fictif."),
@@ -435,7 +482,14 @@ async def _exercise() -> None:
             reopened = app.app.client(
                 fresh, owner, app.installation, scope, workspace_kind="project"
             )
+            for reviewed in choices.saved:
+                assert await reopened.get(reviewed.instance_id) == reviewed
             projection = await prepare_pleading(reopened, saved.selection)
+            assert all(
+                reason not in value
+                for reason in reasons
+                for value in projection.variables.values()
+            )
             assert "son maire" in projection.variables["opponents"]
             assert "sa présidente" in projection.variables["quality"]
             assert projection.variables["facts"].startswith(

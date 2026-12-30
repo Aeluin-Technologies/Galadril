@@ -63,6 +63,46 @@ class Writer:
         self.saved.append(result)
         return result
 
+    async def record_selection(
+        self,
+        case: Instance,
+        proceeding: Instance,
+        author: Instance,
+        available: frozenset[str],
+        retained: tuple[tuple[str, str], ...],
+        omitted: tuple[tuple[str, str], ...],
+    ) -> None:
+        """Save decisions on reauthorized originals outside the public filing.
+
+        Validate the entire partition before writing. Never use a receipt or
+        an alias as a Library identifier. Link only to the owner's proceeding.
+        """
+        decisions = retained + omitted
+        if (
+            len(decisions) != len(available)
+            or frozenset(document for document, _ in decisions) != available
+            or any(
+                not document.strip() or not reason.strip() or len(reason) > 2048
+                for document, reason in decisions
+            )
+        ):
+            raise ValueError("Missing or duplicate exhibit decision")
+        for index, (document, reason) in enumerate(decisions):
+            decision = await self.attributed(
+                "Position",
+                (Assertion(field="argument", document=document),),
+                relief="Choix de production",
+                grounds="retenue" if index < len(retained) else "écartée",
+                argument=reason,
+            )
+            await self.link(
+                "CasePositions",
+                source=case,
+                proceeding=proceeding,
+                party=author,
+                target=decision,
+            )
+
     async def link(
         self, symbol: str, **roles: Instance | tuple[Instance, ...]
     ) -> None:

@@ -122,14 +122,27 @@ class DocumentIndex:
     ocr_empty: int
     media: dict[str, str] = field(repr=False, default_factory=dict)
     reused_files: int = 0
+    profile: str = field(default="", repr=False)
+
+    def verify_inputs(self, documents: dict[str, bytes]) -> None:
+        """Rebind a follow-up to the original parser profile and Library bytes."""
+        if self.profile != _profile():
+            raise ValueError("Incompatible extraction profile")
+        if self.library != {
+            name: hashlib.sha256(raw).hexdigest()
+            for name, raw in documents.items()
+        }:
+            raise ValueError("Changed Library sources")
 
     def save(self, path: Path) -> str:
         """Write a private, immutable snapshot from a cold run only."""
         if self.reused_files:
             raise ValueError("A replay cannot produce a fresh extraction")
+        if self.profile != _profile():
+            raise ValueError("Incompatible extraction profile")
         payload = (
             ExtractionCache(
-                profile=_profile(),
+                profile=self.profile,
                 documents={
                     key: CachedFile(mime=self.media[key], units=group)
                     for key, group in self.units.items()
@@ -154,6 +167,9 @@ class DocumentIndex:
         cache: ExtractionCache | None = None,
     ) -> "DocumentIndex":
         """Deduplicate by validated content while preserving every source occurrence."""
+        profile = _profile()
+        if cache is not None and cache.profile != profile:
+            raise ValueError("Incompatible extraction profile")
         ocr = MeasuredOcr()
         parser = PdfParser(ocr=ocr)
         units: dict[str, tuple[TextUnit, ...]] = {}
@@ -198,4 +214,5 @@ class DocumentIndex:
             ocr.empty,
             media,
             len(units) if cache else 0,
+            profile,
         )

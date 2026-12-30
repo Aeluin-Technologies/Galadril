@@ -12,6 +12,7 @@ from assertions import eventually, require_mapping, require_sequence
 from business_documents import private_batches
 from business_retrieval import (
     MailIndex,
+    TrialScope,
     complete_index,
     followup_mail,
     original_text,
@@ -19,6 +20,7 @@ from business_retrieval import (
 )
 from clients import GatewayClient, GraphQLOperationError
 from evidence_budget import EvidenceBudget
+from galadril_plugin_sdk.instances import Instance
 from galadril_plugins.contentieux_administratif.litigation.research_graph import (
     ReadingPort,
     WorkingRecord,
@@ -46,6 +48,9 @@ class Library:
     writing_project: str = ""
     initial: tuple[str, ...] = ()
     all_titles: dict[str, str] = field(default_factory=dict, repr=False)
+
+    trial: TrialScope | None = field(default=None, repr=False)
+    private_files: frozenset[str] = field(default_factory=frozenset, repr=False)
 
     def delivered(self, observed: set[str]) -> set[str]:
         """Recover aliases only from the random markers minted for this project."""
@@ -84,12 +89,28 @@ async def ingest(
     previous: Library | None = None,
 ) -> Library:
     """Publish original bytes unchanged and charge every mail projection before upload."""
+    trial = index.trial_scope(
+        scenario.tenant_id, project, legal_project, documents
+    )
     if previous is not None and (
-        previous.project != project
+        previous.trial != trial
+        or previous.project != project
         or previous.writing_project != legal_project
         or not supplemental
     ):
         raise ValueError("Changed search scope or missing follow-up")
+    if previous:
+        for scope, identifiers, private in (
+            (project, set(previous.mail) | set(previous.files.values()), False),
+            (legal_project, set(previous.private_files), True),
+        ):
+            await indexed(
+                scenario.gateway,
+                scenario.uploader_token,
+                scope,
+                identifiers,
+                private=private,
+            )
     budget = previous.budget if previous else EvidenceBudget()
     prior = tuple(previous.mail.values()) if previous else ()
     files = previous.files.copy() if previous else {}
@@ -117,10 +138,10 @@ async def ingest(
                     owners.setdefault(digest, key)
         questions = [
             key
-            for question in supplemental
-            for key in index.rank(
-                question, attachments=True, threads=True, limit=6
+            for ranked in index.rank_many(
+                supplemental, attachments=True, threads=True, limit=6
             )
+            for key in ranked
         ]
         admitted = prior + tuple(
             key
@@ -312,7 +333,58 @@ async def ingest(
         legal_project,
         previous.initial if previous else admitted,
         titles,
+        trial,
+        frozenset(projected).union(previous.private_files if previous else ()),
     )
+
+
+class _PendingReads:
+    """Coalesce concurrent reads through one principal's port, never completed results."""
+
+    def __init__(self, store: ReadingPort, owner: asyncio.TaskGroup) -> None:
+        self._store = store
+        self._owner = owner
+        self._live: dict[str, asyncio.Task[Instance]] = {}
+        self._slots = asyncio.Semaphore(4)
+
+    async def _read(self, identifier: str) -> Instance:
+        async with self._slots:
+            return await self._store.get(identifier)
+
+    async def get(self, identifier: str, /) -> Instance:
+        """Share only a still-running request. Always check new or repeated reads."""
+        task = self._live.get(identifier)
+        if task is None or task.done():
+            task = self._owner.create_task(self._read(identifier))
+            self._live[identifier] = task
+        try:
+            return await asyncio.shield(task)
+        finally:
+            if task.done() and self._live.get(identifier) is task:
+                del self._live[identifier]
+
+
+async def working_rows(graph: WorkingRecord, store: ReadingPort) -> list[bytes]:
+    """Collect a bounded group in order, failing before upload on any stale pin."""
+
+    async def read_one(port: ReadingPort, key: str) -> bytes:
+        finding = await graph.recall(port, key)
+        return json.dumps(
+            {"kind": "instruction préparatoire", "finding": finding},
+            ensure_ascii=False,
+            separators=(",", ":"),
+        ).encode()
+
+    rows: list[bytes] = []
+    for start in range(0, len(graph.questions), 4):
+        async with asyncio.TaskGroup() as group:
+            port = _PendingReads(store, group)
+            tasks = [
+                group.create_task(read_one(port, question.key))
+                for question in graph.questions[start : start + 4]
+            ]
+        rows.extend(task.result() for task in tasks)
+    return rows
 
 
 async def index_working_note(
@@ -323,15 +395,7 @@ async def index_working_note(
 ) -> None:
     """Keep authorized questions independently searchable after private indexing."""
     identifiers: set[str] = set()
-    rows: list[bytes] = []
-    for question in graph.questions:
-        finding = await graph.recall(store, question.key)
-        data = json.dumps(
-            {"kind": "instruction préparatoire", "finding": finding},
-            ensure_ascii=False,
-            separators=(",", ":"),
-        ).encode()
-        rows.append(data)
+    rows = await working_rows(graph, store)
     for data in private_batches(rows, target=32768):
         record = await upload_pengolo_file(
             scenario.gateway,

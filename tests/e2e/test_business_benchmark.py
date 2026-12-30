@@ -406,6 +406,13 @@ class BenchmarkContracts(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(warm.units, cold.units)
                 self.assertEqual(warm.reused_files, 1)
                 self.assertEqual(warm.ocr_pages, 0)
+                with patch(
+                    "business_documents._profile", return_value="f" * 64
+                ):
+                    with self.assertRaises(ValueError):
+                        await DocumentIndex.build(
+                            [], {"one.pdf": raw}, cache=cache
+                        )
                 with self.assertRaises(ValueError):
                     await DocumentIndex.build(
                         [], {"one.pdf": b"changed"}, cache=cache
@@ -424,6 +431,89 @@ class BenchmarkContracts(unittest.IsolatedAsyncioTestCase):
             path.write_bytes(updated)
             with self.assertRaises(ValueError):
                 ExtractionCache.load(path, hashlib.sha256(updated).hexdigest())
+
+    def test_followup_projection_is_local_to_one_batch(self) -> None:
+        from unittest.mock import patch
+
+        from business_documents import DocumentIndex
+        from business_retrieval import MailIndex, original_text
+        from galadril_plugins.utils.connectors.mime import parse_message
+
+        rows = [
+            (str(i), parse_message(sample(i).replace(b"Test", body)))
+            for i, body in enumerate((b"orchid", b"invoice", b"clock"), 1)
+        ]
+        index = MailIndex.create(
+            rows, DocumentIndex({}, {name: () for name, _ in rows}, {}, 0, 0)
+        )
+        questions = ("orchid", "invoice", "orchid")
+        expected = tuple(
+            index.rank(q, attachments=True, threads=True, limit=6)
+            for q in questions
+        )
+        self.assertNotEqual(expected[0], expected[1])
+        with patch(
+            "business_retrieval.original_text", wraps=original_text
+        ) as read:
+            for n in (1, 2):
+                ranked = index.rank_many(
+                    questions, attachments=True, threads=True, limit=6
+                )
+                self.assertEqual(ranked, expected)
+                self.assertEqual(read.call_count, n * len(rows))
+            with self.assertRaises(ValueError):
+                index.rank_many(
+                    questions * 5, attachments=True, threads=True, limit=6
+                )
+            self.assertEqual(read.call_count, 2 * len(rows))
+
+    async def test_trial_identity_rechecks_profile_and_inputs(self) -> None:
+        from unittest.mock import patch
+
+        from business_documents import DocumentIndex
+        from business_retrieval import MailIndex
+        from galadril_plugins.utils.connectors.mime import parse_message
+        from galadril_scribe.retrieval_contracts import TextUnit
+        from galadril_scribe.retrieval_models import PdfParser
+
+        rows = [("one", parse_message(sample(1)))]
+        raw = {"source.pdf": b"input"}
+        unit = TextUnit(ordinal=0, text="example", start=0, end=7, page=1)
+        with patch.object(PdfParser, "parse", return_value=(unit,)):
+            documents = await DocumentIndex.build(rows, raw)
+        first = MailIndex.create(rows, documents)
+        scope = first.trial_scope("tenant", "project", "case", raw)
+        self.assertEqual(
+            scope, first.trial_scope("tenant", "project", "case", raw)
+        )
+        self.assertNotEqual(
+            scope,
+            MailIndex.create(rows, documents).trial_scope(
+                "tenant", "project", "case", raw
+            ),
+        )
+        for args in (
+            ("other", "project", "case"),
+            ("tenant", "other", "case"),
+            ("tenant", "project", "other"),
+        ):
+            self.assertNotEqual(scope, first.trial_scope(*args, raw))
+        for data in ({}, {"source.pdf": b"modified"}):
+            with self.assertRaises(ValueError):
+                first.trial_scope("tenant", "project", "case", data)
+        with patch("business_documents._profile", return_value="f" * 64):
+            with self.assertRaises(ValueError):
+                first.trial_scope("tenant", "project", "case", raw)
+        key = documents.library["source.pdf"]
+        documents.units[key] = (unit.model_copy(update={"text": "changed"}),)
+        self.assertNotEqual(
+            scope, first.trial_scope("tenant", "project", "case", raw)
+        )
+        documents.units[key] = (unit,)
+        first.messages.clear()
+        self.assertNotEqual(
+            scope, first.trial_scope("tenant", "project", "case", raw)
+        )
 
     def test_related_mail_uses_only_query_connected_library_text(self) -> None:
         from business_documents import DocumentIndex

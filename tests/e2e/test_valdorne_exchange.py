@@ -190,5 +190,83 @@ class ExchangeTest(unittest.TestCase):
         )
 
 
+class DiagnosticTest(unittest.TestCase):
+    def test_refusal_and_generation_deadline_require_a_distinct_signal(
+        self,
+    ) -> None:
+        from valdorne_diagnostics import Attempt, Stage
+
+        for controls, step in (
+            ({"refused": True}, Stage.RESERVATION),
+            ({"generation_timeout": True}, Stage.GENERATION_TIMEOUT),
+            ({"deadline": True}, Stage.PHASE_TIMEOUT),
+            ({}, Stage.GENERATION),
+        ):
+            self.assertEqual(Attempt(indexed=True, **controls).stage(), step)
+        with self.assertRaises(ValueError):
+            Attempt(refused=True, generation_timeout=True).stage()
+
+    def test_a_pdf_alone_does_not_prove_a_final_state(self) -> None:
+        from dataclasses import replace
+
+        from valdorne_diagnostics import Attempt, Stage
+
+        item = Attempt(indexed=True, received=True)
+        self.assertEqual(item.stage(), Stage.VALIDATION)
+        for key, step in (
+            ("validated", Stage.PERSISTENCE),
+            ("stored", Stage.PROJECTION),
+            ("projected", Stage.COMPILATION),
+            ("rendered", Stage.REOPEN),
+            ("reread", Stage.TECHNICAL),
+        ):
+            item = replace(item, **{key: True})
+            self.assertEqual(item.stage(), step)
+        with self.assertRaises(ValueError):
+            replace(item, stored=False).stage()
+        with self.assertRaises(ValueError):
+            replace(item, refused=True).stage()
+
+    def test_a_mention_is_not_a_receipt_and_a_rejection_needs_proof(
+        self,
+    ) -> None:
+        from valdorne_diagnostics import Issue, Review
+
+        result = Review(
+            own=frozenset({"a", "b", "c"}),
+            referenced=frozenset({"a", "d"}),
+            retained=("a",),
+            omitted=("b", "c"),
+            observed=frozenset({"b"}),
+            proposed=frozenset({"A", "B"}),
+            versions=frozenset({"A"}),
+        )
+        self.assertEqual(result.missing(), frozenset({"a", "c", "d"}))
+        self.assertEqual(result.issues(), (Issue.DELIVERY, Issue.AUTHORITY))
+
+    def test_missing_duplicate_unowned_and_inconsistent_decisions(self) -> None:
+        from dataclasses import replace
+
+        from valdorne_diagnostics import Issue, Review
+
+        result = Review(
+            own=frozenset({"a", "b"}),
+            referenced=frozenset({"e"}),
+            retained=(),
+            omitted=("b", "a"),
+            observed=frozenset({"a", "b", "e"}),
+            proposed=frozenset(),
+            versions=frozenset(),
+        )
+        self.assertFalse(result.issues())
+        for bad in ((), ("a",), ("a", "b", "a"), ("a", "e"), ("a", "c", "b")):
+            self.assertIn(
+                Issue.INVENTORY, replace(result, omitted=bad).issues()
+            )
+        self.assertIn(
+            Issue.INVENTORY, replace(result, retained=("b",)).issues()
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

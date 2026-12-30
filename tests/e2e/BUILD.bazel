@@ -1399,6 +1399,7 @@ pipeline_e2e_test(
         ":gateway_scenario",
         ":official_applications",
         ":pengolo_library",
+        "//platform/plugin_sdk",
         "//tests/compatibility:contentieux_administratif",
         "//tests/e2e/law_document:native_pleading",
         "@pip//httpx",
@@ -1764,7 +1765,7 @@ py_test(
 
 py_test(
     name = "valdorne_exchange_test",
-    srcs = ["test_valdorne_exchange.py", "valdorne_exchange.py"],
+    srcs = ["test_valdorne_exchange.py", "valdorne_diagnostics.py", "valdorne_exchange.py"],
     main = "test_valdorne_exchange.py",
     deps = [":valdorne_court"],
 )
