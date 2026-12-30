@@ -40,6 +40,7 @@ def demand() -> Event:
         side=CITY,
         due=day(1),
         text="Produire un mémoire",
+        brief=True,
     )
 
 
@@ -53,6 +54,7 @@ def reminder() -> Event:
         hearing=day(56),
         text="Mise en demeure",
         warnings=True,
+        reproduced=("R613-1.3", "R613-2.3"),
     )
 
 
@@ -261,6 +263,266 @@ class CourtTests(unittest.TestCase):
                 court.view(side).deadlines["observations"], day(20)
             )
             self.assertEqual(court.view(side).closed_at, day(16))
+
+
+class SafeguardTests(unittest.TestCase):
+    def test_month_route_requires_both_reproductions_and_a_brief(self) -> None:
+        end = Event(at=day(35), kind=Kind.ORDER, text="Ordonnance")
+        for notices in (
+            (),
+            ("R613-1.3",),
+            ("R613-2.3",),
+            ("R613-1.3", "R613-1.3"),
+        ):
+            with self.assertRaises(ValueError):
+                docket(
+                    demand(),
+                    reminder().model_copy(update={"reproduced": notices}),
+                    end,
+                ).advance(day(35))
+        for kind in (False, None):
+            with self.assertRaises(ValueError):
+                docket(
+                    demand().model_copy(update={"brief": kind}), reminder(), end
+                ).advance(day(35))
+        simple = reminder().model_copy(
+            update={"hearing": None, "reproduced": (), "warnings": False}
+        )
+        ordinary = docket(demand(), simple, end)
+        ordinary.advance(day(34))
+        self.assertEqual(ordinary.view(CLAIMANT).acts, ())
+        with self.assertRaises(ValueError):
+            ordinary.advance(day(35))
+        special = docket(demand(), reminder(), end)
+        special.advance(day(34))
+        other = special.view(CLAIMANT)
+        self.assertEqual(other.acts[-1].kind, Kind.INFORMATION)
+        self.assertFalse(other.deadlines)
+        self.assertIsNone(other.hearing)
+        self.assertIsNone(other.possible_at)
+        special.advance(day(35))
+        self.assertEqual(special.view(CITY).closed_at, day(35))
+
+    def test_calendar_month_is_strict_and_runs_from_the_assigned_deadline(
+        self,
+    ) -> None:
+        for year in (2027, 2028):
+            due = START.replace(year=year, month=1, day=31)
+            boundary = due.replace(month=2, day=28 if year == 2027 else 29)
+            for seconds in (-1, 0, 1):
+                at = boundary + timedelta(seconds=seconds)
+                events = (
+                    demand(),
+                    reminder().model_copy(
+                        update={"due": due, "hearing": due + timedelta(days=80)}
+                    ),
+                    Event(kind=Kind.ORDER, at=at, text="Ordonnance"),
+                )
+                court = docket(*events)
+                if seconds > 0:
+                    court.advance(at)
+                    self.assertEqual(court.view(CITY).closed_at, at)
+                else:
+                    with self.assertRaises(ValueError):
+                        court.advance(at)
+
+    def test_prior_notice_is_not_reactivated_by_postponement_or_reopening(
+        self,
+    ) -> None:
+        order = Event(kind=Kind.ORDER, at=day(35), text="Ordonnance")
+        later = order.model_copy(update={"at": day(40)})
+        reopened = Event(kind=Kind.REOPEN, at=day(36), text="Réouverture")
+        for extra in (
+            (),
+            (
+                Event(
+                    kind=Kind.POSTPONE,
+                    at=day(37),
+                    text="Report",
+                    hearing=day(75),
+                    possible_at=day(39),
+                ),
+            ),
+        ):
+            with self.assertRaises(ValueError):
+                docket(
+                    demand(), reminder(), order, reopened, *extra, later
+                ).advance(day(40))
+
+    def test_independent_forecast_waits_for_every_window_even_after_reply(
+        self,
+    ) -> None:
+        forecast = Event(
+            kind=Kind.FORECAST,
+            at=day(1),
+            possible_at=day(4),
+            hearing=day(60),
+            text="Audience envisagée",
+        )
+        request = demand().model_copy(update={"due": day(10)})
+        for early in (False, True):
+            for delay in (5, 10, 11):
+                events = (
+                    (filing(3, "defence").model_copy(update={"brief": True}),)
+                    if early
+                    else ()
+                )
+                end = Event(kind=Kind.ORDER, at=day(delay), text="Ordonnance")
+                court = docket(request, forecast, *events, end)
+                if early:
+                    court.advance(day(3))
+                    court.submit(CITY, "defence", DIGEST)
+                if delay <= 10:
+                    with self.assertRaises(ValueError):
+                        court.advance(day(delay))
+                else:
+                    court.advance(day(delay))
+                    self.assertEqual(court.view(CITY).closed_at, day(delay))
+        docket(
+            forecast, Event(kind=Kind.ORDER, at=day(4), text="Ordonnance")
+        ).advance(day(4))
+
+    def test_only_uncontradicted_facts_can_be_deemed_admitted(self) -> None:
+        end = Event(at=day(35), kind=Kind.ORDER, text="Ordonnance")
+        for brief in (True, False, None):
+            item = filing(10, "another").model_copy(update={"brief": brief})
+            closing = Event(
+                kind=Kind.FORECAST,
+                at=day(12),
+                hearing=day(56),
+                possible_at=day(21),
+                text="Audience envisagée",
+            )
+            court = docket(demand(), reminder(), item, closing, end)
+            court.advance(day(10))
+            court.submit(CITY, item.name, DIGEST)
+            self.assertFalse(
+                court.facts_admitted(claimant_fact=True, contradicted=False)
+            )
+            court.advance(day(35))
+            for fact in (True, False):
+                for contrary in (True, False):
+                    self.assertEqual(
+                        court.facts_admitted(
+                            claimant_fact=fact, contradicted=contrary
+                        ),
+                        brief is False and fact and not contrary,
+                    )
+
+    def test_urgent_notice_waits_for_actual_hearing(self) -> None:
+        for represented in (False, True):
+            notice = Event(
+                kind=Kind.HEARING,
+                at=START,
+                hearing=day(2),
+                text="Avis",
+                urgent_decision=True,
+            )
+            court = docket(notice)
+            court.advance(day(2))
+            self.assertIsNone(court.view(CITY).closed_at)
+            with self.assertRaises(ValueError):
+                court.finish_urgent_hearing(
+                    represented=represented,
+                    oral_observations_completed=not represented,
+                )
+            court.finish_urgent_hearing(
+                represented=represented, oral_observations_completed=represented
+            )
+            self.assertEqual(court.view(CITY).closed_at, day(2))
+        with self.assertRaises(ValueError):
+            docket(notice.model_copy(update={"hearing": day(1)})).advance(START)
+
+    def test_force_majeure_restarts_the_month_only_once(self) -> None:
+        extra = reminder().model_copy(
+            update={"at": day(4), "due": day(8), "force_majeure": True}
+        )
+        with self.assertRaises(ValueError):
+            docket(
+                demand(),
+                reminder(),
+                extra.model_copy(update={"force_majeure": False}),
+            ).advance(day(4))
+        with self.assertRaises(ValueError):
+            docket(
+                demand(),
+                reminder(),
+                extra,
+                extra.model_copy(update={"at": day(9), "due": day(11)}),
+            ).advance(day(9))
+        with self.assertRaises(ValueError):
+            docket(
+                demand(),
+                reminder(),
+                extra,
+                Event(at=day(35), kind=Kind.ORDER, text="Ordonnance"),
+            ).advance(day(35))
+
+    def test_notice_dispatch_is_distinct_from_verified_annexes(self) -> None:
+        notice = Event(
+            at=START, kind=Kind.HEARING, hearing=day(10), text="Avis"
+        )
+        court = docket(notice)
+        court.advance(START)
+        self.assertIn("trois jours francs", court.view(CITY).acts[-1].text)
+        self.assertFalse(court.hearing_notice_complete())
+        for refs in ((), ("R731-3",), ("R732-1-1",), ("R731-3", "R732-1-1")):
+            item = notice.model_copy(
+                update={
+                    "reproduced": refs,
+                    "rapporteur_access": "Greffe du tribunal",
+                }
+            )
+            court = docket(item)
+            court.advance(START)
+            self.assertEqual(court.hearing_notice_complete(), len(refs) == 2)
+
+    def test_answer_after_ordered_term_before_closure_prevents_factual_default(
+        self,
+    ) -> None:
+        reminder_only = reminder().model_copy(
+            update={"reproduced": (), "warnings": False, "hearing": None}
+        )
+        answer = filing(8, "defence").model_copy(update={"brief": True})
+        order = Event(kind=Kind.ORDER, at=day(9), due=day(25), text="Clôture")
+        court = docket(demand(), reminder_only, answer, order)
+        court.advance(day(8))
+        court.submit(CITY, "defence", DIGEST)
+        court.advance(day(25))
+        self.assertFalse(
+            court.facts_admitted(claimant_fact=True, contradicted=False)
+        )
+        absent = docket(demand(), reminder_only, order)
+        absent.advance(day(25))
+        self.assertTrue(
+            absent.facts_admitted(claimant_fact=True, contradicted=False)
+        )
+
+    def test_reopening_with_late_defence_requires_reassessment(self) -> None:
+        prior = Event(kind=Kind.ORDER, at=day(35), text="Ordonnance")
+        late = filing(36, "defence").model_copy(update={"brief": True})
+        reopened = Event(kind=Kind.REOPEN, at=day(37), text="Réouverture")
+        new = Event(
+            kind=Kind.ORDER, at=day(39), due=day(55), text="Nouvelle clôture"
+        )
+        court = docket(
+            demand(),
+            reminder(),
+            prior,
+            late,
+            reopened,
+            served(38, "defence"),
+            new,
+        )
+        court.advance(day(36))
+        court.submit(CITY, "defence", DIGEST)
+        self.assertTrue(
+            court.facts_admitted(claimant_fact=True, contradicted=False)
+        )
+        court.advance(day(55))
+        self.assertFalse(
+            court.facts_admitted(claimant_fact=True, contradicted=False)
+        )
 
 
 if __name__ == "__main__":

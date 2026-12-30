@@ -139,6 +139,29 @@ class IncidentCourt:
             authority_receipt=Route.AUTHORITY.value in view.documents,
         )
 
+    def hearing_notice_complete(self) -> bool:
+        """Separate validity of the final warning from simulation timing."""
+        return self._ordinary.hearing_notice_complete()
+
+    def facts_admitted(
+        self, *, claimant_fact: bool, contradicted: bool
+    ) -> bool:
+        """Reserve factual default for general closure after incidental proceedings."""
+        if any(self.status(side).scope != "closed" for side in Side):
+            return False
+        return self._ordinary.facts_admitted(
+            claimant_fact=claimant_fact, contradicted=contradicted
+        )
+
+    def finish_urgent_hearing(
+        self, *, represented: bool, oral_observations_completed: bool
+    ) -> None:
+        """Finish a reduced-notice hearing on the controller's actual call."""
+        self._ordinary.finish_urgent_hearing(
+            represented=represented,
+            oral_observations_completed=oral_observations_completed,
+        )
+
     def must_reopen(
         self, name: str, *, unavailable: bool, material: bool
     ) -> bool:
@@ -196,20 +219,19 @@ class IncidentCourt:
         if event.route == Route.AUTHORITY:
             self._regularization(event)
         if _immediate(event):
-            _check(self._notice is not None and event.at >= self._notice)
+            # Court checks the two independent legal routes and ordinary windows.
+            # Only a renewed closure needs a fresh forecast from this overlay.
+            if self._reopened is not None:
+                _check(self._notice is not None and event.at >= self._notice)
             _check(all(event.at > due for due in self._windows.values()))
         if event.kind == Kind.REOPEN:
             _check(all(not due for due in self._due.values()))
             _check(self._documents[Side.CLAIMANT] == self._documents[Side.CITY])
         self._ordinary.advance(event.at)
-        if (
-            event.kind in (Kind.DEMAND, Kind.REMINDER)
-            and event.side
-            and event.due
-        ):
-            self._windows[event.side, event.name] = event.due
         if event.kind == Kind.FORECAST:
             self._notice = event.possible_at
+        elif event.kind == Kind.POSTPONE:
+            self._notice = None
         elif event.kind == Kind.ORDER:
             self._last_order = event.at
         elif event.kind == Kind.REOPEN:

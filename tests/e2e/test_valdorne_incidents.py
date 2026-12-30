@@ -191,6 +191,60 @@ class IncidentTests(unittest.TestCase):
                 scoped(5, Kind.DEMAND, Route.COMMENTS),
             ).advance(day(5))
 
+    def test_initial_month_route_survives_without_a_separate_forecast(
+        self,
+    ) -> None:
+        call = Event31(
+            kind=Kind.DEMAND,
+            at=day(0),
+            due=day(1),
+            brief=True,
+            name="response",
+            side=CITY,
+            text="Mémoire",
+        )
+        reminder = Event31(
+            kind=Kind.REMINDER,
+            at=day(2),
+            due=day(3),
+            name="response",
+            side=CITY,
+            text="Mise en demeure",
+            hearing=day(60),
+            warnings=True,
+            reproduced=("R613-1.3", "R613-2.3"),
+        )
+        for last in (
+            order(35),
+            Event31(
+                at=day(35),
+                kind=Kind.HEARING,
+                due=day(35),
+                hearing=day(60),
+                text="Avis",
+            ),
+        ):
+            court = replay(call, reminder, last)
+            court.advance(day(35))
+            self.assertEqual(court.view(CITY).closed_at, day(35))
+            self.assertFalse(court.status(CITY).renewed_notice)
+            self.assertTrue(
+                court.facts_admitted(claimant_fact=True, contradicted=False)
+            )
+
+    def test_postponement_cannot_certify_a_renewed_notice(self) -> None:
+        court = after_reopening(
+            forecast(4, 6),
+            Event31(
+                kind=Kind.POSTPONE, at=day(5), hearing=day(55), text="Report"
+            ),
+            order(7),
+        )
+        court.advance(day(5))
+        self.assertFalse(court.status(CITY).renewed_notice)
+        with self.assertRaises(ValueError):
+            court.advance(day(7))
+
 
 if __name__ == "__main__":
     unittest.main()

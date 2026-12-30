@@ -1,4 +1,4 @@
-"""Private trial controller for an ordinary winter administrative hearing.
+"""Private trial controller for an administrative hearing.
 
 Only the serialized view of an authenticated side crosses the runner boundary.
 A filing digest commits to the entire authorized bundle, including attachments.
@@ -9,6 +9,7 @@ import calendar
 import re
 from datetime import datetime, timedelta
 from enum import StrEnum
+from typing import Literal
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
@@ -34,6 +35,7 @@ class Kind(StrEnum):
     REOPEN = "reopen"
     HEARING = "hearing"
     ISSUE = "issue"
+    INFORMATION = "information"
 
 
 class _Wire(BaseModel):
@@ -54,12 +56,26 @@ class Act(_Wire):
 
 
 class Event(Act):
-    """Private instruction. Warnings attest to the requisite statutory notices."""
+    """Private controller attestation, never inferred from prose or file names.
+
+    FORECAST denotes formal R.611-11-1 information in a case ready for judgment.
+    A qualified reminder additionally needs both certified reproduction receipts.
+    An unclassified submission cannot establish the absence of a defence brief.
+    """
 
     text: str = Field(
         default="Accusé de réception du dépôt.", min_length=1, max_length=8192
     )
     warnings: bool = False
+    brief: bool | None = None
+    reproduced: tuple[
+        Literal["R613-1.3", "R613-2.3", "R731-3", "R732-1-1"], ...
+    ] = ()
+    rapporteur_access: str | None = Field(
+        default=None, min_length=1, max_length=512
+    )
+    force_majeure: bool = False
+    urgent_decision: bool = False
     unavailable: bool = False
     material: bool = False
 
@@ -123,6 +139,14 @@ class Court:
         self._served: set[str] = set()
         self._review_required: set[str] = set()
         self._warned: dict[tuple[Side, str], datetime] = {}
+        self._windows: dict[tuple[Side, str], datetime] = {}
+        self._brief_requests: dict[tuple[Side, str], bool | None] = {}
+        self._notices: dict[tuple[Side, str], datetime] = {}
+        self._extended: set[tuple[Side, str]] = set()
+        self._possible_defence: set[str] = set()
+        self._urgent = False
+        self._hearing_complete = False
+        self._renewal_required = False
         self._forecast: datetime | None = None
         self._hearing: datetime | None = None
         self._possible: datetime | None = None
@@ -184,8 +208,12 @@ class Court:
         _check(re.fullmatch("[0-9a-f]{64}", digest) is not None)
         self._documents[side][name] = digest
         self._filings[name] = side
-        self._deadlines[side].pop(name, None)
-        self._warned.pop((side, name), None)
+        key = side, name
+        if side == Side.CITY and slot.brief is not False:
+            self._possible_defence.add(name)
+        if self._brief_requests.get(key) is not True or slot.brief is not False:
+            self._deadlines[side].pop(name, None)
+            self._warned.pop(key, None)
         if self._closed is not None:
             self._late.add(name)
             if self.must_reopen(
@@ -199,6 +227,52 @@ class Court:
         )
 
         self._pending = None
+
+    def hearing_notice_complete(self) -> bool:
+        """Check R.711-2 reproduction attestations separately from calendar replay."""
+        return self._hearing is not None and self._hearing_complete
+
+    def facts_admitted(
+        self, *, claimant_fact: bool, contradicted: bool
+    ) -> bool:
+        """R.612-6 applies only to the independently reviewed claimant fact.
+
+        Isolated exhibits do not constitute a defence brief. A late submission
+        stays outside the debate until reopening and communication (CE 364637).
+        """
+        if (
+            self._closed is None
+            or self._review_required
+            or claimant_fact is not True
+            or contradicted is not False
+        ):
+            return False
+        if any(
+            name not in self._late or name in self._served
+            for name in self._possible_defence
+        ):
+            return False
+        return any(
+            side == Side.CITY and due < self._closed
+            for (side, _), due in self._notices.items()
+        )
+
+    def finish_urgent_hearing(
+        self, *, represented: bool, oral_observations_completed: bool
+    ) -> None:
+        """Record actual oral completion or a call with all parties absent."""
+        _check(
+            self._urgent
+            and self._hearing is not None
+            and self._now >= self._hearing
+            and not self._ordered
+            and self._closed is None
+            and type(represented) is bool
+            and represented is oral_observations_completed
+            and not self._review_required
+        )
+        self._close = self._now
+        self._tick(self._now)
 
     def must_reopen(
         self, name: str, *, unavailable: bool, material: bool
@@ -254,11 +328,32 @@ class Court:
                 self._schedule(event)
             case Kind.ORDER | Kind.HEARING:
                 self._set_closure(event)
+                if event.kind == Kind.HEARING:
+                    details = [act.text]
+                    if self._urgent:
+                        details.append(
+                            "Urgence. Décision expresse du président de la formation de jugement réduisant le délai de convocation à deux jours."
+                        )
+                    elif event.due is not None:
+                        details.append(
+                            "L’instruction est close dès émission du présent avis."
+                        )
+                    elif not self._ordered:
+                        details.append(
+                            "L’instruction sera close trois jours francs avant l’audience."
+                        )
+                    if event.rapporteur_access:
+                        details.append(
+                            f"Accès au sens des conclusions du rapporteur public ou à la dispense ∶ {event.rapporteur_access}."
+                        )
+                    act = act.model_copy(update={"text": " ".join(details)})
             case Kind.REOPEN:
                 _check(self._closed is not None)
                 self._review_required.update(self._late - self._served)
                 self._closed = self._close = self._possible = None
                 self._ordered = False
+                self._warned.clear()
+                self._renewal_required = True
             case _:
                 raise ValueError("Closure must follow a judicial act")
         self._both(act)
@@ -276,17 +371,58 @@ class Court:
             return
         if side is None or self._closed is not None:
             raise ValueError("Invalid addressee or closed inquiry")
+        key = side, event.name
         deadlines = self._deadlines[side]
         if event.kind == Kind.REMINDER:
-            _check(event.name in deadlines and deadlines[event.name] < event.at)
-            self._warned.pop((side, event.name), None)
-            if event.hearing is not None and event.warnings:
-                _check(event.hearing > due)
-                self._warned[side, event.name] = due
+            _check(
+                event.name in deadlines
+                and deadlines[event.name] < event.at
+                and event.brief is not False
+            )
+            _check(
+                key in self._brief_requests
+                and self._brief_requests[key] is not False
+            )
+            _check(
+                event.force_majeure == (key in self._notices)
+                and key not in self._extended
+            )
+            self._remind(event, side, due)
         else:
             _check(event.name not in deadlines)
+            self._brief_requests[key] = event.brief
+        self._windows[key] = due
         deadlines[event.name] = due
         self._journal[side].append(act)
+
+    def _remind(self, event: Event, side: Side, due: datetime) -> None:
+        """An ordinary reminder neither forecasts nor qualifies immediate closure."""
+        key = side, event.name
+        when = event.hearing
+        if when is not None:
+            _check(
+                when > due
+                and self._brief_requests[key] is True
+                and event.warnings
+                and sorted(event.reproduced) == ["R613-1.3", "R613-2.3"]
+            )
+            other = Side.CITY if side == Side.CLAIMANT else Side.CLAIMANT
+            self._journal[other].append(
+                Act(
+                    kind=Kind.INFORMATION,
+                    at=event.at,
+                    hearing=when,
+                    text=f"Mise en demeure de produire un mémoire avant le {due.isoformat()}. Audience envisagée le {when.isoformat()}. En cas de dépassement de plus d’un mois, clôture possible dès émission de l’ordonnance ou de l’avis d’audience. Cette information ne vaut pas convocation.",
+                )
+            )
+            self._warned[key] = due
+        else:
+            _check(not event.reproduced)
+            self._warned.pop(key, None)
+        if self._brief_requests[key] is True:
+            self._notices[key] = due
+        if event.force_majeure:
+            self._extended.add(key)
 
     def _schedule(self, event: Event) -> None:
         hearing = event.hearing
@@ -299,26 +435,36 @@ class Court:
                 and event.at < event.possible_at < hearing
             )
         else:
+            _check(event.possible_at is None)
             previous = self._hearing or self._forecast
             _check(previous is not None and hearing > previous)
             self._hearing = None
+            self._urgent = False
             if self._closed is None and not self._ordered:
                 self._close = None
         self._forecast = hearing
         self._possible = event.possible_at
 
     def _check_immediate(self, at: datetime) -> None:
-        elapsed = self._possible is not None and at > self._possible
+        # CE 494744, points 3 and 4. Filing ahead of time does not shorten a window.
+        _check(all(at > due for due in self._windows.values()))
+        elapsed = self._possible is not None and at >= self._possible
         overdue = any(at > _month_later(due) for due in self._warned.values())
-        _check(elapsed or overdue)
+        _check(elapsed or (overdue and not self._renewal_required))
 
     def _set_closure(self, event: Event) -> None:
         _check(not self._review_required)
         if event.kind == Kind.HEARING:
             hearing = event.hearing
-            if hearing is None or hearing - event.at < timedelta(days=7):
-                raise ValueError("Insufficient notice for an ordinary hearing")
-            if event.due is not None:
+            minimum = 2 if event.urgent_decision else 7
+            if hearing is None or hearing - event.at < timedelta(days=minimum):
+                raise ValueError("Insufficient hearing notice")
+            if event.urgent_decision:
+                _check(event.due is None)
+                if not self._ordered:
+                    _check(self._closed is None)
+                    self._close = None
+            elif event.due is not None:
                 _check(
                     event.due == event.at
                     and self._closed is None
@@ -330,6 +476,12 @@ class Court:
                 self._close = hearing.replace(
                     hour=0, minute=0, second=0, microsecond=0
                 ) - timedelta(days=3)
+            self._urgent = event.urgent_decision
+            self._hearing_complete = bool(
+                event.rapporteur_access
+                and event.rapporteur_access.strip()
+                and sorted(event.reproduced) == ["R731-3", "R732-1-1"]
+            )
             self._hearing = hearing
             return
         _check(self._closed is None and not self._ordered)
