@@ -20,9 +20,7 @@ _TABLE = TypeAdapter(dict[str, object])
 
 
 def _arms(*rows: Record) -> dict[str, list[Record]]:
-    return {
-        name: list(rows) for name in (*NAMES, "selective", "flat_fallback")
-    }
+    return {name: list(rows) for name in (*NAMES, "selective", "flat_fallback")}
 
 
 def _read(result: dict[str, object], *keys: str) -> object:

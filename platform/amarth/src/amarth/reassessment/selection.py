@@ -169,9 +169,7 @@ def _read(
     authorize(authority, scope, method.name, Action.READ)
     result = source.analyze(scope, method)
     require_exact_type(result, Analysis)
-    return result, validate_evidence(
-        scope, method.name, result.evidence, prior
-    )
+    return result, validate_evidence(scope, method.name, result.evidence, prior)
 
 
 def investigate(

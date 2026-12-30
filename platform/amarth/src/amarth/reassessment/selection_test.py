@@ -83,8 +83,7 @@ def _policy(gain: float) -> Calibration:
         _BASE,
         (_ROUTE,),
         tuple(
-            Observation(_sha(str(i)), True, ((gain, gain),))
-            for i in range(120)
+            Observation(_sha(str(i)), True, ((gain, gain),)) for i in range(120)
         ),
     )
 
@@ -268,9 +267,7 @@ class SelectionTest(unittest.TestCase):
             Observation(_sha(str(i)), False, ((0.8, 0.5), (0.7, 0.6)), True)
             for i in range(120)
         )
-        policy = calibrate(
-            _SCOPE, _sha("domain"), _BASE, (_ROUTE, cheap), rows
-        )
+        policy = calibrate(_SCOPE, _sha("domain"), _BASE, (_ROUTE, cheap), rows)
         for supported in (True, False):
             for shifted in (True, False):
                 expected = cheap if shifted and not supported else None

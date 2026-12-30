@@ -90,9 +90,7 @@ class ReviewMetricsTest(unittest.TestCase):
             _row(0, 0.0),
             replace(_row(1, -1.0), scores=(1.0, 0.0)),
         ]
-        result = evaluate(
-            {"B": prior, "S": chosen}, baseline="B", selected="S"
-        )
+        result = evaluate({"B": prior, "S": chosen}, baseline="B", selected="S")
         pair = _TABLE.validate_python(_read(result, "comparisons", "B"))
         for key, expected in {
             "initially_correct": 2,
@@ -124,9 +122,7 @@ class ReviewMetricsTest(unittest.TestCase):
     def test_nonfinite_and_empty_support(self) -> None:
         prior = [_row(0, nan), _row(1, None), _row(-1, inf)]
         chosen = [_row(0, None), _row(1, 0.5), _row(-1, -0.5)]
-        result = evaluate(
-            {"B": prior, "S": chosen}, baseline="B", selected="S"
-        )
+        result = evaluate({"B": prior, "S": chosen}, baseline="B", selected="S")
         json.dumps(result, allow_nan=False)
         pair = _TABLE.validate_python(_read(result, "comparisons", "B"))
         self.assertEqual(pair["common_answers"], 0)

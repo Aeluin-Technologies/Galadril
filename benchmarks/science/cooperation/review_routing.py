@@ -36,9 +36,7 @@ _METHODS = tuple(
 _DOMAIN = sha256(
     b"amarth/reassessment/v1/slip/validation/dowhy-0.14"
 ).hexdigest()
-_TEMPLATE = Scope(
-    "public-fixture", "calibration", "allocation-ate", 1, _DOMAIN
-)
+_TEMPLATE = Scope("public-fixture", "calibration", "allocation-ate", 1, _DOMAIN)
 
 
 class _Contrast(BaseModel):

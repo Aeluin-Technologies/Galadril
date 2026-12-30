@@ -107,15 +107,11 @@ def _grade(
         "charged_components_ns": {
             k: {**percentiles(v), "sum": sum(v)} for k, v in costs.items()
         },
-        "shared_context_ns": sum(
-            panel.costs["context"] for panel, _ in panels
-        ),
+        "shared_context_ns": sum(panel.costs["context"] for panel, _ in panels),
     }
 
 
-def analyze(
-    panels: tuple[Pair, ...], policy: Calibration
-) -> dict[str, object]:
+def analyze(panels: tuple[Pair, ...], policy: Calibration) -> dict[str, object]:
     """Seal the realized calls before grading the held-out public sample."""
     traces, resources = _seal(panels, policy)
     return {**_grade(panels, traces), "replay": resources}

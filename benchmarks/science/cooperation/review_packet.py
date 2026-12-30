@@ -78,9 +78,7 @@ class Review(_Record):
     challenged: bool
     layout: _Bit
     audits: tuple[_Audit, _Audit]
-    responses: Annotated[
-        tuple[float, ...], Field(min_length=24, max_length=24)
-    ]
+    responses: Annotated[tuple[float, ...], Field(min_length=24, max_length=24)]
     scores: dict[
         str,
         Annotated[

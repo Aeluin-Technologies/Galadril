@@ -17,8 +17,7 @@ def _roster(start: int) -> tuple[Row, ...]:
         return Pair(f"{i:064x}", (0, 0, 0), (0, 0, 0, 0))
 
     return tuple(
-        (pair(i), pair(i + 1), pair(i + 2))
-        for i in range(start, start + 72, 3)
+        (pair(i), pair(i + 1), pair(i + 2)) for i in range(start, start + 72, 3)
     )
 
 

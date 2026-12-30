@@ -60,9 +60,7 @@ def fixture(offset: int = 0) -> tuple[bytes, bytes]:
         source = sha256(f"source:{i}".encode()).hexdigest().encode()
         trial = sha256(f"trial:{i}".encode()).hexdigest().encode()
         reviews.extend(review.replace(b"SOURCE", source))
-        grades.extend(
-            grade.replace(b"SOURCE", source).replace(b"TRIAL", trial)
-        )
+        grades.extend(grade.replace(b"SOURCE", source).replace(b"TRIAL", trial))
     return bytes(reviews), bytes(grades)
 
 
