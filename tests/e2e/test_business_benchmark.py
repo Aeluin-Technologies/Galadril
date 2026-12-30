@@ -700,6 +700,27 @@ class BenchmarkContracts(unittest.IsolatedAsyncioTestCase):
                 '{"ranking":[],"events":[],"grade":1}'
             )
 
+    def test_writing_directory_requires_visible_evidence_links(self) -> None:
+        from business_references import writing_directory
+
+        aliases = {"M01": "first", "D01": "second", "M02": "unseen"}
+        links = {
+            "active": {"first", "second"},
+            "unread": {"unseen"},
+            "foreign": {"outside"},
+            "empty": set(),
+        }
+        directory = writing_directory(links, aliases, {"D01", "M01", "M03"})
+        self.assertEqual(directory, {"active": ["D01", "M01"]})
+        self.assertEqual(writing_directory(links, aliases, set()), {})
+        self.assertEqual(links["unread"], {"unseen"})
+        with self.assertRaises(ValueError):
+            writing_directory(links, {"M01": "first", "M02": "first"}, {"M01"})
+        with self.assertRaises(ValueError):
+            writing_directory(
+                links, {"private-name": "first"}, {"private-name"}
+            )
+
     def test_valdorne_requests_only_the_specialists_for_the_phase(self) -> None:
         from valdorne_inputs import specialist_skills
 

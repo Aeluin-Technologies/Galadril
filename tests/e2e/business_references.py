@@ -6,6 +6,31 @@ from typing import TypeIs
 _REFERENCE = re.compile(r"(?<!\w)[MD][0-9]{2,3}(?!\w)", re.IGNORECASE)
 
 
+def writing_directory(
+    source_sets: dict[str, set[str]],
+    aliases: dict[str, str],
+    delivered: set[str],
+) -> dict[str, list[str]]:
+    """Project verified authority links using only delivered, local aliases.
+
+    The caller must reauthorize the working graph immediately before use.
+    A lead or a supplemental match cannot grant a link to a research note.
+    """
+    if len(set(aliases.values())) != len(aliases) or any(
+        not re.fullmatch(r"[MD][0-9]{2,3}", key) for key in aliases
+    ):
+        raise ValueError("Invalid local evidence directory")
+    visible = {
+        file: alias for alias, file in aliases.items() if alias in delivered
+    }
+    directory: dict[str, list[str]] = {}
+    for authority, files in source_sets.items():
+        matches = sorted(visible[file] for file in files if file in visible)
+        if matches:
+            directory[authority] = matches
+    return directory
+
+
 def _record(value: object) -> TypeIs[dict[str, object]]:
     return isinstance(value, dict)
 
