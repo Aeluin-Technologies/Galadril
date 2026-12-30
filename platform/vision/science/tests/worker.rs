@@ -170,30 +170,28 @@ async fn verify_committed(
     Ok(())
 }
 
-#[tokio::test]
-async fn recover_pending_checkpoint_and_completed_study() -> Result<()> {
-    let (old, new) = dossiers().await?;
-    let (db, options) = start().await?;
-    let mut conn = connect(&options).await?;
-    sqlx::raw_sql(include_str!("../../../eskg/postgres/schema.sql"))
-        .execute(&mut conn)
-        .await?;
-    sqlx::raw_sql(include_str!("../binding.sql"))
-        .execute(&mut conn)
-        .await?;
+// Use the address that the fixture verified, including any port remapped
+// when the database restarted.
+async fn recovery_ledger(
+    options: &sqlx::postgres::PgConnectOptions,
+    connections: u32,
+    duration: LeaseDuration,
+) -> Result<PostgresExecutionLedger> {
     let url = format!(
         "postgres://galadril_app:vision_contract@{}:{}/galadril_dev",
-        db.get_host().await?,
+        options.get_host(),
         options.get_port()
     );
-    const { assert!(CLAIM_LIFETIME.as_secs() > CONTENDER_BUDGET.as_secs()) };
-    let duration = LeaseDuration::new(CLAIM_LIFETIME)?;
-    let ledger = PostgresExecutionLedger::connect(
+    Ok(PostgresExecutionLedger::connect(
         &url,
-        NonZeroU32::new(2).ok_or(Refused)?,
+        NonZeroU32::new(connections).ok_or(Refused)?,
         duration,
     )
-    .await?;
+    .await?)
+}
+
+fn causal_execution()
+-> Result<(PublicationCatalog, ScientificBinding, ExecutionCommand)> {
     let event = input("oats", "authorized")?;
     let id = event.identity().clone();
     let pipeline = json!({"sources":[{"id":"trial","topic":"raw","schema_path":"trial.avsc"}],
@@ -218,6 +216,110 @@ async fn recover_pending_checkpoint_and_completed_study() -> Result<()> {
         0,
     )?
     .with_sink_scope(ADMISSION, event.payload())?;
+    Ok((catalog, binding, execution))
+}
+
+// Lose the first checkpoint acknowledgement. Only one contender may stage.
+async fn interrupt_checkpoint(
+    worker: &RecoveryWorker<'_, Owner>,
+    gate: &Gateway,
+) -> Result<()> {
+    let recover = |event| worker.handle(event, GolPublicationGate::new(gate));
+    gate.fail_issue.store(true, Ordering::SeqCst);
+    let first_input = input("oats", "authorized")?;
+    let second_input = input("oats", "authorized")?;
+    let (first_try, competitor) =
+        tokio::time::timeout(CONTENDER_BUDGET, async {
+            tokio::join!(recover(first_input), async {
+                gate.issuing.notified().await;
+                let other = recover(second_input).await;
+                gate.interrupt.notify_one();
+                other
+            })
+        })
+        .await?;
+    ensure!(first_try.is_err() && competitor.is_err());
+    ensure!(
+        !gate.fail_issue.load(Ordering::SeqCst),
+        "issuer was not reached: {first_try:?} {competitor:?}"
+    );
+    ensure!(gate.issued.lock().map_err(|_| Refused)?.len() == 1);
+    Ok(())
+}
+
+// Construct the command before checking a refusal. A malformed fixture must
+// fail the test, even when the worker is expected to reject the request.
+async fn verify_denials(
+    worker: &RecoveryWorker<'_, Owner>,
+    gate: &Gateway,
+    owner: &Owner,
+    conn: &mut sqlx::PgConnection,
+    execution: &ExecutionCommand,
+) -> Result<()> {
+    let recover = |event| worker.handle(event, GolPublicationGate::new(gate));
+    let prepared = expired(conn, execution).await?.ok_or(Refused)?;
+    owner.deny_commit.store(true, Ordering::SeqCst);
+    ensure!(recover(input("oats", "authorized")?).await.is_err());
+    ensure!(!owner.deny_commit.load(Ordering::SeqCst));
+    ensure!(expired(conn, execution).await?.as_ref() == Some(&prepared));
+    owner.deny_send.store(true, Ordering::SeqCst);
+    ensure!(recover(input("oats", "authorized")?).await.is_err());
+    ensure!(
+        !owner.deny_send.load(Ordering::SeqCst),
+        "recovery stopped before the result authorization"
+    );
+    verify_committed(conn, execution, &prepared).await
+}
+
+async fn verify_replay(
+    worker: &RecoveryWorker<'_, Owner>,
+    gate: &Gateway,
+    owner: &Owner,
+) -> Result<()> {
+    let recover = |event| worker.handle(event, GolPublicationGate::new(gate));
+    // Interrupt only the lineage following a verified result. An earlier
+    // running event cannot consume the refusal or count as a terminal check.
+    ensure!(!owner.result_checked.load(Ordering::SeqCst));
+    ensure!(owner.terminal_checks.load(Ordering::SeqCst) == 0);
+    ensure!(gate.issued.lock().map_err(|_| Refused)?.len() == 3);
+    gate.restored.store(false, Ordering::SeqCst);
+    owner.deny_terminal.store(true, Ordering::SeqCst);
+    ensure!(recover(input("oats", "authorized")?).await.is_err());
+    ensure!(gate.restored.swap(false, Ordering::SeqCst));
+    ensure!(!owner.deny_terminal.load(Ordering::SeqCst));
+    ensure!(owner.terminal_checks.load(Ordering::SeqCst) == 1);
+
+    ensure!(
+        recover(input("oats", "authorized")?).await? ==
+            DeliveryOutcome::Replayed
+    );
+    ensure!(gate.restored.load(Ordering::SeqCst));
+    ensure!(owner.terminal_checks.load(Ordering::SeqCst) == 2);
+    {
+        let issued = gate.issued.lock().map_err(|_| Refused)?;
+        ensure!(
+            issued.len() == 3 &&
+                issued.windows(2).all(|pair| pair.first() == pair.last())
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn recover_pending_checkpoint_and_completed_study() -> Result<()> {
+    let (old, new) = dossiers().await?;
+    let (db, options) = start().await?;
+    let mut conn = connect(&options).await?;
+    sqlx::raw_sql(include_str!("../../../eskg/postgres/schema.sql"))
+        .execute(&mut conn)
+        .await?;
+    sqlx::raw_sql(include_str!("../binding.sql"))
+        .execute(&mut conn)
+        .await?;
+    const { assert!(CLAIM_LIFETIME.as_secs() > CONTENDER_BUDGET.as_secs()) };
+    let duration = LeaseDuration::new(CLAIM_LIFETIME)?;
+    let ledger = recovery_ledger(&options, 2, duration).await?;
+    let (catalog, binding, execution) = causal_execution()?;
     let Claim::Acquired(lease) = ledger.claim_execution(&execution).await?
     else {
         anyhow::bail!("claim")
@@ -238,27 +340,8 @@ async fn recover_pending_checkpoint_and_completed_study() -> Result<()> {
     ensure!(recover(input("oats", "foreign")?).await.is_err());
     ensure!(ledger.effect_result(&lease).await.is_err());
 
-    // Lose the first checkpoint acknowledgement. Only one contender may stage.
     ensure!(expired(&mut conn, &execution).await?.is_none());
-    gate.fail_issue.store(true, Ordering::SeqCst);
-    let first_input = input("oats", "authorized")?;
-    let second_input = input("oats", "authorized")?;
-    let (first_try, competitor) =
-        tokio::time::timeout(CONTENDER_BUDGET, async {
-            tokio::join!(recover(first_input), async {
-                gate.issuing.notified().await;
-                let other = recover(second_input).await;
-                gate.interrupt.notify_one();
-                other
-            })
-        })
-        .await?;
-    ensure!(first_try.is_err() && competitor.is_err());
-    ensure!(
-        !gate.fail_issue.load(Ordering::SeqCst),
-        "issuer was not reached: {first_try:?} {competitor:?}"
-    );
-    ensure!(gate.issued.lock().map_err(|_| Refused)?.len() == 1);
+    interrupt_checkpoint(&worker, &gate).await?;
     ensure!(ledger.claim_execution(&execution).await.is_err());
     ledger.close().await;
     drop(conn);
@@ -266,61 +349,10 @@ async fn recover_pending_checkpoint_and_completed_study() -> Result<()> {
     let worker = RecoveryWorker::new(
         &study, pin, &options, &catalog, &binding, duration,
     );
-    let recover = || async {
-        Ok::<_, anyhow::Error>(
-            worker
-                .handle(
-                    input("oats", "authorized")?,
-                    GolPublicationGate::new(&gate),
-                )
-                .await?,
-        )
-    };
     let mut conn = connect(&options).await?;
-    let prepared = expired(&mut conn, &execution).await?.ok_or(Refused)?;
-    owner.deny_commit.store(true, Ordering::SeqCst);
-    ensure!(recover().await.is_err());
-    ensure!(!owner.deny_commit.load(Ordering::SeqCst));
-    ensure!(expired(&mut conn, &execution).await?.as_ref() == Some(&prepared));
-    owner.deny_send.store(true, Ordering::SeqCst);
-    ensure!(recover().await.is_err());
-    ensure!(
-        !owner.deny_send.load(Ordering::SeqCst),
-        "recovery stopped before the result authorization"
-    );
-    verify_committed(&mut conn, &execution, &prepared).await?;
-    // Interrupt only the lineage following a verified result. An earlier
-    // running event cannot consume the refusal or count as a terminal check.
-    ensure!(!owner.result_checked.load(Ordering::SeqCst));
-    ensure!(owner.terminal_checks.load(Ordering::SeqCst) == 0);
-    ensure!(gate.issued.lock().map_err(|_| Refused)?.len() == 3);
-    gate.restored.store(false, Ordering::SeqCst);
-    owner.deny_terminal.store(true, Ordering::SeqCst);
-    ensure!(recover().await.is_err());
-    ensure!(gate.restored.swap(false, Ordering::SeqCst));
-    ensure!(!owner.deny_terminal.load(Ordering::SeqCst));
-    ensure!(owner.terminal_checks.load(Ordering::SeqCst) == 1);
-
-    ensure!(recover().await? == DeliveryOutcome::Replayed);
-    ensure!(gate.restored.load(Ordering::SeqCst));
-    ensure!(owner.terminal_checks.load(Ordering::SeqCst) == 2);
-    {
-        let issued = gate.issued.lock().map_err(|_| Refused)?;
-        ensure!(
-            issued.len() == 3 &&
-                issued.windows(2).all(|pair| pair.first() == pair.last())
-        );
-    }
-    let fresh = PostgresExecutionLedger::connect(
-        &format!(
-            "postgres://galadril_app:vision_contract@{}:{}/galadril_dev",
-            db.get_host().await?,
-            options.get_port()
-        ),
-        NonZeroU32::new(1).ok_or(Refused)?,
-        duration,
-    )
-    .await?;
+    verify_denials(&worker, &gate, &owner, &mut conn, &execution).await?;
+    verify_replay(&worker, &gate, &owner).await?;
+    let fresh = recovery_ledger(&options, 1, duration).await?;
     ensure!(fresh.lookup_completed(&execution).await?.is_none());
     ensure!(fresh.claim_execution(&execution).await.is_err());
     let successor = claim(&fresh, 15).await?;
@@ -328,13 +360,14 @@ async fn recover_pending_checkpoint_and_completed_study() -> Result<()> {
     let update =
         Study::bind(&owner, &new, &second, successor.command(), CACHE)?;
     let at = update.record(connect(&options).await?).await?;
+    let retry = |event| worker.handle(event, GolPublicationGate::new(&gate));
     gate.restored.store(false, Ordering::SeqCst);
-    ensure!(recover().await.is_err());
+    ensure!(retry(input("oats", "authorized")?).await.is_err());
     let next = update
         .activate(connect(&options).await?, &successor, &new.candidate(at))
         .await?;
     ensure!(next.position == pin.position + 1);
-    ensure!(recover().await.is_err());
+    ensure!(retry(input("oats", "authorized")?).await.is_err());
     ensure!(!gate.restored.load(Ordering::SeqCst));
     println!(
         "WORKER_RECOVERY contenders=2 checkpoint_calls=3 distinct_wires=1 wal_restarts=1 stale_refusals=2"
