@@ -21,7 +21,7 @@ test("capture the installed ontology and authenticated trial", async ({
   await page.screenshot({ path: `/tmp/results/${trial}-pengolo.png` });
   await page.goto("/ontology");
   await expect(
-    page.getByText(/Legal case foundations|law\.socle/).first(),
+    page.getByText(/Legal case foundations|law\.core/).first(),
   ).toBeVisible();
   await page.screenshot({ path: `/tmp/results/${trial}-studio.png` });
 });

@@ -43,12 +43,86 @@ generation supplies a schema in the prompt and validates the reply at the
 consumer. Provider failures never select a different deployment. Scribe
 returns a completed text turn only after Gateway revalidates the receipt.
 
-The deployed alias accepts plain text and schema-guided generation. It
-rejects native tools, attachments, specialist teams, research workflows and
-reasoning controls before provider dispatch. The harness documentation
-below describes those facilities for adapters that implement them. Direct
+The deployed alias accepts plain text and schema-guided generation.
+Ordinary chat rejects native tools, attachments, specialist teams, research
+workflows and reasoning controls before provider dispatch. An explicitly
+selected server-directed workflow can orchestrate isolated text calls
+under the restrictions below. Direct
 OpenAI, personal account and vLLM constructors belong to test-only targets.
 An account quota event cannot trigger a billed request through this alias.
+
+## Server-directed workflows
+
+The native harness accepts a selected registered workflow, a compatible team
+and the host's execution context. A trusted driver schedules immutable task
+specifications. Scheduling dependencies do not release reports. Only explicit
+input IDs do. A sealed task accepts published drafts and a subset of the
+attachment indices authorized by Gateway. It receives fresh dependencies
+without a delegation token, web access, plugin toolsets, callbacks, history or
+a role directory. Its sole native tool pages its released drafts. Public
+sources for these reviewers must be included in the release. The owner can
+still retrieve their own archived reports through Gateway reauthorization.
+
+The driver must select and sanitize the communicated draft. The server
+rejects recognizable vault handles (including canonical v4 UUIDs), attachment
+locators, known credentials and copied lines from unshared text attachments,
+including historical ones. Line matching ignores case and whitespace and
+requires word boundaries for fragments shorter than six characters.
+These checks cannot classify paraphrases or guarantee semantic redaction.
+Use public exhibit labels. Never include private analysis in a released draft.
+
+Replay binds the library and web search grants to the task fingerprint.
+A batch restores all its child checkpoints and their consumption before
+reserving fresh capacity, even if an earlier child was interrupted.
+
+A dedicated task with role `pdf-review` requires exactly one authorized PDF.
+The graph reports `pdf_review_mode(index)` as `document`, `projected_text`
+or `unavailable`. Storage pins are verified before delivery. A protected
+context supplies only anonymized text and keeps the original digest for
+checkpoint identity. Visual checks, metadata and signature fields require
+separate verification. A claimed MIME type on ordinary text grants no PDF
+review. Neither review mode grants research or file tools.
+
+### Explicit Registry text workflow
+
+The authenticated `sendPengolo` mutation can request an installed text
+driver through the existing Gateway-owned `POST /generations` path. Select
+`modelAlias=registry`, `executionMode=research`, an authorized project with
+a registered pseudonymized context, and exactly one official specialist ID
+from `pengoloAgents`. Start a new conversation with a pseudonymized prompt.
+The caller must supply the driver's required parameters in that text.
+No prior chat, recovery source, files, web, library, custom instructions,
+plugin root or memory can accompany the request.
+
+The plugin must opt in on its installed `WorkflowToolset` by declaring a
+`text_workflow_skill` and an asynchronous `run_text_workflow(graph, prompt)`
+returning only the public text. Its specialist must require that plugin's
+single workflow algorithm and only mediated MCP dependencies. MCP authority
+is unavailable to the driver. Ordinary Registry chat and `/runs` retain
+their text-only restrictions. Disabling `workflow_delegation` disables the
+driver. The Gateway stores a fingerprint of tenant, generation, context,
+official skill and prompt. Scribe checks that fingerprint against live
+Gateway authorization before inference and again before publishing.
+The capability allows only the control read and scoped task checkpoints.
+
+Trusted in-process callers can also use `registry_workflow(runtime, request)`
+under a verified model tenant. The caller must already own the generation
+and join all children before leaving this asynchronous context. The
+adapter never sends those capabilities to the model. It rejects attachments,
+external research, conversation history and native tool calls. Each task is a
+single text completion through the admitted Registry slot. Inputs are split
+into messages of at most 16,384 characters without summarization. The adapter
+budgets input bytes plus message overhead and the full output allowance.
+It rejects monetary limits because this slot returns no billing evidence.
+A text-only result cannot certify unavailable sources, exhibits or a PDF.
+
+Gateway owns generation state. Replaying a task requires the same task,
+released inputs, registered instructions, admitted evidence and execution
+scope. Interrupted work retains consumption. Scope fingerprints from earlier
+server versions lack those pins and require a new revision. Historical
+checkpoints stay intact. The broker and state transports are exercised with
+synthetic HTTP responses in `//machine-learning/scribe/tests:registry_workflow_test`.
+This test provides no evidence of tenant activation or live model quality.
 
 ## Tools and data access
 
@@ -347,8 +421,9 @@ document warning. The source remains available for a later authorized retry.
 Private pseudonymization runs before any model transfer. A provider key,
 model cache or installed wheel cannot authorize a model call.
 
-The alias works with plain text chat. Tool calls, attachments, research
-workflows and reasoning controls are unsupported. Scribe emits the complete
+The alias accepts text completions. It cannot call tools, open attachments
+or select reasoning controls. The [explicit text workflow](#explicit-registry-text-workflow)
+schedules individual completions on the host. Scribe emits the complete
 answer after verifying the execution receipt. Choose an output budget that
 leaves room for input and system instructions within the deployment context.
 The provider, endpoint and authentication remain outside this alias.

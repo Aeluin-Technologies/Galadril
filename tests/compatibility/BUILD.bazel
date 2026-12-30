@@ -46,7 +46,7 @@ py_test(
     for name, deps in {
         "law": [],
         "contentieux_judiciaire": [":law"],
-        "recours_contentieux_administratif": [
+        "contentieux_administratif": [
             ":law",
             "//platform/plugin_clients:mcp",
             "//platform/plugin_sdk:scribe",
@@ -81,10 +81,10 @@ py_library(
     testonly = True,
     deps = [
         ":contentieux_judiciaire",
-        ":recours_contentieux_administratif",
+        ":contentieux_administratif",
         ":utils",
         "//platform/plugin_runtime",
         "//platform/plugin_runtime:telemetry",
     ],
-    visibility = ["//tests/e2e:__pkg__", "//tests/e2e/law_document:__pkg__", "//build/quality:__pkg__"],
+    visibility = ["//tests/e2e:__pkg__", "//tests/e2e/law_document:__pkg__", "//tests/e2e/cabinet:__pkg__", "//build/quality:__pkg__"],
 )

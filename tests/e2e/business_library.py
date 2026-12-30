@@ -19,7 +19,7 @@ from business_retrieval import (
 )
 from clients import GatewayClient, GraphQLOperationError
 from evidence_budget import EvidenceBudget
-from galadril_plugins.recours_contentieux_administratif.litigation.research_graph import (
+from galadril_plugins.contentieux_administratif.litigation.research_graph import (
     ReadingPort,
     WorkingRecord,
 )

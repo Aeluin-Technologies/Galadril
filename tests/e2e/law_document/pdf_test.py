@@ -2,10 +2,12 @@
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import unicodedata
 from pathlib import Path
 
 import pypdfium2 as pdfium
@@ -22,14 +24,16 @@ def render(
     marker: Path,
     *,
     pleading: dict[str, str] | None = None,
+    profile: bool = False,
+    source: str | None = None,
 ) -> bytes:
     """Stage only public assets and drop to the dedicated production UID."""
     runtime = root / "runtime"
     runtime.mkdir()
     for folder in ("usr/lib", "lib"):
-        source = marker.parent / folder
-        if source.exists():
-            shutil.copytree(source, runtime / folder)
+        runtime_files = marker.parent / folder
+        if runtime_files.exists():
+            shutil.copytree(runtime_files, runtime / folder)
     shutil.copy2(worker, runtime / "compiler-worker")
     shutil.copy2(bundle, runtime / "bundle.ttb")
     binary = root / "compiler"
@@ -40,11 +44,16 @@ def render(
     elif os.getuid() != 1000:
         raise RuntimeError("The native compiler requires UID 1000")
     key = "dossier.json" if pleading is None else "pleadings.json"
+    if profile:
+        key = "recoursadmin.json"
+        if pleading is not None:
+            raise ValueError("Profile templates use server bindings")
+        pleading = {}
     (template,) = (
         item
         for item in PluginRegistry.discover().document_templates()
         if item["key"] == key
-        and item["plugin_id"] == "recours_contentieux_administratif"
+        and item["plugin_id"] == "contentieux_administratif"
     )
     result = subprocess.run(
         [str(binary)],
@@ -52,7 +61,7 @@ def render(
         user=1000 if os.getuid() == 0 else None,
         group=1000 if os.getuid() == 0 else None,
         extra_groups=() if os.getuid() == 0 else None,
-        input=json.dumps([template, pleading]).encode(),
+        input=json.dumps([template, pleading, source]).encode(),
         capture_output=True,
         check=False,
         timeout=100,
@@ -104,6 +113,11 @@ def compile_pleading(variables: dict[str, str], output: Path) -> None:
     inspect_pleading(content, output, variables)
 
 
+def normalized(text: str) -> str:
+    """Unify PDF ligatures, superscript glyphs and line breaks."""
+    return " ".join(unicodedata.normalize("NFKC", text).casefold().split())
+
+
 def inspect_pleading(
     content: bytes, output: Path, variables: dict[str, str]
 ) -> None:
@@ -116,9 +130,9 @@ def inspect_pleading(
         pages: list[str] = []
         for index in range(len(document)):
             page = document[index]
-            text = page.get_textpage().get_text_range().casefold()
-            pages.append(" ".join(text.split()))
-            if "bordereau des pièces" in " ".join(text.split()):
+            text = normalized(page.get_textpage().get_text_range())
+            pages.append(text)
+            if "bordereau des pièces" in text:
                 inventories.append(index)
             if f"{index + 1}/{len(document)}" not in "".join(text.split()):
                 raise ValueError("Unexpected pagination")
@@ -128,66 +142,94 @@ def inspect_pleading(
         if len(inventories) != 1 or inventories[0] == 0:
             raise ValueError("Missing or repeated inventory")
         main = " ".join(pages[: inventories[0]])
-        facts, discussion, relief = (
-            main.find(heading)
-            for heading in (
-                "rappel des faits et de la procédure",
-                "discussion",
-                "par ces motifs",
-            )
-        )
-        if (
-            not (0 <= facts < discussion < relief)
-            or len(main[discussion:relief]) < 40
-        ):
-            raise ValueError("Missing or unordered pleading sections")
-        if "il est demandé au tribunal administratif" not in main[
-            relief:
-        ] and variables["court"].startswith("Tribunal administratif"):
-            raise ValueError("Missing address to the court")
-        intro = variables.get("address_intro", "").casefold()
-        author = main[:facts].partition("contre")[0]
-        if intro and author.count(intro) != 1:
-            raise ValueError("Missing address introduction")
-        if (
-            "sans avocat" in variables.get("quality", "")
-            and "sans avocat" not in author
-        ):
-            raise ValueError("Missing personal appearance")
-        city = variables.get("signature_city", "")
-        prefix = f"Fait à {city} le" if city else "Le"
-        signature = f"{prefix} {variables['document_date']}.".casefold()
-        if signature not in main[relief:] or (
-            not city and "fait à " in main[relief:]
-        ):
-            raise ValueError("Unexpected signing place or date")
-        if "[moyen]" in variables["body"] and (
-            "[moyen]" in main or "1. sur" not in main[discussion:relief]
-        ):
-            raise ValueError("Missing numbered ground")
-        discussion_text = main[discussion:relief]
-        for marker, heading in (
-            ("[recevabilite]", "sur la recevabilité"),
-            ("[externe]", "sur la légalité externe"),
-            ("[interne]", "sur la légalité interne"),
-            ("[accessoires]", "sur les conclusions accessoires"),
-        ):
-            if marker in variables["body"].splitlines() and (
-                heading not in discussion_text or marker in discussion_text
-            ):
-                raise ValueError("Missing discussion heading")
-        if (
-            any(
-                not entry.startswith("0|")
-                for entry in variables["facts"].split("\n\n")
-            )
-            and "pièce n" not in main[facts:discussion]
-        ):
-            raise ValueError("Missing evidence callout")
+        _check_sections(main, variables)
         with (output / "requete.pdf").open("xb") as stream:
             stream.write(content)
     finally:
         document.close()
+
+
+def _check_sections(main: str, variables: dict[str, str]) -> None:
+    facts = main.find("faits et procédure")
+    discussion = main.find("discussion")
+    relief = _closing(main, variables)
+    if (
+        not (0 <= facts < discussion < relief)
+        or len(main[discussion:relief]) < 40
+    ):
+        raise ValueError("Missing or unordered pleading sections")
+    intro = normalized(variables.get("address_intro", ""))
+    author = main[:facts].partition("contre")[0]
+    if intro and author.count(intro) != 1:
+        raise ValueError("Missing address introduction")
+    if (
+        "sans avocat" in variables.get("quality", "")
+        and "sans avocat" not in author
+    ):
+        raise ValueError("Missing personal appearance")
+    discussion_text = main[discussion:relief]
+    if "[moyen]" in variables["body"] and (
+        "[moyen]" in main
+        or not re.search(r"\b1\s*[o°]\s+sur\b", discussion_text)
+    ):
+        raise ValueError("Missing numbered ground")
+    for marker, heading in (
+        ("[recevabilite]", "sur la recevabilité"),
+        ("[externe]", "sur la légalité externe"),
+        ("[interne]", "sur la légalité interne"),
+        ("[accessoires]", "sur les conclusions accessoires"),
+    ):
+        if marker in variables["body"].splitlines() and (
+            heading not in discussion_text or marker in discussion_text
+        ):
+            raise ValueError("Missing discussion heading")
+    if (
+        any(
+            not entry.startswith("0|")
+            for entry in variables["facts"].split("\n\n")
+        )
+        and "pièce n" not in main[facts:discussion]
+    ):
+        raise ValueError("Missing evidence callout")
+
+
+def _closing(main: str, variables: dict[str, str]) -> int:
+    """Require only the relief actually requested, followed by the signature."""
+    city = variables.get("signature_city", "")
+    prefix = f"Fait à {city} le" if city else "Le"
+    signature = normalized(f"{prefix} {variables['document_date']}.")
+    signed = main.rfind(signature)
+    if signed < 0 or (
+        not city and "fait à " in main[main.find("discussion") :]
+    ):
+        raise ValueError("Unexpected signing place or date")
+    if variables["nature"] == "note-delibere" and not variables["relief"]:
+        if "par ces motifs" in main or "il est demandé" in main:
+            raise ValueError("Unexpected relief for a note")
+        return signed
+    relief = main.find("par ces motifs")
+    closing = main[relief:signed]
+    if (
+        main.count("par ces motifs") != 1
+        or closing.count("il est demandé") != 1
+    ):
+        raise ValueError("Missing or repeated relief formula")
+    if variables["procedure"] in {
+        "suspension",
+        "liberte",
+        "mesures-utiles",
+        "modification",
+        "constat",
+        "expertise",
+        "provision",
+        "conservatoire",
+    }:
+        if "il est demandé au juge des référés" not in closing:
+            raise ValueError("Missing address to the interim judge")
+    elif variables["court"].startswith("Tribunal administratif"):
+        if "il est demandé au tribunal administratif" not in closing:
+            raise ValueError("Missing address to the court")
+    return relief
 
 
 if __name__ == "__main__":

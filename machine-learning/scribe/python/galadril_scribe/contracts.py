@@ -67,6 +67,20 @@ class Attachment(BaseModel):
         return self
 
 
+class ProjectedPdf(Attachment):
+    """Server-only text projection of a verified PDF, never accepted on the wire.
+
+    A wire attachment, even with a digest and a PDF MIME hint, always parses
+    as the base Attachment type. Keep the original digest for checkpoint pins.
+    """
+
+    @model_validator(mode="after")
+    def projected_pdf(self) -> "ProjectedPdf":
+        if self.kind != "text" or self.sha256 is None or self.trusted_storage:
+            raise ValueError("Invalid projected PDF")
+        return self
+
+
 class HistoryMessage(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     role: Literal["user", "assistant"]

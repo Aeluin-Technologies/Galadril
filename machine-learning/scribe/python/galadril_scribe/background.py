@@ -20,6 +20,10 @@ from structlog.stdlib import get_logger
 from galadril_scribe.contracts import GenerationRequest
 from galadril_scribe.interactions import AnswerSubmission, InteractionFailure
 from galadril_scribe.model_gateway import model_tenant
+from galadril_scribe.registry_workflow import (
+    TextGeneration,
+    select_text_generation,
+)
 
 if TYPE_CHECKING:
     from galadril_scribe.runtime import Runtime
@@ -99,7 +103,11 @@ async def deliver(
     raise RuntimeError("Generation persistence unavailable")
 
 
-async def execute(runtime: "Runtime", request: GenerationRequest) -> None:
+async def execute(
+    runtime: "Runtime",
+    request: GenerationRequest,
+    workflow: TextGeneration | None = None,
+) -> None:
     """Own the model stream and callback tasks for the admitted generation."""
     worker = asyncio.current_task()
     phase: Literal["heartbeat", "model", "callback", "settlement"] = "heartbeat"
@@ -173,7 +181,12 @@ async def execute(runtime: "Runtime", request: GenerationRequest) -> None:
         await emit("tool", operation)
 
     try:
-        async with aclosing(runtime.stream(request)) as chunks:
+        stream = (
+            workflow.stream(runtime, request)
+            if workflow
+            else runtime.stream(request)
+        )
+        async with aclosing(stream) as chunks:
             await deliver(runtime, request, 0, "heartbeat")
             monitor = asyncio.create_task(heartbeat())
             flusher = asyncio.create_task(interval_flush())
@@ -223,7 +236,10 @@ def install_generations(app: FastAPI, runtime: "Runtime") -> None:
                 raise HTTPException(409, "Generation unavailable")
             return JSONResponse({"id": request.id}, status_code=202)
         try:
-            runtime.select_model(request)
+            with model_tenant(incoming.headers.get("x-galadril-model-tenant")):
+                workflow = select_text_generation(runtime, request)
+            if workflow is None:
+                runtime.select_model(request)
         except ValueError:
             raise HTTPException(422, "Model selection rejected") from None
         try:
@@ -231,7 +247,7 @@ def install_generations(app: FastAPI, runtime: "Runtime") -> None:
         except RuntimeError:
             raise HTTPException(429, "Runtime capacity exceeded") from None
         with model_tenant(incoming.headers.get("x-galadril-model-tenant")):
-            task = asyncio.create_task(execute(runtime, request))
+            task = asyncio.create_task(execute(runtime, request, workflow))
         runtime.jobs[request.id] = (key, task)
 
         def finished(completed: asyncio.Task[None]) -> None:

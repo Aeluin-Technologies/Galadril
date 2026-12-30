@@ -38,7 +38,7 @@ async def test_gol_browser_lifecycle() -> None:
         async with pipeline_environment(
             scribe_plugins=(
                 "law",
-                "recours_contentieux_administratif",
+                "contentieux_administratif",
                 "utils",
             ),
         ) as environment:

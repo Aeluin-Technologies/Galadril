@@ -96,6 +96,10 @@ impl PengoloService {
             generation.owner_id == actor.user,
             "State requires generation ownership"
         );
+        if key == TEXT_WORKFLOW_KEY {
+            ensure!(value.is_none(), "Read-only workflow authorization");
+            return self.text_workflow_pin(actor, generation, &input).await;
+        }
         if let Some(value) = value {
             ensure!(
                 matches!(

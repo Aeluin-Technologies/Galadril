@@ -1,20 +1,20 @@
 # Immutable interoperability examples. No install or activation actions.
 _fixture = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
-_baseline = "https://raw.githubusercontent.com/Aeluin-Technologies/plugins/b10d217e1ee824842ef87f3889f17e40ef5da4c7/qualification/v1/"
+_baseline = "https://raw.githubusercontent.com/Aeluin-Technologies/plugins/e047a807864fd1f3b8b93c77cb4f99c278a4cf8c/qualification/v2/"
 
 _fixture(
     name = "extension_contracts",
     dev_dependency = True,
     urls = [_baseline + "contracts.zip"],
-    sha256 = "85b9dc520fe51cbdf936debc989b90deda3973fa7a62757860825cd93b2607e7",
+    sha256 = "bc578a6fa8568613ae8ed5f65e77853d24d72ddeb427189c6aa75be79b39cbe4",
     build_file = "//tests/compatibility:contracts.BUILD.bazel",
 )
 
 _fixture(
     name = "application_contentieux_judiciaire",
     dev_dependency = True,
-    urls = [_baseline + "galadril_plugin_contentieux_judiciaire-0.4.0-py3-none-any.whl"],
-    sha256 = "5501dfe3dc7b0e85483309f3924b98ec68876537fccbdf221604ab9e475051de",
+    urls = [_baseline + "galadril_plugin_contentieux_judiciaire-0.5.0-py3-none-any.whl"],
+    sha256 = "47ca038790e3b803007ed97341020dd7baedb2e9385aea53edb00b6e6b825b38",
     type = "zip",
     build_file = "//tests/compatibility:wheel.BUILD.bazel",
 )
@@ -22,17 +22,17 @@ _fixture(
 _fixture(
     name = "application_law",
     dev_dependency = True,
-    urls = [_baseline + "galadril_plugin_law-0.4.0-py3-none-any.whl"],
-    sha256 = "62b4e0f6e7f99accb3e39a54f7f6af0a9433910e8210d6651432b0d70aeef693",
+    urls = [_baseline + "galadril_plugin_law-0.5.0-py3-none-any.whl"],
+    sha256 = "ef52761068a4542d3f431f4f95aa05f04fbf5bf0c8cd03b8408a642c16d92e52",
     type = "zip",
     build_file = "//tests/compatibility:wheel.BUILD.bazel",
 )
 
 _fixture(
-    name = "application_recours_contentieux_administratif",
+    name = "application_contentieux_administratif",
     dev_dependency = True,
-    urls = [_baseline + "galadril_plugin_recours_contentieux_administratif-0.4.0-py3-none-any.whl"],
-    sha256 = "630cf2e5863a433e534fb6ef65f7cf7b857ab6595e5b7969dd69721dfa7eeab3",
+    urls = [_baseline + "galadril_plugin_contentieux_administratif-0.5.0-py3-none-any.whl"],
+    sha256 = "3a7f16af1cc4108d434eb2cc668cc3b313fd941145f8876d4ca2db5d112716ad",
     type = "zip",
     build_file = "//tests/compatibility:wheel.BUILD.bazel",
 )
@@ -41,7 +41,7 @@ _fixture(
     name = "application_utils",
     dev_dependency = True,
     urls = [_baseline + "galadril_plugin_utils-1.1.0-py3-none-any.whl"],
-    sha256 = "65aa040279e6bb06885b616db2e3f7a676eb9d948e71d8aa9245e41f4db6e6c4",
+    sha256 = "1461286180db8e3e4637ba0a0de4b861e80de7d9d219bc07747dca9af7bafeec",
     type = "zip",
     build_file = "//tests/compatibility:wheel.BUILD.bazel",
 )

@@ -704,6 +704,9 @@ fn agent_tools(
     Ok(tools)
 }
 
+pub(super) const TEXT_WORKFLOW_PIN: &str = "textWorkflow";
+pub(super) const TEXT_WORKFLOW_KEY: &str = "text_workflow";
+
 /// Only capable agent adapters accept tool authority and reasoning controls.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum ChatMode {
@@ -2352,8 +2355,12 @@ impl PengoloService {
             .and_then(ChatMode::from_model)
             .context("Select an available model")?;
         let agent = mode == ChatMode::Agent;
+        let text_workflow = mode == ChatMode::Text &&
+            text_workflow::requested(&input) &&
+            resume_state.is_none();
         ensure!(
             agent ||
+                text_workflow ||
                 (input.agent_ids.is_empty() &&
                     input.file_ids.is_empty() &&
                     input.graph_context.is_none() &&
@@ -2377,7 +2384,10 @@ impl PengoloService {
             .flatten();
         let branch = registered_context(&catalog, branch.as_deref())?;
         let private = private_context(&catalog, branch.as_deref())?;
-        ensure!(agent || branch.is_none(), "Unsupported model context");
+        ensure!(
+            agent || text_workflow || branch.is_none(),
+            "Unsupported model context"
+        );
         ensure!(
             branch.is_none() || input.graph_context.is_none(),
             "Graph context is unavailable for isolated projects"
@@ -2458,6 +2468,27 @@ impl PengoloService {
                 user_instructions,
             )?;
         }
+        let text_pin = if text_workflow {
+            ensure!(
+                user_instructions.is_empty() &&
+                    project
+                        .as_ref()
+                        .and_then(|item| item.data.get("instructions"))
+                        .and_then(Value::as_str)
+                        .is_none_or(str::is_empty) &&
+                    mcp_tools.registered.is_empty(),
+                "Text workflow requires an isolated prompt"
+            );
+            Some(text_workflow::admission(
+                &catalog,
+                actor.tenant,
+                &id,
+                &input,
+                branch.as_deref().context("Missing workflow context")?,
+            )?)
+        } else {
+            None
+        };
         let capability = format!(
             "{}{}",
             uuid::Uuid::new_v4().simple(),
@@ -2496,6 +2527,10 @@ impl PengoloService {
                 "authorization".into(),
                 serde_json::to_value(actor.context)?,
             );
+            if let Some(pin) = text_pin {
+                stored_data
+                    .insert(TEXT_WORKFLOW_PIN.into(), Value::String(pin));
+            }
             if let Some(digest) = plugin_digest {
                 stored_data
                     .insert("pluginDigest".into(), Value::String(digest));
@@ -4136,6 +4171,7 @@ pub(crate) use mcp::{
     McpBindingApproval, RegisteredMcpDescriptor, RegisteredMcpTool,
 };
 mod signatures;
+mod text_workflow;
 pub(crate) use document_fields::compiler_binding_key_matches;
 mod agent_state;
 mod redaction;

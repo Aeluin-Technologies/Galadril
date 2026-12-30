@@ -250,7 +250,12 @@ class DynamicWorkflowTest(unittest.IsolatedAsyncioTestCase):
             context = str(messages)
             tools = {item.name for item in info.function_tools}
             if "Task role:" in instructions:
-                self.assertIn("Survey vocabulary", instructions)
+                if "Reviewer survey notes" in instructions:
+                    self.assertNotIn("Survey vocabulary", instructions)
+                else:
+                    self.assertIn("Survey vocabulary", instructions)
+                    self.assertIn("web_search", tools)
+                    self.assertIn("search_archive", tools)
                 self.assertNotIn("PRIVATE_HISTORY", context)
                 self.assertNotIn("PRIVATE_PROJECT", context)
                 self.assertNotIn("inspect_survey", " ".join(tools))
@@ -266,10 +271,30 @@ class DynamicWorkflowTest(unittest.IsolatedAsyncioTestCase):
                 if role in {"method", "sources", "bias"}:
                     self.assertIn("DRAFT_PUBLIC", context)
                     self.assertNotIn("PRIVATE_REPORT", context)
-                    self.assertIn("web_search", tools)
-                    self.assertIn("search_archive", tools)
-                    self.assertNotIn("document_search", tools)
-                    self.assertNotIn("search_conversation_history", tools)
+                    self.assertIn("Reviewer survey notes", instructions)
+                    self.assertEqual(tools, {"read_task_source"})
+                    responses = [
+                        part.content
+                        for message in messages
+                        for part in message.parts
+                        if isinstance(part, ToolReturnPart)
+                    ]
+                    if not responses:
+                        return ModelResponse(
+                            parts=[
+                                ToolCallPart(
+                                    "read_task_source", {"task_id": key}
+                                )
+                                for key in (
+                                    "point-0-temperature",
+                                    "registry",
+                                    "history",
+                                    "vault",
+                                    "messages",
+                                )
+                            ]
+                        )
+                    self.assertEqual(responses, [{"status": "unavailable"}] * 5)
                     return ModelResponse(
                         parts=[TextPart("Independent defense")]
                     )
@@ -319,15 +344,15 @@ class DynamicWorkflowTest(unittest.IsolatedAsyncioTestCase):
             messages: list[ModelMessage], info: AgentInfo
         ) -> AsyncIterator[str | dict[int, DeltaToolCall]]:
             response = await model(messages, info)
-            for part in response.parts:
+            for index, part in enumerate(response.parts):
                 if isinstance(part, TextPart):
                     yield part.content
                 elif isinstance(part, ToolCallPart):
                     yield {
-                        0: DeltaToolCall(
+                        index: DeltaToolCall(
                             name=part.tool_name,
                             json_args=json.dumps(part.args_as_dict()),
-                            tool_call_id="call-workflow",
+                            tool_call_id=f"call-workflow-{index}",
                         )
                     }
 

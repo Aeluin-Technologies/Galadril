@@ -8,9 +8,9 @@ the required GOL modules. Tenants then activate specific releases.
 | --- | --- | --- |
 | `galadril-plugin-sdk` | Typed manifests, schemas, extension bindings and resource provenance contracts. | Shared dependency of plugins and hosts. |
 | `galadril-plugin-runtime` | Discovery and validation, factory loading, generic worker lifecycle and ingestion support. | Shared host infrastructure. An empty inventory is valid. |
-| [Law](https://github.com/Aeluin-Technologies/plugins/blob/d1119500d0db2c7cb33c297aa92eb5229941c138/plugins/law/src/galadril_plugins/law/README.md) | Legal vocabulary, neutral case opening and case records. | Independent foundation. An optional correspondence module uses Utils. |
-| [Administrative litigation](https://github.com/Aeluin-Technologies/plugins/blob/d1119500d0db2c7cb33c297aa92eb5229941c138/plugins/recours_contentieux_administratif/src/galadril_plugins/recours_contentieux_administratif/README.md) | French procedure, evidence proposals, research provider, specialist teams, pleadings and templates. | Install alongside Law. Load the provider only on a host intended for legal research. |
-| [Civil and criminal litigation](https://github.com/Aeluin-Technologies/plugins/blob/d1119500d0db2c7cb33c297aa92eb5229941c138/plugins/contentieux_judiciaire/src/galadril_plugins/contentieux_judiciaire/ontologies/README.md) | Separate judicial and criminal modules and isolated review contexts. | Install alongside Law, independently of administrative litigation. |
+| [`law`](https://github.com/Aeluin-Technologies/plugins/blob/e047a807864fd1f3b8b93c77cb4f99c278a4cf8c/plugins/law/src/galadril_plugins/law/README.md) 0.5.0 | Legal vocabulary, neutral case opening and case records. | Independent foundation. An optional correspondence module uses Utils. |
+| [`contentieux_administratif`](https://github.com/Aeluin-Technologies/plugins/blob/e047a807864fd1f3b8b93c77cb4f99c278a4cf8c/plugins/contentieux_administratif/src/galadril_plugins/contentieux_administratif/README.md) 0.5.0 | French procedure, evidence proposals, research provider, specialist teams, pleadings and templates. | Install alongside Law. Load the provider only on a host intended for legal research. |
+| [`contentieux_judiciaire`](https://github.com/Aeluin-Technologies/plugins/blob/e047a807864fd1f3b8b93c77cb4f99c278a4cf8c/plugins/contentieux_judiciaire/src/galadril_plugins/contentieux_judiciaire/ontologies/README.md) 0.5.0 | Separate judicial and criminal modules and isolated review contexts. | Install alongside Law, independently of administrative litigation. |
 | [Utils](../operations/utils_email.md) | Mailbox configuration, connectors, message and attachment records, delivery and mail ontology. | Activate the descriptor and deploy the reviewed worker with its own credential authority. |
 | [ChatGPT client](../../../integrations/chatgpt/) | Portable connection to the deployed workspace and its authorized tools. | Build separately from the server and from application distributions. |
 
@@ -39,7 +39,9 @@ The following constraints affect deployments based on those releases.
 
 ### Installing a specialization
 
-In the [distributions repository](https://github.com/Aeluin-Technologies/plugins/blob/d1119500d0db2c7cb33c297aa92eb5229941c138/README.md), review the BuildBuddy image digests. Run `//:law_approval` with
+In the [distributions repository](https://github.com/Aeluin-Technologies/plugins/blob/e047a807864fd1f3b8b93c77cb4f99c278a4cf8c/README.md),
+select the exact reviewed sources for these versions and verify the BuildBuddy
+image digests. The test corpus is not a release or a tenant grant. Run `//:law_approval` with
 `--image-digest` and the neutral proposal digest. Pass the resulting catalog
 on standard input to `//:administrative_approval` with
 `--existing-catalog` and its own `--image-digest`. Both commands generate
@@ -48,7 +50,7 @@ Registry's ordinary approval configuration. Keep existing releases needed for
 rollback. Never replace an approved digest in place.
 
 Publish the reviewed Law modules and activate `law.algorithm.open_case`
-0.4.0 before activating the dependent application. Publish the administrative
+0.5.0 before activating the dependent application. Publish the administrative
 module with its exact imports. The provider owns type definitions. Each
 application has its own record namespace. The administrative workspace opens
 its own cases using those public definitions. It does not automatically see

@@ -114,6 +114,33 @@ py_test(
 )
 
 py_test(
+    name = "registry_workflow_test",
+    srcs = ["test_registry_workflow.py"],
+    main = "test_registry_workflow.py",
+    legacy_create_init = False,
+    deps = [
+        ":survey_extensions",
+        "//machine-learning/scribe/python/galadril_scribe",
+        "@pip//httpx",
+        "@pip//pydantic",
+    ],
+)
+
+py_test(
+    name = "sealed_workflow_test",
+    srcs = ["test_sealed_workflow.py"],
+    main = "test_sealed_workflow.py",
+    legacy_create_init = False,
+    deps = [
+        "//machine-learning/scribe/python/galadril_scribe",
+        "//platform/pipeline/src/galadril_pipeline",
+        "@pip//httpx",
+        "@pip//pydantic",
+        "@pip//pydantic_ai_slim",
+    ],
+)
+
+py_test(
     name = "workflows_test",
     srcs = ["test_workflows.py"],
     main = "test_workflows.py",

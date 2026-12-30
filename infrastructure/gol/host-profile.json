@@ -62,7 +62,7 @@
     "purposes": null
   },
   "module_floors": {
-    "law.socle": {
+    "law.core": {
       "classification": "Restricted",
       "compartments": [
         "Legal"
@@ -70,7 +70,7 @@
       "destinations": null,
       "purposes": null
     },
-    "law.ecritures": {
+    "law.filings": {
       "classification": "Restricted",
       "compartments": [
         "Legal"
@@ -78,7 +78,7 @@
       "destinations": null,
       "purposes": null
     },
-    "law.moyens": {
+    "law.arguments": {
       "classification": "Restricted",
       "compartments": [
         "Legal"
@@ -86,7 +86,7 @@
       "destinations": null,
       "purposes": null
     },
-    "law.preuves": {
+    "law.evidence": {
       "classification": "Restricted",
       "compartments": [
         "Legal"
@@ -94,7 +94,7 @@
       "destinations": null,
       "purposes": null
     },
-    "law.contentieux": {
+    "law.litigation": {
       "classification": "Restricted",
       "compartments": [
         "Legal"
@@ -286,11 +286,12 @@
     }
   },
   "module_owners": {
-    "law.socle": "law.socle",
-    "law.ecritures": "law.ecritures",
-    "law.moyens": "law.moyens",
-    "law.preuves": "law.preuves",
-    "law.contentieux": "law.contentieux",
+    "law.core": "law.core",
+    "law.filings": "law.filings",
+    "law.arguments": "law.arguments",
+    "law.evidence": "law.evidence",
+    "law.litigation": "law.litigation",
+    "law.correspondence": "law.correspondence",
     "law.administratif": "law.administratif",
     "law.judiciaire": "law.judiciaire",
     "law.penal": "law.penal",

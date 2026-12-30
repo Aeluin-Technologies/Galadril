@@ -17,6 +17,9 @@ class DistributionGuardTest(unittest.TestCase):
             "machine-learning/worker/BUILD.bazel": '"@application_sample//:distribution"',
             "services/worker/Cargo.toml": 'galadril-plugin-law = "*"',
             "services/worker/BUILD.bazel": 'deps = ["//tests/compatibility:applications"]',
+            "services/research/app.py": '"contentieux_administratif.mcp.research"',
+            "services/old/app.py": '"recours_contentieux_administratif.mcp.research"',
+            "platform/worker/pyproject.toml": '"galadril-plugin-contentieux-administratif"',
             "platform/worker.py": "from galadril_plugins import sample",
         }
         with tempfile.TemporaryDirectory() as directory:

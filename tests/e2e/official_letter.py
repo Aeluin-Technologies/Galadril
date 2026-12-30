@@ -8,10 +8,10 @@ from datetime import date
 import httpx
 from clients import GATEWAY_URL, TENANT_ID
 from galadril_plugin_sdk.instances import Instance, InstanceBody, VaultReference
-from galadril_plugins.recours_contentieux_administratif.litigation.correspondence import (
+from galadril_plugins.contentieux_administratif.litigation.correspondence import (
     prepare_letter,
 )
-from galadril_plugins.recours_contentieux_administratif.litigation.letter_request import (
+from galadril_plugins.contentieux_administratif.litigation.letter_request import (
     LetterBindings,
     reviewed_request,
 )
@@ -107,7 +107,7 @@ async def exercise_letter(
         ),
     )
     name, address = secrets.token_urlsafe(24), secrets.token_urlsafe(24)
-    catalog_key = f"{TENANT_ID}/recours_contentieux_administratif/dossier.json"
+    catalog_key = f"{TENANT_ID}/contentieux_administratif/dossier.json"
     bindings = LetterBindings(
         activation_revision=law.installation,
         template_id="f" + hashlib.sha256(catalog_key.encode()).hexdigest()[:31],

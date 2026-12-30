@@ -15,41 +15,38 @@ const APPROVAL: &str =
 const SCHEMA: &str = include_str!("../../../schemas/spicedb/schema.zed");
 
 const SOURCES: &[(&str, &str)] = &[
+    ("law.core", include_str!(env!("CONTRACT_CORE_GOL"))),
+    ("law.filings", include_str!(env!("CONTRACT_FILINGS_GOL"))),
     (
-        "law.correspondence.gol",
-        include_str!(env!("CONTRACT_CORRESPONDENCE_GOL")),
+        "law.arguments",
+        include_str!(env!("CONTRACT_ARGUMENTS_GOL")),
+    ),
+    ("law.evidence", include_str!(env!("CONTRACT_EVIDENCE_GOL"))),
+    (
+        "law.litigation",
+        include_str!(env!("CONTRACT_LITIGATION_GOL")),
     ),
     (
-        "communication.delivery.gol",
-        include_str!(env!("CONTRACT_DELIVERY_GOL")),
-    ),
-    (
-        "communication.mail.gol",
-        include_str!(env!("CONTRACT_MAIL_GOL")),
-    ),
-    ("law.socle.gol", include_str!(env!("CONTRACT_SOCLE_GOL"))),
-    (
-        "law.ecritures.gol",
-        include_str!(env!("CONTRACT_ECRITURES_GOL")),
-    ),
-    ("law.moyens.gol", include_str!(env!("CONTRACT_MOYENS_GOL"))),
-    (
-        "law.preuves.gol",
-        include_str!(env!("CONTRACT_PREUVES_GOL")),
-    ),
-    (
-        "law.contentieux.gol",
-        include_str!(env!("CONTRACT_CONTENTIEUX_GOL")),
-    ),
-    (
-        "law.administratif.gol",
+        "law.administratif",
         include_str!(env!("CONTRACT_ADMINISTRATIF_GOL")),
     ),
     (
-        "law.judiciaire.gol",
+        "law.judiciaire",
         include_str!(env!("CONTRACT_JUDICIAIRE_GOL")),
     ),
-    ("law.penal.gol", include_str!(env!("CONTRACT_PENAL_GOL"))),
+    ("law.penal", include_str!(env!("CONTRACT_PENAL_GOL"))),
+    (
+        "communication.mail",
+        include_str!(env!("CONTRACT_MAIL_GOL")),
+    ),
+    (
+        "communication.delivery",
+        include_str!(env!("CONTRACT_DELIVERY_GOL")),
+    ),
+    (
+        "law.correspondence",
+        include_str!(env!("CONTRACT_CORRESPONDENCE_GOL")),
+    ),
 ];
 
 fn registry_with_deployment_approval()
@@ -270,7 +267,7 @@ async fn a_package_cannot_shadow_another_modules_approved_owner() -> Result<()>
     use galadril_registry::gol_service::SaveGolOntology;
 
     let registry = registry_with_deployment_approval()?;
-    let workspace=registry.save_gol_ontology(SaveGolOntology {tenant_id:"tenant_a",ontology_id:"workspace.shadow",display_name:"Shadow",files:vec![GolFile {path:"shadow.gol".into(),text:"ontology workspace.shadow version \"1.0.0\" {} ontology law.socle version \"0.4.0\" {}".into()}],author:"alice",expected_revision:None,origin:None}).await?;
+    let workspace=registry.save_gol_ontology(SaveGolOntology {tenant_id:"tenant_a",ontology_id:"workspace.shadow",display_name:"Shadow",files:vec![GolFile {path:"shadow.gol".into(),text:"ontology workspace.shadow version \"1.0.0\" {} ontology law.core version \"0.8.0\" {}".into()}],author:"alice",expected_revision:None,origin:None}).await?;
     let preview = registry
         .preview_gol_dependencies(
             "tenant_a",
@@ -427,13 +424,52 @@ async fn registry_validation_applies_the_approved_authoring_floor()
 mod memory;
 
 #[test]
+fn legal_packages_compile_in_publication_order_with_exact_pins() -> Result<()>
+{
+    let authority: GolAuthorityConfig = serde_json::from_str(APPROVAL)?;
+    let types = registered_external_types()?;
+    let mut files = Vec::new();
+    for &(name, source) in SOURCES {
+        files.push(GolFile {
+            path: format!("{name}.gol"),
+            text: source.into(),
+        });
+        if !name.starts_with("law.") {
+            continue;
+        }
+        let project = analyze_files(&files, &Environment::new(&types))
+            .map_err(|issues| anyhow::anyhow!("{name}: {issues:?}"))?;
+        let ontology = name.parse::<galadril_ontology::OntologyId>()?;
+        let module = project
+            .modules()
+            .get(&ontology)
+            .context("missing legal module")?;
+        let version = if name == "law.correspondence" {
+            galadril_ontology::Version::new(1, 2, 0)
+        } else {
+            galadril_ontology::Version::new(0, 8, 0)
+        };
+        ensure!(
+            module.module().version() == &version,
+            "unexpected version for {name}"
+        );
+        ensure!(
+            authority.module_owners.get(&ontology) == Some(&ontology),
+            "unexpected owner for {name}"
+        );
+        compile_archive(&project, &authority.environment(&project)?)?;
+    }
+    Ok(())
+}
+
+#[test]
 fn plugin_sources_are_semantically_and_security_valid_under_real_deployment_contracts()
 -> Result<()> {
     let types = registered_external_types()?;
     let files = SOURCES
         .iter()
-        .map(|(path, text)| GolFile {
-            path: (*path).into(),
+        .map(|(module, text)| GolFile {
+            path: format!("{module}.gol"),
             text: (*text).into(),
         })
         .collect::<Vec<_>>();
@@ -484,7 +520,7 @@ fn plugin_sources_are_semantically_and_security_valid_under_real_deployment_cont
             ][..],
         ),
         (
-            "law.socle",
+            "law.core",
             &[
                 "Appearance",
                 "Participation",
@@ -504,14 +540,14 @@ fn plugin_sources_are_semantically_and_security_valid_under_real_deployment_cont
             "law.administratif",
             &["AdministrativeApplication", "InterimRelief", "PriorReview"],
         ),
-        ("law.ecritures", &["FilingRevision", "Claim"]),
-        ("law.moyens", &["Argument"]),
+        ("law.filings", &["FilingRevision", "Claim"]),
+        ("law.arguments", &["Argument"]),
         (
-            "law.preuves",
+            "law.evidence",
             &["Allegation", "EvidenceAssessment", "JudicialFinding"],
         ),
         (
-            "law.contentieux",
+            "law.litigation",
             &["ProceduralEvent", "Notification", "DeadlineAssessment"],
         ),
     ] {
@@ -533,9 +569,9 @@ fn plugin_sources_are_semantically_and_security_valid_under_real_deployment_cont
         "communication.mail.ValidOccurrenceUid.condition",
         "communication.delivery.ValidMessageUid.condition",
         "communication.delivery.ValidCheckpoint.condition",
-        "law.ecritures.PositiveFilingRevision.condition",
-        "law.socle.ValidEvidenceLocator.condition",
-        "law.socle.PositiveRevision.condition",
+        "law.filings.PositiveFilingRevision.condition",
+        "law.core.ValidEvidenceLocator.condition",
+        "law.core.PositiveRevision.condition",
     ] {
         ensure!(
             project
@@ -564,15 +600,15 @@ fn plugin_sources_are_semantically_and_security_valid_under_real_deployment_cont
 fn common_law_extension_compiles_without_french_plugins() -> Result<()> {
     let source = r#"
         ontology example.precedent version "1.0.0" {
-            import law.socle version "0.7.0" as LegalBase;
+            import law.core version "0.8.0" as LegalBase;
             security label Record {
                 classification: Restricted;
                 compartments: [Legal];
             }
             entity Holding {
-                field citation: Ref<law.socle.AuthorityCitation> @label(Record);
-                field decision: Ref<law.socle.JudicialDecision> @label(Record);
-                field jurisdiction: Ref<law.socle.LegalOrder> @label(Record);
+                field citation: Ref<law.core.AuthorityCitation> @label(Record);
+                field decision: Ref<law.core.JudicialDecision> @label(Record);
+                field jurisdiction: Ref<law.core.LegalOrder> @label(Record);
                 field ratio_decidendi: String @label(Record);
                 field obiter_dictum: Option<String> @label(Record);
             }
@@ -592,8 +628,8 @@ fn common_law_extension_compiles_without_french_plugins() -> Result<()> {
             text: source.into(),
         },
         GolFile {
-            path: "socle.gol".into(),
-            text: include_str!(env!("CONTRACT_SOCLE_GOL")).into(),
+            path: "core.gol".into(),
+            text: include_str!(env!("CONTRACT_CORE_GOL")).into(),
         },
     ];
     let types = registered_external_types()?;
