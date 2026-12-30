@@ -37,6 +37,43 @@ class PlanningTests(unittest.TestCase):
                 self.assertGreaterEqual(plan.reserved, 66000 + 16384 + growth)
         self.assertTrue(forecast(40000).final)
 
+    def test_one_review_turn_even_if_next_tool_result_is_small(self) -> None:
+        window = TokenWindow(context=400000, output=128000)
+        review = Forecast.plan(
+            limit=250000,
+            spent=70000,
+            incoming=43000,
+            maximum=8192,
+            calls=5,
+            window=window,
+            elapsed_fraction=0.35,
+        )
+        self.assertTrue(review.review)
+        for calls in range(1, 6):
+            writing = Forecast.plan(
+                limit=250000,
+                spent=117000,
+                incoming=43000,
+                maximum=8192,
+                calls=calls,
+                window=window,
+                elapsed_fraction=0.39,
+                synthesis_due=review.review,
+            )
+            self.assertTrue(writing.final)
+            self.assertFalse(writing.review)
+            self.assertEqual(writing.reserved, 0)
+        with self.assertRaises(UsageLimitExceeded):
+            Forecast.plan(
+                limit=250000,
+                spent=117000,
+                incoming=43000,
+                maximum=8192,
+                calls=0,
+                window=window,
+                synthesis_due=True,
+            )
+
     def test_structured_clock_reserves_review_then_synthesis(self) -> None:
         def forecast(elapsed: float, calls: int = 9) -> Forecast:
             return Forecast.plan(

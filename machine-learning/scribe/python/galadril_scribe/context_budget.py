@@ -78,6 +78,7 @@ class Forecast:
         window: TokenWindow | None = None,
         elapsed_fraction: float = 0.0,
         recent_growth: int = 0,
+        synthesis_due: bool = False,
     ) -> Forecast:
         """Reserve the last half of an opted-in deadline for structured synthesis.
 
@@ -105,6 +106,7 @@ class Forecast:
         verification = incoming + min(maximum, 1536)
         final = (
             calls == 1
+            or synthesis_due
             or elapsed_fraction >= 0.5
             or available < closing + min(1024, maximum)
             or (window is not None and conclusion_due(calls))
@@ -459,6 +461,7 @@ class ContextBudget(AbstractCapability[Dependencies]):
         default_factory=lambda: uuid4().hex, init=False, repr=False
     )
     previous: int = field(default=0, init=False)
+    synthesis_due: bool = field(default=False, init=False)
 
     delivered: set[str] = field(default_factory=set, init=False, repr=False)
 
@@ -540,6 +543,7 @@ class ContextBudget(AbstractCapability[Dependencies]):
         usage = ctx.usage
         structured = self.output is not None and parameters.allow_text_output
         plan = Forecast.plan(
+            synthesis_due=self.synthesis_due and structured,
             recent_growth=growth
             if structured and self.reserve_structured_output
             else 0,
@@ -565,6 +569,10 @@ class ContextBudget(AbstractCapability[Dependencies]):
             )
             - usage.requests,
         )
+        # A small tool result must not reopen a completed review. This state
+        # belongs to one generation, including any structured output repair.
+        if structured and self.reserve_structured_output:
+            self.synthesis_due = plan.review or plan.final
         if plan.final and structured:
             context = _synthesis(
                 replace(context, model_settings=settings), plan.output
