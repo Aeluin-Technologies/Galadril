@@ -37,11 +37,6 @@ services:
     network_mode: service:api-proxy
     user: "10001:1000"
     command: ["control"]
-    healthcheck:
-      test: ["CMD", "/live", "gateway-ready"]
-      interval: 10s
-      timeout: 3s
-      retries: 12
     environment:
       EXECUTION_BIND: 127.0.0.1:50071
       OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4317
