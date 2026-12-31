@@ -2,10 +2,24 @@
 
 import re
 from dataclasses import dataclass, field
-from typing import TypedDict, TypeIs
+from typing import Literal, TypedDict, TypeIs
 
 _AUTHORITY_ANCHOR = re.compile(r"\[a([1-9][0-9]?)\]")
 _REFERENCE = re.compile(r"(?<!\w)[MD][0-9]{2,3}(?!\w)", re.IGNORECASE)
+
+
+def research_gap(
+    delivered: set[str], links: dict[str, list[str]]
+) -> Literal["evidence_not_delivered", "unbound_source"] | None:
+    """Distinguish no received passage from no verified link to the matter."""
+    if not delivered:
+        return "evidence_not_delivered"
+    if not links or any(
+        not aliases or not delivered.issuperset(aliases)
+        for aliases in links.values()
+    ):
+        return "unbound_source"
+    return None
 
 
 def writing_directory(

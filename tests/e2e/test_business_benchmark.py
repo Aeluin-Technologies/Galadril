@@ -19,6 +19,16 @@ def sample(uid: int) -> bytes:
 
 
 class BenchmarkContracts(unittest.IsolatedAsyncioTestCase):
+    def test_missing_grounding_is_not_a_missing_authority(self) -> None:
+        from business_references import research_gap
+
+        self.assertEqual(research_gap(set(), {}), "evidence_not_delivered")
+        self.assertEqual(research_gap({"M01"}, {}), "unbound_source")
+        self.assertEqual(
+            research_gap({"M01"}, {"law": ["D02"]}), "unbound_source"
+        )
+        self.assertIsNone(research_gap({"M01"}, {"law": ["M01"]}))
+
     def test_grading_scope_is_bound_before_drafting(self) -> None:
         from score_business import verify_objectives
 
