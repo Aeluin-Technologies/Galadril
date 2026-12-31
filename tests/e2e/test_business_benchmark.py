@@ -820,6 +820,32 @@ class BenchmarkContracts(unittest.IsolatedAsyncioTestCase):
             result["title"],
             "Annulation du refus du 3 janvier 2026 de délivrer le titre",
         )
+        purpose = "Annulation du refus de titre du 3 janvier 2026"
+        distinct = resolve(
+            {**data, "subject": purpose},
+            (mail,),
+            (first, second),
+            owner=owner,
+            titles=labels,
+        )
+        self.assertEqual(distinct, {**result, "title": purpose})
+        for invalid in (
+            "Requête introductive d’instance",
+            "",
+            None,
+            "Annulation",
+            "Annulation du refus\nObjet",
+            result["title"],
+            "d’annuler l’acte",
+        ):
+            with self.assertRaises(ValueError):
+                resolve(
+                    {**data, "subject": invalid},
+                    (mail,),
+                    (first, second),
+                    owner=owner,
+                    titles=labels,
+                )
         self.assertIn("[interne]", str(result["discussion"]))
         self.assertIn(
             "[moyen]Sur la qualification des faits", str(result["discussion"])
@@ -1409,6 +1435,34 @@ class BenchmarkContracts(unittest.IsolatedAsyncioTestCase):
             seal["pdf_sha256"] = hashlib.sha256(pdf).hexdigest()
             (folder / "journey.json").write_text(json.dumps(seal))
             report = evaluate_trial(folder, labels)
+            evidence = (
+                "analysis_raw.json",
+                "sources_analysis.json",
+                "consultations.json",
+                "receipt_index.json",
+            )
+            hashes = {
+                p.name: hashlib.sha256(p.read_bytes()).hexdigest()
+                for p in folder.glob("*.json")
+                if p.name != "journey.json"
+            }
+            for name in evidence:
+                (folder / name).write_bytes(b"{}")
+                hashes[name] = hashlib.sha256(b"{}").hexdigest()
+                (folder / "journey.json").write_text(
+                    json.dumps({**seal, "artifacts": hashes})
+                )
+                if name != evidence[-1]:
+                    with self.assertRaises(ValueError):
+                        evaluate_trial(folder, labels)
+            self.assertEqual(evaluate_trial(folder, labels), report)
+            for name in evidence:
+                (folder / name).write_bytes(b"[]")
+                with self.assertRaises(ValueError):
+                    evaluate_trial(folder, labels)
+                (folder / name).write_bytes(b"{}")
+            for name in evidence:
+                (folder / name).unlink()
             for duration in (600001, 1500000):
                 (folder / "journey.json").write_text(
                     json.dumps({**seal, "total_ms": duration})

@@ -47,6 +47,14 @@ _FILES = {
 }
 
 
+_AUDITED_FILES = _FILES | {
+    "analysis_raw.json",
+    "sources_analysis.json",
+    "consultations.json",
+    "receipt_index.json",
+}
+
+
 def _mapping(value: object) -> TypeIs[dict[str, object]]:
     return isinstance(value, dict)
 
@@ -170,7 +178,7 @@ def sealed(folder: Path) -> dict[str, object]:
         raise ValueError("Missing or altered pleading")
     duration = seal.get("total_ms")
     if (
-        set(hashes) != _FILES
+        set(hashes) not in (_FILES, _AUDITED_FILES)
         or type(duration) is not int
         or duration <= 0
         or seal["reopened"] is not True
@@ -178,7 +186,7 @@ def sealed(folder: Path) -> dict[str, object]:
     ):
         raise ValueError("Incomplete trial")
     data: dict[str, object] = {}
-    for name in _FILES:
+    for name in hashes:
         raw = _read(folder / name)
         if hashlib.sha256(raw).hexdigest() != hashes[name]:
             raise ValueError("Changed trial")

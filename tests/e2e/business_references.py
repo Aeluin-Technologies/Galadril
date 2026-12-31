@@ -557,6 +557,25 @@ def verify_pages(
             raise ValueError("Unsupported page reference")
 
 
+def _filing_subject(value: object, act: str, relief: str) -> str:
+    """Keep the filing purpose independent of the full act and requests."""
+    title = _prose(value).rstrip(".")
+    normalized = " ".join(title.casefold().split())
+    excluded = {
+        "annulation",
+        "requête",
+        "requête introductive d’instance",
+        "requête introductive d'instance",
+        "recours pour excès de pouvoir",
+        act.casefold(),
+        "annulation " + act.casefold(),
+        *(line.strip(" ;.").casefold() for line in relief.splitlines()),
+    }
+    if not normalized or normalized in excluded or len(title.splitlines()) != 1:
+        raise ValueError("Missing distinct filing purpose")
+    return title
+
+
 def _filing(
     proposal: dict[str, object],
     owner: dict[str, str],
@@ -586,10 +605,16 @@ def _filing(
     act = _prose(result.get("contested")).rstrip(".")
     if not act.startswith(("du ", "de ", "des ", "d’", "d'")):
         raise ValueError("Invalid contested act")
-    result["title"] = "Annulation " + act
     result["contested"] = act
     discussion = _discussion(result, labels)
-    result["relief"] = _conclusions(result.get("relief"))
+    requests = _conclusions(result.get("relief"))
+    result["relief"] = requests
+    # Historical responses predate the separate subject in the live schema.
+    result["title"] = (
+        _filing_subject(result.pop("subject"), act, requests)
+        if "subject" in result
+        else "Annulation " + act
+    )
     aliases = {f"D{i:02}": key for i, key in enumerate(documents, 1)}
     used: dict[str, str] = {}
     for group in ("events", "grounds"):
