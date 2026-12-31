@@ -172,6 +172,51 @@ class BenchmarkContracts(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ValueError):
                 ExtractionCache.load(path, hashlib.sha256(updated).hexdigest())
 
+    def test_scoped_mail_search_discovers_distinct_threads(self) -> None:
+        from business_documents import DocumentIndex
+        from business_retrieval import MailIndex
+        from galadril_plugins.utils.connectors.mime import parse_message
+
+        rows = [
+            (
+                str(i),
+                parse_message(
+                    (
+                        f"From: author{i}@example.test\r\nTo: owner@example.test\r\n"
+                        f"Cc: {cc}@example.test\r\n"
+                        f"Message-ID: <{i}@example.test>\r\nSubject: {subject}\r\n\r\n{body}"
+                    ).encode()
+                ),
+            )
+            for i, (subject, body, cc) in enumerate(
+                (
+                    ("Juniper copper", "orchid", "shared"),
+                    ("Orchid", "copper cobalt diamond", "other"),
+                    ("Planning", "schedule", "shared"),
+                    ("Cobalt", "diamond", "someone"),
+                    ("Contact", "shared@example.test", "distinct"),
+                    ("Other", "material", "second"),
+                    ("Mail", "unrelated", "third"),
+                )
+            )
+        ]
+        index = MailIndex.create(
+            rows, DocumentIndex({}, {key: () for key, _ in rows}, {}, 0, 0)
+        )
+        direct, by_topic, by_cc, *_ = index.messages
+        self.assertEqual(
+            index.rank("juniper", attachments=False, threads=False, limit=20),
+            [direct],
+        )
+        budget = EvidenceBudget()
+        self.assertEqual(
+            index.search(
+                "juniper", budget, attachments=False, threads=True, limit=20
+            ),
+            (direct, by_topic, by_cc),
+        )
+        self.assertEqual(budget.consulted, 3)
+
     def test_related_mail_uses_only_query_connected_library_text(self) -> None:
         from business_documents import DocumentIndex
         from business_retrieval import MailIndex

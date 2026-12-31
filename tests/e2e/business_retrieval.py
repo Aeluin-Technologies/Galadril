@@ -278,9 +278,8 @@ class MailIndex:
                     for digest in evidence.digests
                     for unit in self.documents.units[digest]
                 )
-            messages[key] = SearchableMail(
-                lexical_query("\n".join(fields)),
-                message.thread_id or message.message_id,
+            messages[key] = SearchableMail.from_message(
+                message, text=lexical_query("\n".join(fields))
             )
         library = (
             {

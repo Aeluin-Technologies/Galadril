@@ -40,8 +40,8 @@ _fixture(
 _fixture(
     name = "application_utils",
     dev_dependency = True,
-    urls = [_baseline + "galadril_plugin_utils-1.1.0-py3-none-any.whl"],
-    sha256 = "1461286180db8e3e4637ba0a0de4b861e80de7d9d219bc07747dca9af7bafeec",
+    urls = ["https://raw.githubusercontent.com/Aeluin-Technologies/plugins/743c1780e073c7d1c70854852e7330c552d3e3ae/qualification/related-mail/v1/galadril_plugin_utils-1.1.0-py3-none-any.whl"],
+    sha256 = "cda04f5db1e892c85e4a39e4f3e7075ba37f71db77fca0785ab224f0159c63e0",
     type = "zip",
     build_file = "//tests/compatibility:wheel.BUILD.bazel",
 )
