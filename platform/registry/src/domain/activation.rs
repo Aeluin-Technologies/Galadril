@@ -72,6 +72,11 @@ impl ApprovedRelease {
                 self.composition_binding.is_some(),
             "Replacement would detach the approved composition"
         );
+        ensure!(
+            previous.scientific_binding.is_none() ||
+                self.scientific_binding.is_some(),
+            "Replacement would detach the approved scientific recipe"
+        );
         let old = previous
             .frontend_json
             .as_deref()

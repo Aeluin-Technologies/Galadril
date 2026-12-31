@@ -985,6 +985,27 @@
     "conflict": "This revision has changed. Cancel and load the records again before editing.",
     "unavailable": "Records unavailable. Check your access and reload before making further changes."
   },
+  "extensionStudy": {
+    "scroll": "Scroll each table sideways to compare the columns.",
+    "identity": "Study / run",
+    "topic": "Study",
+    "expert": "Scientific mode",
+    "assumptions": "Assumptions",
+    "uncertainty": "Uncertainty and limits",
+    "reference": "A · Reference",
+    "alternative": "B · Comparison",
+    "factor": "B · Impulse multiplier",
+    "scaleHelp": "Only B changes. Notes describe the original unit impulse. Changes stay on this page.",
+    "invalid": "Enter a number between −2 and 2.",
+    "reset": "Reset comparison",
+    "specification": "Specification and evidence",
+    "field": "Property",
+    "changed": "Changed",
+    "period": "Period or category",
+    "results": "Comparison results",
+    "difference": "B − A",
+    "source": "Source"
+  },
   "extensionUi": {
     "progress": "Step {step} of {total}",
     "plugin": "Plugin",

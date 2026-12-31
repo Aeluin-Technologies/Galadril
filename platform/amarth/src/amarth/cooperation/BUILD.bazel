@@ -1,0 +1,28 @@
+load("@rules_python//python:defs.bzl", "py_library")
+
+py_library(
+    name = "cooperation",
+    srcs = [
+        "evidence.py",
+        "impact.py",
+        "revisions.py",
+    ],
+    imports = ["../.."],
+    visibility = ["//platform/amarth:__subpackages__"],
+    deps = [
+        "//platform/amarth/src/amarth",
+        "@pip//pydantic",
+    ],
+)
+
+py_library(
+    name = "catalog",
+    srcs = ["catalog.py"],
+    imports = ["../.."],
+    visibility = ["//platform/amarth:__subpackages__"],
+    deps = [
+        "//platform/amarth/src/amarth",
+        "//platform/pipeline/src/galadril_pipeline",
+        "//platform/plugin_sdk",
+    ],
+)

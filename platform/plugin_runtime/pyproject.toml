@@ -1,6 +1,6 @@
 [project]
 name = "galadril-plugin-runtime"
-version = "0.2.1"
+version = "0.2.2"
 requires-python = ">=3.13"
 dependencies = [
     "cryptography>=46.0.7",
@@ -11,7 +11,7 @@ dependencies = [
     "structlog>=25.5.0",
     "opentelemetry-sdk>=1.45.2,<1.46",
     "opentelemetry-exporter-otlp-proto-grpc>=1.45.2,<1.46",
-    "galadril-plugin-sdk",
+    "galadril-plugin-sdk>=0.2.2,<0.3",
     "galadril-plugin-clients[credentials]>=0.1.1,<0.2",
 ]
 

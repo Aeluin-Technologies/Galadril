@@ -616,3 +616,29 @@ fn inert_archive_retains_exact_external_context_for_review() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn study_runs_are_bounded_data_aligned_to_distinct_periods() {
+    use crate::domain::frontend::FrontendDescriptor;
+
+    let text = json!({"en":"Rain","fr":"Pluie"});
+    let descriptor = |values: serde_json::Value| {
+        FrontendDescriptor::parse(&json!({
+            "version":1,"permission":"view","actions":[],
+            "entries":[{"kind":"page","id":"station","title":"Station",
+                "studies":[{"id":"weather","title":text,"context":text,
+                    "assumptions":text,"uncertainty":text,"unit":text,
+                    "source":text,"periods":["A","B"],
+                    "runs":[{"id":"dry","name":text,"values":values,"note":text}]}]}]
+        }).to_string())
+    };
+    assert!(descriptor(json!([0, 1.5])).is_ok());
+    for invalid in [
+        json!([1]),
+        json!([0, null]),
+        json!([1, "2"]),
+        json!([0, 1, 2]),
+    ] {
+        assert!(descriptor(invalid).is_err());
+    }
+}

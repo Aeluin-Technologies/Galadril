@@ -29,3 +29,14 @@ py_library(
         "@pip//ray",
     ],
 )
+
+py_library(
+    name = "qualification",
+    srcs = ["qualification.py"],
+    visibility = ["//platform/vision:__subpackages__"],
+    deps = [
+        ":execution_protocol",
+        "//platform/proposal_worker",
+        "@pip//pydantic",
+    ],
+)

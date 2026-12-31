@@ -154,6 +154,7 @@ impl ReleaseSet {
         package: &Plan,
         plan: &Plan,
         anchor: &Flow,
+        anchor_key: &str,
         guard: &str,
     ) -> Result<()> {
         ensure!(
@@ -164,6 +165,7 @@ impl ReleaseSet {
             plan.bridges().is_empty(),
             "Unsupported executable transformation"
         );
+        let mut recipe = None;
         for key in package.actions().keys() {
             let step =
                 plan.actions().get(key).context("Missing linked action")?;
@@ -182,6 +184,17 @@ impl ReleaseSet {
                 "Unsupported streaming join"
             );
             verify_projection(plan, step, release, anchor, guard)?;
+            let fingerprint = release
+                .scientific_binding
+                .as_ref()
+                .map(|binding| binding.verify(key, package, plan, anchor_key))
+                .transpose()?;
+            ensure!(
+                recipe
+                    .replace(fingerprint)
+                    .is_none_or(|prior| prior == fingerprint),
+                "Inconsistent scientific approvals in the same package"
+            );
             verify_dependencies(plan, step, release)?;
             self.verify_parent_output(plan, step, binding)?;
         }

@@ -1,0 +1,24 @@
+load("@rules_python//python:defs.bzl", "py_test")
+
+py_test(
+    name = "cooperation_test",
+    size = "medium",
+    srcs = ["cooperation_test.py"],
+    legacy_create_init = False,
+    deps = [
+        "//platform/amarth/src/amarth",
+        "//platform/amarth/src/amarth/cooperation",
+    ],
+)
+
+py_test(
+    name = "catalog_test",
+    size = "medium",
+    srcs = ["catalog_test.py"],
+    legacy_create_init = False,
+    deps = [
+        "//platform/amarth/src/amarth/cooperation:catalog",
+        "//platform/pipeline/src/galadril_pipeline",
+        "//platform/plugin_sdk",
+    ],
+)

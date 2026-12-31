@@ -51,6 +51,14 @@ from galadril_plugin_sdk.marketplace import (
     MarketplaceDescriptor,
     MarketplaceIllustration,
 )
+from galadril_plugin_sdk.science import (
+    ProposalHandler,
+    ScientificContract,
+    ScientificOperation,
+    ScientificProvider,
+    scientific_provider,
+    scientific_providers,
+)
 
 __all__ = [
     "AnalyticalDashboard",
@@ -91,4 +99,10 @@ __all__ = [
     "ProcessTransition",
     "SourceProjection",
     "VaultRequirement",
+    "ProposalHandler",
+    "ScientificContract",
+    "ScientificOperation",
+    "ScientificProvider",
+    "scientific_provider",
+    "scientific_providers",
 ]

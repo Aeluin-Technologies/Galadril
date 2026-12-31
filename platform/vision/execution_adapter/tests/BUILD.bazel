@@ -1,4 +1,5 @@
 # gazelle:ignore
+load("@aspect_rules_js//js:defs.bzl", "js_binary")
 load("@rules_python//python:defs.bzl", "py_test")
 
 py_test(
@@ -20,6 +21,25 @@ py_test(
     deps = [
         "//platform/vision/execution_adapter/galadril_execution_adapter:execution_protocol",
         "//platform/vision/execution_adapter/galadril_execution_adapter:ray_backend",
+        "@pip//pydantic",
+    ],
+)
+
+js_binary(
+    name = "square_guest",
+    entry_point = "square_guest.mjs",
+)
+
+py_test(
+    name = "test_qualification",
+    srcs = ["test_qualification.py"],
+    data = [":square_guest"],
+    env = {"SQUARE_GUEST": "$(rootpath :square_guest)"},
+    deps = [
+        "//platform/plugin_runtime",
+        "//platform/proposal_worker",
+        "//platform/vision/execution_adapter/galadril_execution_adapter:execution_protocol",
+        "//platform/vision/execution_adapter/galadril_execution_adapter:qualification",
         "@pip//pydantic",
     ],
 )

@@ -1,3 +1,4 @@
+import { parseStudies, type Study } from "./analytics/study.ts";
 import { parseProcess, type ProcessTemplate } from "./analytics/process.ts";
 import type { DashboardTemplate, Widget } from "./analytics/contract.ts";
 import { parseDashboardTemplate } from "./analytics/definition.ts";
@@ -96,6 +97,7 @@ export interface ExtensionEntry {
   actionLabel?: string;
   results: ResultField[];
   layout: Layout;
+  studies?: Study[];
   icon?: Icon;
   children: string[];
   steps: ExtensionStep[];
@@ -543,6 +545,7 @@ const parseEntry = (
     "actionLabel",
     "results",
     "layout",
+    "studies",
     "icon",
     "children",
     "steps",
@@ -580,6 +583,10 @@ const parseEntry = (
     parseResultField,
     (field) => field.id,
   );
+  const studies =
+    item.studies === undefined
+      ? []
+      : parseStudies(item.studies, closed, validateId);
   const layout =
     item.layout === undefined ? "stack" : member(layouts, item.layout);
   const icon = member(icons, item.icon);
@@ -601,6 +608,19 @@ const parseEntry = (
     !fields ||
     !results ||
     !layout ||
+    !studies ||
+    (studies.length > 0 &&
+      (kind !== "page" ||
+        action !== undefined ||
+        loadAction !== undefined ||
+        fields.length ||
+        children?.length ||
+        results.length ||
+        steps?.length ||
+        target !== undefined ||
+        item.layout !== undefined ||
+        item.when !== undefined ||
+        actionLabel !== undefined)) ||
     !children ||
     !steps ||
     (item.route !== undefined && route === undefined) ||
@@ -642,6 +662,7 @@ const parseEntry = (
     actionLabel,
     results,
     layout,
+    ...(studies.length ? { studies } : {}),
     icon,
     children,
     steps,

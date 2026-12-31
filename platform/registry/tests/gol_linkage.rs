@@ -123,11 +123,11 @@ impl Wiring {
     }
 }
 
-fn catalog(
+fn approval_document(
     source: &str,
     output: &str,
     wiring: Wiring,
-) -> Result<ExecutableCapabilityCatalog> {
+) -> Result<Value> {
     let mut digest = Sha256::new();
     for field in ["contract.gol", source] {
         digest.update(u64::try_from(field.len())?.to_le_bytes());
@@ -156,8 +156,16 @@ fn catalog(
         "name":"Review","description":"Review sample","publisher":"Test","origin":"official",
         "installation":{"version":1,"inputs":[],"outputs":[],"dependencies":[{"capabilityId":FIRST,"version":VERSION}]}
     }));
+    Ok(json!({"capabilities":[approval(FIRST,"first"), second]}))
+}
+
+fn catalog(
+    source: &str,
+    output: &str,
+    wiring: Wiring,
+) -> Result<ExecutableCapabilityCatalog> {
     ExecutableCapabilityCatalog::parse(&serde_json::to_vec(
-        &json!({"capabilities":[approval(FIRST,"first"), second]}),
+        &approval_document(source, output, wiring)?,
     )?)
 }
 
@@ -346,6 +354,13 @@ impl LinkedPair {
     ///
     /// Fails if publication, activation, restart or storage fails.
     pub async fn with_wiring(wiring: Wiring) -> Result<(Self, Storage)> {
+        Self::with_catalog(wiring, catalog).await
+    }
+
+    async fn with_catalog(
+        wiring: Wiring,
+        catalog: fn(&str, &str, Wiring) -> Result<ExecutableCapabilityCatalog>,
+    ) -> Result<(Self, Storage)> {
         use ExecutableCapabilityState::Active;
         let source = wiring.source();
         let fixture = rustfs::start()
@@ -598,5 +613,87 @@ async fn typed_publication_requires_exact_protocol_and_pins_runtime_bytes()
     assert_eq!(live.projection_publication_sha256, Some(expected));
     pair.revoke().await?;
     ensure!(grpc.get_gol_binding(lookup(&["2"])?).await.is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn scientific_reactivation_requires_fresh_dependent_review() -> Result<()>
+{
+    use ExecutableCapabilityState::Active;
+
+    fn reviewed(
+        source: &str,
+        output: &str,
+        wiring: Wiring,
+    ) -> Result<ExecutableCapabilityCatalog> {
+        let recipe = json!({
+            "format":"gol.science.v1",
+            "plugins":[
+                {"id":"capture","version":VERSION,"sha256":"a".repeat(64)},
+                {"id":"review","version":VERSION,"sha256":"b".repeat(64)}
+            ],
+            "symbols":[
+                {"id":"capture.x","role":"observed","unit":"scalar","frequency":"daily","label":"Public"},
+                {"id":"review.y","role":"endogenous","unit":"scalar","frequency":"daily","label":"Public"}
+            ],
+            "actions":[
+                {"id":"capture.acquire","kind":"data","equations":[{"output":"capture.x","expression":[{"value":1.0}]}]},
+                {"id":"review.inspect","kind":"structure","equations":[{"output":"review.y","expression":[{"ref":"capture.x"}]}]}
+            ]
+        }).to_string();
+        let compiled = galadril_ontology::scientific::Compilation::compile(
+            recipe.as_bytes(),
+        )?;
+        // Standalone GOL compiler output, independent of Cargo feature
+        // unification with Vision’s arbitrary-precision JSON reader.
+        ensure!(
+            compiled.fingerprint() ==
+                "544400075b8c6888f6b4b736fd47d5b7aafab87d07773ada444961a6aaa6732b",
+            "Scientific recipe differs from the standalone compiler"
+        );
+        let mut document = approval_document(source, output, wiring)?;
+        for (index, action) in
+            ["capture.acquire", "review.inspect"].iter().enumerate()
+        {
+            let key = action.parse::<galadril_ontology::QualifiedName>()?;
+            let step = compiled
+                .plan()
+                .actions()
+                .get(&key)
+                .context("missing action")?;
+            let release = document
+                .pointer_mut(&format!("/capabilities/{index}"))
+                .and_then(Value::as_object_mut)
+                .context("missing approval")?;
+            release.insert("scientific_binding".into(),json!({
+                "recipe":recipe,"sha256":compiled.fingerprint(),"action":action,
+                "anchor":ANCHOR,"implementation":step.capability,"obligations":step.obligations
+            }));
+        }
+        ExecutableCapabilityCatalog::parse(&serde_json::to_vec(&document)?)
+    }
+
+    let (pair, _storage) =
+        LinkedPair::with_catalog(Wiring::Parent, reviewed).await?;
+    let runtime = String::from_utf8(pair.runtime().await?)?;
+    assert!(!runtime.contains("gol.science.v1"));
+    let grpc = RegistryGrpc::new(Arc::clone(&pair.service))
+        .with_gateway_key(&[7; 32])?;
+    let previous = resolve(&grpc, SECOND)
+        .await?
+        .activation_revision
+        .context("missing active scientific epoch")?;
+    pair.revoke().await?;
+    let retired = resolve(&grpc, SECOND)
+        .await?
+        .activation_revision
+        .context("missing retired scientific epoch")?;
+    assert_ne!(previous, retired);
+    assert!(pair.runtime().await.is_err());
+    transition(&pair.service, FIRST, Active).await?;
+    assert!(resolve(&grpc, SECOND).await?.release.is_none());
+    transition(&pair.service, SECOND, Active).await?;
+    assert!(resolve(&grpc, SECOND).await?.release.is_some());
+    assert!(pair.runtime().await.is_err());
     Ok(())
 }

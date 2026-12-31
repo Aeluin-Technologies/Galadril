@@ -30,6 +30,7 @@ from galadril_plugin_sdk.ontologies import (
     OntologyId,
     PluginVersionPin,
 )
+from galadril_plugin_sdk.science import scientific_provider
 
 
 @dataclass(frozen=True, slots=True)
@@ -254,6 +255,40 @@ class PluginManifest(BaseModel):
         default_factory=dict, max_length=32
     )
 
+    def scientific_step(
+        self,
+        capability_id: str,
+        *,
+        step: str,
+        input_from: tuple[str, ...],
+    ) -> PipelineStep:
+        """Pin an isolated algorithm to its release and logical GOL target.
+
+        The caller supplies graph inputs. Registry resolves the actual plan,
+        publication and tenant-specific authority before execution.
+        """
+        for item in self.capabilities:
+            if item.id != capability_id:
+                continue
+            provider = scientific_provider(item)
+            if provider is None:
+                break
+            provider.validate_package(self.ontologies, self.requires)
+            result = PipelineStep.model_validate(
+                {
+                    "step": step,
+                    "type": "algorithm",
+                    "input_from": input_from,
+                    "capability_id": item.id,
+                    "capability_version": self.version,
+                    "ontology_required": True,
+                    "params": {"gol_transfer_symbol_key": provider.symbol_key},
+                }
+            )
+            provider.validate_step(result)
+            return result
+        raise ValueError("Undeclared scientific capability")
+
     def model_step(
         self,
         slot: str,
@@ -385,6 +420,11 @@ class PluginManifest(BaseModel):
                     "Plugin capability ownership or version mismatch"
                 )
             binding = self.bindings[item.id]
+            provider = scientific_provider(item)
+            if provider is not None:
+                if not binding.proposal or binding.mcp_provider is not None:
+                    raise ValueError("Expected an isolated scientific proposal")
+                provider.validate_package(self.ontologies, self.requires)
             if self.model_requirements and (
                 binding.model is not None
                 or item.kind is CapabilityKind.MODEL

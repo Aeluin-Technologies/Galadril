@@ -228,3 +228,54 @@ provenance and symbol. A representative upload key checks the group,
 filename and MIME declaration against the published matcher. Every actual
 upload still requires independent inspection, exact key matching and a
 live authorization decision. A committed desired state grants no permit.
+
+### Scientific executable approvals
+
+The optional `scientific_binding` belongs to the operator's executable
+catalog. Every action of the same GOLM package must carry the same complete
+reviewed recipe or all must omit it. The catalog limit remains 256 KiB.
+The [integration fixture](tests/gol_linkage.rs) constructs a two-plugin
+approval. The [domain tests](src/domain/gol/linkage/tests.rs) independently
+specify the expected transfer obligations.
+
+| Field | Required value |
+| --- | --- |
+| `recipe` | UTF-8 JSON string accepted by the GOL scientific compiler |
+| `sha256` | Compiler fingerprint covering normalized recipe and checked plan |
+| `action` | Exact scientific and executable GOLM action key |
+| `implementation` | Reviewed scientific solver or action key implemented by this capability |
+| `anchor` | Exact published transfer symbol, including ontology and `::` |
+| `obligations` | Complete compiler-derived set the operator reviewed against this live transfer gate |
+
+A private scientific approval also requires the identical SDK transfer
+anchor on its validated archive receipt. A receipt predating this annotation
+cannot establish that match. Discovery annotations alone confer no scientific
+approval. The executable profile supports at most one data input and exactly
+one output per scientific action, excluding synthetic grant inputs.
+
+An operator may use this profile only where the same transfer gate enforces
+every listed obligation. Separate per-symbol authorities and joins require
+a different execution profile. Use projection v2 and pin the artifact of
+each contributing plugin. A solver name in the approved recipe is covered
+by that artifact pin. Registry cannot establish that arbitrary implementation
+code computes the approved equation. Independently qualify that correspondence
+and retain protected recipes, certificates, artifacts, catalog releases and
+compiler versions for replay. A tenant snapshot stores release commitments.
+It cannot reconstruct missing operator evidence.
+
+Registry compiles each immutable approval on catalog load. Before activation
+and dispatch it checks the complete linked executable graph against that
+compilation, including dormant successors. Interacting owners must share a
+single reviewed configuration. An owner cannot be split across simultaneous
+packages. The operational order must preserve each scientific edge, including
+actual result delivery and transitive controls. Foreign dependencies require
+an ancestor installation epoch. A change to an approved recipe requires
+new release versions and review.
+
+Revocation and replacement retire active scientific descendants in the same
+tenant commit. Restoring a predecessor cannot revive a previous dependent
+epoch or published pipeline. Explicitly requalify and reactivate dependents,
+then publish a fresh pipeline under current authority. No proposal updates
+the operator catalog automatically. Revocation remains independent of remote
+publication availability. Current live checks still apply to historical
+revisions.
