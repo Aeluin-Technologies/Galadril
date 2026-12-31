@@ -5,7 +5,10 @@ py_library(
     testonly = True,
     srcs = ["__init__.py", "authority.py", "calibration.py", "selection.py"],
     imports = ["../.."],
-    visibility = ["//benchmarks/science/cooperation:__pkg__"],
+    visibility = [
+        "//benchmarks/science/cooperation:__pkg__",
+        "//platform/amarth/tests/verification:__pkg__",
+    ],
 )
 
 [py_test(
