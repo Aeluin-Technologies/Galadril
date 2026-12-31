@@ -22,6 +22,7 @@ from pydantic import (
 )
 
 from galadril_plugin_sdk.analytics import FrontendAnalytics
+from galadril_plugin_sdk.ontologies import LocalSymbol
 
 type FrontendKind = Literal[
     "page",
@@ -326,6 +327,75 @@ class FrontendStep(PresentationContract):
     when: FrontendCondition | None = None
 
 
+class StudyText(PresentationContract):
+    """Paired plain-language text in the two supported Studio locales."""
+
+    en: Description
+    fr: Description
+
+    @field_validator("en", "fr")
+    @classmethod
+    def validate_direction(cls, value: str) -> str:
+        """Reject bidirectional formatting overrides in quantitative metadata."""
+        if re.search(r"[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]", value):
+            raise ValueError("Invalid direction override")
+        return value
+
+
+class StudyRun(PresentationContract):
+    """One approved numeric trajectory, in the study's common unit and calendar."""
+
+    id: FrontendIdentifier
+    name: StudyText
+    note: StudyText
+    values: tuple[Annotated[Number, Field(ge=-1e12, le=1e12)], ...] = Field(
+        min_length=1, max_length=64
+    )
+
+
+class StudyDetail(PresentationContract):
+    """One comparable specification field, in the same order as the runs."""
+
+    name: StudyText
+    values: tuple[StudyText, ...] = Field(min_length=1, max_length=12)
+
+
+class FrontendStudy(PresentationContract):
+    """Release-owned reference data. A linear response permits signed scaling by at most two."""
+
+    id: FrontendIdentifier
+    title: StudyText
+    context: StudyText
+    assumptions: StudyText
+    uncertainty: StudyText
+    unit: StudyText
+    source: StudyText
+    periods: tuple[
+        Annotated[str, Field(pattern=r"^[A-Za-z0-9+._/-]{1,32}$")], ...
+    ] = Field(min_length=1, max_length=64)
+    runs: tuple[StudyRun, ...] = Field(min_length=1, max_length=12)
+    details: tuple[StudyDetail, ...] = Field(default=(), max_length=16)
+    linear: StrictBool = False
+
+    @model_validator(mode="after")
+    def validate_alignment(self) -> FrontendStudy:
+        """Prevent ambiguous or ragged comparisons."""
+        if (
+            len(set(self.periods)) != len(self.periods)
+            or len({run.id for run in self.runs}) != len(self.runs)
+            or any(len(run.values) != len(self.periods) for run in self.runs)
+            or any(
+                len(detail.values) != len(self.runs) for detail in self.details
+            )
+        ):
+            raise ValueError("Invalid study alignment")
+        return self
+
+
+def _no_studies(studies: tuple[FrontendStudy, ...]) -> bool:
+    return not studies
+
+
 class FrontendEntry(PresentationContract):
     """Presentation metadata for one page, action, field editor or surface."""
 
@@ -340,6 +410,9 @@ class FrontendEntry(PresentationContract):
     action_label: Label | None = Field(default=None, alias="actionLabel")
     results: tuple[FrontendResult, ...] = Field(default=(), max_length=32)
     layout: FrontendLayout | None = None
+    studies: tuple[FrontendStudy, ...] = Field(
+        default=(), max_length=24, exclude_if=_no_studies
+    )
     icon: FrontendIcon | None = None
     children: tuple[FrontendIdentifier, ...] = Field(default=(), max_length=64)
     steps: tuple[FrontendStep, ...] = Field(default=(), max_length=12)
@@ -384,6 +457,20 @@ class FrontendEntry(PresentationContract):
     def validate_references(self) -> FrontendEntry:
         """Validate local form references without submitting any action."""
         self.route_patterns()
+        if self.studies and (
+            self.kind != "page"
+            or self.action_references()
+            or self.fields
+            or self.children
+            or self.results
+            or self.steps
+            or self.target
+            or self.layout
+            or self.when
+            or self.action_label
+            or len({study.id for study in self.studies}) != len(self.studies)
+        ):
+            raise ValueError("Studies require a dedicated read-only page")
         fields = {field.id: field for field in self.fields}
         steps = {step.id: step for step in self.steps}
         if len(fields) != len(self.fields) or len(steps) != len(self.steps):
@@ -499,9 +586,6 @@ type VaultPurpose = Literal[
     "revoke",
     "delete",
     "rotate",
-]
-type LocalSymbol = Annotated[
-    str, Field(max_length=128, pattern=r"^[A-Za-z_][A-Za-z0-9_]*$")
 ]
 
 

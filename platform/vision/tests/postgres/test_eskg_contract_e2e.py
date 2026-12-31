@@ -328,6 +328,7 @@ async def test_eskg_structural_contract_on_age(
                 "tenant-a",
             )
             assert len(selected) == expected_count
+        await _check_temporal_pivots(store)
         await _check_embedding_transaction(
             client, config, monkeypatch, tmp_path
         )
@@ -338,6 +339,120 @@ async def test_eskg_structural_contract_on_age(
     finally:
         await client.close()
         await asyncio.to_thread(container.stop)
+
+
+async def _check_temporal_pivots(store: GraphStore) -> None:
+    """Future and undated events cannot select a cohort or consume its budget."""
+    tenant = "tenant-a"
+    root = "cut-root"
+    end = datetime(2026, 10, 5, 12, tzinfo=UTC)
+    start = end - timedelta(hours=1)
+    kinds = ("DERIVED_FROM", "OCCUR")
+    # Entity business fields have no event clock contract.
+    await store.ensure_vertex(
+        GraphVertex(root, "Entity", tenant, {"timestamp": 42})
+    )
+
+    async def bridge(
+        name: str,
+        clock: str | None,
+        *,
+        reverse: bool = False,
+        edge: dict[str, JsonValue] | None = None,
+        observed_at: str | None = None,
+    ) -> None:
+        event_id, peer = f"cut-event-{name}", f"cut-peer-{name}"
+        props: dict[str, JsonValue] = (
+            {} if clock is None else {"timestamp": clock}
+        )
+        if observed_at is not None:
+            props["observed_at"] = observed_at
+        await store.ensure_vertex(GraphVertex(event_id, "Event", tenant, props))
+        await store.ensure_vertex(GraphVertex(peer, "Entity", tenant))
+        if reverse:
+            first = GraphEdge(event_id, root, "OCCUR", tenant, edge or {})
+            second = GraphEdge(peer, event_id, "DERIVED_FROM", tenant)
+        else:
+            first = GraphEdge(
+                root, event_id, "DERIVED_FROM", tenant, edge or {}
+            )
+            second = GraphEdge(event_id, peer, "OCCUR", tenant)
+        await store.create_edge(first)
+        await store.create_edge(second)
+
+    async def measured(limit: int) -> list[str]:
+        return await store.get_event_ids_for_entities(
+            [root], start, end, limit, kinds, tenant
+        )
+
+    await bridge("z", "2026-10-05T17:30:00+05:30", reverse=True)
+    await bridge("y", "2026-10-05T11:00:00Z")
+    expected = ["cut-event-y", "cut-event-z"]
+    assert await measured(20) == expected
+    assert await store.get_entity_k_hop_neighbors(
+        root, 2, 2, 1, list(kinds), tenant, as_of=end
+    ) == ["cut-peer-y"]
+
+    # All additions precede the admissible IDs in the database sort order.
+    await bridge("a", "2026-10-05T12:00:00.000001+00:00")
+    await bridge("b", "2026-10-05T11:01:00-02:00", reverse=True)
+    await bridge("c", None)
+    await bridge("d", "2026-10-05T11:30:00")
+    await bridge(
+        "e",
+        "2026-10-05T11:00:00Z",
+        edge={"observed_at": "2026-10-05T12:00:01Z"},
+    )
+    await bridge("f", "2026-02-31T12:00:00Z")
+    await bridge("j", start.isoformat(), observed_at="2026-10-05T12:00:01Z")
+    await bridge(
+        "g", start.isoformat(), reverse=True, edge={"timestamp": "invalid"}
+    )
+    await bridge(
+        "h",
+        start.isoformat(),
+        reverse=True,
+        edge={
+            "timestamp": end.isoformat(),
+            "observed_at": "2026-10-05T13:00:00Z",
+        },
+    )
+    assert await measured(20) == expected
+    assert await measured(1) == expected[:1]
+    assert await store.get_entity_k_hop_neighbors(
+        root, 2, 2, 1, list(kinds), tenant
+    ) == ["cut-peer-a"]
+    assert await store.get_entity_k_hop_neighbors(
+        root, 2, 2, 1, list(kinds), tenant, as_of=end
+    ) == ["cut-peer-y"]
+    assert await store.get_entity_k_hop_neighbors(
+        root, 2, 2, 20, list(kinds), tenant, as_of=end
+    ) == ["cut-peer-y", "cut-peer-z"]
+    assert not await store.get_entity_k_hop_neighbors(
+        root, 1, 2, 20, list(kinds), "tenant-b", as_of=end
+    )
+    await bridge("i", (start - timedelta(days=1)).isoformat())
+    assert await measured(20) == expected
+    assert await store.get_entity_k_hop_neighbors(
+        root, 1, 1, 3, list(kinds), tenant, as_of=end
+    ) == ["cut-event-i", *expected]
+    # Two distinct IDs can differ only by a pair of enclosing quotes.
+    quoted = '"cut-event-z"'
+    await store.ensure_vertex(
+        GraphVertex(quoted, "Event", tenant, {"timestamp": end.isoformat()})
+    )
+    await store.create_edge(GraphEdge(root, quoted, "DERIVED_FROM", tenant))
+    assert await measured(1) == [quoted]
+    assert await measured(20) == [quoted, *expected]
+    links = await store.get_relationship_observations(
+        [root, quoted], kinds, tenant
+    )
+    assert [link[:3] for link in links] == [(root, quoted, "DERIVED_FROM")]
+    await store.create_edge(GraphEdge(quoted, root, "OCCUR", tenant))
+    assert await measured(2) == [quoted, expected[0]]
+    # One inadmissible path must not veto an independent admissible path.
+    await store.create_edge(GraphEdge("cut-event-e", root, "OCCUR", tenant))
+    assert await measured(20) == [quoted, "cut-event-e", *expected]
 
 
 async def _check_sink_fanout(

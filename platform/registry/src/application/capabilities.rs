@@ -428,6 +428,18 @@ fn apply_transition(
                 MAX_ACTIVATIONS,
         "Executable capability activation limit exceeded"
     );
+    if let Some(previous) = input
+        .replacement
+        .as_ref()
+        .map(|source| source.version)
+        .or_else(|| existing.map(|_| input.version))
+    {
+        catalog.retire_scientific_descendants(
+            input.capability_id,
+            previous,
+            current,
+        );
+    }
     if let Some(replacement) = &input.replacement {
         let old_active = catalog.active_release(
             input.capability_id,

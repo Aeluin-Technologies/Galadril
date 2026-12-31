@@ -1,0 +1,60 @@
+{
+  "$defs": {
+    "LocalSymbol": {
+      "maxLength": 128,
+      "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+      "type": "string"
+    },
+    "OntologyId": {
+      "maxLength": 128,
+      "pattern": "^[a-z][a-z0-9_]*(?:[.][a-z][a-z0-9_]*)+$",
+      "type": "string"
+    },
+    "ScientificOperation": {
+      "description": "Discoverable provider roles, independent of the worker language.",
+      "enum": [
+        "identify",
+        "read",
+        "validate",
+        "compile",
+        "export",
+        "model",
+        "solve",
+        "estimate",
+        "calibrate",
+        "causal",
+        "forecast",
+        "simulate",
+        "scenario",
+        "optimize",
+        "experiment",
+        "diagnose",
+        "contribute",
+        "certify",
+        "verify"
+      ],
+      "title": "ScientificOperation",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Name one logical transfer target without claiming access or certification.",
+  "properties": {
+    "ontology_id": {
+      "$ref": "#/$defs/OntologyId"
+    },
+    "operation": {
+      "$ref": "#/$defs/ScientificOperation"
+    },
+    "target": {
+      "$ref": "#/$defs/LocalSymbol"
+    }
+  },
+  "required": [
+    "operation",
+    "ontology_id",
+    "target"
+  ],
+  "title": "ScientificContract",
+  "type": "object"
+}

@@ -154,8 +154,9 @@ red. Retrieve the LCOV and receipt together when auditing a BuildBuddy run.
 The coverage query includes the fast suite and selected integration tests
 on Docker-capable executors. These exercise Registry dependency publication,
 Gateway, the document compiler's gRPC transport against the real queue and
-object store, PostgreSQL extensions, the Envoy proxy, and the Vision
-SpiceDB contract. Bazel writes one combined report.
+object store, PostgreSQL extensions, the Envoy proxy, the Vision SpiceDB
+contract and the Vision graph selection rules on Apache AGE. Bazel
+writes one combined report.
 
 Playwright collects the Chromium V8 profile for locally built test servers.
 The [AST mapper used by Vitest](https://vitest.dev/guide/coverage.html) remaps

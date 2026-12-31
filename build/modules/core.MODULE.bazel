@@ -161,8 +161,8 @@ register_toolchains(
 )
 
 # Both binding inputs come from the same commit as the Cargo engine.
-_GOL_REV = "e27d955f0ba812b97ff6047ca79a2f8abc5fe3ac"
-_GOL_SHA256 = "f732c8d535a31626f98a668647dcf669414010d397569af9c5dafcd588fbc6fb"
+_GOL_REV = "615ddd2f99bf76baa701cb89a7366b8d6f3de1ff"
+_GOL_SHA256 = "e5162f4f927c8175a34f6126534fea7572d236bed1d3b3e1f62ad18672bd12b0"
 _GOL_URL = "https://codeload.github.com/Aeluin-Technologies/GOL/tar.gz/" + _GOL_REV
 
 # Test inputs for the producer's locked population reader. Keep the same

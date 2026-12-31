@@ -128,6 +128,33 @@ export const useCommandBarLogic = (
     });
   });
 
+  /** Only approved, concrete study routes may become navigation commands. */
+  const studyCommands = computed(() => {
+    const terms = searchWords(searchQuery.value);
+    if (!terms.length) return [];
+    const language = locale.value.startsWith("fr") ? "fr" : "en";
+    return extensionEntries.value.flatMap(({ entry, release }) => {
+      const path = entry.route;
+      if (!entry.studies || !path || path.includes(":")) return [];
+      return entry.studies.flatMap((study) => {
+        const name = study.title[language];
+        const words = searchWords(
+          `${release.capabilityId} ${entry.title} ${name}`,
+        );
+        if (!terms.every((term) => words.some((word) => word.startsWith(term))))
+          return [];
+        return {
+          label: `${t("extensionStudy.topic")} · ${name}`,
+          description: release.capabilityId,
+          type: t("marketplace.plugin"),
+          icon: DocumentTextIcon,
+          isStaticAction: true,
+          extensionRoute: { path, query: { study: study.id } },
+        };
+      });
+    });
+  });
+
   const visibleItems = computed(() => {
     const query = searchQuery.value.trim();
     if (!query) {
@@ -146,6 +173,7 @@ export const useCommandBarLogic = (
     return [
       ...extensionSettings.value,
       ...shortcuts,
+      ...studyCommands.value,
       ...(showUpload ? [upload] : []),
       ...conversations.search(query),
       ...rawSearchResults.value,
@@ -266,7 +294,11 @@ export const useCommandBarLogic = (
       return;
     }
 
-    if (searchQuery.value.trim() && !extensionSettings.value.length) {
+    if (
+      searchQuery.value.trim() &&
+      !extensionSettings.value.length &&
+      !studyCommands.value.length
+    ) {
       pushQueryToHistory(searchQuery.value);
     }
 

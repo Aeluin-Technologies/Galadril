@@ -844,6 +844,27 @@
     "conflict": "Cette révision a changé. Annulez puis rechargez les enregistrements avant de les modifier.",
     "unavailable": "Enregistrements indisponibles. Vérifiez vos droits et rechargez les données avant toute modification."
   },
+  "extensionStudy": {
+    "scroll": "Faites défiler chaque tableau horizontalement pour comparer les colonnes.",
+    "identity": "Étude / exécution",
+    "topic": "Étude",
+    "expert": "Mode scientifique",
+    "assumptions": "Hypothèses",
+    "uncertainty": "Incertitude et limites",
+    "reference": "A · Référence",
+    "alternative": "B · Comparaison",
+    "factor": "B · Multiplicateur du choc",
+    "scaleHelp": "Seul B varie. Les notes décrivent le choc unitaire initial. Les modifications restent sur cette page.",
+    "invalid": "Saisissez un nombre entre −2 et 2.",
+    "reset": "Réinitialiser la comparaison",
+    "specification": "Spécification et éléments de preuve",
+    "field": "Propriété",
+    "changed": "Modifié",
+    "period": "Période ou catégorie",
+    "results": "Résultats de la comparaison",
+    "difference": "B − A",
+    "source": "Source"
+  },
   "extensionUi": {
     "progress": "Étape {step} sur {total}",
     "plugin": "Extension",

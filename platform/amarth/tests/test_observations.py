@@ -1,6 +1,7 @@
 """Tests for heterogeneous ESKG observation-window preparation."""
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
+from unittest.mock import Mock, patch
 
 import numpy as np
 import pytest
@@ -75,19 +76,167 @@ def test_prepare_observation_window_joins_multimodal_features() -> None:
         "TextSentimentChange.text_embedding",
         "relationship.TRIGGERS",
     }.issubset(prepared.frame.columns)
-    assert np.array_equal(
+    np.testing.assert_array_equal(
         prepared.frame.loc[0, "FacialExpressionShift.facial_embedding"],
         np.asarray((0.1, 0.2, 0.3)),
+        strict=True,
     )
-    assert np.isnan(prepared.frame.loc[1, "FacialExpressionShift.confidence"])
+    np.testing.assert_equal(
+        prepared.frame.loc[1, "FacialExpressionShift.confidence"], np.nan
+    )
     assert (
         prepared.frame.loc[1, "FacialExpressionShift.facial_embedding"] is None
     )
-    assert np.isnan(prepared.frame.loc[0, "TextSentimentChange.sentiment"])
+    np.testing.assert_equal(
+        prepared.frame.loc[0, "TextSentimentChange.sentiment"], np.nan
+    )
     assert prepared.frame.loc[0, "TextSentimentChange.text_embedding"] is None
     assert prepared.frame.loc[1, "relationship.TRIGGERS"] == 0.0
     assert prepared.feature_node_ids["FacialExpressionShift"] == ("face-event",)
     assert prepared.feature_node_ids["TextSentimentChange"] == ("text-state",)
+
+
+@pytest.mark.parametrize("width_us", [1, 100, 100_000, 333_333, 1_000_000])
+def test_closed_ticks_preserve_scalar_vector_and_relationship_boundaries(
+    width_us: int,
+) -> None:
+    """A sample one microsecond before a boundary must stay in the previous cell."""
+    origin = datetime(2026, 8, 24, tzinfo=UTC)
+    step = timedelta(microseconds=width_us)
+    boundary = origin + 3 * step
+    before = boundary - timedelta(microseconds=1)
+    times = (before, boundary, origin + 29 * step)
+    window = ObservationWindow(
+        start=origin,
+        end=times[-1],
+        bucket=step,
+        observations=tuple(
+            Observation(
+                observation_id=str(i),
+                graph_node_id="sensor",
+                observed_at=at,
+                observation_type="Probe",
+                scalar_values={"value": float(i)},
+                embeddings={"vector": (float(i),)},
+            )
+            for i, at in enumerate(times)
+        ),
+        relationships=tuple(
+            GraphRelationshipObservation(
+                source_node_id="sensor",
+                target_node_id="event",
+                relationship_type="OCCUR",
+                observed_at=at,
+            )
+            for at in times
+        ),
+    )
+    frame = prepare_observation_window(window).frame
+    assert len(frame) == 30
+    for i, tick in enumerate((2, 3, 29)):
+        assert frame.loc[tick, "timestamp"] == origin + tick * step
+        assert frame.loc[tick, "Probe.value"] == i
+        np.testing.assert_array_equal(
+            frame.loc[tick, "Probe.vector"], np.array([float(i)]), strict=True
+        )
+        assert frame.loc[tick, "relationship.OCCUR"] == 1
+    np.testing.assert_equal(frame.loc[4, "Probe.value"], np.nan)
+
+
+def test_dense_storage_is_created_once_per_feature() -> None:
+    """Repeated evidence must not allocate another full column at every tick."""
+    start = datetime(2026, 8, 24, tzinfo=UTC)
+    width = timedelta(seconds=1)
+    window = ObservationWindow(
+        start=start,
+        end=start + 29 * width,
+        bucket=width,
+        observations=tuple(
+            Observation(
+                observation_id=str(i),
+                graph_node_id="node",
+                observed_at=start + i * width,
+                observation_type="Probe",
+                scalar_values={"value": float(i)},
+            )
+            for i in range(30)
+        ),
+        relationships=tuple(
+            GraphRelationshipObservation(
+                source_node_id="node",
+                target_node_id="event",
+                relationship_type="OCCUR",
+                observed_at=start + i * width,
+            )
+            for i in range(30)
+        ),
+    )
+    full = Mock(wraps=np.full)
+    zeros = Mock(wraps=np.zeros)
+    with patch(
+        "amarth.observations.np",
+        wraps=np,
+        full=full,
+        zeros=zeros,
+        float64=np.float64,
+        nan=np.nan,
+    ):
+        frame = prepare_observation_window(window).frame
+    assert frame["relationship.OCCUR"].sum() == 30
+    assert frame["Probe.value"].sum() == sum(range(30))
+    counts = (full.call_count, zeros.call_count)
+    assert counts == (1, 1)
+
+
+@pytest.mark.parametrize("as_link", [False, True])
+def test_window_rejects_ambiguous_evidence_times(as_link: bool) -> None:
+    """Reject missing offsets explicitly before any machine-local conversion."""
+    origin = datetime(2026, 8, 24, tzinfo=UTC)
+    at = origin.replace(tzinfo=None)
+    with pytest.raises(ValidationError, match="timezone-aware"):
+        ObservationWindow(
+            start=origin,
+            end=origin + timedelta(seconds=30),
+            bucket=timedelta(seconds=1),
+            observations=()
+            if as_link
+            else (
+                Observation(
+                    observation_id="naive",
+                    graph_node_id="sensor",
+                    observed_at=at,
+                    observation_type="Probe",
+                ),
+            ),
+            relationships=(
+                GraphRelationshipObservation(
+                    source_node_id="sensor",
+                    target_node_id="event",
+                    relationship_type="OCCUR",
+                    observed_at=at,
+                ),
+            )
+            if as_link
+            else (),
+        )
+
+
+def test_window_refuses_unrepresentable_and_foreign_instants() -> None:
+    """Keep clock errors explicit even for calls outside window construction."""
+    origin = datetime(2026, 8, 24, tzinfo=UTC)
+    window = ObservationWindow(
+        start=origin,
+        end=origin + timedelta(seconds=1),
+        bucket=timedelta(milliseconds=300),
+        observations=(),
+    )
+    assert window.bucket_index(window.end) == 3
+    with pytest.raises(ValueError, match="outside"):
+        window.bucket_index(window.end + timedelta(microseconds=1))
+    with pytest.raises(ValueError, match="UTC range"):
+        window.bucket_index(
+            datetime.min.replace(tzinfo=timezone(timedelta(hours=1)))
+        )
 
 
 def test_observation_window_rejects_out_of_window_observation() -> None:

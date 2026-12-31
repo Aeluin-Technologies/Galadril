@@ -29,6 +29,8 @@ pub(crate) struct PluginArchiveReceipt {
     #[serde(default)]
     pub(crate) capabilities: BTreeSet<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) scientific_anchors: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(super) external_contexts: BTreeMap<String, OntologyBinding>,
 }
 
@@ -89,6 +91,7 @@ impl PluginArchiveReceipt {
             plugin_id: manifest.plugin_id,
             version: manifest.version,
             capabilities: manifest.capabilities,
+            scientific_anchors: manifest.scientific_anchors,
             external_contexts: manifest.external_contexts,
             sha256: format!("{:x}", Sha256::digest(bytes)),
             files: inventory.files.into_keys().collect(),

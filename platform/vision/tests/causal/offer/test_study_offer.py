@@ -16,8 +16,11 @@ from amarth.observations import (
     GraphRelationshipObservation,
     Observation,
     ObservationWindow,
+    WindowEvidence,
+    prepare_observation_window,
 )
 from amarth.study import Investigation, Report
+from galadril_vision.causal.study_evidence import study_summary
 from scalar_offer import produce
 
 
@@ -96,6 +99,93 @@ def _design_window() -> ObservationWindow:
 
 
 class OfferTest(unittest.TestCase):
+    def test_elapsed_selection_across_repeated_hour(self) -> None:
+        """One instant grid must survive local rollback and fixed-offset replay."""
+        zone = ZoneInfo.from_file(
+            BytesIO(
+                b"TZif"
+                + bytes(16)
+                + struct.pack(">6I", 0, 0, 0, 1, 2, 8)
+                + struct.pack(">iB", 0, 1)
+                + struct.pack(">iBBiBB", 3600, 0, 0, 0, 1, 4)
+                + b"PRE\0PST\0"
+            )
+        )
+        basis = _window()
+        origin = datetime(1970, 1, 1, tzinfo=UTC) - timedelta(seconds=30)
+        first = origin.astimezone(zone)
+        last = (origin + timedelta(seconds=60)).astimezone(zone)
+        self.assertEqual((first.fold, last.fold), (0, 1))
+        rows = tuple(
+            row.model_copy(
+                update={
+                    "observed_at": (
+                        origin + (row.observed_at - basis.start)
+                    ).astimezone(zone)
+                }
+            )
+            for row in basis.observations
+        )
+        shifted = ObservationWindow(
+            start=first, end=last, bucket=basis.bucket, observations=rows
+        )
+        self.assertIs(shifted.observations[0].observed_at.tzinfo, zone)
+        self.assertFalse(shifted.matches_bounds(first.replace(fold=1), last))
+        segment = WindowEvidence(
+            first_sample=first, last_sample=last, samples=30, supported=False
+        )
+        self.assertTrue(
+            shifted.matches_bounds(segment.first_sample, segment.last_sample)
+        )
+        with self.assertRaisesRegex(
+            ValueError, "invalid discovery window bounds"
+        ):
+            WindowEvidence(
+                first_sample=last,
+                last_sample=first,
+                samples=30,
+                supported=False,
+            )
+        plan = _plan()
+        ticks = list(range(1, 60, 2))
+        self.assertEqual(list(grid(plan, shifted, 1).index), ticks)
+        self.assertEqual(list(grid(plan, shifted, 2).index), list(range(30)))
+        frame = prepare_observation_window(shifted).frame
+        self.assertEqual(len(frame), 61)
+        self.assertEqual(list(frame.index), list(range(61)))
+        for tick in range(61):
+            stamp = frame.loc[tick, "timestamp"]
+            if not isinstance(stamp, datetime) or stamp.utcoffset() is None:
+                self.fail("An elapsed grid label must be an aware datetime")
+            self.assertEqual(
+                stamp.astimezone(UTC), origin + timedelta(seconds=tick)
+            )
+        self.assertEqual(list(frame.dropna().index), ticks)
+        source = source_digest(shifted)
+        report = study.investigate(plan, shifted)
+        restored = Report.model_validate_json(
+            report.model_dump_json(), strict=True
+        )
+        study.verify_selection(restored, shifted)
+        self.assertEqual(restored.dossier.source, source)
+        self.assertIn(
+            "investigation", study_summary(report, plan, shifted, source, None)
+        )
+        with self.assertRaisesRegex(ValueError, "end must follow"):
+            ObservationWindow(
+                start=last, end=first, bucket=basis.bucket, observations=()
+            )
+        wrong = rows[0].model_copy(
+            update={"observed_at": rows[0].observed_at.replace(fold=1)}
+        )
+        with self.assertRaisesRegex(ValueError, "outside"):
+            ObservationWindow(
+                start=first,
+                end=last,
+                bucket=basis.bucket,
+                observations=(wrong,),
+            )
+
     def test_refuse_shared_zone_with_a_clock_jump(self) -> None:
         # Minimal TZif v1 transition at epoch zero from UTC to UTC+01.
         # This keeps the test independent of the worker's installed tzdata.
@@ -130,6 +220,10 @@ class OfferTest(unittest.TestCase):
         after = rows[15].observed_at
         self.assertEqual(after - shifted.start, timedelta(seconds=3631))
         self.assertEqual(after.astimezone(UTC) - origin, timedelta(seconds=31))
+        self.assertEqual(
+            list(grid(_plan(), shifted, 1).index), list(range(1, 60, 2))
+        )
+        self.assertEqual(len(prepare_observation_window(shifted).frame), 1801)
         with self.assertRaisesRegex(ValueError, "UTC"):
             produce(_plan(), shifted)
 

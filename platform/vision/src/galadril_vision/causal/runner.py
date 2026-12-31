@@ -173,6 +173,28 @@ def _bucket_timedelta(value: str | None) -> timedelta:
     return _parse_lookback(normalized)
 
 
+def _selection_cache_fields(
+    spec: CausalSliceSpec,
+    *,
+    standalone: bool,
+    entities: int,
+    events: int,
+    relationships: int,
+) -> dict[str, object]:
+    """Bind the traversal policy and summary counts without rewriting past keys."""
+    counts: dict[str, object] = {
+        "entity_scope_size": entities,
+        "event_scope_size": events,
+    }
+    if not standalone and spec.k_max > 0:
+        return {
+            **counts,
+            "graph_selection": "event-cut/v1",
+            "relationship_count": relationships,
+        }
+    return counts if spec.investigation is None else {}
+
+
 def _make_cache_key(payload: Mapping[str, object]) -> str:
     """Creates a deterministic inference identity for idempotent graph writes."""
     raw = orjson.dumps(payload, option=orjson.OPT_SORT_KEYS)
@@ -1053,10 +1075,9 @@ class AmarthCausalRunner:
 
         bucket = _bucket_timedelta(effective_spec.bucket)
         bucket_seconds = bucket.total_seconds()
-        window_end, generation_id = self._admit_occurrence(
-            at, execution_fence, bucket_seconds
+        window_start, window_end, generation_id = self._admit_occurrence(
+            at, execution_fence, bucket, effective_spec.lookback
         )
-        window_start = window_end - effective_spec.lookback
         cache_payload: dict[str, object] = {
             # Earlier studies did not replay the grid and cohort selection.
             "v": 19 if effective_spec.investigation is None else 21,
@@ -1136,7 +1157,15 @@ class AmarthCausalRunner:
         ) = await self._collect_window(
             effective_spec, entity_id, window_start, window_end, predictions
         )
-        # Keep the existing investigation skip key for an empty projection.
+        cache_payload.update(
+            _selection_cache_fields(
+                effective_spec,
+                standalone=standalone,
+                entities=entity_count,
+                events=event_count,
+                relationships=len(observation_window.relationships),
+            )
+        )
         if study is not None and not observation_window.observations:
             return await self._skip(
                 effective_spec,
@@ -1155,10 +1184,6 @@ class AmarthCausalRunner:
             observation_window,
         )
         cache_payload["observations"] = roster
-        if study is None:
-            cache_payload.update(
-                entity_scope_size=entity_count, event_scope_size=event_count
-            )
         cache_key = _make_cache_key(cache_payload)
         cached = await _successful_run(
             self._pg, self._tenant_id, cache_key, effective_spec.target
@@ -1256,9 +1281,10 @@ class AmarthCausalRunner:
         self,
         at: datetime | None,
         execution_fence: ExecutionFence | None,
-        bucket_seconds: float,
-    ) -> tuple[datetime, str]:
-        """Resolve the last closed bucket and admitted generation before any cache access."""
+        bucket: timedelta,
+        lookback: timedelta,
+    ) -> tuple[datetime, datetime, str]:
+        """Resolve exact UTC bounds and admitted generation before any cache access."""
         if execution_fence is not None and (
             execution_fence.tenant_id != self._tenant_id or at is None
         ):
@@ -1266,16 +1292,19 @@ class AmarthCausalRunner:
         now = at if at is not None else datetime.now(UTC)
         if now.utcoffset() is None:
             raise CausalJobError("Causal occurrence must include a UTC offset")
-        window_end = datetime.fromtimestamp(
-            int(now.timestamp() // bucket_seconds) * bucket_seconds,
-            tz=UTC,
-        )
+        epoch = datetime(1970, 1, 1, tzinfo=UTC)
+        try:
+            elapsed = now.astimezone(UTC) - epoch
+            window_end = epoch + (elapsed // bucket) * bucket
+            window_start = window_end - lookback
+        except OverflowError as exc:
+            raise CausalJobError("Causal window exceeds the UTC range") from exc
         lease = active_gol_lease()
         if lease is None:
             raise GolDenied("Causal analysis requires an admitted generation")
         if lease.tenant_id != self._tenant_id:
             raise GolDenied("Causal admission tenant does not match the runner")
-        return window_end, lease.generation_id
+        return window_start, window_end, lease.generation_id
 
     @staticmethod
     def _link_summary(
@@ -1459,6 +1488,7 @@ class AmarthCausalRunner:
             max_vertices=spec.max_vertices,
             relationship_types=relationship_types,
             tenant_id=self._tenant_id,
+            as_of=window_end,
         )
         entity_scope = tuple(dict.fromkeys((entity_id, *neighborhood)))
         event_ids = tuple(

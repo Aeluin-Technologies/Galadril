@@ -1094,3 +1094,124 @@ test("certified knowledge rechecks a saved proof and clears it on denial", async
   );
   expect(attempts).toBe(4);
 });
+
+test("a study compares approved runs locally and shows scientific changes", async ({
+  page,
+}) => {
+  await installExtensionShell(page, weatherRoutes);
+  await page.route("**/auth/session", (route) =>
+    route.fulfill({ json: extensionSession("station_a", "reader") }),
+  );
+  const name = { en: "Rain", fr: "Pluie" };
+  const first = { id: "a", name, note: name, values: [0, 1] };
+  const second = {
+    ...first,
+    id: "b",
+    name: { en: "Storm", fr: "Orage" },
+    values: [4, 3],
+  };
+  const study = {
+    id: "weather",
+    title: name,
+    context: name,
+    assumptions: name,
+    unit: name,
+    source: name,
+    uncertainty: name,
+    linear: true,
+    periods: ["Q1", "Q2"],
+    runs: [first, second],
+    details: [{ name, values: [name, second.name] }],
+  };
+  const path = "/extensions/weather/measurements";
+  const release = {
+    ...weatherExtension,
+    frontend: {
+      version: 1,
+      permission: "view",
+      actions: [],
+      entries: [
+        {
+          id: "lab",
+          kind: "page",
+          title: "Laboratory",
+          route: path,
+          studies: [
+            study,
+            {
+              ...study,
+              id: "clouds",
+              title: { en: "Cloud cover", fr: "Nébulosité" },
+            },
+          ],
+        },
+      ],
+    },
+  };
+  let calls = 0;
+  let approved = true;
+  await page.route("**/graphql", (route) => {
+    const input = graphQL(route.request().postDataJSON());
+    if (input.query.includes("extensionOperation")) calls++;
+    return (
+      extensionQuery(route, input, approved ? [release] : []) ??
+      route.fulfill({ json: { data: {} } })
+    );
+  });
+  await page.goto(path);
+  const scale = page.getByRole("spinbutton", { name: /Impulse multiplier/ });
+  await expect(scale).toBeVisible();
+  await page
+    .getByRole("button", { name: "Quick search or actions..." })
+    .click();
+  const palette = page.getByRole("dialog", { name: "Search Galadril" });
+  await palette
+    .getByRole("combobox", { name: "Search Galadril" })
+    .fill("cloud cover");
+  await palette.getByRole("option", { name: /Cloud cover/ }).click();
+  await expect(
+    page.getByRole("heading", { name: "Cloud cover" }),
+  ).toBeVisible();
+  await scale.fill("-2");
+  await expect(
+    page.getByRole("cell", { name: "-7", exact: true }),
+  ).toBeVisible();
+  await scale.fill("3");
+  await expect(page.getByRole("table")).toHaveCount(0);
+  await page.getByRole("button", { name: "Reset comparison" }).click();
+  const expert = page.getByRole("checkbox", { name: "Scientific mode" });
+  await expert.focus();
+  await page.keyboard.press("Space");
+  await expect(
+    page.getByText("Changed", { exact: false }).first(),
+  ).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 820 });
+  await expect(page.getByRole("table")).toHaveCount(2);
+  expect(
+    await page
+      .locator(".studio-extension-page")
+      .evaluate((node) => node.scrollWidth <= node.clientWidth + 1),
+  ).toBe(true);
+  const specifications = page.getByRole("region", {
+    name: "Specification and evidence",
+  });
+  await expect(specifications).toBeVisible();
+  expect(
+    await specifications.evaluate(
+      (node) => node.scrollWidth > node.clientWidth,
+    ),
+  ).toBe(true);
+  await specifications.focus();
+  await page.keyboard.press("ArrowRight");
+  await expect
+    .poll(() => specifications.evaluate((node) => node.scrollLeft))
+    .toBeGreaterThan(0);
+  approved = false;
+  await page.evaluate(() =>
+    window.dispatchEvent(new Event("pengolo-access-invalidated")),
+  );
+  await expect(page.getByRole("table")).toHaveCount(0);
+  await expect(scale).toHaveCount(0);
+  await expect(page.getByText("Cloud cover", { exact: true })).toHaveCount(0);
+  expect(calls).toBe(0);
+});

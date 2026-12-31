@@ -8,6 +8,7 @@ use serde_json::Number;
 
 use super::BusinessContext;
 use super::analytics::FrontendAnalytics;
+use super::study::Study;
 use super::vocabulary::{
     optional_label, unique_identifiers, valid_identifier, valid_label,
 };
@@ -106,6 +107,8 @@ struct FrontendEntry {
     results: Vec<FrontendResult>,
     #[serde(skip_serializing_if = "Option::is_none")]
     layout: Option<FrontendLayout>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    studies: Vec<Study>,
     #[serde(skip_serializing_if = "Option::is_none")]
     icon: Option<FrontendIcon>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -436,6 +439,22 @@ impl FrontendEntry {
                 self.children.len() <= MAX_ENTRIES &&
                 self.steps.len() <= 12,
             "Invalid frontend entry shape or size"
+        );
+        ensure!(
+            self.studies.is_empty() ||
+                (self.kind == FrontendKind::Page &&
+                    self.action.is_none() &&
+                    self.load_action.is_none() &&
+                    self.fields.is_empty() &&
+                    self.steps.is_empty() &&
+                    self.children.is_empty() &&
+                    self.results.is_empty() &&
+                    self.target.is_none() &&
+                    self.layout.is_none() &&
+                    self.when.is_none() &&
+                    self.action_label.is_none() &&
+                    Study::valid_page(&self.studies)),
+            "Invalid study page"
         );
         for route in self.route.iter().chain(&self.aliases) {
             let pattern = route_pattern(self, route)

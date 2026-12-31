@@ -12,7 +12,9 @@ from amarth.observations import Observation, ObservationWindow, WindowEvidence
 from amarth.router import AmarthRouter
 
 
-def _window(scope: str) -> ObservationWindow:
+def _window(
+    scope: str, step: timedelta = timedelta(seconds=1)
+) -> ObservationWindow:
     """Gives repeated observations consistent, scope-specific ESKG provenance."""
     start = datetime(2026, 8, 24, tzinfo=UTC)
     observations = tuple(
@@ -22,14 +24,14 @@ def _window(scope: str) -> ObservationWindow:
             Observation(
                 observation_id=f"{scope}:face:{offset}",
                 graph_node_id=f"{scope}:vision-event",
-                observed_at=start + timedelta(seconds=offset),
+                observed_at=start + offset * step,
                 observation_type="FacialExpressionShift",
                 scalar_values={"confidence": offset / 30.0},
             ),
             Observation(
                 observation_id=f"{scope}:text:{offset}",
                 graph_node_id=f"{scope}:text-state",
-                observed_at=start + timedelta(seconds=offset),
+                observed_at=start + offset * step,
                 observation_type="TextSentimentChange",
                 scalar_values={"sentiment": offset / 60.0},
             ),
@@ -37,10 +39,38 @@ def _window(scope: str) -> ObservationWindow:
     )
     return ObservationWindow(
         start=start,
-        end=start + timedelta(seconds=29),
-        bucket=timedelta(seconds=1),
+        end=start + 29 * step,
+        bucket=step,
         observations=observations,
     )
+
+
+def test_subsecond_discovery_admits_only_the_complete_grid() -> None:
+    """The provider gets 30 complete ticks, and no fit after an interior omission."""
+    window = _window("regular", timedelta(milliseconds=100))
+    gap = ObservationWindow(
+        start=window.start,
+        end=window.end + window.bucket,
+        bucket=window.bucket,
+        observations=window.observations[:16]
+        + tuple(
+            row.model_copy(
+                update={"observed_at": row.observed_at + window.bucket}
+            )
+            for row in window.observations[16:]
+        ),
+    )
+    router = AmarthRouter()
+    target = "TextSentimentChange.sentiment"
+    empty: nx.DiGraph[Hashable] = nx.DiGraph()
+    with patch("amarth.router.discover_graph", return_value=empty) as provider:
+        complete = router.analyze_observation_window(window, target)
+        interrupted = router.analyze_observation_window(gap, target)
+    assert complete["metadata"]["samples_processed"] == 30
+    assert complete["metadata"]["windows_analyzed"] == 1
+    assert interrupted["metadata"]["samples_processed"] == 30
+    assert interrupted["metadata"]["windows_analyzed"] == 0
+    provider.assert_called_once()
 
 
 @pytest.mark.parametrize(

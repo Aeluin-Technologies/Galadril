@@ -10,6 +10,7 @@ use sha2::{Digest, Sha256};
 
 use crate::domain::frontend::FrontendDescriptor;
 use crate::domain::gol::linkage::CompositionBinding;
+use crate::domain::gol::scientific::{ScientificApproval, ScientificBinding};
 use crate::domain::marketplace::{InstallationSchema, MarketplaceDescriptor};
 use crate::domain::mcp_capability::McpToolBinding;
 use crate::domain::ontology_binding::OntologyBinding;
@@ -65,6 +66,14 @@ struct Approval {
     ontology_binding: Option<OntologyBinding>,
     #[serde(default, deserialize_with = "composition_pin")]
     composition_binding: Option<CompositionBinding>,
+    #[serde(default, deserialize_with = "scientific_pin")]
+    scientific_binding: Option<ScientificApproval>,
+}
+
+fn scientific_pin<'de, D: serde::Deserializer<'de>>(
+    value: D,
+) -> Result<Option<ScientificApproval>, D::Error> {
+    ScientificApproval::deserialize(value).map(Some)
 }
 
 fn composition_pin<'de, D: serde::Deserializer<'de>>(
@@ -122,9 +131,21 @@ pub(crate) struct ApprovedRelease {
     pub(crate) ontology_binding: Option<OntologyBinding>,
     pub(crate) context_ontology: Option<String>,
     pub(crate) composition_binding: Option<CompositionBinding>,
+    pub(crate) scientific_binding: Option<ScientificBinding>,
 }
 
 impl ApprovedRelease {
+    fn matches_scientific_archive(
+        &self,
+        id: &str,
+        receipt: &PluginArchiveReceipt,
+    ) -> bool {
+        self.scientific_binding.as_ref().is_none_or(|pin| {
+            receipt.scientific_anchors.get(id).map(String::as_str) ==
+                Some(pin.anchor())
+        })
+    }
+
     pub(crate) fn submitted(
         &self,
         id: &str,
@@ -138,6 +159,7 @@ impl ApprovedRelease {
                     record.receipt.plugin_id == namespace &&
                     record.receipt.version == version &&
                     record.receipt.capabilities.contains(id) &&
+                    self.matches_scientific_archive(id, &record.receipt) &&
                     record.receipt.external_contexts.get(id) ==
                         self.ontology_binding
                             .as_ref()
@@ -153,7 +175,10 @@ impl ApprovedRelease {
     fn new(
         (id, version): (&str, &str),
         binding: ExecutableBinding,
-        composition_binding: Option<CompositionBinding>,
+        (composition_binding, science): (
+            Option<CompositionBinding>,
+            Option<ScientificApproval>,
+        ),
         archive: Option<&TenantArchive>,
         frontend: Option<FrontendDescriptor>,
         marketplace: Option<MarketplaceDescriptor>,
@@ -187,6 +212,20 @@ impl ApprovedRelease {
             pin.validate(id, version, &binding)?;
             digest.update(b"\0galadril.composition.binding.v1\0");
             digest.update(serde_json::to_vec(&(id, version, pin))?);
+        }
+        let scientific_binding = science
+            .map(|approval| {
+                approval.approve(
+                    id,
+                    version,
+                    &binding,
+                    composition_binding.as_ref(),
+                )
+            })
+            .transpose()?;
+        if let Some(pin) = &scientific_binding {
+            digest.update(b"\0galadril.scientific.binding.v1\0");
+            digest.update(pin.commitment()?);
         }
         if let Some(pin) = &ontology_binding {
             pin.validate(id, version, frontend.as_ref())?;
@@ -233,6 +272,7 @@ impl ApprovedRelease {
             ontology_binding,
             context_ontology,
             composition_binding,
+            scientific_binding,
             installation,
         })
     }
@@ -394,7 +434,7 @@ impl ExecutableCapabilityCatalog {
             let approved = ApprovedRelease::new(
                 (&entry.capability_id, &entry.capability_version),
                 binding,
-                entry.composition_binding,
+                (entry.composition_binding, entry.scientific_binding),
                 entry.tenant_archive.as_ref(),
                 entry.frontend,
                 entry.marketplace,
@@ -492,10 +532,13 @@ impl ExecutableCapabilityCatalog {
                     .filter(|(id, _)| {
                         capability_namespace(id) == receipt.plugin_id
                     })
-                    .filter_map(|(_, versions)| versions.get(&receipt.version))
-                    .all(|approval| {
-                        approval.archive_sha256.as_deref() ==
-                            Some(receipt.sha256.as_str())
+                    .all(|(id, versions)| {
+                        versions.get(&receipt.version).is_none_or(|approval| {
+                            approval.archive_sha256.as_deref() ==
+                                Some(receipt.sha256.as_str()) &&
+                                approval
+                                    .matches_scientific_archive(id, receipt)
+                        })
                     })
             })
     }

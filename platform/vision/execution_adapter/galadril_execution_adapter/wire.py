@@ -238,14 +238,19 @@ def _unique_members(pairs: list[tuple[str, object]]) -> dict[str, object]:
 _decode_json: Callable[..., object] = json.loads
 
 
+def decode_json(frame: bytes) -> object:
+    """Decode caller-bounded wire bytes, rejecting repeated keys and nonfinite numbers."""
+    return _decode_json(
+        frame.decode("utf-8"),
+        parse_float=_parse_float,
+        parse_constant=_reject_constant,
+        object_pairs_hook=_unique_members,
+    )
+
+
 def _decode(frame: bytes) -> tuple[_Header, Operation | None]:
     try:
-        record = _decode_json(
-            frame.decode("utf-8"),
-            parse_float=_parse_float,
-            parse_constant=_reject_constant,
-            object_pairs_hook=_unique_members,
-        )
+        record = decode_json(frame)
         header = _Header.model_validate(record)
     except (ValueError, RecursionError):
         raise WireError("Invalid execution request header") from None

@@ -1,0 +1,8 @@
+# Only the inspection outage scenario stops and restores the controller.
+services:
+  execution:
+    healthcheck:
+      test: ["CMD", "/live", "gateway-ready"]
+      interval: 10s
+      timeout: 3s
+      retries: 12

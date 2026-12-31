@@ -17,6 +17,9 @@ from pydantic import (
 type PluginVersionPin = Annotated[
     str, Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9.+_-]+$")
 ]
+type LocalSymbol = Annotated[
+    str, Field(max_length=128, pattern=r"^[A-Za-z_][A-Za-z0-9_]*$")
+]
 type OntologyId = Annotated[
     str,
     Field(max_length=128, pattern=r"^[a-z][a-z0-9_]*(?:[.][a-z][a-z0-9_]*)+$"),

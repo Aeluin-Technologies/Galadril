@@ -34,6 +34,7 @@ from galadril_plugin_sdk.contracts import (
     ServiceFactory,
     StepHandler,
 )
+from galadril_plugin_sdk.science import scientific_provider
 from galadril_plugin_sdk.validation import (
     ParameterValidator,
     compile_parameters,
@@ -803,6 +804,10 @@ class PluginRegistry:
                 )
                 parameters = step.params.model_extra or {}
                 if capability.id in self._proposals:
+                    if (
+                        provider := scientific_provider(capability)
+                    ) is not None:
+                        provider.validate_step(step)
                     if step.model is not None or step.artifact_path is not None:
                         raise ValueError(
                             "Proposal cannot configure a model artifact"

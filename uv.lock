@@ -1924,7 +1924,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "coverage", marker = "extra == 'dev'", specifier = ">=7.10" },
-    { name = "gol-projections", git = "https://github.com/Aeluin-Technologies/GOL.git?subdirectory=python&rev=e27d955f0ba812b97ff6047ca79a2f8abc5fe3ac" },
+    { name = "gol-projections", git = "https://github.com/Aeluin-Technologies/GOL.git?subdirectory=python&rev=615ddd2f99bf76baa701cb89a7366b8d6f3de1ff" },
     { name = "httpx", specifier = ">=0.28" },
     { name = "opentelemetry-api", specifier = ">=1.45.2" },
     { name = "orjson", specifier = ">=3.10" },
@@ -1986,7 +1986,7 @@ provides-extras = ["credentials", "mcp"]
 
 [[package]]
 name = "galadril-plugin-runtime"
-version = "0.2.1"
+version = "0.2.2"
 source = { editable = "platform/plugin_runtime" }
 dependencies = [
     { name = "cryptography" },
@@ -2017,7 +2017,7 @@ requires-dist = [
 
 [[package]]
 name = "galadril-plugin-sdk"
-version = "0.2.1"
+version = "0.2.2"
 source = { editable = "platform/plugin_sdk" }
 dependencies = [
     { name = "galadril-pipeline" },
@@ -2236,7 +2236,7 @@ wheels = [
 [[package]]
 name = "gol-projections"
 version = "0.3.0"
-source = { git = "https://github.com/Aeluin-Technologies/GOL.git?subdirectory=python&rev=e27d955f0ba812b97ff6047ca79a2f8abc5fe3ac#e27d955f0ba812b97ff6047ca79a2f8abc5fe3ac" }
+source = { git = "https://github.com/Aeluin-Technologies/GOL.git?subdirectory=python&rev=615ddd2f99bf76baa701cb89a7366b8d6f3de1ff#615ddd2f99bf76baa701cb89a7366b8d6f3de1ff" }
 dependencies = [
     { name = "pydantic" },
 ]
