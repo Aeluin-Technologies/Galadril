@@ -198,7 +198,7 @@ def audit(study: Study) -> dict[str, object]:
         "source": study.scope.snapshot,
         "pairs": len(study.values),
         "full_disclosures": len(active),
-        "reference_size": 2 ** len(study.values),
+        "reference_size": 1 << len(study.values),
         "last_nonreject": rule.last,
         "distribution": rule.distribution,
         "full": rule.decide(sum(active), 0).value,

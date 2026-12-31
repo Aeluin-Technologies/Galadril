@@ -63,3 +63,19 @@ py_test(
         "@pip//pydantic",
     ],
 )
+
+py_test(
+    name = "report_test",
+    size = "small",
+    srcs = ["report_test.py", "verification_report.py"],
+    legacy_create_init = False,
+    deps = [
+        ":accounting",
+        ":verification",
+        "//benchmarks/science:evidence",
+        "//platform/amarth/src/amarth/reassessment",
+        "//platform/amarth/src/amarth/trials",
+        "@pip//numpy",
+        "@pip//pydantic",
+    ],
+)

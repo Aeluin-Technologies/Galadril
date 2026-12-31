@@ -6,6 +6,7 @@ from hashlib import sha256
 from importlib.metadata import version
 
 import numpy as np
+from numpy.typing import NDArray
 from scipy.stats import permutation_test
 
 
@@ -54,7 +55,7 @@ def critical(weights: tuple[int, ...]) -> Boundary:
         )
     if version("scipy") != "1.18.1":
         raise ValueError("Unreviewed randomization provider")
-    n = 2 ** len(weights)
+    n = 1 << len(weights)
     sample = permutation_test(
         (np.asarray(weights, dtype=np.float64),),
         np.sum,
@@ -67,10 +68,10 @@ def critical(weights: tuple[int, ...]) -> Boundary:
     sums = sample.null_distribution
     if sums.shape != (n,) or not np.isfinite(sums).all():
         raise ValueError("Invalid reference size")
-    values = np.sort(np.abs(sums))
+    values: NDArray[np.float64] = np.sort(np.abs(sums))
     if values[-1] != sum(weights):
         raise ValueError("Missing complete assignment")
     return Boundary(
-        int(values[n - n // 20 - 1]),
+        int(values.item(n - n // 20 - 1)),
         sha256(values.astype(">i8").tobytes()).hexdigest(),
     )
