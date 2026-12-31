@@ -1763,6 +1763,7 @@ py_test(
         ":official_applications",
         ":valdorne_court",
         "//platform/plugin_sdk",
+        "//tests/compatibility:contentieux_administratif",
         "@pip//pydantic",
     ],
 )

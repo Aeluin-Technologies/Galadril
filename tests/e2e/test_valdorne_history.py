@@ -1,5 +1,6 @@
 """Court projection properties on synthetic, disjoint party histories."""
 
+import asyncio
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from unittest import IsolatedAsyncioTestCase, TestCase, main
@@ -281,6 +282,37 @@ class _Fixture:
 
 
 class Persistence(IsolatedAsyncioTestCase):
+    async def test_reuse_reads_prior_rows_concurrently_without_reusing_permissions(
+        self,
+    ) -> None:
+        class Reader(_Fixture):
+            live = 0
+            maximum = 0
+            checks = 0
+
+            async def get(self, instance_id: str) -> Instance:
+                self.live += 1
+                self.checks += 1
+                self.maximum = max(self.maximum, self.live)
+                try:
+                    await asyncio.sleep(0)
+                    return await super().get(instance_id)
+                finally:
+                    self.live -= 1
+
+        store = Reader()
+        opened = await store.open_case()
+        history = History(Side.CITY, opened=opened)
+        for _ in range(2):
+            self.assertEqual(await history.write(opened, store, store), ())
+        self.assertEqual(store.checks, len(opened.records) * 2)
+        self.assertEqual(store.maximum, 4)
+        store.revoked.add(opened.case.instance_id)
+        with self.assertRaises(PermissionError):
+            await history.write(opened, store, store)
+        self.assertEqual(store.live, 0)
+        self.assertFalse(store.saved)
+
     async def test_recipient_trigger_and_reauthorization(self) -> None:
         for failure in ("revocation", "revision", "other_tenant", "generation"):
             fixture = _Fixture()

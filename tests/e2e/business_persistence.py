@@ -8,6 +8,9 @@ from business_library import Library
 from business_references import authored_parts
 from business_submission import Draft, Ground, Owner, bind_placements
 from galadril_plugin_sdk.instances import Assertion, Instance, InstanceBody
+from galadril_plugins.contentieux_administratif.litigation.reads import (
+    revisions_match,
+)
 from galadril_plugins.contentieux_administratif.litigation.research_graph import (
     WorkingRecord,
 )
@@ -454,9 +457,8 @@ async def persist(
     initial = opened or await open_case(app, answer, answer.title)
     if initial.owner.fields() != answer.fields():
         raise ValueError("Altered owner fields")
-    for record in initial.records:
-        if await app.store.get(record.instance_id) != record:
-            raise ValueError("Changed case during drafting")
+    if not await revisions_match(app.store, initial.records):
+        raise ValueError("Changed case during drafting")
     case, proceeding = initial.case, initial.proceeding
     saved = list(initial.records)
     if research.anchors != (case, proceeding, initial.claimant) or any(

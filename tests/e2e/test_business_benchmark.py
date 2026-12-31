@@ -829,7 +829,7 @@ class BenchmarkContracts(unittest.IsolatedAsyncioTestCase):
             titles=labels,
         )
         self.assertEqual(distinct, {**result, "title": purpose})
-        for invalid in (
+        for invalid_subject in (
             "Requête introductive d’instance",
             "",
             None,
@@ -840,7 +840,7 @@ class BenchmarkContracts(unittest.IsolatedAsyncioTestCase):
         ):
             with self.assertRaises(ValueError):
                 resolve(
-                    {**data, "subject": invalid},
+                    {**data, "subject": invalid_subject},
                     (mail,),
                     (first, second),
                     owner=owner,

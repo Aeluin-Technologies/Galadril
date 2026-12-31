@@ -290,19 +290,22 @@ def _scope(row: Instance) -> tuple[str, ...]:
 async def _recheck(
     reader: _Reader, opened: OpenCase, saved: list[Instance]
 ) -> None:
+    # The public incident simulator runs without the cabinet or its SDK.
+    from galadril_plugins.contentieux_administratif.litigation.reads import (
+        revisions_match,
+    )
+
     if (
         opened.case not in opened.records
         or opened.proceeding not in opened.records
     ):
         raise ValueError("Unknown procedural root")
     expected = _scope(opened.case)
-    for row in (*opened.records, *saved):
-        if (
-            row.state != "active"
-            or _scope(row) != expected
-            or await reader.get(row.instance_id) != row
-        ):
-            raise ValueError("Changed or unreadable procedural history")
+    pins = (*opened.records, *saved)
+    if any(
+        row.state != "active" or _scope(row) != expected for row in pins
+    ) or not await revisions_match(reader, pins):
+        raise ValueError("Changed or unreadable procedural history")
 
 
 def _participant(opened: OpenCase, side: Side) -> Instance:
