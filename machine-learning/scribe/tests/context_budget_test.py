@@ -13,6 +13,41 @@ from pydantic_ai.messages import ModelRequest, ToolReturnPart
 
 
 class PlanningTests(unittest.TestCase):
+    def test_reserved_synthesis_measures_retained_evidence_without_open_tools(
+        self,
+    ) -> None:
+        from galadril_scribe.context_budget import Components
+        from pydantic_ai.models import (
+            ModelRequestContext,
+            ModelRequestParameters,
+        )
+        from pydantic_ai.models.test import TestModel
+        from pydantic_ai.tools import ToolDefinition
+
+        turn = ModelRequestContext(
+            model=TestModel(),
+            messages=[
+                ModelRequest(
+                    parts=[ToolReturnPart("document_search", "evidence" * 400)]
+                )
+            ],
+            model_settings=None,
+            model_request_parameters=ModelRequestParameters(
+                function_tools=[
+                    ToolDefinition(name="read", description="x" * 6000)
+                ]
+            ),
+        )
+        opened = Components.for_turn(turn, (), closing=False)
+        closed = Components.for_turn(turn, (), closing=True)
+        self.assertGreater(opened.tools, 1500)
+        self.assertEqual(closed.tools, 0)
+        self.assertEqual(closed.evidence, opened.evidence)
+        self.assertGreater(closed.evidence, 1000)
+        self.assertGreater(closed.instructions, opened.instructions)
+        self.assertLess(closed.total, opened.total)
+        self.assertEqual(Components.measure(turn, ()), opened)
+
     def test_only_current_retrieval_and_declared_direct_sources_shape_the_answer(
         self,
     ) -> None:

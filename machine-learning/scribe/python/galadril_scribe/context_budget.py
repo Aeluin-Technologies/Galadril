@@ -330,6 +330,22 @@ class Components:
         )
 
     @classmethod
+    def for_turn(
+        cls,
+        context: ModelRequestContext,
+        skills: tuple[str, ...],
+        *,
+        closing: bool,
+    ) -> Components:
+        """Price the immutable closing view before rejecting a scheduled synthesis.
+
+        A long placeholder reserves space for the actual token count. The real
+        instruction is built once the output allowance has been established.
+        """
+        view = _synthesis(context, 2**53) if closing else context
+        return cls.measure(view, skills)
+
+    @classmethod
     def measure(
         cls, context: ModelRequestContext, skills: tuple[str, ...]
     ) -> Components:
@@ -601,7 +617,18 @@ class ContextBudget(AbstractCapability[Dependencies]):
                 parameters, output_mode="native", output_object=self.output
             )
             context = replace(context, model_request_parameters=parameters)
-        components = Components.measure(context, self.skills)
+        usage = ctx.usage
+        structured = self.output is not None and parameters.allow_text_output
+        elapsed = (
+            self.elapsed_fraction()
+            if structured
+            and self.reserve_structured_output
+            and usage.requests > 0
+            and self.elapsed_fraction is not None
+            else 0.0
+        )
+        closing = structured and (self.synthesis_due or elapsed >= 0.5)
+        components = Components.for_turn(context, self.skills, closing=closing)
         last = next(
             (
                 m.usage.input_tokens
@@ -625,19 +652,12 @@ class ContextBudget(AbstractCapability[Dependencies]):
                 )
             )
         maximum = settings.get("max_tokens", 4096)
-        usage = ctx.usage
-        structured = self.output is not None and parameters.allow_text_output
         plan = Forecast.plan(
             synthesis_due=self.synthesis_due and structured,
             recent_growth=growth
             if structured and self.reserve_structured_output
             else 0,
-            elapsed_fraction=self.elapsed_fraction()
-            if structured
-            and self.reserve_structured_output
-            and usage.requests > 0
-            and self.elapsed_fraction is not None
-            else 0.0,
+            elapsed_fraction=elapsed,
             window=self.window
             if structured and limits.total_tokens_limit is not None
             else None,
