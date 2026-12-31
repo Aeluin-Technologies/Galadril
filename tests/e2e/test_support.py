@@ -24,6 +24,7 @@ from collections.abc import (
 )
 from contextlib import asynccontextmanager, closing
 from dataclasses import dataclass
+from decimal import Decimal
 from pathlib import Path
 from threading import Event
 from typing import Literal, cast
@@ -4093,6 +4094,27 @@ def test_vision_database_probe_sets_transport_and_statement_deadlines(
     assert "graphid = namespace::oid" in query
 
 
+def test_measured_evidence_cannot_be_substituted() -> None:
+    """A valid timestamp alone cannot justify a mismatched persisted row."""
+    expected = e2e_clients.SourceObservation("hash", 1500, "alpha", 0.75, 0.25)
+    valid = ("hash", Decimal(1500), "alpha", 0.75, 0.25, 0.75, 0.25)
+    assert expected.matches(valid)
+    assert not expected.matches(valid[:-1])
+    changes: tuple[object, ...] = (
+        "other",
+        Decimal(1501),
+        "decoy",
+        0.5,
+        0.5,
+        0.625,
+        0.125,
+    )
+    for position, change in enumerate(changes):
+        assert not expected.matches(
+            (*valid[:position], change, *valid[position + 1 :])
+        )
+
+
 @dataclass(frozen=True, slots=True)
 class _CausalCohortEvidence:
     rows: tuple[tuple[str, str, str | None, int], ...] = (
@@ -4163,8 +4185,10 @@ class _CausalCohortEvidence:
         ),
     ],
 )
+@pytest.mark.parametrize("measured", [False, True])
 def test_causal_cohort_requires_complete_distinct_observations(
     monkeypatch: pytest.MonkeyPatch,
+    measured: bool,
     evidence: _CausalCohortEvidence,
     entity: str | None,
     error: str | None,
@@ -4197,6 +4221,12 @@ def test_causal_cohort_requires_complete_distinct_observations(
         async def execute(
             self, query: str, parameters: tuple[str, ...]
         ) -> Cursor:
+            if "storage_path" in query:
+                suffix = "json" if measured else "txt"
+                assert parameters == (
+                    e2e_clients.TENANT_ID,
+                    f"%/e2e-record-%.{suffix}",
+                )
             if "JOIN entity_embeddings" in query:
                 assert "MAX(state.event_time)" in query
                 assert "date_trunc('second', clock_timestamp())" in query
@@ -4208,9 +4238,12 @@ def test_causal_cohort_requires_complete_distinct_observations(
     monkeypatch.setattr(e2e_clients.psycopg.AsyncConnection, "connect", connect)
     if error is not None:
         with pytest.raises(AssertionError, match=error):
-            asyncio.run(e2e_clients.read_causal_cohort())
+            asyncio.run(e2e_clients.read_causal_cohort(measured=measured))
     else:
-        assert asyncio.run(e2e_clients.read_causal_cohort()) == entity
+        assert (
+            asyncio.run(e2e_clients.read_causal_cohort(measured=measured))
+            == entity
+        )
 
 
 def test_runfile_resolution_ignores_environment_roots(

@@ -54,6 +54,7 @@ from gateway_scenario import (
     require_nonempty_string_field,
 )
 from intake_telemetry import require_intake_trace
+from pipeline_measurements import measure
 
 _STEP_ORDER = ("infer", "resolve", "sink")
 _EXPECTED_STEPS = frozenset(_STEP_ORDER)
@@ -237,6 +238,7 @@ async def upload_fixture_text(
     content: bytes,
     target_name: str,
     *,
+    mime: str = "text/plain",
     check_upload_boundaries: bool = False,
 ) -> str:
     """Promotes a test input through the real Gateway and object store."""
@@ -248,6 +250,7 @@ async def upload_fixture_text(
         uploader_token,
         content,
         target_name,
+        mime=mime,
         trace_id=_GATEWAY_TRACE_ID,
     )
     transferred = perf_counter()
@@ -297,29 +300,31 @@ async def upload_fixture_text(
     return object_key
 
 
-async def _admit_record(
-    scenario: GatewayScenario, check_upload_boundaries: bool
-) -> str:
-    return await upload_fixture_text(
-        scenario,
-        b"Galadril E2E record crossing the complete pipeline.\n",
-        "e2e-record.txt",
-        check_upload_boundaries=check_upload_boundaries,
-    )
-
-
 async def ingest_record(
     scenario: GatewayScenario,
     *,
     check_upload_boundaries: bool = False,
     restart_before_consumption: bool = False,
+    measured: bool = False,
 ) -> tuple[DerivedPipelineState, str, str]:
     """Waits for the committed state, draining the authorization outbox."""
     spicedb = scenario.spicedb
+    original = b"Galadril E2E record crossing the complete pipeline.\n"
+    payload = measure(original).content if measured else original
+
+    async def admit() -> str:
+        return await upload_fixture_text(
+            scenario,
+            payload,
+            "e2e-record.json" if measured else "e2e-record.txt",
+            mime="application/json" if measured else "text/plain",
+            check_upload_boundaries=check_upload_boundaries,
+        )
+
     if restart_before_consumption:
         await _check_quarantine(scenario)
         async with scenario.environment.pause_ingress():
-            object_key = await _admit_record(scenario, check_upload_boundaries)
+            object_key = await admit()
             await eventually(
                 lambda: delivery_settled(scenario.tenant_id, object_key),
                 timeout_seconds=90.0,
@@ -336,7 +341,7 @@ async def ingest_record(
                 description="Gateway after journal recovery",
             )
     else:
-        object_key = await _admit_record(scenario, check_upload_boundaries)
+        object_key = await admit()
 
     s3_evidence = await read_s3_object(object_key)
     assert s3_evidence is not None
@@ -349,9 +354,7 @@ async def ingest_record(
         "tenant": TENANT_ID,
         "owner": UPLOADER_ID,
         "authz-origin": "gateway",
-        "ingestion-sha256": hashlib.sha256(
-            b"Galadril E2E record crossing the complete pipeline.\n"
-        ).hexdigest(),
+        "ingestion-sha256": hashlib.sha256(payload).hexdigest(),
         "authz-permission": "ingest",
         "authz-resource": f"raw:{object_key}",
         "authz-issuer": "https://aeluin.gravitalia.com",

@@ -6,13 +6,16 @@ def pipeline_fixture(
     pipeline_id: str,
     *,
     investigation: dict[str, object] | None = None,
+    measured: bool = False,
 ) -> dict[str, object]:
     """Returns one deterministic source-to-sink runtime DAG."""
     return {
         "version": 1,
         "name": pipeline_id,
         "sources": [
-            _text_source(tenant_id),
+            _measured_source(tenant_id)
+            if measured
+            else _text_source(tenant_id),
             {
                 "id": "e2e_empirical",
                 "topic": "e2e.raw",
@@ -28,7 +31,7 @@ def pipeline_fixture(
             {
                 "step": "infer",
                 "type": "inference",
-                "input_from": ["e2e_text"],
+                "input_from": ["e2e_measured" if measured else "e2e_text"],
                 "model": "e2e_deterministic",
                 "artifact_path": "/tmp/galadril-e2e-model",
                 "params": {
@@ -154,6 +157,32 @@ def _text_source(tenant_id: str) -> dict[str, object]:
         "schema_path": "schemas/avro/text.avsc",
         "parser": "text",
         "source_kind": "e2e_fixture",
+    }
+
+
+def _measured_source(tenant_id: str) -> dict[str, object]:
+    """Bind the JSON envelope to the fixture's single inference input."""
+    return {
+        **_text_source(tenant_id),
+        "id": "e2e_measured",
+        "parser": "json",
+        "group_id": "default",
+        "match_pattern": (
+            rf"^{tenant_id}/raw/default/[a-f0-9]{{32}}/"
+            r"e2e-record(?:-(?:[0-2][0-9]|3[0-5]))?\.json$"
+        ),
+        "content_types": ["application/json"],
+        "ingestion_block": "infer",
+        "ingestion": {
+            "ontology_id": "e2e.lifecycle",
+            "symbol_key": "e2e.lifecycle::E2EEntity",
+            "max_bytes": 1_048_576,
+            "formats": [
+                {"media_type": "application/json", "extensions": ["json"]}
+            ],
+            "destination": "observations",
+            "effects": ["store", "read"],
+        },
     }
 
 

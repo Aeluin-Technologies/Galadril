@@ -22,6 +22,7 @@ from clients import (
     GatewayClient,
     GraphQLOperationError,
     PipelineExecutionError,
+    SourceObservation,
     SpiceDBProbe,
     WorkerRequest,
     capture_tempo_failure,
@@ -32,7 +33,9 @@ from clients import (
     read_causal_state,
     stage_upload,
     statuses_by_step,
+    verify_source_times,
 )
+from pipeline_measurements import capture
 
 _CAUSAL_TRACE_ID = "42124a3e76ba4ef19303cb50267a8c2d"
 _CAUSAL_LINEAGE_TIMEOUT_SECONDS = 600.0
@@ -45,10 +48,11 @@ async def exercise_causal_branch(
     authorize: WorkerRequest,
     *,
     outsider_token: str,
+    measured: bool = False,
 ) -> None:
     """Runs real Amarth on Gateway observations resolved by native LI-ESKG."""
     alpha_entity, causal = await run_causal_cohort(
-        gateway, spicedb, token, authorize
+        gateway, spicedb, token, authorize, measured=measured
     )
     observation_count = causal.get("observation_count")
     assert type(observation_count) is int and observation_count >= 30
@@ -75,6 +79,14 @@ async def exercise_causal_branch(
     await _verify_causal_snapshot(
         gateway, token, outsider_token, alpha_entity, causal
     )
+    if measured:
+        print(
+            "E2E measured cohort",
+            observation_count,
+            causal_links,
+            validated,
+            flush=True,
+        )
 
 
 async def run_causal_cohort(
@@ -85,15 +97,21 @@ async def run_causal_cohort(
     *,
     subjects: int = 30,
     evidence: Callable[[int], dict[str, float]] | None = None,
+    measured: bool = False,
 ) -> tuple[str, dict[str, object]]:
     """Submit subjects and six decoys, then resolve one signed analysis."""
     deadline = time.monotonic() + 1800.0
-    first_source_key: str | None = None
-    for index in range(subjects + 6):
+    if measured and (subjects != 30 or evidence is not None):
+        raise ValueError("Measured witness requires the original cohort")
+
+    def value(index: int) -> float:
+        return (((index * 7) % 13) + 1) / 14.0
+
+    def observe(index: int) -> bytes:
         cohort = "alpha" if index < subjects else "decoy"
-        signal = (((index * 7) % 13) + 1) / 14.0
-        preceding = ((((index - 1) * 7) % 13) + 1) / 14.0
-        content = json.dumps(
+        signal = value(index)
+        preceding = value(index - 1)
+        return json.dumps(
             {
                 "cohort": cohort,
                 "signal": signal,
@@ -103,12 +121,20 @@ async def run_causal_cohort(
             },
             separators=(",", ":"),
         ).encode("utf-8")
-        name = f"e2e-record-{index:02d}.txt"
+
+    samples = await capture(subjects + 6, observe) if measured else ()
+    expected: dict[str, SourceObservation] = {}
+    first_source_key: str | None = None
+    for index in range(subjects + 6):
+        content = samples[index].content if measured else observe(index)
+        suffix = "json" if measured else "txt"
+        name = f"e2e-record-{index:02d}.{suffix}"
         staging_key = await stage_upload(
             gateway,
             token,
             content,
             name,
+            mime="application/json" if measured else "text/plain",
             trace_id=_CAUSAL_TRACE_ID if index == 0 else None,
         )
         promoted = await gateway.execute(
@@ -124,6 +150,15 @@ async def run_causal_cohort(
         nonce = staging_key.rsplit("/", 1)[-1]
         raw_key = f"{TENANT_ID}/raw/default/{nonce}/{name}"
         assert promoted.get("completeUpload") == raw_key
+        if measured:
+            sample = samples[index]
+            expected[f"s3://lake/{raw_key}"] = SourceObservation(
+                sample.digest,
+                sample.utc_ms,
+                "alpha" if index < subjects else "decoy",
+                value(index),
+                value(index - 1),
+            )
         if index == 0:
             first_source_key = raw_key
         # Separate event-time buckets and bound outstanding source authority
@@ -136,7 +171,7 @@ async def run_causal_cohort(
             abort_on=(PipelineExecutionError,),
         )
     alpha_entity = await eventually(
-        lambda: read_causal_cohort(subjects=subjects),
+        lambda: read_causal_cohort(subjects=subjects, measured=measured),
         timeout_seconds=deadline - time.monotonic(),
         description=f"{subjects} concordant and 6 decoy Gateway observations",
         abort_on=(PipelineExecutionError,),
@@ -153,6 +188,10 @@ async def run_causal_cohort(
         permission="view",
         user_id=OUTSIDER_ID,
     )
+    if measured:
+        await verify_source_times(expected)
+        print("E2E verified source clocks", len(expected), flush=True)
+        print("E2E verified state projections", len(expected), flush=True)
     if first_source_key is None:
         raise AssertionError("The causal fixture has no admitted source")
     correlation_id = await publish_causal_command(
