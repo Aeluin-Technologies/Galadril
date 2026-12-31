@@ -2,6 +2,7 @@
 
 import re
 from dataclasses import dataclass, field
+from datetime import date
 from typing import Literal, TypedDict, TypeIs
 
 _AUTHORITY_ANCHOR = re.compile(r"\[a([1-9][0-9]?)\]")
@@ -629,6 +630,19 @@ def _expanded_sources(
     return sources
 
 
+def _event_day(entry: dict[str, object]) -> date:
+    """Order whole evidence records by occurrence, independently of receipt and prose."""
+    day = entry.get("date")
+    if not isinstance(day, str) or not re.fullmatch(
+        r"[0-9]{4}-[0-9]{2}-[0-9]{2}", day
+    ):
+        raise ValueError("Invalid event date")
+    try:
+        return date.fromisoformat(day)
+    except ValueError:
+        raise ValueError("Invalid event date") from None
+
+
 def resolve(
     value: object,
     mail: tuple[str, ...],
@@ -688,6 +702,10 @@ def resolve(
                     opposing = _expanded_sources(row["against"], sources)
                     entry["against"] = list(opposing.values())
                 expanded.append(entry)
+        # Sort the bound copy only. Preserve same-day order and the original
+        # model receipt. Source-only lookups have no chronology to resolve.
+        if name == "events" and any("date" in item for item in expanded):
+            expanded.sort(key=_event_day)
         result[name] = expanded
     return result
 

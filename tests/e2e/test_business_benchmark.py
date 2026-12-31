@@ -19,6 +19,39 @@ def sample(uid: int) -> bytes:
 
 
 class BenchmarkContracts(unittest.IsolatedAsyncioTestCase):
+    def test_indexing_dates_does_not_rewrite_the_narrative(self) -> None:
+        from business_references import resolve
+
+        events = [
+            {"date": "2027-01-03", "sources": ["M01"]},
+            {"date": "2026-03-08", "sources": ["D01"]},
+            {"date": "2026-03-08", "sources": ["M01"]},
+        ]
+        data = {
+            "events": events,
+            "narrative": "D’abord le refus.\nPuis un rappel de la demande.",
+            "grounds": [],
+            "exhibits": [],
+        }
+        expanded = resolve(data, ("mail",), ("file",))
+        self.assertEqual(expanded["narrative"], data["narrative"])
+        self.assertEqual(events[0]["date"], "2027-01-03")
+        self.assertEqual(
+            expanded["events"],
+            [
+                {"date": "2026-03-08", "sources": ["file"]},
+                {"date": "2026-03-08", "sources": ["mail"]},
+                {"date": "2027-01-03", "sources": ["mail"]},
+            ],
+        )
+        for field, value in (("sources", ["D99"]), ("date", "2026-02-31")):
+            with self.assertRaises(ValueError):
+                resolve(
+                    {**data, "events": [{**events[0], field: value}]},
+                    ("mail",),
+                    ("file",),
+                )
+
     def test_missing_grounding_is_not_a_missing_authority(self) -> None:
         from business_references import research_gap
 
