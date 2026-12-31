@@ -727,3 +727,188 @@ py_test(
     ("blind", _ADAPT_BLIND),
     ("fit", ["//platform/amarth/tests/paired:paired_effect", "//benchmarks/science:evidence"]),
 ]]
+
+py_test(
+    name = "review_cohort_test",
+    size = "small",
+    srcs = ["review_cohort_test.py"],
+    imports = ["../.."],
+    legacy_create_init = False,
+    deps = [
+        ":isolation",
+        ":review_cohort",
+        ":projection",
+        ":seal",
+        "//benchmarks/science/allocation:generator",
+        "@pip//pydantic",
+    ],
+)
+
+py_test(
+    name = "review_metrics_test",
+    size = "small",
+    srcs = ["review_metrics_test.py"],
+    imports = ["../.."],
+    legacy_create_init = False,
+    deps = [
+        ":review_metrics",
+        ":factorial",
+        "//benchmarks/science/cooperation/statistics:quality",
+        "@pip//pydantic",
+    ],
+)
+
+py_library(
+    name = "review_metrics",
+    testonly = True,
+    srcs = ["review_metrics.py"],
+    imports = ["../.."],
+    deps = [":factorial", "//benchmarks/science/cooperation/statistics:quality", "@pip//scipy"],
+)
+
+_REVIEW_COHORT = [
+    ":axes",
+    ":isolation",
+    ":projection",
+    ":rotation",
+    ":seal",
+    ":study",
+    "//benchmarks/eskg/capacity:resources",
+    "//benchmarks/science:evidence",
+    "//benchmarks/science:files",
+    "//benchmarks/science/allocation:generator",
+    "@pip//pydantic",
+]
+
+py_library(
+    name = "review_cohort",
+    testonly = True,
+    srcs = ["review_cohort.py"],
+    imports = ["../.."],
+    deps = _REVIEW_COHORT,
+)
+
+[
+    py_test(
+        name = "review_%s_%s" % (phase, shard),
+        size = "enormous",
+        timeout = "eternal",
+        srcs = ["review_cohort.py"],
+        args = [phase, str(shard)],
+        data = [":isolated_fit", ":worker"],
+        env = _ENV,
+        exec_properties = _PRIVATE,
+        imports = ["../.."],
+        legacy_create_init = False,
+        main = "review_cohort.py",
+        tags = ["manual", "benchmark"],
+        deps = _REVIEW_COHORT,
+    )
+    for phase in ["calibration", "evaluation"]
+    for shard in range(8)
+]
+
+py_test(
+    name = "review_packet_test",
+    size = "small",
+    srcs = ["review_packet_test.py"],
+    imports = ["../.."],
+    legacy_create_init = False,
+    deps = [":review_packet", ":seal"],
+)
+
+py_test(
+    name = "review_summary_test",
+    size = "small",
+    srcs = ["review_summary_test.py"],
+    imports = ["../.."],
+    legacy_create_init = False,
+    deps = [":review_summary", ":seal", "//benchmarks/science/cooperation/statistics:quality", "@pip//pydantic"],
+)
+
+py_library(
+    name = "review_packet",
+    testonly = True,
+    srcs = ["review_packet.py"],
+    imports = ["../.."],
+    deps = [":seal", "//benchmarks/science/registers:decisions", "@pip//pydantic"],
+)
+
+py_library(
+    name = "review_summary",
+    testonly = True,
+    srcs = ["review_summary.py"],
+    imports = ["../.."],
+    deps = [
+        ":factorial",
+        ":review_metrics",
+        ":seal",
+        "//benchmarks/science/cooperation/statistics:quality",
+        "//benchmarks/science/registers:decisions",
+        "@pip//scipy",
+    ],
+)
+
+py_test(
+    name = "review_routing_test",
+    size = "medium",
+    srcs = ["review_analysis.py", "review_packet_test.py", "review_routing_test.py"],
+    main = "review_routing_test.py",
+    imports = ["../.."],
+    legacy_create_init = False,
+    deps = [
+        ":factorial",
+        ":review_packet",
+        ":review_routing",
+        ":review_summary",
+        ":seal",
+        "//benchmarks/eskg/capacity:resources",
+        "//benchmarks/science:evidence",
+        "//benchmarks/science/cooperation/statistics:quality",
+        "//platform/amarth/src/amarth/reassessment",
+    ],
+)
+
+py_library(
+    name = "review_routing",
+    testonly = True,
+    srcs = ["review_routing.py"],
+    imports = ["../.."],
+    deps = [
+        ":review_packet",
+        ":seal",
+        "//benchmarks/science/cooperation/statistics:quality",
+        "//benchmarks/science/registers:decisions",
+        "//benchmarks/science/registers:estimation",
+        "//platform/amarth/src/amarth/reassessment",
+        "@pip//pydantic",
+    ],
+)
+
+[
+    py_test(
+        name = "review_" + phase,
+        size = "enormous",
+        timeout = "eternal",
+        srcs = ["review_analysis.py"],
+        args = [phase],
+        data = glob(["review_" + phase + ".input"], allow_empty = True),
+        env = _ENV,
+        exec_properties = _PRIVATE,
+        imports = ["../.."],
+        legacy_create_init = False,
+        main = "review_analysis.py",
+        tags = ["manual", "benchmark"],
+        deps = [
+            ":factorial",
+            ":review_routing",
+            ":review_summary",
+            ":seal",
+            "//benchmarks/eskg/capacity:resources",
+            "//benchmarks/science:evidence",
+            "//benchmarks/science/cooperation/statistics:quality",
+            "//platform/amarth/src/amarth/reassessment",
+        ],
+    )
+    for phase in ["calibrate", "evaluate"]
+]

@@ -1,0 +1,18 @@
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
+
+py_library(
+    name = "reassessment",
+    testonly = True,
+    srcs = ["__init__.py", "authority.py", "calibration.py", "selection.py"],
+    imports = ["../.."],
+    visibility = ["//benchmarks/science/cooperation:__pkg__"],
+)
+
+[py_test(
+    name = name + "_test",
+    size = "small",
+    srcs = [name + "_test.py"],
+    imports = ["../.."],
+    legacy_create_init = False,
+    deps = [":reassessment"],
+) for name in ("authority", "selection")]
