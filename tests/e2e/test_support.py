@@ -2424,6 +2424,62 @@ def test_control_plane_imports_and_starts_only_declared_application_services(
     assert commands[-1][-4:] == ("gateway", "hydra", "kratos", "studio")
 
 
+@pytest.mark.parametrize("recovery", [False, True])
+def test_execution_listener_probe_is_local_to_upload_recovery(
+    monkeypatch: pytest.MonkeyPatch, recovery: bool
+) -> None:
+    """Unrelated stacks must never poll the test listener or wait for its health."""
+    commands: list[tuple[str, ...]] = []
+
+    async def record_run(command: tuple[str, ...], **_kwargs: object) -> str:
+        commands.append(command)
+        return ""
+
+    monkeypatch.setattr(e2e_environment, "_run", record_run)
+    monkeypatch.setenv(
+        "GALADRIL_E2E_IMAGES", "gateway registry studio execution"
+    )
+    key = "GALADRIL_E2E_EXECUTION_RECOVERY"
+    monkeypatch.delenv(key, raising=False)
+    if recovery:
+        monkeypatch.setenv(key, "1")
+
+    async def exercise() -> None:
+        environment = ComposeEnvironment()
+        await environment.start_core()
+        if recovery:
+            async with environment.inspection_outage("execution"):
+                assert commands[-1][-2:] == ("stop", "execution")
+
+    asyncio.run(exercise())
+    shared = E2E_COMPOSE.with_name("execution.yaml")
+    probe = E2E_COMPOSE.with_name("execution-recovery.yaml")
+    assert "gateway-ready" not in shared.read_text(encoding="utf-8")
+    assert commands
+    for command in commands:
+        assert str(shared) in command
+        assert (str(probe) in command) is recovery
+        if recovery:
+            assert command.index(str(shared)) < command.index(str(probe))
+    if recovery:
+        build = runfile("tests/e2e/BUILD.bazel").read_text(encoding="utf-8")
+        upload = build.split('name = "execution_upload_test"', 1)[1].split(
+            "\n)", 1
+        )[0]
+        assert build.count(key) == 1
+        assert f'"{key}": "1"' in upload
+        assert commands[-1][-5:] == (
+            "up",
+            "--detach",
+            "--no-deps",
+            "--wait",
+            "execution",
+        )
+        assert 'test: ["CMD", "/live", "gateway-ready"]' in probe.read_text(
+            encoding="utf-8"
+        )
+
+
 def test_pipeline_uses_one_camel_image_and_defaults_to_jvm() -> None:
     """All declaring scenarios select the same two supported image profiles."""
     macro = runfile("tests/e2e/pipeline_test.bzl").read_text()

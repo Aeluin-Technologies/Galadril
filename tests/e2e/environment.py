@@ -1262,6 +1262,20 @@ def credential_path(secret: Path) -> str:
     return str(secret.resolve(strict=True))
 
 
+def _execution_overlays(images: tuple[str, ...]) -> tuple[str, ...]:
+    """Keep the recovery listener check out of ordinary execution stacks."""
+    if "execution" not in images:
+        return ()
+    shared = ("--file", str(runfile("tests/e2e/environment/execution.yaml")))
+    if os.getenv("GALADRIL_E2E_EXECUTION_RECOVERY") != "1":
+        return shared
+    return (
+        *shared,
+        "--file",
+        str(runfile("tests/e2e/environment/execution-recovery.yaml")),
+    )
+
+
 class ComposeEnvironment:
     """Loads current-source images and owns an isolated Compose project."""
 
@@ -1329,11 +1343,7 @@ class ComposeEnvironment:
                 "--file",
                 str(runfile("tests/e2e/environment/scientific.yaml")),
             )
-        if "execution" in self._images:
-            self._command += (
-                "--file",
-                str(runfile("tests/e2e/environment/execution.yaml")),
-            )
+        self._command += _execution_overlays(self._images)
         if os.getenv("GALADRIL_E2E_MODEL_RUNTIME") == "1":
             self._command += (
                 "--file",

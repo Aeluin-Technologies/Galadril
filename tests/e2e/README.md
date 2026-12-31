@@ -16,6 +16,7 @@ Production expiration and authentication limits are unchanged.
 | `test_authentication.py` | Real Kratos/Hydra sessions, passkey assurance, tenant claims, signed expiration; an unauthenticated fixture actor cannot invent a JWT. |
 | `test_proxy_startup.py` | Shipped read-only Compose configuration mounts, trusted TLS and private proxy endpoints, without loading application models. |
 | `test_s3_notifications.py` | A real conditional S3 copy reaches Kafka through the shipped relay; independent of Vision startup. |
+| `execution_upload_test` | Each controlled outage must reject the upload at finalization. Only this target enables the `execution-recovery.yaml` overlay via `GALADRIL_E2E_EXECUTION_RECOVERY=1`. Compose waits for the execution listener after controller recovery. A fresh upload through Gateway verifies inspection. No mutation is retried. |
 | `pipeline_authorization_test` | Missing, malformed, expired and tampered credentials fail closed. GraphQL inventory requires an explicit disposition for new fields. IAM and conversation CRUD use the real Gateway, and revoked administrators lose access. |
 | `pipeline_publication_test` | Real ontology and pipeline revisions, review, denied publication, runtime bindings and retirement. |
 | `gol_lifecycle_test` | Real Registry/Gateway with Chromium for GOL authoring and authorized published projections. |

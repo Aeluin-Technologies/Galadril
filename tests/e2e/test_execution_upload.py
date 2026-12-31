@@ -28,9 +28,13 @@ async def test_remote_inspection_is_mandatory() -> None:
                     error.get("path") == ["finishPengoloUpload"]
                     for error in rejected.value.errors
                 )
-            await upload_pengolo_file(
-                scenario.gateway, name=f"returned-{service}.txt"
-            )
+            try:
+                await upload_pengolo_file(
+                    scenario.gateway, name=f"returned-{service}.txt"
+                )
+            except GraphQLOperationError as error:
+                error.add_note(f"Upload after restoring {service}")
+                raise
 
 
 if __name__ == "__main__":

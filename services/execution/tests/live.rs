@@ -3,6 +3,7 @@ use std::fs::{
     File, Permissions, create_dir_all, read, set_permissions, write,
 };
 use std::io::Read;
+use std::net::{SocketAddr, TcpStream};
 use std::os::unix::fs::{PermissionsExt, chown};
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -284,6 +285,14 @@ async fn main() -> Result<()> {
     let mode = std::env::var("TEST_PROFILE").unwrap_or_default();
     let exercise = std::env::args().nth(1).unwrap_or_default();
     match exercise.as_str() {
+        "gateway-ready" => {
+            // The controller binds only after slot checks and journal
+            // recovery. Do not load a caller key or submit an
+            // inspection from a probe.
+            let local = SocketAddr::from(([127, 0, 0, 1], 50071));
+            TcpStream::connect_timeout(&local, Duration::from_secs(1))?;
+            Ok(())
+        },
         "withdraw" | "rollback" => {
             let mut denied = vec![digest(b"revoked")];
             if exercise == "withdraw" {
