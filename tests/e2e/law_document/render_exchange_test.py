@@ -14,6 +14,22 @@ from tests.e2e.law_document.render_exchange import (
 
 
 class ExchangeTests(unittest.TestCase):
+    def test_match_page_references_within_each_section(self) -> None:
+        from tests.e2e.law_document.render_exchange import check_callouts
+
+        source = "0|La pièce (||P|2|3||). La réponse (Ville, pièce n° 2, p. 3)."
+        copy = (
+            "la pièce (pièce no 2, p. 3). la réponse (ville, pièce n° 2, p. 3)."
+        )
+        check_callouts(source, copy)
+        for missing in (
+            "",
+            copy.replace("2, p. 3", "2, p. 31", 1),
+            copy.split("la réponse")[0],
+        ):
+            with self.assertRaises(ValueError):
+                check_callouts(source, missing)
+
     def test_refuse_nonpublic_fields(self) -> None:
         for extra in ("tenant_id", "actorId", "vault_name", "credential"):
             with self.subTest(extra=extra), self.assertRaises(ValueError):

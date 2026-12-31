@@ -10,8 +10,9 @@ fallback. A malformed, partial or unsupported generation fails the trial.
 
 This revision uses the supplied Valdorne v2 scenario. Historical PR #204
 receipts belong to a different corpus. Never pool them or reuse that
-extraction snapshot. The independently versioned plugin fixture v6 pins
-the administrative wheel at 0.5.0 with compact procedural guidance.
+extraction snapshot. The instance/v1 fixtures pin law and the administrative application at
+0.5.0. Related-mail/v1 supplies Utils. Verify both the signed plugin commit
+and the wheel checksums in build/modules/compatibility.MODULE.bazel.
 
 | Input | SHA-256 |
 | --- | --- |
@@ -335,8 +336,11 @@ The test signer is a late-bound fixture in the isolated renderer.
 
 The harness selects the installed writing and case-law specialists. Scribe
 applies their permitted instructions to the final structured response. Sealed
-instructions remain private to the reviewer. Dated, sourced events form the
-facts section. Admissibility and at least one supported branch of the merits
+instructions remain private to the reviewer. Dated events are private assessments with original provenance.
+The author supplies a separate narrative with a page citation in each paragraph.
+A search receipt only binds a page when its excerpt is unambiguous in the
+original. This checks transport of the marked passage. It does not show
+that a reader saw the entire page or correctly interpreted its contents. Admissibility and at least one supported branch of the merits
 are required for this annulment trial. The renderer omits unused branches.
 Each supported ground has its own heading and reasoning. The conclusions
 are an ordered list of requests, numbered by the class. These constraints do not determine
@@ -356,7 +360,13 @@ retain their original links independently from the document inventory.
 
 Only timeline entries and exhibits related to the selected filing enter the
 private projection. The trusted compiler fills `pieces.tex` with escaped text.
-The class prints a callout for the first filed original linked to each event.
+The class prints the explicit page callouts in the authored paragraphs.
+Filing.body stores the canonical law.prose/1 representation with typed
+references. Reopen it with the same page pins to compare rendered variables.
+Keep reasons for exhibit decisions in private Positions outside this filing.
+The trial uploads up to four independent messages at a time and binds aliases
+in admission order after the group completes. A failed upload stops the group.
+A fresh trial never inherits a previous ranking, receipt, chat or GOL graph.
 The test reads the PDF back and checks the order of its main sections,
 the requested discussion headings, evidence callouts and continuous pagination.
 It renders before the isolated title lookup so a late failure leaves a

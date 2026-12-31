@@ -4,6 +4,7 @@ import hashlib
 import json
 import re
 import time
+from collections import Counter
 from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, TypeAdapter
@@ -139,3 +140,20 @@ def exchange(directory: Path, variables: dict[str, str]) -> bytes:
     ):
         raise ValueError("Mismatched compiler receipt")
     return content
+
+
+_CALLOUT = re.compile(
+    r"pièce\s+n\s*[o°º]\s*(\d+),\s*p\.\s*(\d+)\b", re.IGNORECASE
+)
+
+
+def check_callouts(source: str, rendered: str) -> None:
+    """Check page-specific references within the same section, counting repeated mentions.
+
+    Include earlier filings so they cannot mask a dropped current reference
+    with the same number. Ownership and authorization are checked before rendering.
+    """
+    required = Counter(_CALLOUT.findall(source))
+    required.update(re.findall(r"\|\|P\|(\d+)\|(\d+)\|\|", source))
+    if required - Counter(_CALLOUT.findall(rendered)):
+        raise ValueError("Missing or altered exhibit page")

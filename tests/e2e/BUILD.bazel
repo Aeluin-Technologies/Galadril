@@ -1353,6 +1353,7 @@ py_library(
         ":pengolo_library",
         "//platform/plugin_sdk",
         "//tests/compatibility:contentieux_administratif",
+        "//tests/compatibility:law",
         "//tests/compatibility:utils",
         "@pip//pydantic",
     ],

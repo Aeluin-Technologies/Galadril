@@ -13,7 +13,11 @@ from pathlib import Path
 import pypdfium2 as pdfium
 from galadril_plugin_runtime import PluginRegistry
 
-from tests.e2e.law_document.render_exchange import exchange, has_inventory
+from tests.e2e.law_document.render_exchange import (
+    check_callouts,
+    exchange,
+    has_inventory,
+)
 
 
 def render(
@@ -178,6 +182,8 @@ def _check_sections(main: str, variables: dict[str, str]) -> None:
     ):
         raise ValueError("Missing personal appearance")
     discussion_text = main[discussion:relief]
+    check_callouts(variables["facts"], main[facts:discussion])
+    check_callouts(variables["body"], discussion_text)
     if "[moyen]" in variables["body"] and (
         "[moyen]" in main
         or not re.search(r"\b1\s*[o°]\s+sur\b", discussion_text)
