@@ -2,7 +2,7 @@
 
 import re
 from dataclasses import dataclass, field
-from typing import TypeIs
+from typing import TypedDict, TypeIs
 
 _AUTHORITY_ANCHOR = re.compile(r"\[a([1-9][0-9]?)\]")
 _REFERENCE = re.compile(r"(?<!\w)[MD][0-9]{2,3}(?!\w)", re.IGNORECASE)
@@ -676,3 +676,50 @@ def resolve(
                 expanded.append(entry)
         result[name] = expanded
     return result
+
+
+class AuthoredParts(TypedDict):
+    """Unexpanded author text for the public projection and private decisions."""
+
+    narrative: str
+    arguments: list[dict[str, object]]
+    choices: list[dict[str, object]]
+
+
+def authored_parts(proposal: dict[str, object]) -> AuthoredParts:
+    """Preserve logical paragraphs before expanding display labels or renumbering exhibits."""
+    narrative = _prose(proposal.get("narrative"), inline=True)
+    if any(
+        not re.search(r"\[p[1-9]\d{0,2}:[1-9]\d{0,3}\]", line)
+        for line in narrative.splitlines()
+        if line.strip()
+    ):
+        raise ValueError("Unlocated factual paragraph")
+    arguments: list[dict[str, object]] = []
+    for section in ("admissibility", "external", "internal", "ancillary"):
+        raw = proposal.get(section)
+        rows = [raw] if section == "admissibility" else raw
+        if not _array(rows):
+            raise ValueError("Missing discussion")
+        for point in rows:
+            if not _record(point):
+                raise ValueError("Invalid point")
+            heading = {
+                "admissibility": "Sur la recevabilité",
+                "ancillary": "Sur les conclusions accessoires",
+            }.get(section)
+            arguments.append(
+                {**point, "heading": heading or point.get("heading")}
+            )
+    captions = proposal.get("captions")
+    if not _array(captions):
+        raise ValueError("Missing selection")
+    choices: list[dict[str, object]] = []
+    for row in captions:
+        if not _record(row) or row.get("production") not in (
+            "file",
+            "internal",
+        ):
+            raise ValueError("Missing decision")
+        choices.append(row)
+    return {"narrative": narrative, "arguments": arguments, "choices": choices}

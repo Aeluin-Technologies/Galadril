@@ -362,3 +362,28 @@ class ResponseProjectionTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AuthoredTextTest(unittest.TestCase):
+    def test_authored_facts_and_internal_choices_are_never_inferred(
+        self,
+    ) -> None:
+        from business_references import authored_parts
+
+        source = _draft()
+        source["narrative"] = "Les faits [p1:1]."
+        source["captions"] = [
+            dict(
+                source="D01",
+                title="Lettre de refus",
+                production="file",
+                reason="Fixer la date du refus",
+            )
+        ]
+        result = authored_parts(source)
+        self.assertEqual(result["narrative"], source["narrative"])
+        self.assertEqual(len(result["arguments"]), 2)
+        self.assertEqual(result["arguments"][1]["body"], _BODY)
+        self.assertEqual(result["choices"], source["captions"])
+        with self.assertRaises(ValueError):
+            authored_parts({**source, "narrative": "Fait non sourcé."})

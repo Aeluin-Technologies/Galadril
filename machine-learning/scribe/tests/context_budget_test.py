@@ -13,6 +13,50 @@ from pydantic_ai.messages import ModelRequest, ToolReturnPart
 
 
 class PlanningTests(unittest.TestCase):
+    def test_only_current_retrieval_and_declared_direct_sources_shape_the_answer(
+        self,
+    ) -> None:
+        from hashlib import sha256
+
+        from galadril_scribe.context_budget import observed_output
+        from galadril_scribe.project_output import project_output
+        from pydantic_ai.messages import UserPromptPart
+
+        marker = "trace" + "a" * 32
+        digest = sha256(marker.encode()).hexdigest()[:24]
+        contract = project_output(
+            'application/json\n{"facts":[{"source":"seen:D"},1,10],"other":"code:D"}'
+        )
+        assert contract is not None
+        result = ModelRequest(
+            parts=[
+                ToolReturnPart(
+                    "document_search", {"hits": [{"text": marker}]}, "r"
+                )
+            ]
+        )
+        query = ModelRequest(
+            parts=[
+                UserPromptPart(
+                    f"@sources D01=direct D02={digest} D03={'b' * 24}\n"
+                )
+            ]
+        )
+        for messages, expected in [
+            ([result, query], ["D01"]),
+            ([query, result], ["D01", "D02"]),
+        ]:
+            answer = observed_output(contract, messages)
+            assert answer is not None
+            self.assertIn(
+                str({"type": "string", "enum": expected}),
+                str(answer.json_schema),
+            )
+            self.assertIn("^[D][0-9]{2,3}$", str(answer.json_schema))
+        with self.assertRaises(ValueError):
+            observed_output(contract, [result])
+        self.assertNotIn("enum", str(contract.json_schema))
+
     def test_structured_closing_reserves_recent_evidence_growth(self) -> None:
         def forecast(growth: int) -> Forecast:
             return Forecast.plan(

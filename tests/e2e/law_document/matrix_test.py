@@ -272,7 +272,8 @@ def _check_numbered(pages: list[str]) -> None:
             raise ValueError("Incorrect numbered brief footer")
     text = " ".join(pages)
     if (
-        text.count("produit le 26/03/2026") != 1
+        text.count("produit le 26 mars 2026") != 1
+        or "26/03/2026" in text
         or text.count("produit le") != 1
         or "date de production non renseignée" not in text
     ):

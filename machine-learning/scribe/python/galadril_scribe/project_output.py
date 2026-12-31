@@ -48,6 +48,8 @@ def project_output(preference: str) -> OutputObjectDefinition | None:
                 "type": "string",
                 "pattern": "^[" + node[5:] + "][0-9]{2,3}$",
             }
+        if isinstance(node, str) and re.fullmatch("seen:[A-Z]", node):
+            return {"type": "string", "pattern": "^" + node[5] + "[0-9]{2,3}$"}
         if node == "date":
             return {"type": "string", "format": "date"}
         if isinstance(node, str) and node.startswith("enum:"):

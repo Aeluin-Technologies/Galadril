@@ -86,6 +86,7 @@ async def _sources(session: GatewayScenario) -> Library:
         (exhibit,),
         (digest,),
         0,
+        page_receipts={"control": (digest, 1)},
     )
 
 
@@ -372,8 +373,14 @@ async def _exercise() -> None:
                     }
                     for index, item in enumerate(mandate, 1)
                 ],
+                "narrative": "La décision du 4 mars refuse la demande [p1:1].",
                 "captions": [
-                    {"source": "D01", "title": "Refus du 4 mars 2026"}
+                    {
+                        "source": "D01",
+                        "title": "Refus du 4 mars 2026",
+                        "production": "file",
+                        "reason": "Identifier le refus reçu",
+                    }
                 ],
                 "contested": "du refus fictif du 4 mars 2026",
                 "decision_date": "2026-03-04",
@@ -446,6 +453,9 @@ async def _exercise() -> None:
             date(2026, 3, 6),
             opened=opened,
             research=prepared,
+            proposal=require_json_object(proposal, "proposal"),
+            page_counts={library.selected_documents[0]: 1},
+            observed={"control"},
             review=review_decisions(
                 require_json_object(proposal, "proposal"),
                 mandate,
@@ -493,9 +503,10 @@ async def _exercise() -> None:
             assert "son maire" in projection.variables["opponents"]
             assert "sa présidente" in projection.variables["quality"]
             assert projection.variables["facts"].startswith(
-                "1|Le 5 mars 2026, l’association"
+                "0|La décision du 4 mars refuse la demande"
             )
-            assert projection.literal_body == draft.discussion
+            assert projection.literal_body == saved.literal_body
+            assert "law.prose/1" in projection.literal_body
             assert "||N|LEGIARTI000000000123|" in projection.variables["body"]
             assert draft.exhibits[0].title == "Refus du 4 mars 2026"
             assert draft.exhibits[0].title in projection.variables["exhibits"]

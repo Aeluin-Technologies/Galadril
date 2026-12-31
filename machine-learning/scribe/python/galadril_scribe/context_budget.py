@@ -397,6 +397,82 @@ class Components:
         )
 
 
+_VISIBLE_ALIAS = re.compile(r"\^([A-Z])\[0-9\]\{2,3\}\$")
+_SOURCE_DECLARATION = re.compile(r"([A-Z][0-9]{2,3})=(direct|[a-f0-9]{24})")
+
+
+def _current_choices(messages: Sequence[ModelMessage]) -> dict[str, list[str]]:
+    """Restrict suggestions, never grant access. Only the current turn can narrow choices."""
+    for index in range(len(messages) - 1, -1, -1):
+        for part in reversed(messages[index].parts):
+            if not isinstance(part, UserPromptPart):
+                continue
+            if not isinstance(part.content, str):
+                raise ValueError("Missing current source declaration")
+            lines = [
+                line
+                for line in part.content.splitlines()
+                if line.startswith("@sources ")
+            ]
+            if len(lines) != 1 or len(lines[0]) > 4096:
+                raise ValueError("Missing or repeated source declaration")
+            seen = {s[:24] for s in delivery_receipts(messages[index + 1 :])}
+            result: dict[str, list[str]] = {}
+            keys: set[str] = set()
+            for item in lines[0].split()[1:]:
+                match = _SOURCE_DECLARATION.fullmatch(item)
+                if match is None or match[1] in keys:
+                    raise ValueError("Invalid source binding")
+                alias, stamp = match.groups()
+                keys.add(alias)
+                if stamp == "direct" or stamp in seen:
+                    result.setdefault(alias[0], []).append(alias)
+            return result
+    raise ValueError("No current request")
+
+
+def observed_output(
+    output: OutputObjectDefinition | None, messages: Sequence[ModelMessage]
+) -> OutputObjectDefinition | None:
+    """Close opt-in project alias fields over observed hits, leaving other formats intact.
+
+    Declarations and retrieval markers are untrusted presentation hints. The
+    owner still verifies entitlement, full delivery, pages and versions before use.
+    Never mutate the shared definition or accept a receipt from an older turn.
+    """
+    if output is None or output.name != "project_answer":
+        return output
+    choices: dict[str, list[str]] | None = None
+
+    def resolve(node: JsonValue) -> JsonValue:
+        nonlocal choices
+        if isinstance(node, list):
+            return [resolve(item) for item in node]
+        if not isinstance(node, dict):
+            return node
+        pattern = node.get("pattern")
+        if (
+            node.get("type") == "string"
+            and isinstance(pattern, str)
+            and (match := _VISIBLE_ALIAS.fullmatch(pattern))
+        ):
+            if choices is None:
+                choices = _current_choices(messages)
+            allowed = choices.get(match[1], [])
+            if not 1 <= len(allowed) <= 32:
+                raise ValueError("Retrieve or group records before synthesis")
+            return {"type": "string", "enum": list[JsonValue](sorted(allowed))}
+        return {key: resolve(value) for key, value in node.items()}
+
+    original = TypeAdapter(dict[str, JsonValue]).validate_python(
+        output.json_schema
+    )
+    closed = {key: resolve(item) for key, item in original.items()}
+    return (
+        replace(output, json_schema=closed) if choices is not None else output
+    )
+
+
 def _synthesis(
     context: ModelRequestContext, maximum: int
 ) -> ModelRequestContext:
@@ -434,6 +510,7 @@ def _synthesis(
             parameters,
             native_tools=[],
             function_tools=[],
+            output_object=observed_output(parameters.output_object, messages),
             instruction_parts=[
                 *(parameters.instruction_parts or ()),
                 InstructionPart(

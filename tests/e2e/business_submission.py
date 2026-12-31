@@ -204,6 +204,7 @@ class Draft(_Submission[Assessment], Owner):
     """Only proposed data. Authorization, identities and links belong to Gateway."""
 
     title: Label
+    narrative: str = Field(min_length=1, max_length=8192)
     contested: Label
     decision_date: date
     grounds: list[Ground] = Field(min_length=1, max_length=12)

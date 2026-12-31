@@ -52,6 +52,10 @@ class Library:
     trial: TrialScope | None = field(default=None, repr=False)
     private_files: frozenset[str] = field(default_factory=frozenset, repr=False)
 
+    page_receipts: dict[str, tuple[str, int]] = field(
+        default_factory=dict, repr=False
+    )
+
     def delivered(self, observed: set[str]) -> set[str]:
         """Recover aliases only from the random markers minted for this project."""
         return {self.receipts[key] for key in observed if key in self.receipts}
@@ -159,15 +163,16 @@ async def ingest(
     async def put(
         name: str, data: bytes, mime: str, *, scope: str = project
     ) -> str:
+        integrity = (scope, mime) not in probes
+        probes.add((scope, mime))
         record = await upload_pengolo_file(
             scenario.gateway,
             content=data,
             name=name,
             mime=mime,
             project=scope,
-            probe_integrity=(scope, mime) not in probes,
+            probe_integrity=integrity,
         )
-        probes.add((scope, mime))
         if record.get("projectId") != scope:
             raise ValueError("File did not remain in the project")
         return string(record, "id")
@@ -184,6 +189,7 @@ async def ingest(
         files[digest] = file
         titles[digest] = _title(name)
         inputs.append(file)
+    messages: list[tuple[str, bytes]] = []
     for key in admitted[len(prior) :]:
         evidence = index.messages[key]
         message = evidence.message
@@ -210,8 +216,20 @@ async def ingest(
             },
             ensure_ascii=False,
         ).encode()
-        file = await put(key + ".txt", payload, "text/plain")
-        mail[file] = key
+        messages.append((key, payload))
+    # Preserve the admitted order independently of completion time. Each
+    # group is supervised and has its own live authorization checks.
+    for offset in range(0, len(messages), 4):
+        async with asyncio.TaskGroup() as group:
+            uploads = [
+                (
+                    key,
+                    group.create_task(put(key + ".txt", payload, "text/plain")),
+                )
+                for key, payload in messages[offset : offset + 4]
+            ]
+        for key, upload in uploads:
+            mail[upload.result()] = key
     if not mail:
         raise ValueError("No matching mail")
     selected = select_passages(
@@ -230,6 +248,8 @@ async def ingest(
         }
         if len(selected) > 120:
             raise ValueError("Too many distinct passages for this trial")
+
+    page_receipts = previous.page_receipts.copy() if previous else {}
 
     def marker(alias: str) -> str:
         value = "trace" + uuid4().hex
@@ -282,12 +302,25 @@ async def ingest(
                 )
     for key, spans in selected.items():
         for text in spans:
+            page_matches = {
+                part.page
+                for part in index.documents.units[key]
+                if text in part.text
+            }
+            page = next(iter(page_matches)) if len(page_matches) == 1 else None
+            receipt = marker(aliases[key])
+            if page is not None:
+                page_receipts[hashlib.sha256(receipt.encode()).hexdigest()] = (
+                    key,
+                    page,
+                )
             projections.append(
                 json.dumps(
                     {
                         "digest": aliases[key],
                         "batch": "complément" if previous else "initial",
-                        "receipt": marker(aliases[key]),
+                        "receipt": receipt,
+                        "page": page,
                         "text": text,
                     },
                     ensure_ascii=False,
@@ -335,6 +368,7 @@ async def ingest(
         titles,
         trial,
         frozenset(projected).union(previous.private_files if previous else ()),
+        page_receipts,
     )
 
 

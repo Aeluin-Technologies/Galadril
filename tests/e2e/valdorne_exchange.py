@@ -148,7 +148,7 @@ class Exchange:
         of (number, original key, SHA-256). Neither deposit nor service occurs here.
         """
         if (
-            not isinstance(side, Side)
+            type(side) is not Side
             or type(pleading) is not bytes
             or not pleading.startswith(b"%PDF-")
         ):

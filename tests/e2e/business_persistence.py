@@ -5,6 +5,7 @@ from datetime import date
 from typing import Literal
 
 from business_library import Library
+from business_references import authored_parts
 from business_submission import Draft, Ground, Owner, bind_placements
 from galadril_plugin_sdk.instances import Assertion, Instance, InstanceBody
 from galadril_plugins.contentieux_administratif.litigation.research_graph import (
@@ -14,6 +15,11 @@ from galadril_plugins.contentieux_administratif.pleadings import (
     Selection,
     prepare_pleading,
 )
+from galadril_plugins.contentieux_administratif.pleadings.prose import (
+    ExhibitCheck,
+)
+from galadril_plugins.law.composition import Binder
+from galadril_plugins.law.writing import FilingText, Page, Record
 from official_applications import ApplicationSession
 from pydantic import JsonValue, TypeAdapter
 
@@ -25,6 +31,7 @@ class Saved:
     records: tuple[Instance, ...]
     projected_body: str = field(repr=False)
     position_ids: tuple[str, ...]
+    literal_body: str = field(repr=False)
 
 
 @dataclass
@@ -300,6 +307,102 @@ async def _positions(
     return tuple(p.instance_id for p in positions)
 
 
+class _Point(Record):
+    heading: str
+    body: str
+    basis: tuple[str, ...]
+
+
+class _Choice(Record):
+    source: str
+    production: Literal["file", "internal"]
+    title: str
+    reason: str
+
+
+class _Writing(Record):
+    narrative: str
+    arguments: tuple[_Point, ...]
+    choices: tuple[_Choice, ...]
+
+
+async def _compose(
+    writer: Writer,
+    initial: OpenCase,
+    answer: Draft,
+    library: Library,
+    proposal: dict[str, object],
+    exhibits: list[Instance],
+    entries: list[Instance],
+    page_counts: dict[str, int],
+    observed: set[str],
+) -> tuple[str, tuple[ExhibitCheck, ...], frozenset[Page]]:
+    """Bind the unmodified final response to separately witnessed pages, not titles."""
+    import json
+
+    writing = _Writing.model_validate_json(json.dumps(authored_parts(proposal)))
+    if writing.narrative != answer.narrative.strip():
+        raise ValueError("Changed factual section")
+    aliases = {
+        key: f"D{i:02}" for i, key in enumerate(library.selected_documents, 1)
+    }
+    by_key = {
+        item.digest: row.instance_id
+        for item, row in zip(answer.exhibits, exhibits, strict=True)
+    }
+    pages = {
+        (aliases[key], page): Page(exhibit=by_key[key], page=page)
+        for marker, (key, page) in library.page_receipts.items()
+        if marker in observed
+        and key in by_key
+        and 1 <= page <= page_counts[key]
+    }
+    provenance = {
+        exhibit: tuple(
+            row.instance_id
+            for row in entries
+            if library.files[key] in row.body.documents
+        )
+        for key, exhibit in by_key.items()
+    }
+    binder = Binder(pages, provenance)
+    prose = FilingText(
+        narrative=binder.narrate(writing.narrative),
+        grounds=tuple(
+            binder.ground(row.heading, row.body, row.basis)
+            for row in writing.arguments
+        ),
+    )
+    checked = tuple(
+        ExhibitCheck(exhibit=exhibit, fingerprint=key, pages=page_counts[key])
+        for key, exhibit in by_key.items()
+    )
+    approved = library.aliases()
+    retained = tuple(
+        (approved[c.source], c.reason)
+        for c in writing.choices
+        if c.production == "file"
+    )
+    omitted = tuple(
+        (approved[c.source], c.reason)
+        for c in writing.choices
+        if c.production == "internal"
+    )
+    if set(doc for doc, _ in retained) != {
+        library.files[key] for key in by_key
+    }:
+        raise ValueError("Inconsistent inventory")
+    await writer.record_selection(
+        initial.case,
+        initial.proceeding,
+        initial.claimant,
+        frozenset(approved[c.source] for c in writing.choices),
+        retained,
+        omitted,
+    )
+    return prose.encode(), checked, frozenset(pages.values())
+
+
 async def persist(
     app: ApplicationSession,
     answer: Draft,
@@ -309,6 +412,9 @@ async def persist(
     opened: OpenCase | None = None,
     research: WorkingRecord,
     review: dict[str, object],
+    proposal: dict[str, object],
+    page_counts: dict[str, int],
+    observed: set[str],
     signature_city: str | None = None,
 ) -> Saved:
     """Resolve each exhibit against the current actor's approved original bytes."""
@@ -367,14 +473,6 @@ async def persist(
         date=answer.decision_date.isoformat(),
     )
     await link("ProceedingContestedActs", source=proceeding, target=act)
-    filing = await entity(
-        "Filing",
-        title=answer.title,
-        kind="requete",
-        revision_number="1",
-        body=answer.discussion,
-    )
-    await link("CaseFilings", source=case, proceeding=proceeding, target=filing)
     exhibits: list[Instance] = []
     for number, item in enumerate(answer.exhibits, 1):
         exhibits.append(
@@ -386,16 +484,6 @@ async def persist(
                 documents=(library.files[item.digest],),
             )
         )
-    await link(
-        "CaseExhibits",
-        source=case,
-        proceeding=proceeding,
-        filing=filing,
-        target=tuple(exhibits),
-    )
-    position_ids = await _positions(
-        writer, initial, filing, answer, research, by_key, bindings, requests
-    )
     facts: list[Instance] = []
     entries: list[Instance] = []
     for event in answer.events:
@@ -432,6 +520,35 @@ async def persist(
                 },
             )
         )
+    literal_body, pins, pages = await _compose(
+        writer,
+        initial,
+        answer,
+        library,
+        proposal,
+        exhibits,
+        entries,
+        page_counts,
+        observed,
+    )
+    filing = await entity(
+        "Filing",
+        title=answer.title,
+        kind="requete",
+        revision_number="1",
+        body=literal_body,
+    )
+    await link("CaseFilings", source=case, proceeding=proceeding, target=filing)
+    await link(
+        "CaseExhibits",
+        source=case,
+        proceeding=proceeding,
+        filing=filing,
+        target=tuple(exhibits),
+    )
+    position_ids = await _positions(
+        writer, initial, filing, answer, research, by_key, bindings, requests
+    )
     for offset in range(0, len(entries), 32):
         await link(
             "CaseFacts",
@@ -453,15 +570,22 @@ async def persist(
         author_id=initial.claimant.instance_id,
         signed_on=signed_on,
         signature_city=signature_city,
+        exhibit_checks=pins,
+        consulted_pages=pages,
     )
     draft = await prepare_pleading(app.store, selection)
     if (
         draft.variables["number"]
-        or draft.literal_body != answer.discussion
+        or draft.literal_body != literal_body
         or draft.variables["relief"] != answer.relief
         or not draft.variables["body"]
     ):
         raise ValueError("Unexpected pleading projection")
     return Saved(
-        case, selection, tuple(saved), draft.variables["body"], position_ids
+        case,
+        selection,
+        tuple(saved),
+        draft.variables["body"],
+        position_ids,
+        literal_body,
     )
