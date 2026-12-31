@@ -1,5 +1,6 @@
 """Expand trial-local citations without allowing the writer to change retrieval."""
 
+import json
 import re
 from dataclasses import dataclass, field
 from datetime import date
@@ -93,6 +94,16 @@ def dump_mandate(mandate: tuple[MandateItem, ...]) -> list[dict[str, str]]:
         {"key": item.key, "kind": item.kind, "objective": item.objective}
         for item in mandate
     ]
+
+
+def mandate_context(
+    mission: str, phase: str, mandate: tuple[MandateItem, ...]
+) -> str:
+    """Supply the same validated objectives before research and after the source freeze."""
+    encoded = json.dumps(
+        dump_mandate(mandate), ensure_ascii=False, separators=(",", ":")
+    )
+    return f"{mission}\n\n{phase}\nMandat autorisé\n{encoded}"
 
 
 def parse_mandate(value: object) -> tuple[MandateItem, ...]:
@@ -603,7 +614,16 @@ def _filing(
     # null. Reconstruct that exact value without accepting a writer override.
     result: dict[str, object] = {**proposal, **owner, "seat": owner.get("seat")}
     act = _prose(result.get("contested")).rstrip(".")
-    if not act.startswith(("du ", "de ", "des ", "d’", "d'")):
+    # Only legacy proposals concatenate the act to form the filing title.
+    if (
+        not any(c.isalpha() for c in act)
+        or not act.replace("\u00a0", " ").replace("\u202f", " ").isprintable()
+        or len(act) > 512
+        or (
+            "subject" not in result
+            and not act.startswith(("du ", "de ", "des ", "d’", "d'"))
+        )
+    ):
         raise ValueError("Invalid contested act")
     result["contested"] = act
     discussion = _discussion(result, labels)

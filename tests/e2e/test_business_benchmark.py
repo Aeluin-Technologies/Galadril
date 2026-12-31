@@ -829,6 +829,40 @@ class BenchmarkContracts(unittest.IsolatedAsyncioTestCase):
             titles=labels,
         )
         self.assertEqual(distinct, {**result, "title": purpose})
+        standalone = "Décision refusant le renouvellement du titre"
+        self.assertEqual(
+            resolve(
+                {**data, "subject": purpose, "contested": standalone},
+                (mail,),
+                (first, second),
+                owner=owner,
+                titles=labels,
+            ),
+            {**distinct, "contested": standalone},
+        )
+        for invalid_act in (
+            "...",
+            "Acte\nObjet",
+            "Acte [p1:2]",
+            "Acte ||",
+            "M01",
+        ):
+            with self.assertRaises(ValueError):
+                resolve(
+                    {**data, "subject": purpose, "contested": invalid_act},
+                    (mail,),
+                    (first, second),
+                    owner=owner,
+                    titles=labels,
+                )
+        with self.assertRaises(ValueError):
+            resolve(
+                {**data, "contested": standalone},
+                (mail,),
+                (first, second),
+                owner=owner,
+                titles=labels,
+            )
         for invalid_subject in (
             "Requête introductive d’instance",
             "",

@@ -82,6 +82,28 @@ def _resolve(
 
 
 class MandateReviewTest(unittest.TestCase):
+    def test_research_and_drafting_share_the_ordered_owner_objectives(
+        self,
+    ) -> None:
+        import json
+
+        from business_references import mandate_context
+
+        for phase in ("recherche", "rédaction"):
+            context = mandate_context("Mission", phase, _MANDATE)
+            self.assertTrue(context.startswith("Mission\n\n" + phase))
+            payload = context.rsplit("\n", 1)[-1]
+            self.assertEqual(
+                payload,
+                json.dumps(
+                    dump_mandate(_MANDATE),
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                ),
+            )
+        with self.assertRaises(ValueError):
+            mandate_context("Mission", "phase", (_MANDATE[1], _MANDATE[1]))
+
     def test_follow_up_must_review_every_original_objective(self) -> None:
         proposal = _draft()
         public, internal = review_annulment_requests(proposal, _MANDATE)
