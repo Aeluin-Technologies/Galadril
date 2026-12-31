@@ -104,6 +104,33 @@ class MandateReviewTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             mandate_context("Mission", "phase", (_MANDATE[1], _MANDATE[1]))
 
+    def test_large_source_catalog_keeps_typed_keys_and_rejects_unknown_ids(
+        self,
+    ) -> None:
+        from business_references import cite, writing_contract
+
+        shape = 'application/json\n{"basis":["official",1,3]}'
+        small = {_FIRST: "Article 1", _SECOND: "Décision 2"}
+        self.assertIn(
+            f"enum:{_SECOND}|{_FIRST}", writing_contract(shape, small)
+        )
+        large = {f"LEGIARTI{n:012d}": f"Article {n}" for n in range(60)}
+        self.assertIn("serial:", writing_contract(shape, large))
+        repeated = (
+            "application/json\n{"
+            + ",".join(f'"section{n}":["official",1,3]' for n in range(8))
+            + "}"
+        )
+        medium = {f"CETATEXT{n:012d}": f"Case {n}" for n in range(15)}
+        compact = writing_contract(repeated, medium)
+        self.assertEqual(compact.count("serial:CETATEXT:12"), 8)
+        self.assertLessEqual(len(compact.partition("\n")[2]), 2000)
+        with self.assertRaises(ValueError):
+            writing_contract(shape, {"BAD.*": "Invalid"})
+        for wrong in ("Article 1", "LEGIARTI000000000100"):
+            with self.assertRaisesRegex(ValueError, "Unbound legal reference"):
+                cite({"body": "Motif [a1].", "basis": [wrong]}, large)
+
     def test_follow_up_must_review_every_original_objective(self) -> None:
         proposal = _draft()
         public, internal = review_annulment_requests(proposal, _MANDATE)

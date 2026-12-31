@@ -24,6 +24,29 @@ def research_gap(
     return None
 
 
+def writing_contract(template: str, eligible: dict[str, str]) -> str:
+    """Constrain large directories without copying them into every argument.
+
+    Presentation narrows the format only. Both scoring and persistence still
+    reject any key absent from the authorized, evidence-bound directory.
+    """
+    if not eligible or not all(
+        re.fullmatch(r"(?:LEGIARTI|CETATEXT|JURITEXT)[0-9]{12}", key)
+        for key in eligible
+    ):
+        raise ValueError("Invalid writing directory")
+    choice = "enum:" + "|".join(sorted(eligible))
+    shape = template.replace('"official"', json.dumps(choice))
+    if len(eligible) > 32 or len(shape.partition("\n")[2]) > 2000:
+        prefixes = "|".join(sorted({key[:-12] for key in eligible}))
+        shape = template.replace(
+            '"official"', json.dumps(f"serial:{prefixes}:12")
+        )
+    if shape == template or len(shape.partition("\n")[2]) > 2000:
+        raise ValueError("Invalid writing contract")
+    return shape
+
+
 def writing_directory(
     source_sets: dict[str, set[str]],
     aliases: dict[str, str],

@@ -50,6 +50,21 @@ def project_output(preference: str) -> OutputObjectDefinition | None:
             }
         if isinstance(node, str) and re.fullmatch("seen:[A-Z]", node):
             return {"type": "string", "pattern": "^" + node[5] + "[0-9]{2,3}$"}
+        if isinstance(node, str) and node.startswith("serial:"):
+            prefixes, _, width = node[7:].partition(":")
+            names = prefixes.split("|")
+            if (
+                1 <= len(names) <= 8
+                and len(set(names)) == len(names)
+                and all(re.fullmatch("[A-Z]{1,12}", name) for name in names)
+                and re.fullmatch(r"[1-9]|1[0-6]", width)
+            ):
+                # Presentation only. The caller must still check membership
+                # against the authorized directory for the current request.
+                return {
+                    "type": "string",
+                    "pattern": "^(" + prefixes + ")[0-9]{" + width + "}$",
+                }
         if node == "date":
             return {"type": "string", "format": "date"}
         if isinstance(node, str) and node.startswith("enum:"):

@@ -488,6 +488,24 @@ class PlanningTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 project_output("application/json\n" + raw)
 
+    def test_fixed_prefix_serials_never_accept_labels_or_patterns(self) -> None:
+        import re
+
+        from galadril_scribe.project_output import project_output
+
+        template = 'application/json\n{"key":"serial:%s"}'
+        contract = project_output(template % "DOC|FILE:6")
+        assert contract is not None
+        pattern = "^(DOC|FILE)[0-9]{6}$"
+        self.assertIn(pattern, str(contract.json_schema))
+        for value in ("FILE000123", "DOC456789"):
+            self.assertIsNotNone(re.fullmatch(pattern, value))
+        for value in ("OTHER000123", "DOC123", "DOC 123456", "document 1"):
+            self.assertIsNone(re.fullmatch(pattern, value))
+        for invalid in ("DOC:0", "DOC:17", "DOC.*:2", "DOC|DOC:6", "A||B:2"):
+            with self.assertRaises(ValueError):
+                project_output(template % invalid)
+
     def test_native_shape_limits_and_choices(self) -> None:
         from galadril_scribe.project_output import project_output
 

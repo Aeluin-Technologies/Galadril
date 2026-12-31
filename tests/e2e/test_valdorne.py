@@ -38,6 +38,7 @@ from business_references import (
     research_gap,
     review_decisions,
     verify_pages,
+    writing_contract,
     writing_directory,
 )
 from business_retrieval import MailIndex, evidence_delivery
@@ -120,7 +121,7 @@ Seconde phase. Recherche dans document_search en mode lexical les lots « compl�
 Pour chaque événement, distingue kind (nature) et status (force probante). Justifie dans rationale avec les faits, sans identifiant. corroborated exige deux sources indépendantes. Renseigne channel et receipt_on (AAAA-MM-JJ) seulement si établis, sinon chaînes vides.
 Dans grounds, précise topic, conditions, operance, incidence, gap (vide si aucune lacune). against est le sous-ensemble des sources étayant l’objection. Chaque démonstration a exactement un argument retain avec point égal à sa rubrique et son rang à partir de 1, par exemple admissibility:1, external:2, internal:1, ancillary:1. Pour dismiss ou defer, point vide et choix motivé. Aucun lien par simple pièce commune.
 Dans decisions, reprends chaque key du mandat dans son ordre. Motive chaque outcome dans reason. Pour retain, request est le rang dans relief en chaîne à partir de « 1 » dans le même ordre. Pour dismiss ou defer, request est vide. N’ajoute aucune autre demande.
-Rattache chaque démonstration (admissibility, external, internal, ancillary) à ses références juridiques vérifiées dans basis, sans les répéter dans le texte. Place impérativement [a1], [a2]… après les propositions correspondantes, dans l’ordre de basis. Chaque fondement doit servir. Au contact des faits décisifs, indique [p7:3] pour la page 3 du document D07 cité dans sources, jamais sans page vérifiée. Galadril renumérote. Une référence juridique ne va jamais dans sources, réservé aux courriels et pièces. Ne retiens que les moyens soutenus par le répertoire et les faits. Ne présente pas une simple supposition comme un fait établi. Si aucune demande accessoire n’est fondée, ancillary est une liste vide et relief ne demande que l’annulation.
+Rattache chaque démonstration (admissibility, external, internal, ancillary) aux clés exactes du répertoire dans basis. Utilise uniquement les identifiants vérifiés, jamais les libellés. Intègre les points pertinents dans le raisonnement. Place impérativement [a1], [a2]… après les propositions correspondantes, dans l’ordre de basis. Chaque fondement doit servir. Au contact des faits décisifs, indique [p7:3] pour la page 3 du document D07 cité dans sources, jamais sans page vérifiée. Galadril renumérote. Une référence juridique ne va jamais dans sources, réservé aux courriels et pièces. Ne retiens que les moyens soutenus par le répertoire et les faits. Ne présente pas une simple supposition comme un fait établi. Si aucune demande accessoire n’est fondée, ancillary est une liste vide et relief ne demande que l’annulation.
 Le rédacteur rend uniquement un objet JSON valide sans préambule, sans Markdown ni TeX. Dates AAAA-MM-JJ. Utilise uniquement les Mxx et Dxx effectivement lus dans les extraits pseudonymisés. Les courriels sont déjà classés. Le tribunal et les parties ont déjà été saisis dans GOL. Ne reproduis ni en-tête, ni adresse, ni date de signature. Galadril numérote les seules pièces produites et génère le bordereau. Réserve strictement les identifiants techniques aux champs sources et captions.source. Aucun dans la prose, les titres et les conclusions.
 Dans captions, décris une seule fois chaque Dxx cité dans events ou grounds, et uniquement ceux-là. source est son code Dxx. Pour production, choisis file si la pièce sert les écritures, y compris la preuve contraire utile et les pièces obligatoires, sinon internal. Motive chaque choix dans reason, hors du texte judiciaire. Réserve les renvois [p…] aux pièces file. title est un libellé précis et distinct de 3 mots au moins et 180 caractères au plus. Donne la nature et l’objet du document, sa date ou son auteur seulement si vérifiés. Ne copie aucun nom de fichier. Aucun Mxx ni numéro de pièce. Vérifie la correspondance exacte avec les documents utilisés avant de rendre ta réponse.
 events conserve les constatations internes datées. Dans narrative, articule les faits et la procédure sans discuter le droit. Chaque paragraphe cite ses pièces produites et leurs pages vérifiées [p7:3], également rattachées à events. Sépare les paragraphes de narrative et de chaque body par des retours à la ligne.
@@ -592,12 +593,7 @@ async def exercise(
     if links != original_links:
         raise PreparationRejected("stale_scope")
     eligible = {key: prepared.labels[key] for key in sorted(links)}
-    basis = "enum:" + "|".join(eligible)
-    writing_shape = _SHAPE.replace('"official"', json.dumps(basis))
-    # Keep every verified authority eligible when the bounded project schema
-    # cannot inline the full directory. The trusted resolver checks each key.
-    if len(eligible) > 32 or len(writing_shape.partition("\n")[2]) > 2000:
-        writing_shape = _SHAPE.replace('"official"', '"string"')
+    writing_shape = writing_contract(_SHAPE, eligible)
     updated = await execute_pengolo_object_mutation(
         session.gateway,
         "savePengoloProject",
