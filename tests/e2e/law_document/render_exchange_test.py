@@ -37,6 +37,9 @@ class ExchangeTests(unittest.TestCase):
             {"exhibits": "  "},
             {"body": "Renvoi||P|1|1"},
             {"facts": "1|Production."},
+            {"facts": "0|Justificatif (||P|1|1||)."},
+            {"facts": "0|[piece:3]"},
+            {"body": "||C|2|3|Extrait sans pièce||"},
             {"body": "[piece:3]"},
             {"vault_name": "secret"},
         ):

@@ -288,6 +288,32 @@ class MandateReviewTest(unittest.TestCase):
 
 
 class ResponseProjectionTests(unittest.TestCase):
+    def test_only_anchored_authorities_survive_paragraph_breaks(self) -> None:
+        point = SubmissionPoint(
+            "answer",
+            "Sur le délai",
+            "La règle est précise.[a1]\r\nCertes, le pli a été envoyé.\n\nLa réception reste à prouver.",
+            (_FIRST,),
+        )
+        output = public_discussion((point,), _LABELS)
+        self.assertIn(
+            "La règle est précise (" + _LABELS[_FIRST] + ").\n\nCertes,",
+            output.body,
+        )
+        self.assertEqual(len(output.body.split("\n\n")), 4)
+        with self.assertRaises(ValueError):
+            public_discussion(
+                (
+                    SubmissionPoint(
+                        "answer",
+                        "Sur le délai",
+                        "Aucune articulation.",
+                        (_FIRST,),
+                    ),
+                ),
+                _LABELS,
+            )
+
     def test_internal_review_has_no_public_body_or_authorities(self) -> None:
         reply = SubmissionPoint(
             "answer", "Sur le rejet", "La preuve manque [a1].", (_FIRST,)

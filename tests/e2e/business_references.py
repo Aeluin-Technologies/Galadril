@@ -476,10 +476,20 @@ def public_discussion(
             for tag in ("[[", "]]", "LEGIARTI", "CETATEXT", "JURITEXT")
         ):
             raise ValueError("Reserved reference syntax")
+        if point.basis and not _AUTHORITY_ANCHOR.search(point.body):
+            raise ValueError("Unplaced authority in public submission")
+        # A writer's line break is a paragraph, never an invitation to rewrite it.
+        prose = "\n\n".join(
+            line.strip() for line in point.body.splitlines() if line.strip()
+        )
+        prose = re.sub(
+            r"(?<=\w)\.[ \t]*(\[a[1-9]\d*\])(?=\n|$)", r" \1.", prose
+        )
+        prose = re.sub(r"(?<=\w)(?=\[a[1-9]\d*\])", " ", prose)
         body = (
-            cite({"body": point.body, "basis": list(point.basis)}, labels)
+            cite({"body": prose, "basis": list(point.basis)}, labels)
             if point.basis
-            else cite(point.body, None)
+            else cite(prose, None)
         )
         paragraphs.extend(("[moyen]" + heading, body))
         for authority in point.basis:

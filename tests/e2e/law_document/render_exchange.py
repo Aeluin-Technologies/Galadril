@@ -69,8 +69,11 @@ def has_inventory(fields: dict[str, str]) -> bool:
     facts = fields.get("facts", "")
     if (
         not body.strip()
-        or "||P|" in body
-        or "[piece:" in body
+        or any(
+            marker in field
+            for marker in ("||P|", "||C|", "[piece:")
+            for field in (body, facts)
+        )
         or any(row and not row.startswith("0|") for row in facts.split("\n\n"))
     ):
         raise ValueError("Unbound exhibit reference")
