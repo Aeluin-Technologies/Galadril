@@ -266,6 +266,17 @@ Two distinct expansion terms must match before a mail receives indirect
 credit. Its score includes half the indirect score and at most half the
 best original score of another message in its thread. This is a single
 pass, so repeated replies cannot recursively amplify one another.
+The related-mail v1 Utils fixture adds a separate, one-hop contribution when
+thread ranking is enabled. Up to eight directly matching conversations supply
+terms from subjects and unquoted bodies and addresses from From, To and Cc.
+A distinct conversation can qualify through shared distinctive vocabulary,
+selective participants or both. Library hits, attachment-only matches and
+newly discovered conversations cannot seed further expansion. The host builds
+the signals from the authorized primary account for each query. The direct
+BM25 inputs, Library weighting, admission limits and scoring rules are unchanged.
+Historical runs retain their original wheel and rankings. The synthetic
+cross-thread regression does not establish recall on Valdorne.
+
 The budget counts all admitted messages, including those never returned
 to the model. Freeze the first 50 results for scoring. Later questions can
 search all authorized messages and original attachments. Meter at most 120
