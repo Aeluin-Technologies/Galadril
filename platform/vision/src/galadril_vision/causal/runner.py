@@ -173,6 +173,28 @@ def _bucket_timedelta(value: str | None) -> timedelta:
     return _parse_lookback(normalized)
 
 
+def _selection_cache_fields(
+    spec: CausalSliceSpec,
+    *,
+    standalone: bool,
+    entities: int,
+    events: int,
+    relationships: int,
+) -> dict[str, object]:
+    """Bind the traversal policy and summary counts without rewriting past keys."""
+    counts: dict[str, object] = {
+        "entity_scope_size": entities,
+        "event_scope_size": events,
+    }
+    if not standalone and spec.k_max > 0:
+        return {
+            **counts,
+            "graph_selection": "event-cut/v1",
+            "relationship_count": relationships,
+        }
+    return counts if spec.investigation is None else {}
+
+
 def _make_cache_key(payload: Mapping[str, object]) -> str:
     """Creates a deterministic inference identity for idempotent graph writes."""
     raw = orjson.dumps(payload, option=orjson.OPT_SORT_KEYS)
@@ -1136,7 +1158,15 @@ class AmarthCausalRunner:
         ) = await self._collect_window(
             effective_spec, entity_id, window_start, window_end, predictions
         )
-        # Keep the existing investigation skip key for an empty projection.
+        cache_payload.update(
+            _selection_cache_fields(
+                effective_spec,
+                standalone=standalone,
+                entities=entity_count,
+                events=event_count,
+                relationships=len(observation_window.relationships),
+            )
+        )
         if study is not None and not observation_window.observations:
             return await self._skip(
                 effective_spec,
@@ -1155,10 +1185,6 @@ class AmarthCausalRunner:
             observation_window,
         )
         cache_payload["observations"] = roster
-        if study is None:
-            cache_payload.update(
-                entity_scope_size=entity_count, event_scope_size=event_count
-            )
         cache_key = _make_cache_key(cache_payload)
         cached = await _successful_run(
             self._pg, self._tenant_id, cache_key, effective_spec.target
@@ -1459,6 +1485,7 @@ class AmarthCausalRunner:
             max_vertices=spec.max_vertices,
             relationship_types=relationship_types,
             tenant_id=self._tenant_id,
+            as_of=window_end,
         )
         entity_scope = tuple(dict.fromkeys((entity_id, *neighborhood)))
         event_ids = tuple(
