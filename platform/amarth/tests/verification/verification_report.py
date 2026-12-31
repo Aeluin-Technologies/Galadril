@@ -2,13 +2,13 @@
 
 from hashlib import sha256
 from json import dumps
-from os import environ
 from pathlib import Path
 from resource import RUSAGE_SELF, getrusage
 
 from amarth.reassessment.authority import Scope
 from amarth.trials.plots import pairs
 from pydantic import TypeAdapter
+from science.evidence import publish
 from verification.accounting import Study, audit
 
 _OATS = "b8947828cd4afcb99bd00baac290142f399fb8f13c9494953f042af813bfca83"
@@ -66,8 +66,8 @@ def main() -> None:
         scope = Scope("public-fixture", name, "paired-sharp-null", 1, snapshot)
         result[name] = {"custody": digest, **audit(Study(scope, values))}
     result["peak_kib"] = getrusage(RUSAGE_SELF).ru_maxrss
-    output = Path(environ["TEST_UNDECLARED_OUTPUTS_DIR"]) / "verification.json"
-    output.write_text(dumps(result, sort_keys=True, allow_nan=False) + "\n")
+    payload = dumps(result, sort_keys=True, allow_nan=False) + "\n"
+    publish("verification.json", payload.encode("utf-8"))
 
 
 if __name__ == "__main__":

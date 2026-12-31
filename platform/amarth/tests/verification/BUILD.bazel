@@ -57,6 +57,7 @@ py_test(
     tags = ["manual"],
     deps = [
         ":accounting",
+        "//benchmarks/science:evidence",
         "//platform/amarth/src/amarth/reassessment",
         "//platform/amarth/src/amarth/trials",
         "@pip//pydantic",
