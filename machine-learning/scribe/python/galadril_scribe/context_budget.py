@@ -47,6 +47,11 @@ from galadril_scribe.dependencies import Dependencies
 logger = get_logger(__name__)
 
 
+def closing_due(elapsed: float, previous: float) -> bool:
+    """Reserve the writing half when repeating the last tool round would consume it."""
+    return elapsed + max(0.0, elapsed - previous) >= 0.5
+
+
 def conclusion_due(remaining: int | None) -> bool:
     """Share the closing threshold between the prompt and the request planner."""
     return remaining is not None and remaining <= 3
@@ -336,13 +341,14 @@ class Components:
         skills: tuple[str, ...],
         *,
         closing: bool,
+        owner: str | None = None,
     ) -> Components:
         """Price the immutable closing view before rejecting a scheduled synthesis.
 
         A long placeholder reserves space for the actual token count. The real
         instruction is built once the output allowance has been established.
         """
-        view = _synthesis(context, 2**53) if closing else context
+        view = _synthesis(context, 2**53, owner=owner) if closing else context
         return cls.measure(view, skills)
 
     @classmethod
@@ -417,9 +423,17 @@ _VISIBLE_ALIAS = re.compile(r"\^([A-Z])\[0-9\]\{2,3\}\$")
 _SOURCE_DECLARATION = re.compile(r"([A-Z][0-9]{2,3})=(direct|[a-f0-9]{24})")
 
 
-def _current_choices(messages: Sequence[ModelMessage]) -> dict[str, list[str]]:
+def _current_choices(
+    messages: Sequence[ModelMessage], owner: str | None
+) -> dict[str, list[str]]:
     """Restrict suggestions, never grant access. Only the current turn can narrow choices."""
     for index in range(len(messages) - 1, -1, -1):
+        # A tool may append its own UserPromptPart for text or media. It can
+        # deliver evidence but can never declare or replace the owner scope.
+        if any(
+            isinstance(item, ToolReturnPart) for item in messages[index].parts
+        ):
+            continue
         for part in reversed(messages[index].parts):
             if not isinstance(part, UserPromptPart):
                 continue
@@ -431,6 +445,10 @@ def _current_choices(messages: Sequence[ModelMessage]) -> dict[str, list[str]]:
                 if isinstance(content, str)
                 else next(iter(content), None)
             )
+            # A detached tool attachment may appear as another user message.
+            # Bind to the actual run input, never to its appended content.
+            if owner is not None and prompt != owner:
+                continue
             if not isinstance(prompt, str):
                 raise ValueError("Missing current source declaration")
             lines = [
@@ -456,7 +474,10 @@ def _current_choices(messages: Sequence[ModelMessage]) -> dict[str, list[str]]:
 
 
 def observed_output(
-    output: OutputObjectDefinition | None, messages: Sequence[ModelMessage]
+    output: OutputObjectDefinition | None,
+    messages: Sequence[ModelMessage],
+    *,
+    owner: str | None = None,
 ) -> OutputObjectDefinition | None:
     """Close opt-in project alias fields over observed hits, leaving other formats intact.
 
@@ -481,7 +502,7 @@ def observed_output(
             and (match := _VISIBLE_ALIAS.fullmatch(pattern))
         ):
             if choices is None:
-                choices = _current_choices(messages)
+                choices = _current_choices(messages, owner)
             allowed = choices.get(match[1], [])
             if not 1 <= len(allowed) <= 32:
                 raise ValueError("Retrieve or group records before synthesis")
@@ -498,7 +519,7 @@ def observed_output(
 
 
 def _synthesis(
-    context: ModelRequestContext, maximum: int
+    context: ModelRequestContext, maximum: int, *, owner: str | None = None
 ) -> ModelRequestContext:
     """Close structured research without replaying private reasoning or changing evidence roles."""
     # Hosted results may exist only by provider item ID. In that case the
@@ -534,7 +555,9 @@ def _synthesis(
             parameters,
             native_tools=[],
             function_tools=[],
-            output_object=observed_output(parameters.output_object, messages),
+            output_object=observed_output(
+                parameters.output_object, messages, owner=owner
+            ),
             instruction_parts=[
                 *(parameters.instruction_parts or ()),
                 InstructionPart(
@@ -563,6 +586,7 @@ class ContextBudget(AbstractCapability[Dependencies]):
     )
     previous: int = field(default=0, init=False)
     synthesis_due: bool = field(default=False, init=False)
+    previous_fraction: float | None = field(default=None, init=False)
 
     delivered: set[str] = field(default_factory=set, init=False, repr=False)
 
@@ -627,8 +651,25 @@ class ContextBudget(AbstractCapability[Dependencies]):
             and self.elapsed_fraction is not None
             else 0.0
         )
-        closing = structured and (self.synthesis_due or elapsed >= 0.5)
-        components = Components.for_turn(context, self.skills, closing=closing)
+        prompt = ctx.prompt
+        first = (
+            prompt
+            if isinstance(prompt, str)
+            else next(iter(prompt or ()), None)
+        )
+        owner = first if isinstance(first, str) else None
+        previous = self.previous_fraction
+        if usage.requests > 0:
+            self.previous_fraction = elapsed
+        closing = structured and (
+            self.synthesis_due
+            or closing_due(
+                elapsed, previous if previous is not None else elapsed
+            )
+        )
+        components = Components.for_turn(
+            context, self.skills, closing=closing, owner=owner
+        )
         last = next(
             (
                 m.usage.input_tokens
@@ -653,7 +694,7 @@ class ContextBudget(AbstractCapability[Dependencies]):
             )
         maximum = settings.get("max_tokens", 4096)
         plan = Forecast.plan(
-            synthesis_due=self.synthesis_due and structured,
+            synthesis_due=closing,
             recent_growth=growth
             if structured and self.reserve_structured_output
             else 0,
@@ -680,7 +721,9 @@ class ContextBudget(AbstractCapability[Dependencies]):
             self.synthesis_due = plan.review or plan.final
         if plan.final and structured:
             context = _synthesis(
-                replace(context, model_settings=settings), plan.output
+                replace(context, model_settings=settings),
+                plan.output,
+                owner=owner,
             )
             settings = {**(context.model_settings or {})}
             if (

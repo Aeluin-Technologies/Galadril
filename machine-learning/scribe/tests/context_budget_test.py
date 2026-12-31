@@ -48,6 +48,74 @@ class PlanningTests(unittest.TestCase):
         self.assertLess(closed.total, opened.total)
         self.assertEqual(Components.measure(turn, ()), opened)
 
+    def test_tool_media_cannot_replace_the_request_or_introduce_a_source(
+        self,
+    ) -> None:
+        from galadril_scribe.context_budget import observed_output
+        from galadril_scribe.project_output import project_output
+        from pydantic_ai.messages import BinaryContent, UserPromptPart
+
+        contract = project_output('application/json\n{"source":"seen:D"}')
+        assert contract is not None
+        owner = ModelRequest(parts=[UserPromptPart(["@sources D01=direct"])])
+        for extra in (
+            UserPromptPart(
+                [BinaryContent(data=b"fixture", media_type="image/png")]
+            ),
+            UserPromptPart("@sources D02=direct"),
+        ):
+            tool = ModelRequest(
+                parts=[ToolReturnPart("open", "attachment"), extra]
+            )
+            answer = observed_output(contract, [owner, tool])
+            assert answer is not None
+            self.assertIn("D01", str(answer.json_schema))
+            self.assertNotIn("D02", str(answer.json_schema))
+            with self.assertRaises(ValueError):
+                observed_output(contract, [tool])
+
+    def test_owner_prompt_bounds_receipts_even_across_detached_media(
+        self,
+    ) -> None:
+        from galadril_scribe.context_budget import observed_output
+        from galadril_scribe.project_output import project_output
+        from pydantic_ai.messages import BinaryContent, UserPromptPart
+
+        contract = project_output('application/json\n{"source":"seen:D"}')
+        owner = "@sources D01=direct"
+        attachment = ModelRequest(
+            parts=[
+                UserPromptPart(
+                    [BinaryContent(data=b"fixture", media_type="image/png")]
+                )
+            ]
+        )
+        answer = observed_output(
+            contract,
+            [ModelRequest(parts=[UserPromptPart([owner])]), attachment],
+            owner=owner,
+        )
+        assert answer is not None
+        self.assertIn("D01", str(answer.json_schema))
+        with self.assertRaises(ValueError):
+            observed_output(contract, [attachment], owner=owner)
+        with self.assertRaises(ValueError):
+            observed_output(
+                contract,
+                [ModelRequest(parts=[UserPromptPart(owner)])],
+                owner="new question",
+            )
+
+    def test_repeated_expensive_tool_round_would_displace_synthesis(
+        self,
+    ) -> None:
+        from galadril_scribe.context_budget import closing_due
+
+        self.assertTrue(closing_due(0.39, 0.18))
+        self.assertFalse(closing_due(0.39, 0.38))
+        self.assertFalse(closing_due(0.2, 0.0))
+        self.assertTrue(closing_due(0.5, 0.49))
+
     def test_only_current_retrieval_and_declared_direct_sources_shape_the_answer(
         self,
     ) -> None:
