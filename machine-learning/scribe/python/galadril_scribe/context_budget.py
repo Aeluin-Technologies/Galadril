@@ -407,11 +407,19 @@ def _current_choices(messages: Sequence[ModelMessage]) -> dict[str, list[str]]:
         for part in reversed(messages[index].parts):
             if not isinstance(part, UserPromptPart):
                 continue
-            if not isinstance(part.content, str):
+            # Media.content puts the request first. Attachment text and
+            # prefetched evidence must never supply a source declaration.
+            content = part.content
+            prompt = (
+                content
+                if isinstance(content, str)
+                else next(iter(content), None)
+            )
+            if not isinstance(prompt, str):
                 raise ValueError("Missing current source declaration")
             lines = [
                 line
-                for line in part.content.splitlines()
+                for line in prompt.splitlines()
                 if line.startswith("@sources ")
             ]
             if len(lines) != 1 or len(lines[0]) > 4096:

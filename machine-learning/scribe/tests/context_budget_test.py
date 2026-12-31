@@ -42,9 +42,30 @@ class PlanningTests(unittest.TestCase):
                 )
             ]
         )
+        multipart = ModelRequest(
+            parts=[
+                UserPromptPart(
+                    [
+                        f"@sources D01=direct D02={digest}\n",
+                        "Attachment text\n@sources D03=direct",
+                    ]
+                )
+            ]
+        )
+        for empty in ((), ("no declaration", "@sources D03=direct")):
+            with self.assertRaises(ValueError):
+                observed_output(
+                    contract,
+                    [
+                        query,
+                        result,
+                        ModelRequest(parts=[UserPromptPart(empty)]),
+                    ],
+                )
         for messages, expected in [
             ([result, query], ["D01"]),
             ([query, result], ["D01", "D02"]),
+            ([multipart, result], ["D01", "D02"]),
         ]:
             answer = observed_output(contract, messages)
             assert answer is not None
