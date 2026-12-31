@@ -50,6 +50,21 @@ Callers of `analyze` may explicitly supply up to 16 fixed coordinates per
 vector. Fitting PCA across the timeline would leak future observations.
 A supplied coordinate needs its own causal justification for adjustment.
 
+The grid is anchored at the window start and includes observations at both
+endpoints. For an offset-aware instant, the tick is the exact elapsed UTC
+duration divided by the positive bucket duration, rounded down. With 100 ms
+buckets, 299,999 µs falls in tick 2 and 300,000 µs starts tick 3. Dense
+features, relationship counts and sparse time studies use this same rule,
+including across repeated local hours. Independent-unit studies retain
+their record positions. Size dense requests for the elapsed span and
+feature width, even when observations are sparse.
+
+Vision floors the admitted occurrence against the UTC epoch. Its duration
+parser still accepts whole seconds or coarser units. Source commitments
+retain the original offsets. Selection replay compares bounds by instant
+and rechecks the cohort. Preserve any historical report whose selection
+fails replay and request a new authorized investigation before reuse.
+
 Empty buckets preserve elapsed time. The router never interpolates, fills
 from either direction, or pools short windows. It trims incomplete margins
 and requires a contiguous run of complete rows at the original cadence.

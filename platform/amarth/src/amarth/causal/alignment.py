@@ -74,7 +74,6 @@ def grid(
     """Aggregate only selected features without filling missing time or allocating empty buckets."""
     if plan.independent_units:
         return _independent_grid(plan, window)
-    width = window.bucket * scale
     cells: dict[str, dict[int, list[float]]] = {
         v.name: defaultdict(list) for v in plan.variables
     }
@@ -82,7 +81,7 @@ def grid(
     for observation in window.observations:
         claimed = False
         prefix = observation.observation_type + "."
-        tick = (observation.observed_at - window.start) // width
+        tick = window.bucket_index(observation.observed_at) // scale
         for variable in plan.variables:
             if (
                 variable.node is not None
