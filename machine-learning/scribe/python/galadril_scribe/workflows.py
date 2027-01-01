@@ -81,6 +81,13 @@ class PdfReviewSource(Protocol):
 
 
 @runtime_checkable
+class SourceAuthority(Protocol):
+    """Refresh permissions before returning an already computed result."""
+
+    async def authorize_sources(self) -> None: ...
+
+
+@runtime_checkable
 class TaskAuthority(Protocol):
     """A server executor must re-admit its task before any cached disclosure."""
 
@@ -225,6 +232,18 @@ class TaskGraph:
             for key in dependent:
                 current.pop(key)
 
+    async def _authorize_sources(self) -> None:
+        if isinstance(self.execute, SourceAuthority):
+            authorized = False
+            try:
+                await self.execute.authorize_sources()
+                authorized = True
+            finally:
+                if not authorized:
+                    # All results derive from this release. Keep durable checkpoints
+                    # private and require fresh authorization before restoring them.
+                    self.results.clear()
+
     async def investigate(
         self,
         questions: tuple[Question, ...],
@@ -237,7 +256,10 @@ class TaskGraph:
             raise ValueError("Invalid tool reservation")
         self.held_tools += coordinator_calls
         try:
-            return await self._frontier(questions, workers)
+            await self._authorize_sources()
+            results = await self._frontier(questions, workers)
+            await self._authorize_sources()
+            return results
         finally:
             self.held_tools -= coordinator_calls
 
@@ -389,7 +411,9 @@ class TaskGraph:
         self, specs: tuple[TaskSpec, ...]
     ) -> tuple[TaskResult, ...]:
         """Cancel and join sibling tasks before propagating an interrupted batch."""
+        await self._authorize_sources()
         await self._batch(specs, questions=False)
+        await self._authorize_sources()
         return tuple(self.results[spec.id] for spec in specs)
 
     def _recover_consumption(
@@ -461,6 +485,7 @@ class TaskGraph:
             raise ValueError("Invalid checkpoint frontier")
         for key in keys:
             saved = await self._read_checkpoint(key)
+            await self._authorize_sources()
             if (
                 saved is None
                 or saved.status not in {"complete", "waiting"}
@@ -729,6 +754,7 @@ class TaskGraph:
             checkpoint = await self._prepare(spec)
             if checkpoint is not None:
                 await self._resume(spec, checkpoint, questions=False)
+            await self._authorize_sources()
             return self.results[spec.id]
 
     async def _prepare(self, spec: TaskSpec) -> TaskCheckpoint | None:
@@ -739,11 +765,13 @@ class TaskGraph:
         self.specs[spec.id] = spec
         inputs = self._inputs(spec)
         if spec.id in self.results:
+            await self._authorize_sources()
             self._fingerprint(spec, inputs)
             return None
         async with self.semaphore:
             checkpoint = await self._checkpoint(spec, inputs)
         if checkpoint.status == "complete" and checkpoint.result is not None:
+            await self._authorize_sources()
             self.results[spec.id] = checkpoint.result
             return None
         return checkpoint

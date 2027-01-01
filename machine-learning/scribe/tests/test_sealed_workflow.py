@@ -15,7 +15,7 @@ from galadril_scribe.media import StorageMedia
 from galadril_scribe.private_context import PrivateContextProcessor
 from galadril_scribe.redaction_contracts import PrivateBatch
 from galadril_scribe.teams import TeamRegistry, WorkflowSkill
-from galadril_scribe.workflow_execution import WorkflowExecutor
+from galadril_scribe.workflow_execution import SourceRelease, WorkflowExecutor
 from galadril_scribe.workflows import (
     TaskCheckpoint,
     TaskGraph,
@@ -113,6 +113,7 @@ class SealedWorkflowTest(unittest.IsolatedAsyncioTestCase):
         *,
         library_enabled: bool = False,
         web_search: bool = False,
+        release: SourceRelease | None = None,
     ) -> TaskGraph:
         async def emit(_activity: str) -> None:
             return None
@@ -131,6 +132,7 @@ class SealedWorkflowTest(unittest.IsolatedAsyncioTestCase):
         )
         executor = WorkflowExecutor(
             parent=parent,
+            release=release,
             request=RunRequest(
                 prompt="PRIVATE_COORDINATION",
                 capability=SecretStr("z" * 64),
@@ -176,6 +178,108 @@ class SealedWorkflowTest(unittest.IsolatedAsyncioTestCase):
         return TaskGraph(
             executor, self._store, RunUsage(), UsageLimits(request_limit=64)
         )
+
+    async def test_closed_research_rechecks_every_artifact_before_reuse(
+        self,
+    ) -> None:
+        text = "Approved passage"
+        self.attachments = [Attachment(kind="text", text=text)]
+        allowed = {"a" * 64, "b" * 64}
+        digest = hashlib.sha256(text.encode()).hexdigest()
+        release = SourceRelease("a" * 64, (digest,), allowed.__contains__)
+        task = TaskSpec(
+            id="facts", skill_ids=("fixture.skill.research",), evidence=(0,)
+        )
+        graph = self._graph(release=release)
+        answer = await graph.run(task)
+        (call,) = self.agent.calls
+        self.assertIn(text, str(call.prompt))
+        self.assertEqual(call.deps.capability, "")
+        self.assertFalse(call.deps.web_enabled)
+        self.assertEqual(len(call.toolsets), 1)
+        self.assertFalse(
+            any(k.startswith("public_report:") for k in self.state)
+        )
+        self.assertEqual(await self._graph(release=release).run(task), answer)
+        with self.assertRaisesRegex(ValueError, "scope changed"):
+            await self._graph(
+                release=SourceRelease("b" * 64, (digest,), allowed.__contains__)
+            ).run(task)
+        with self.assertRaisesRegex(ValueError, "scope changed"):
+            await self._graph().run(task)
+        allowed.clear()
+        for engine in (graph, self._graph(release=release)):
+            with self.assertRaises(PermissionError):
+                await engine.run(task)
+        self.assertEqual(len(self.agent.calls), 1)
+
+    async def test_online_revocation_blocks_recovered_and_in_memory_reports(
+        self,
+    ) -> None:
+        text = "Scoped evidence"
+        self.attachments = [Attachment(kind="text", text=text)]
+        allowed = True
+
+        async def refresh() -> None:
+            if not allowed:
+                raise PermissionError
+
+        release = SourceRelease(
+            "a" * 64,
+            (hashlib.sha256(text.encode()).hexdigest(),),
+            lambda pin: True,
+            refresh,
+        )
+        graph = self._graph(release=release)
+        await graph.run(self.draft)
+        allowed = False
+        for engine in (graph, self._graph(release=release)):
+            with self.assertRaises(PermissionError):
+                await engine.run(self.draft)
+            self.assertNotIn(self.draft.id, engine.results)
+            with self.assertRaises(PermissionError):
+                await engine.run_many((self.draft,))
+        self.assertEqual(len(self.agent.calls), 1)
+
+    async def test_failed_release_does_not_restore_a_private_checkpoint(
+        self,
+    ) -> None:
+        text = "Scoped evidence"
+        self.attachments = [Attachment(kind="text", text=text)]
+        allowed = True
+
+        async def refresh() -> None:
+            if not allowed:
+                raise PermissionError
+
+        release = SourceRelease(
+            "a" * 64,
+            (hashlib.sha256(text.encode()).hexdigest(),),
+            lambda pin: True,
+            refresh,
+        )
+        await self._graph(release=release).run(self.draft)
+        restored = self._graph(release=release)
+        allowed = False
+        with self.assertRaises(PermissionError):
+            await restored.run(self.draft)
+        self.assertNotIn(self.draft.id, restored.results)
+
+    async def test_closed_research_rejects_unpinned_text_and_handles(
+        self,
+    ) -> None:
+        text = "Approved passage"
+        digest = hashlib.sha256(text.encode()).hexdigest()
+        release = SourceRelease("a" * 64, (digest,), lambda pin: True)
+        for attachment in (
+            Attachment(kind="text", text="Unexpected passage"),
+            Attachment(kind="text", text=text, file_id="a" * 32),
+            Attachment(kind="document", url="https://private.invalid/document"),
+        ):
+            self.attachments = [attachment]
+            with self.assertRaises(PermissionError):
+                await self._graph(release=release).run(self.draft)
+        self.assertFalse(self.agent.calls)
 
     async def test_only_released_data_and_no_ambient_authority(self) -> None:
         graph = self._graph()

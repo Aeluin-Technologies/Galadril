@@ -10,9 +10,20 @@ fallback. A malformed, partial or unsupported generation fails the trial.
 
 This revision uses the supplied Valdorne v2 scenario. Historical PR #204
 receipts belong to a different corpus. Never pool them or reuse that
-extraction snapshot. The instance/v1 fixtures pin law and the administrative application at
-0.5.0. Related-mail/v1 supplies Utils. Verify both the signed plugin commit
-and the wheel checksums in build/modules/compatibility.MODULE.bazel.
+extraction snapshot. Resolve fixtures from [the host pins](../../build/modules/compatibility.MODULE.bazel).
+The wheel version alone cannot identify a rehearsal. Record each source
+revision and verify each SHA-256, including the shared contracts archive
+and Utils. Keep the original pins for each recorded trial.
+
+For a closed research stage, the host binds a `SourceRelease` to an approved
+ordered packet of plain text, with an independent grant check and a fresh
+online authorization callback for live records. It must include the principal,
+tenant, proceeding, cutoff, purpose and admitted source versions in the pin.
+Use a dedicated task graph and private checkpoint store. Validate primary
+skill text against the cutoff and pass only approved extracts. The executor
+limits access to the selected passages and explicit task inputs. This mode
+does not discover new authorities or qualify the historical availability of
+a source. The host must approve all legal sources before admission.
 
 | Input | SHA-256 |
 | --- | --- |

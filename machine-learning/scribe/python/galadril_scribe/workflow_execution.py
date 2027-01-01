@@ -2,14 +2,16 @@
 
 import json
 import re
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from hashlib import sha256
 
 from galadril_pipeline.capabilities import CapabilityCatalog
 from pydantic import JsonValue
+from pydantic_ai import RunContext
+from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.messages import BinaryContent, UserContent
-from pydantic_ai.models import Model
+from pydantic_ai.models import Model, ModelRequestContext
 from pydantic_ai.settings import ModelSettings
 from pydantic_ai.toolsets import AbstractToolset, FunctionToolset
 from pydantic_ai.usage import RunUsage, UsageLimits
@@ -111,12 +113,74 @@ class ReviewRelease:
         )
 
 
+@dataclass(frozen=True, slots=True, repr=False)
+class SourceRelease:
+    """Host-only release for a closed corpus. No tools or network locators.
+
+    The host binds the pin to the subject, purpose, cutoff, source order and
+    grants. An optional online authority checks the same pin at every model
+    boundary, including continuations inside one task.
+    """
+
+    pin: str
+    digests: tuple[str, ...]
+    allowed: Callable[[str], bool]
+    refresh: Callable[[], Awaitable[None]] | None = None
+
+    def verify(self, request: RunRequest) -> None:
+        """Check the complete packet, even for a task reusing a prior report."""
+        if (
+            not re.fullmatch(r"[a-f0-9]{64}", self.pin)
+            or not self.allowed(self.pin)
+            or not self.digests
+            or len(self.digests) != len(request.attachments)
+            or any(
+                type(source) is not Attachment
+                or source.kind != "text"
+                or source.file_id is not None
+                or source.trusted_storage
+                or source.url
+                or sha256(source.text.encode()).hexdigest() != digest
+                or source.sha256 not in (None, digest)
+                for source, digest in zip(
+                    request.attachments, self.digests, strict=True
+                )
+            )
+        ):
+            raise PermissionError("Source release unavailable")
+
+    async def authorize(self, request: RunRequest) -> None:
+        """Recheck material and remote permission across an asynchronous boundary."""
+        self.verify(request)
+        if self.refresh is not None:
+            await self.refresh()
+            self.verify(request)
+
+
+@dataclass(repr=False)
+class _SourceGuard(AbstractCapability[Dependencies]):
+    check: Callable[[], Awaitable[None]]
+
+    async def before_model_request(
+        self,
+        ctx: RunContext[Dependencies],
+        request_context: ModelRequestContext,
+    ) -> ModelRequestContext:
+        await self.check()
+        return request_context
+
+
 class ArtifactReader:
     """Page only explicit input artifacts; ordering edges confer no read access."""
 
-    __slots__ = ("inputs",)
+    __slots__ = ("inputs", "check")
 
-    def __init__(self, inputs: tuple[TaskResult, ...]) -> None:
+    def __init__(
+        self,
+        inputs: tuple[TaskResult, ...],
+        check: Callable[[], Awaitable[None]] | None = None,
+    ) -> None:
+        self.check = check
         self.inputs = {item.id: item for item in inputs}
 
     async def read_task_source(
@@ -131,6 +195,8 @@ class ArtifactReader:
         Returns:
             A bounded passage and continuation offset, or an unavailable status.
         """
+        if self.check is not None:
+            await self.check()
         source = self.inputs.get(task_id)
         if source is None or not 0 <= offset <= len(source.content):
             return {"status": "unavailable"}
@@ -346,9 +412,31 @@ class WorkflowExecutor(TaskScope):
     storage: StateAccess
     library_tools: AbstractToolset[Dependencies] | None = None
 
-    @staticmethod
-    def _restricted(spec: TaskSpec) -> bool:
-        return spec.sealed or spec.role == "pdf-review"
+    release: SourceRelease | None = None
+
+    async def authorize_sources(self) -> None:
+        """Recheck the whole source grant before exposing any derived material."""
+        if self.release is not None:
+            await self.release.authorize(self.request)
+
+    def checkpoint_scope(
+        self, spec: TaskSpec, inputs: tuple[TaskResult, ...]
+    ) -> str:
+        """Never restore an unrestricted checkpoint into a restricted workflow."""
+        original = TaskScope.checkpoint_scope(self, spec, inputs)
+        if self.release is None:
+            return original
+        self.release.verify(self.request)
+        return sha256(
+            json.dumps(
+                ("closed-v1", original, self.release.pin, self.release.digests)
+            ).encode()
+        ).hexdigest()
+
+    def _restricted(self, spec: TaskSpec) -> bool:
+        return (
+            self.release is not None or spec.sealed or spec.role == "pdf-review"
+        )
 
     def _dependencies(self, spec: TaskSpec) -> Dependencies:
         """Never pass a delegation token, callback, shared budget or history to reviewers."""
@@ -408,7 +496,13 @@ class WorkflowExecutor(TaskScope):
     ) -> list[AbstractToolset[Dependencies]]:
         """A sealed invocation cannot even instantiate a plugin or parent toolset."""
         tools: list[AbstractToolset[Dependencies]] = [
-            FunctionToolset(tools=[ArtifactReader(inputs).read_task_source])
+            FunctionToolset(
+                tools=[
+                    ArtifactReader(
+                        inputs, self.authorize_sources if self.release else None
+                    ).read_task_source
+                ]
+            )
         ]
         if self._restricted(spec):
             return tools
@@ -439,6 +533,7 @@ class WorkflowExecutor(TaskScope):
         usage: RunUsage,
     ) -> str:
         """Execute a fresh conversation with no implicit access to sibling reports."""
+        await self.authorize_sources()
         mission = self._mission(spec)
         # Question identifiers originate in model output. Only installed roles belong in telemetry.
         agent_label = spec.role if spec.question else spec.id
@@ -457,6 +552,11 @@ class WorkflowExecutor(TaskScope):
                 model_settings=self.model_settings,
                 toolsets=self._tools(spec, inputs),
                 capabilities=[
+                    *(
+                        [_SourceGuard(self.authorize_sources)]
+                        if self.release
+                        else []
+                    ),
                     *core_capabilities(
                         self.policy,
                         self.emit,
@@ -478,6 +578,9 @@ class WorkflowExecutor(TaskScope):
         if spec.question is not None and deps.provider_delay is not None:
             raise ProviderDeferred(deps.provider_delay)
         content = self.policy.public_text(report)
+        if self.release is not None:
+            await self.authorize_sources()
+            return content
         identifier = sha256((spec.id + "\0" + content).encode()).hexdigest()
         await self.storage(
             "public_report:" + identifier,

@@ -1,22 +1,29 @@
 """Exercise authenticated deadline revisions and a proposed mediation without any external action."""
 
 import asyncio
+import json
 import os
 from collections.abc import AsyncIterator
 from dataclasses import replace
 from datetime import UTC, date, datetime
+from hashlib import sha256
 from pathlib import Path
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
 import httpx
 import pytest
-from business_persistence import Writer, open_case
+from business_persistence import OpenCase, Writer, open_case
 from business_submission import Owner
 from clients import UPLOADER_ID, gateway_tls_context
 from galadril_plugin_runtime import PluginRegistry
 from galadril_plugin_runtime.instances import InstanceRejected
-from galadril_plugin_sdk.instances import InstanceSearch
+from galadril_plugin_sdk.instances import (
+    Assertion,
+    Instance,
+    InstanceId,
+    InstanceSearch,
+)
 from galadril_plugins.contentieux_administratif.litigation.calendar import (
     Kind,
     Notice,
@@ -41,28 +48,40 @@ from galadril_plugins.contentieux_administratif.litigation.monitor import (
     CabinetScope,
     Incoming,
 )
+from galadril_plugins.contentieux_administratif.litigation.petition import (
+    Packet,
+)
+from galadril_plugins.contentieux_administratif.litigation.reads import (
+    ordered_map,
+)
 from galadril_plugins.contentieux_administratif.litigation.reminders import (
     Delivery,
     Preferences,
 )
 from galadril_plugins.contentieux_administratif.litigation.tools import Cabinet
 from galadril_plugins.contentieux_administratif.pleadings import (
+    Dossier,
     Selection,
     prepare_pleading,
+    record_draft,
 )
+from galadril_plugins.contentieux_administratif.pleadings.prose import (
+    ExhibitCheck,
+)
+from galadril_plugins.law.writing import Page
 from galadril_scribe.agents import NativeAgentBinding
 from galadril_scribe.builtin import SecretPolicy
-from galadril_scribe.contracts import RunRequest
+from galadril_scribe.contracts import Attachment, RunRequest
 from galadril_scribe.dependencies import Dependencies
 from galadril_scribe.media import StorageMedia
 from galadril_scribe.teams import TeamRegistry, WorkflowSkill
-from galadril_scribe.workflow_execution import WorkflowExecutor
+from galadril_scribe.workflow_execution import SourceRelease, WorkflowExecutor
 from galadril_scribe.workflows import TaskGraph
 from gateway_scenario import gateway_scenario
 from gateway_scenario import require_nonempty_string_field as string
 from official_applications import ApplicationSession, install, official_catalog
 from pengolo_library import execute_pengolo_object_mutation, upload_pengolo_file
-from pydantic import JsonValue, SecretStr
+from pydantic import BaseModel, ConfigDict, JsonValue, SecretStr
 from pydantic_ai import Agent
 from pydantic_ai.messages import (
     ModelMessage,
@@ -81,6 +100,8 @@ _PRIVATE = "RESERVE913"
 class _Review:
     """Supply synthetic answers at the provider boundary and record actual calls."""
 
+    closed = False
+
     def __init__(self) -> None:
         self.roles: list[str] = []
 
@@ -93,9 +114,11 @@ class _Review:
         assert (
             "# Suivre l’instance pour la partie représentée" in mission
         ) == (role == "suivi-instance")
-        assert "read_skill_reference" in {
-            tool.name for tool in info.function_tools
-        }
+        names = {tool.name for tool in info.function_tools}
+        if self.closed:
+            assert names == {"read_task_source"}
+        else:
+            assert "read_skill_reference" in names
         prompt = "\n".join(
             part.content
             if isinstance(part.content, str)
@@ -198,10 +221,13 @@ class _Session:
     async def emit(self, activity: str) -> None:
         assert _PRIVATE not in activity and _PROPOSAL not in activity
 
-    def resume(self, review: _Review) -> TaskGraph:
+    def resume(
+        self, review: _Review, release: SourceRelease | None = None
+    ) -> TaskGraph:
         """Reopen from serialized tasks without sharing in-memory task results."""
         grant = self.request.capability.get_secret_value()
         executor = WorkflowExecutor(
+            release=release,
             parent=Dependencies(
                 self.http, "", grant, None, StorageMedia(self.http)
             ),
@@ -230,6 +256,265 @@ class _Session:
         )
 
 
+_EXCERPT = "Le refus témoin a été reçu le 3 janvier 2026."
+_REQUESTS = ("Annuler le refus.", "Enjoindre un réexamen.")
+
+
+class _PageRecord(BaseModel):
+    """Observe only the citation fields delivered to the writer."""
+
+    model_config = ConfigDict(
+        extra="forbid", strict=True, hide_input_in_errors=True
+    )
+    page: Page
+    event: InstanceId
+
+
+class _Petition(_Review):
+    """Fixed answers delivered through native task prompts, never by injecting a draft."""
+
+    closed = True
+
+    async def answer(self, role: str, prompt: str) -> str:
+        assert _EXCERPT in prompt and _PROPOSAL not in prompt
+        assert _PRIVATE not in prompt
+        if role != "redaction":
+            if role == "synthese":
+                assert "Constat de procedure" in prompt
+                assert "Constat de jurisprudence" in prompt
+            return json.dumps(
+                dict(
+                    checked=["client", "autorite"]
+                    if role == "procedure"
+                    else ["refus"],
+                    findings="Constat de " + role,
+                    references=[],
+                    gaps=["Pouvoir à vérifier"] if role == "procedure" else [],
+                )
+            )
+        assert "Constat de synthese" in prompt
+        proof = _PageRecord.model_validate_json(
+            prompt.split("PROOF_RECORD ", 1)[1].splitlines()[0]
+        )
+        return json.dumps(
+            dict(
+                kind="requete",
+                subject="Annulation du refus individuel",
+                review=dict(
+                    narrative=[
+                        dict(
+                            text="Le refus a été reçu le 3 janvier 2026 [p1].",
+                            pages=[proof.page.model_dump()],
+                            events=[proof.event],
+                            featured=1,
+                        )
+                    ],
+                    assessments=[
+                        dict(
+                            key="power",
+                            change="initial",
+                            use="internal",
+                            reason="Justificatif absent",
+                        ),
+                        dict(
+                            key="ground",
+                            change="initial",
+                            use="support",
+                            reason="Essai de projection",
+                            ground=dict(
+                                heading="Sur la décision contestée",
+                                paragraphs=[
+                                    dict(
+                                        text="La décision figure au dossier [p1].",
+                                        pages=[proof.page.model_dump()],
+                                    )
+                                ],
+                            ),
+                        ),
+                    ],
+                ),
+                advice=dict(
+                    subject="Contrôle",
+                    paragraphs=[dict(points=["power"], text=_PRIVATE)],
+                    recommendation="Faire vérifier le pouvoir.",
+                ),
+            )
+        )
+
+
+async def _application(
+    app: ApplicationSession, http: httpx.AsyncClient, opened: OpenCase
+) -> None:
+    """Check a separate authorized opening with a controlled one-page original."""
+    writer = Writer(app, [])
+    file = await upload_pengolo_file(
+        app.scenario.gateway,
+        content=_EXCERPT.encode(),
+        name="decision.txt",
+        mime="text/plain",
+        project=UUID(app.workspace).hex,
+    )
+    assert file.get("projectId") == UUID(app.workspace).hex
+    document = string(file, "id")
+    digest = sha256(_EXCERPT.encode()).hexdigest()
+    act = await writer.entity(
+        "ContestedAct", title="du refus individuel", date="2026-01-02"
+    )
+    await writer.link(
+        "ProceedingContestedActs", source=opened.proceeding, target=act
+    )
+    exhibit = await writer.entity(
+        "Exhibit",
+        title="Avis de refus",
+        number="1",
+        fingerprint=digest,
+        documents=(document,),
+    )
+    event = await writer.attributed(
+        "TimelineEntry",
+        (Assertion(field="description", document=document),),
+        occurred_on="2026-01-03",
+        description=_EXCERPT,
+        kind="notification",
+        channel="courriel",
+        receipt_on="2026-01-03",
+    )
+    page = Page(exhibit=exhibit.instance_id, page=1)
+    released = (
+        _EXCERPT
+        + "\nPROOF_RECORD "
+        + json.dumps(dict(page=page.model_dump(), event=event.instance_id))
+    )
+    text_hash = sha256(released.encode()).hexdigest()
+    held = (
+        opened.case,
+        opened.proceeding,
+        opened.claimant,
+        act,
+        exhibit,
+        event,
+    )
+    pin = sha256(
+        json.dumps(
+            [text_hash, *(row.model_dump_json() for row in held)]
+        ).encode()
+    ).hexdigest()
+
+    async def read(key: str) -> Instance:
+        return await app.store.get(key)
+
+    async def refresh() -> None:
+        if (
+            await ordered_map(tuple(row.instance_id for row in held), read)
+            != held
+        ):
+            raise PermissionError
+
+    packet = Packet(
+        scope=pin,
+        cutoff=datetime(2026, 1, 6, tzinfo=UTC),
+        mandate=" ".join(_REQUESTS),
+        parties=("client", "autorite"),
+        acts=("refus",),
+        route="rep",
+        evidence=(0,),
+        unresolved=frozenset({"power"}),
+    )
+
+    async def authorize() -> Packet:
+        await refresh()
+        return packet
+
+    session = _Session(http)
+    release = SourceRelease(
+        pin, (text_hash,), lambda value: value == pin, refresh
+    )
+    session.request.attachments.append(Attachment(kind="text", text=released))
+    reviewer = _Petition()
+    graph = session.resume(reviewer, release)
+    result = await session.cabinet.prepare_application(graph, authorize)
+    assert reviewer.roles == [
+        "procedure",
+        "faits",
+        "normes",
+        "jurisprudence",
+        "objections",
+        "synthese",
+        "redaction",
+    ]
+    assert result.unresolved == ("procedure", "jurisprudence")
+    assert len(result.trace) == 7 and graph.spent.requests == 7
+    assert not any(key.startswith("public_report:") for key in session.state)
+    replay = session.resume(reviewer, release)
+    again = await session.cabinet.prepare_application(replay, authorize)
+    assert (
+        again == result
+        and replay.spent.requests == 0
+        and len(reviewer.roles) == 7
+    )
+    print(
+        "E2E stage: seven closed research tasks restored without another provider call",
+        flush=True,
+    )
+    dossier = Dossier(
+        case=opened.case,
+        proceeding=opened.proceeding,
+        author=opened.claimant,
+        requests=_REQUESTS,
+        events=(event,),
+        exhibits=(exhibit,),
+        unresolved=packet.unresolved,
+        approved_support=frozenset({"ground"}),
+    )
+    with pytest.raises(ValueError, match="Unconsulted"):
+        await record_draft(writer, result.submission, dossier, served={})
+    confirmed = replace(dossier, consulted_pages=frozenset({page}))
+    filing = await record_draft(writer, result.submission, confirmed, served={})
+    selection = Selection(
+        case_id=opened.case.instance_id,
+        proceeding_id=opened.proceeding.instance_id,
+        author_id=opened.claimant.instance_id,
+        filing_id=filing.instance_id,
+        signed_on=packet.cutoff.date(),
+        exhibit_checks=(
+            ExhibitCheck(exhibit=page.exhibit, fingerprint=digest, pages=1),
+        ),
+        consulted_pages=confirmed.consulted_pages,
+    )
+    projection = await prepare_pleading(app.store, selection)
+    assert projection.variables["relief"] == "\n\n".join(_REQUESTS)
+    assert _PRIVATE not in json.dumps(projection.variables)
+    assert _PRIVATE not in filing.model_dump_json()
+    assert projection.review_issues
+    print(
+        "E2E stage: both requests and checked evidence preserved in diagnostic projection",
+        flush=True,
+    )
+    grant = replace(app.grant(exhibit, "readers"), relation="writers")
+    token = await app.scenario.spicedb.delete_fenced(grant)
+    try:
+        assert not await app.scenario.spicedb.allowed_since(
+            resource_type="gol_resource",
+            resource_id=grant.resource_id,
+            permission="read",
+            user_id=UPLOADER_ID,
+            minimum_revision=token,
+        )
+        for engine in (graph, session.resume(reviewer, release)):
+            with pytest.raises(InstanceRejected):
+                await engine.run(next(iter(graph.specs.values())))
+            assert not engine.results
+        with pytest.raises((InstanceRejected, ValueError)):
+            await prepare_pleading(app.store, selection)
+        assert len(reviewer.roles) == 7
+        print(
+            "E2E stage: exhibit revocation prevents live and resumed Scribe and GOL reads",
+            flush=True,
+        )
+    finally:
+        await app.scenario.spicedb.touch(grant)
+
+
 async def _exercise(
     app: ApplicationSession, http: httpx.AsyncClient, document: str
 ) -> None:
@@ -248,6 +533,7 @@ async def _exercise(
         claimant_kind="legal_person",
         respondent_kind="legal_person",
     )
+    await _application(app, http, opened)
     scope = CabinetScope(
         case=opened.case.instance_id,
         proceeding=opened.proceeding.instance_id,
