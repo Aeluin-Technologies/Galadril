@@ -1238,6 +1238,72 @@ async def test_embedding_api_accepts_bounded_visual_payloads_larger_than_text_bu
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("slots", [1, 2])
+async def test_private_projection_slots_are_bounded_and_cancel_safe(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, slots: int
+) -> None:
+    import asyncio
+
+    from galadril_scribe.private_context import PrivateContextProcessor
+    from galadril_scribe.redaction import (
+        PRIVATE_MODEL_ASSETS,
+        RedactionCapacity,
+        RedactionRuntime,
+    )
+
+    for asset in PRIVATE_MODEL_ASSETS:
+        (tmp_path / asset).touch()
+    for bad in (0, 3):
+        with pytest.raises(ValueError):
+            PrivateContextProcessor(str(tmp_path), workers=bad)
+    processor = (
+        PrivateContextProcessor(str(tmp_path))
+        if slots == 1
+        else PrivateContextProcessor(str(tmp_path), workers=slots)
+    )
+    entered: asyncio.Queue[bytes] = asyncio.Queue()
+    release = asyncio.Event()
+    calls = {json.dumps([["text", str(i)]]).encode(): str(i) for i in range(5)}
+
+    async def isolated(
+        self: RedactionRuntime,
+        payload: bytes,
+        module: str,
+        timeout: int,
+        *,
+        cwd: Path | None = None,
+    ) -> bytes:
+        assert cwd == tmp_path and module.endswith(".private_worker")
+        assert timeout == 120
+        entered.put_nowait(payload)
+        await release.wait()
+        return json.dumps(["projected-" + calls[payload]]).encode()
+
+    monkeypatch.setattr(RedactionRuntime, "_worker", isolated)
+
+    async def run(index: int) -> str:
+        return await processor.project_document(
+            "text/plain", str(index).encode(), ""
+        )
+
+    async with asyncio.timeout(5), asyncio.TaskGroup() as group:
+        tasks = [group.create_task(run(i)) for i in range(4)]
+        for i in range(slots):
+            assert calls[await entered.get()] == str(i)
+        assert entered.empty() and processor.runtime.private_waiters == 4
+        with pytest.raises(RedactionCapacity):
+            await run(4)
+        tasks[-1].cancel()
+        tasks[0].cancel()
+        assert calls[await entered.get()] == str(slots)
+        release.set()
+    assert tasks[0].cancelled() and tasks[-1].cancelled()
+    assert [t.result() for t in tasks[1:3]] == ["projected-1", "projected-2"]
+    assert processor.runtime.private_waiters == 0
+    assert await run(4) == "projected-4"
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize("mime", ["text/plain", "application/pdf"])
 async def test_private_parse_indexes_only_projected_text(
     monkeypatch: pytest.MonkeyPatch,

@@ -1212,7 +1212,9 @@ class Runtime:
             ):
                 relation_model = factory(extraction_config, settings, client)
         self.private_context = PrivateContextProcessor(
-            "" if managed else settings.private_model_dir, broker=retrieval
+            "" if managed else settings.private_model_dir,
+            broker=retrieval,
+            workers=settings.private_projection_workers,
         )
         self.documents = DocumentRuntime(
             private_context=self.private_context,

@@ -441,6 +441,7 @@ class Settings(BaseSettings):
         default_factory=dict, max_length=8
     )
     private_model_dir: str = ""
+    private_projection_workers: int = Field(default=1, ge=1, le=2)
     document_embedding_compute_type: Literal["bf16", "int8"] = "bf16"
     document_eru_tier: Literal["0.6b", "4b"] = "0.6b"
     document_reranker: Literal["bge", "qwen"] = "bge"
