@@ -10,7 +10,8 @@ from dataclasses import dataclass
 from fractions import Fraction
 from itertools import combinations, product
 
-from amarth.knowledge.acquisition import Offer, Problem, evaluate
+from amarth.knowledge.acquisition import Offer, Problem, Review, evaluate
+from amarth.knowledge.pair import immediate, plan
 
 _KEYS = tuple(f"q{i}" for i in range(7))
 _WORLDS = range(128)
@@ -63,18 +64,29 @@ def _branches(weights: tuple[int, ...], actions: _Actions) -> Iterator[_Mass]:
         yield absent, present
 
 
-def _risk(weights: tuple[int, ...], actions: _Actions) -> Fraction:
-    """Integrate binary multiclass Brier loss and fixed acquisition cost."""
+def _risk(
+    weights: tuple[int, ...], actions: _Actions, penalty: Fraction | None
+) -> Fraction:
+    """Integrate the selected Bayes risk and fixed acquisition cost."""
     loss = Fraction(0)
     for absent, present in _branches(weights, actions):
-        loss += Fraction(2 * absent * present, absent + present)
+        if penalty is None:
+            loss += Fraction(2 * absent * present, absent + present)
+        else:
+            loss += min(
+                Fraction(absent),
+                Fraction(present),
+                penalty * (absent + present),
+            )
     return loss / (5**7, 5**8, 5**9)[len(actions)] + len(actions) * _COST
 
 
-def _fixed(weights: tuple[int, ...]) -> _Actions:
+def _fixed(
+    weights: tuple[int, ...], penalty: Fraction | None = None
+) -> _Actions:
     """Optimize all 29 fixed sets, preferring shorter then earlier queries."""
     candidates = (
-        (_risk(weights, subset), size, subset)
+        (_risk(weights, subset, penalty), size, subset)
         for size in range(3)
         for subset in combinations(range(7), size)
     )
@@ -87,13 +99,15 @@ class _Step:
     action: int
 
 
-def _reviewer(problem: Problem) -> Callable[[_History], _Step]:
+def _reviewer(
+    problem: Problem, select: Callable[[Problem, _History], Review] = evaluate
+) -> Callable[[_History], _Step]:
     """Share only exact ordered transcripts within this one proposal."""
     decisions: dict[_History, _Step] = {}
 
     def read(history: _History) -> _Step:
         if history not in decisions:
-            result = evaluate(problem, history)
+            result = select(problem, history)
             key = result.next_key
             decisions[history] = _Step(
                 probability=result.probabilities[1],
@@ -129,6 +143,21 @@ def _tree(
     return (*actions, *leaves)
 
 
+def _proposal(mask: int) -> tuple[tuple[int, ...], Problem]:
+    if type(mask) is not int or not 0 <= mask < 128:
+        raise ValueError("Expected seven proposal bits")
+    weights = tuple(
+        1 << (2 * (7 - (world ^ mask).bit_count())) for world in _WORLDS
+    )
+    return weights, Problem(
+        prior=tuple(Fraction(weight, 5**7) for weight in weights),
+        targets=_TARGETS,
+        offers=_OFFERS,
+        budget=2 * _COST,
+        origins=("raw",),
+    )
+
+
 def frame(mask: int) -> str:
     """Encode a prior and two complete pre-outcome policies as one TSV line.
 
@@ -146,18 +175,7 @@ def frame(mask: int) -> str:
     Raises:
         ValueError: Invalid proposal or inadmissible acquisition history.
     """
-    if type(mask) is not int or not 0 <= mask < 128:
-        raise ValueError("Expected seven proposal bits")
-    weights = tuple(
-        1 << (2 * (7 - (world ^ mask).bit_count())) for world in _WORLDS
-    )
-    problem = Problem(
-        prior=tuple(Fraction(weight, 5**7) for weight in weights),
-        targets=_TARGETS,
-        offers=_OFFERS,
-        budget=2 * _COST,
-        origins=("raw",),
-    )
+    weights, problem = _proposal(mask)
     read = _reviewer(problem)
     return "\t".join(
         (
@@ -165,5 +183,37 @@ def frame(mask: int) -> str:
             str(read(()).probability),
             *_tree(read, None),
             *_tree(read, _fixed(weights)),
+        )
+    )
+
+
+def _contingent(problem: Problem, penalty: Fraction | None) -> tuple[str, ...]:
+    def choose(model: Problem, prefix: _History) -> Review:
+        return plan(model, prefix, abstention=penalty).review
+
+    return _tree(_reviewer(problem, choose), None)
+
+
+def paired_frame(mask: int) -> str:
+    """Preserve the historical frame then add optimal and decision controls.
+
+    The first 16 columns must be byte-identical to the historical comparison.
+    The following blocks are contingent Brier, greedy decision, fixed decision
+    and contingent decision. All answers and posteriors remain nominal.
+    """
+    weights, problem = _proposal(mask)
+    penalty = Fraction(1, 4)
+
+    def greedy(model: Problem, prefix: _History) -> Review:
+        return immediate(model, prefix, abstention=penalty)
+
+    read = _reviewer(problem, greedy)
+    return "\t".join(
+        (
+            frame(mask),
+            *_contingent(problem, None),
+            *_tree(read, None),
+            *_tree(read, _fixed(weights, penalty)),
+            *_contingent(problem, penalty),
         )
     )

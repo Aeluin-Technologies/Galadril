@@ -36,7 +36,8 @@ class Problem:
 
     The caller binds origin families, models, validity, scope, calibration
     and costs to one immutable authorized snapshot. Rebuild on every revision.
-    Budget and tariffs use the same units as summed multiclass Brier loss.
+    The default prices summed multiclass Brier loss. A different objective
+    needs explicit prices and budget in the units of its own terminal loss.
     """
 
     prior: Distribution
@@ -48,7 +49,10 @@ class Problem:
 
 @dataclass(frozen=True, slots=True, repr=False)
 class Review:
-    """Conditional forecast and positive net gain of one optional acquisition.
+    """Forecast and expected net gain of the selected plan, zero on stop.
+
+    The default plan values one acquisition. Explicit finite-horizon callers
+    must keep the objective and conditional continuation beside this review.
 
     Only the target distribution is returned. A posterior, even a point
     mass, is neither an identification certificate nor an execution permit.
@@ -171,17 +175,8 @@ def _group(targets: tuple[int, ...], weights: Distribution) -> Distribution:
     return tuple(grouped)
 
 
-def _gain(
-    problem: Problem,
-    weights: Distribution,
-    current: Distribution,
-    offer: Offer,
-) -> Fraction:
+def _gain(current: Distribution, joint: Distribution) -> Fraction:
     # E ||P(T|A)-P(T)||² = sum_t Cov(1[T=t],A)² / Var(A) for binary A.
-    joint = _group(
-        problem.targets,
-        tuple(p * q for p, q in zip(weights, offer.positive, strict=True)),
-    )
     yes = sum(joint, _ZERO)
     if yes == 0 or yes == 1:
         return _ZERO
@@ -219,9 +214,21 @@ class Position:
     spent: Fraction
     available: tuple[Offer, ...]
 
+    def positive_joint(self, problem: Problem, offer: Offer) -> Distribution:
+        """Return P(target, yes) in target order on this validated state."""
+        return _group(
+            problem.targets,
+            tuple(
+                p * q for p, q in zip(self.weights, offer.positive, strict=True)
+            ),
+        )
+
     def net(self, problem: Problem, offer: Offer) -> Fraction:
         """Price the same nominal one-step contrast for both policies."""
-        return _gain(problem, self.weights, self.current, offer) - offer.cost
+        return (
+            _gain(self.current, self.positive_joint(problem, offer))
+            - offer.cost
+        )
 
     def reply(
         self, targets: tuple[int, ...], offer: Offer, value: bool

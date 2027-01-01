@@ -234,3 +234,32 @@ py_test(
     imports = ["../.."],
     legacy_create_init = False,
 )
+
+py_test(
+    name = "pair_test",
+    size = "medium",
+    srcs = ["cases.py", "pair_test.py"],
+    main = "pair_test.py",
+    imports = ["../.."],
+    legacy_create_init = False,
+    deps = [
+        ":delivery",
+        ":noisy",
+        "//platform/amarth/src/amarth/knowledge",
+        "//platform/amarth/src/amarth/reassessment",
+    ],
+)
+
+py_test(
+    name = "pair_table",
+    size = "large",
+    srcs = ["pair_table.py"],
+    exec_properties = {
+        "test.container-image": LINUX_IMAGE,
+        "test.network": "off",
+        "test.workload-isolation-type": "firecracker",
+    },
+    legacy_create_init = False,
+    tags = ["manual", "benchmark"],
+    deps = [":noisy", "//benchmarks/science:evidence"],
+)

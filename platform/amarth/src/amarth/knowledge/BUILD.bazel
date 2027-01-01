@@ -74,3 +74,11 @@ py_test(
     legacy_create_init = False,
     deps = [":knowledge"],
 )
+
+py_test(
+    name = "pair_test",
+    size = "small",
+    srcs = ["pair_test.py"],
+    legacy_create_init = False,
+    deps = [":knowledge"],
+)

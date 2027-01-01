@@ -12,6 +12,7 @@ from amarth.knowledge.investigation import (
     Calibration,
     Diagnostic,
     Menu,
+    TwoStep,
     investigate,
 )
 from amarth.reassessment.authority import Action, Evidence, Scope
@@ -119,6 +120,45 @@ class _Instruments(_Host):
             result,
             value=self.initial_reading if method == "eskg" else self.follow_up,
         )
+
+
+class TwoStepTest(unittest.TestCase):
+    """The host cannot buy unsupported or withdrawn continuations."""
+
+    def test_scope_and_point_calibration_are_required(self) -> None:
+        host = _Instruments()
+        methods = ("vision", "eskg")
+        goal = TwoStep(_SCOPE, _BASE.digest, Fraction(1, 4))
+        with self.assertRaises(ValueError):
+            investigate(
+                _SCOPE,
+                methods,
+                host,
+                host,
+                two_step=replace(goal, baseline_digest="0" * 64),
+            )
+        with self.assertRaises(ValueError):
+            investigate(
+                _SCOPE, methods, host, host, two_step=goal, diagnostic=_GOAL
+            )
+        self.assertFalse(host.calls)
+        host.missing.add("vision")
+        host.ranges["eskg"] = replace(
+            host.ranges["eskg"], lower=(Fraction(), Fraction())
+        )
+        trace = investigate(_SCOPE, methods, host, host, two_step=goal)
+        self.assertFalse(host.calls)
+        self.assertEqual(trace.final, trace.initial)
+        self.assertEqual(trace.two_step, goal)
+        self.assertEqual(len(trace.plans), 1)
+
+    def test_withdrawal_invalidates_a_planned_continuation(self) -> None:
+        host = _Instruments()
+        host.revoke = True
+        goal = TwoStep(_SCOPE, _BASE.digest, None)
+        with self.assertRaises(PermissionError):
+            investigate(_SCOPE, ("vision", "eskg"), host, host, two_step=goal)
+        self.assertEqual(len(host.calls), 1)
 
 
 class GuardedTest(unittest.TestCase):

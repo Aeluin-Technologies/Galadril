@@ -6,6 +6,7 @@ py_library(
     srcs = ["__init__.py", "authority.py", "calibration.py", "selection.py"],
     imports = ["../.."],
     visibility = [
+        "//benchmarks/science/causal_memory:__pkg__",
         "//benchmarks/science/cooperation:__pkg__",
         "//platform/amarth/src/amarth/knowledge:__pkg__",
         "//platform/amarth/tests/verification:__pkg__",

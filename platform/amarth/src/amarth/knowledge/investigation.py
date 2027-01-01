@@ -20,6 +20,8 @@ from amarth.knowledge.acquisition import (
     validate_rates,
 )
 from amarth.knowledge.diagnosis import Assessment, Interval, diagnose
+from amarth.knowledge.pair import Plan, validate_loss
+from amarth.knowledge.pair import plan as plan_pair
 from amarth.reassessment.authority import (
     Action,
     Authority,
@@ -52,6 +54,21 @@ class Diagnostic:
     baseline_digest: str
     contamination: Fraction
     outside: int | None = None
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class TwoStep:
+    """Precommitted nominal objective on one release, at most two readings.
+
+    The host binds this contract and prices to the baseline before disclosure.
+    None selects Brier. A positive abstention loss selects unit-error risk.
+    Only point likelihoods on the same release are eligible. These may model
+    noisy answers and do not establish calibration in a new environment.
+    """
+
+    scope: Scope
+    baseline_digest: str
+    abstention: Fraction | None
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -128,6 +145,8 @@ class Trace:
     final: Review
     diagnostic: Diagnostic | None = None
     checks: tuple[Assessment, ...] = ()
+    two_step: TwoStep | None = None
+    plans: tuple[Plan, ...] = ()
 
 
 def _check(
@@ -210,6 +229,7 @@ def investigate(
     host: Host,
     *,
     diagnostic: Diagnostic | None = None,
+    two_step: TwoStep | None = None,
 ) -> Trace:
     """Replan after each optional reading without pooling repeated evidence.
 
@@ -222,6 +242,9 @@ def investigate(
             bounds exclude a question from this profile only. Any supplied
             calibration becomes a dependency in either mode, even on a
             rejected offer. Its withdrawal invalidates the entire trace.
+        two_step: Separate point-model contract. Never relax a diagnostic
+            envelope by combining the two modes. Preserve every plan, even
+            the final stop. Re-authorize between the conditional readings.
 
     Returns:
         The prior and every revision. Unavailable capabilities add no evidence.
@@ -241,6 +264,18 @@ def investigate(
         raise ValueError("Expected autonomous baseline")
     validate_evidence(scope, "amarth", base.evidence, ())
     initial = evaluate(base.model)
+    if two_step is not None:
+        if (
+            diagnostic is not None
+            or type(two_step) is not TwoStep
+            or type(two_step.scope) is not Scope
+            or two_step.scope != scope
+        ):
+            raise ValueError("Invalid or conflicting two-step contract")
+        require_digest(two_step.baseline_digest)
+        if two_step.baseline_digest != base.evidence.digest:
+            raise ValueError("Stale two-step contract")
+        validate_loss(two_step.abstention)
     if diagnostic is not None:
         if (
             type(diagnostic) is not Diagnostic
@@ -268,9 +303,19 @@ def investigate(
     # Provider-local caps do not bound the combined world by offer matrix.
     validate_menu(model)
     intervals, evidence = _calibrations(scope, base.evidence, menus)
+    if two_step is not None:
+        points = {i.key for i in intervals if i.lower == i.upper}
+        model = replace(
+            model, offers=tuple(o for o in model.offers if o.key in points)
+        )
     checks: list[Assessment] = []
+    plans: list[Plan] = []
 
     def plan(prefix: History) -> Review:
+        if two_step is not None:
+            decision = plan_pair(model, prefix, abstention=two_step.abstention)
+            plans.append(decision)
+            return decision.review
         if diagnostic is None:
             return evaluate(model, prefix)
         assessment = diagnose(
@@ -317,4 +362,6 @@ def investigate(
         before,
         diagnostic,
         tuple(checks),
+        two_step,
+        tuple(plans),
     )
