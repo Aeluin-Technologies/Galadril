@@ -3,28 +3,277 @@
 import asyncio
 import hashlib
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from uuid import UUID, uuid4
 
 import httpx
 import pytest
 from assertions import eventually
 from business_library import require_rejection
+from business_persistence import Writer
 from business_projection import verify_field_projection
 from clients import UPLOADER_ID, GraphQLOperationError, gateway_tls_context
 from galadril_plugin_runtime.instances import InstanceRejected
-from galadril_plugin_sdk.instances import InstanceBody, InstanceSearch
+from galadril_plugin_sdk.instances import Instance, InstanceBody, InstanceSearch
+from galadril_plugins.contentieux_administratif.litigation.inquiry import (
+    Inquiry,
+)
+from galadril_plugins.contentieux_administratif.litigation.research_graph import (
+    record_inquiry,
+)
+from galadril_plugins.contentieux_administratif.research.piste_references import (
+    OfficialVersion,
+)
+from galadril_plugins.contentieux_administratif.research.temporal import (
+    Basis,
+    TemporalReceipt,
+)
 from gateway_scenario import gateway_scenario
 from gateway_scenario import require_nonempty_string_field as string
-from historical_replay import Admission, Material, Mode, Packet, Scope
-from historical_stage import stage_facts
+from historical_replay import (
+    Admission,
+    LegalWindow,
+    Material,
+    Mode,
+    Packet,
+    Scope,
+)
+from historical_stage import HistoricalLaw, stage_facts
 from official_applications import ApplicationSession, install, official_catalog
 from pengolo_library import execute_pengolo_object_mutation
 
 
+async def _research(
+    app: ApplicationSession,
+    case: Instance,
+    docket: Instance,
+    link: Instance,
+    scope: Scope,
+    marker: str,
+) -> None:
+    """Consult historical law independently from case evidence and preserve receipts."""
+    prior = scope.cutoff - timedelta(days=100)
+    change = scope.cutoff - timedelta(days=20)
+    text = f"Texte de contrôle {marker} applicable à la décision.".encode()
+    current = b"Only in force at the time of writing."
+    previous = OfficialVersion(
+        identifier="LEGIARTI000000000123",
+        label=f"Article 1 {marker}",
+        start=prior.date(),
+        end=change.date(),
+    )
+    later = OfficialVersion(
+        identifier="LEGIARTI000000000124",
+        label=f"Article 2 {marker}",
+        start=change.date(),
+        end=None,
+    )
+
+    def admit(
+        key: str, body: bytes, version: OfficialVersion, day: date
+    ) -> Admission:
+        return Admission(
+            scope,
+            key,
+            hashlib.sha256(body).hexdigest(),
+            Material.AUTHORITY,
+            scope.cutoff,
+            "official archive",
+            "reviewer",
+            version=version.fingerprint(),
+            law=LegalWindow(prior, version.start, version.end, day),
+        )
+
+    procedural_day = prior.date() + timedelta(days=3)
+    entries = (
+        admit("earlier", text, previous, prior.date()),
+        admit("current", current, later, scope.cutoff.date()),
+        admit("procedure", text, previous, procedural_day),
+    )
+    packet = Packet(scope, entries)
+    pin = packet.digest()
+    reads: list[str] = []
+    grants = {"earlier", "current", "procedure"}
+
+    def access(who: Scope, key: str) -> bool:
+        return who == scope and key in grants
+
+    def read(key: str) -> bytes:
+        reads.append(key)
+        return {"earlier": text, "current": current, "procedure": text}[key]
+
+    def catalog(versions: tuple[OfficialVersion, ...]) -> HistoricalLaw:
+        return HistoricalLaw(app, link, packet, pin, versions, access, read)
+
+    with pytest.raises(PermissionError):
+        catalog((later, previous, previous))
+    book = catalog((previous, later, previous))
+    assert await book.search(marker, prior.date()) == (previous,)
+    assert await book.search(marker, scope.cutoff.date()) == (later,)
+    assert not reads
+    with pytest.raises(PermissionError):
+        await book.consult(later.identifier, prior.date())
+    assert not reads
+
+    def inquiry(day: date) -> Inquiry:
+        return Inquiry.model_validate(
+            {
+                "versions": [previous],
+                "issues": [
+                    {
+                        "topic": topic,
+                        "rule": "Règle fictive à vérifier",
+                        "conditions": "Date de la décision",
+                        "on": procedural_day
+                        if topic == "admissibility"
+                        else day,
+                        "support": [],
+                        "against": [],
+                        "objection": "Vérifier le champ",
+                        "gap": "Preuve manquante",
+                        "authorities": [previous.identifier],
+                    }
+                    for topic in ("venue", "admissibility", "power", "merits")
+                ],
+            }
+        )
+
+    draft = inquiry(prior.date())
+    decisions = {
+        (n, previous.identifier): Basis(
+            on=prior.date(), event="act", reason="Contrôle à la date initiale"
+        )
+        for n in range(1, 5)
+    }
+    decisions[2, previous.identifier] = Basis(
+        on=procedural_day, event="procedure", reason="Date de notification"
+    )
+    with pytest.raises(PermissionError):
+        await book.admit(draft, decisions)
+    assert not await app.store.search(InstanceSearch(symbol="ResearchNote"))
+    assert (
+        await book.consult(previous.identifier, prior.date())
+    ).text == text.decode()
+    assert reads == ["earlier"]
+    with pytest.raises(PermissionError):
+        await book.admit(draft, decisions)
+    with pytest.raises(PermissionError):
+        await book.verify(previous, prior.date(), "b" * 64, "independent")
+    await book.verify(previous, prior.date(), entries[0].digest, "independent")
+    with pytest.raises(PermissionError):
+        await book.admit(draft, {})
+    with pytest.raises(PermissionError):
+        await book.admit(inquiry(prior.date() + timedelta(days=1)), decisions)
+    with pytest.raises(PermissionError):
+        await book.admit(draft, decisions)
+    await book.consult(previous.identifier, procedural_day)
+    await book.verify(
+        previous, procedural_day, entries[2].digest, "independent"
+    )
+    grants.remove("earlier")
+    assert not await book.search(marker, prior.date())
+    with pytest.raises(PermissionError):
+        await book.admit(draft, decisions)
+    with pytest.raises(PermissionError):
+        await book.consult(previous.identifier, prior.date())
+    assert reads == ["earlier", "procedure"]
+    grants.add("earlier")
+    grant = replace(app.grant(docket, "readers"), relation="writers")
+    revision = await app.scenario.spicedb.delete_fenced(grant)
+    try:
+        assert not await app.scenario.spicedb.allowed_since(
+            resource_type="gol_resource",
+            resource_id=grant.resource_id,
+            permission="read",
+            user_id=UPLOADER_ID,
+            minimum_revision=revision,
+        )
+        with pytest.raises(InstanceRejected):
+            await book.search(marker, prior.date())
+        with pytest.raises(InstanceRejected):
+            await book.consult(previous.identifier, prior.date())
+        with pytest.raises(InstanceRejected):
+            await book.admit(draft, decisions)
+        assert reads == ["earlier", "procedure"]
+    finally:
+        await app.scenario.spicedb.touch(grant)
+    assert await book.search(marker, prior.date()) == (previous,)
+    print(
+        "E2E stage: proceeding revocation blocks prior law readings", flush=True
+    )
+    print(
+        "E2E stage: dated lookup separates discovery from delivery and rechecks access",
+        flush=True,
+    )
+    actor = await app.create(
+        "Party", InstanceBody(fields={"name": "Partie témoin"})
+    )
+    admissions = await book.admit(draft, decisions)
+    receipts = {
+        r.reading.source.version.fingerprint(): r.digest() for r in admissions
+    }
+    assert set(receipts) == {previous.fingerprint()}
+    record = await record_inquiry(
+        Writer(app, []),
+        case=case,
+        proceeding=docket,
+        claimant=actor,
+        aliases={},
+        inquiry=draft,
+        observed=set(),
+        consulted=receipts,
+        temporal=admissions,
+        day=scope.cutoff.date(),
+    )
+    note = record.notes[previous.identifier]
+    assert note.body.fields["applicable_on"] == prior.date().isoformat()
+    saved = await app.store.get(note.instance_id)
+    proof = TemporalReceipt.model_validate_json(
+        string(saved.body.fields, "hypothesis")
+    )
+    assert (proof,) == admissions and len(proof.uses) == 4
+    assert proof.reading.checked_at and proof.reading.consulted_at
+    assert proof.reading.cutoff == scope.cutoff
+    assert {u.basis.on for u in proof.uses} == {prior.date(), procedural_day}
+    assert (await record.recall(app.store, "q2"))[
+        "on"
+    ] == procedural_day.isoformat()
+    assert proof.reading.checked_at > scope.cutoff
+    assert (
+        saved.body.fields["verified_on"]
+        == proof.reading.checked_at.date().isoformat()
+    )
+    assert proof.digest() == receipts[previous.fingerprint()]
+    assert (
+        note.body.fields["source_version"]
+        == f"{previous.start.isoformat()} | {previous.label}"
+    )
+    assert (await record.recall(app.store, "q1"))["authorities"] == [
+        previous.identifier
+    ]
+    assert not await app.store.search(InstanceSearch(symbol="Exhibit"))
+    grant = replace(app.grant(note, "readers"), relation="writers")
+    revision = await app.scenario.spicedb.delete_fenced(grant)
+    assert not await app.scenario.spicedb.allowed_since(
+        resource_type="gol_resource",
+        resource_id=grant.resource_id,
+        permission="read",
+        user_id=UPLOADER_ID,
+        minimum_revision=revision,
+    )
+    with pytest.raises(InstanceRejected):
+        await app.store.model_context(note.instance_id)
+    with pytest.raises(InstanceRejected):
+        await record.recall(app.store, "q1")
+    print(
+        "E2E stage: scoped research note revoked before recall and projection",
+        flush=True,
+    )
+
+
 async def _exercise(
     app: ApplicationSession, mode: Mode, marker: str, excluded: str
-) -> tuple[str, str]:
+) -> tuple[str, str, Instance, Instance, Instance, Scope]:
     """Exercise both arms with identical docket and account but different grants."""
     case = await app.create(
         "Case", InstanceBody(fields={"title": "Projet de contrôle"})
@@ -187,7 +436,7 @@ async def _exercise(
     assert await lookup(marker) == {document}
     assert await app.store.get(fact.instance_id) == fact
     print("E2E stage: reauthorized revision and search restored", flush=True)
-    return fact.instance_id, document
+    return fact.instance_id, document, case, docket, link, scope
 
 
 async def _run() -> None:
@@ -246,12 +495,17 @@ async def _run() -> None:
         original = await project_session(Mode.ORIGINAL)
         enriched = await project_session(Mode.ENRICHED)
         assert original.workspace != enriched.workspace
-        first, source = await _exercise(
+        first, source, case, docket, link, scope = await _exercise(
             original, Mode.ORIGINAL, "Tramontane", "Mistral"
         )
-        second, other = await _exercise(
-            enriched, Mode.ENRICHED, "Mistral", "Tramontane"
-        )
+        (
+            second,
+            other,
+            other_case,
+            other_docket,
+            other_link,
+            other_scope,
+        ) = await _exercise(enriched, Mode.ENRICHED, "Mistral", "Tramontane")
         assert source != other
         for app, local, foreign, query in (
             (original, first, second, "Mistral"),
@@ -266,6 +520,15 @@ async def _run() -> None:
                 InstanceSearch(symbol="FactAssessment")
             )
             assert row.instance_id == local
+        await _research(original, case, docket, link, scope, "Tramontane")
+        await _research(
+            enriched,
+            other_case,
+            other_docket,
+            other_link,
+            other_scope,
+            "Mistral",
+        )
         print(
             "E2E stage: independent projects confirmed under one account",
             flush=True,

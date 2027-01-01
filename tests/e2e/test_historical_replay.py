@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo
 from historical_replay import (
     Admission,
     Findings,
+    LegalWindow,
     Material,
     Mode,
     Packet,
@@ -71,6 +72,95 @@ class ReplayTest(unittest.TestCase):
             ).eligible(replace(SCOPE, cutoff=gap))
         )
 
+    def test_undated_authority_cannot_be_frozen_as_current_law(self) -> None:
+        unverified = replace(ENTRY, kind=Material.AUTHORITY, version="v1")
+        with self.assertRaises(PermissionError):
+            Packet(SCOPE, (unverified,)).digest()
+
+    def test_historical_law_is_bound_to_both_clocks(self) -> None:
+        previous = NOW - timedelta(days=70)
+        end = NOW - timedelta(days=31)
+        window = LegalWindow(
+            previous, previous.date(), end.date(), previous.date()
+        )
+        old = replace(
+            ENTRY, kind=Material.AUTHORITY, version="a" * 64, law=window
+        )
+        packet = Packet(SCOPE, (old,))
+        pin = packet.digest()
+        self.assertEqual(packet.open(pin, granted, load)[0].law, window)
+        self.assertFalse(replace(ENTRY, law=window).eligible(SCOPE))
+        for changed in (
+            replace(window, published=NOW + timedelta(microseconds=1)),
+            replace(window, published=previous.replace(tzinfo=None)),
+            replace(window, on=end.date()),
+            replace(window, on=(previous - timedelta(days=1)).date()),
+            replace(window, on=(NOW + timedelta(days=1)).date(), end=None),
+            replace(window, end=previous.date()),
+        ):
+            with self.assertRaises(PermissionError):
+                Packet(SCOPE, (replace(old, law=changed),)).digest()
+        for changed in (
+            replace(window, published=previous - timedelta(days=1)),
+            replace(window, start=(previous - timedelta(days=1)).date()),
+            replace(window, end=None),
+            replace(window, on=(previous + timedelta(days=1)).date()),
+        ):
+            altered = Packet(SCOPE, (replace(old, law=changed),))
+            self.assertNotEqual(altered.digest(), pin)
+            with self.assertRaises(PermissionError):
+                altered.open(
+                    pin, granted, lambda _: self.fail("read before pin check")
+                )
+        self.assertFalse(
+            replace(old, available=previous - timedelta(seconds=1)).eligible(
+                SCOPE
+            )
+        )
+        self.assertFalse(replace(old, applicable_until=NOW).eligible(SCOPE))
+
+    def test_only_one_version_crosses_an_effective_date(self) -> None:
+        published = NOW - timedelta(days=365)
+        boundary = NOW.date() - timedelta(days=30)
+        for i in range(-60, 32):
+            on = boundary + timedelta(days=i)
+            windows = (
+                LegalWindow(published, published.date(), boundary, on),
+                LegalWindow(published, boundary, None, on),
+            )
+            admitted = [
+                j
+                for j, w in enumerate(windows)
+                if replace(
+                    ENTRY, law=w, kind=Material.AUTHORITY, version="a" * 64
+                ).eligible(SCOPE)
+            ]
+            self.assertEqual(admitted, [] if i > 30 else [int(i >= 0)])
+
+    def test_judgment_requires_knowledge_not_an_effective_interval(
+        self,
+    ) -> None:
+        act = NOW.date() - timedelta(days=100)
+        ruling = NOW.date() - timedelta(days=10)
+        law = LegalWindow(NOW, None, None, act, issued=ruling)
+        entry = replace(
+            ENTRY, law=law, kind=Material.AUTHORITY, version="a" * 64
+        )
+        self.assertTrue(entry.eligible(SCOPE))
+        self.assertFalse(
+            replace(entry, law=replace(law, end=NOW.date())).eligible(SCOPE)
+        )
+        self.assertFalse(
+            replace(
+                entry, law=replace(law, published=NOW + timedelta(seconds=1))
+            ).eligible(SCOPE)
+        )
+        self.assertFalse(
+            replace(
+                entry, law=replace(law, issued=NOW.date() + timedelta(days=1))
+            ).eligible(SCOPE)
+        )
+
     def test_isolation_precedes_read(self) -> None:
         def forbidden(_: str) -> bytes:
             self.fail("unavailable data reached reader")
@@ -117,9 +207,14 @@ class ReplayTest(unittest.TestCase):
         )
         self.assertEqual(passage.attribution, "opposing party")
         self.assertNotEqual(passage.kind, Material.DOCUMENT)
-        article = replace(ENTRY, kind=Material.AUTHORITY, version="v1")
+        article = replace(
+            ENTRY,
+            kind=Material.AUTHORITY,
+            version="a" * 64,
+            law=LegalWindow(NOW, NOW.date(), None, NOW.date()),
+        )
         self.assertEqual(
-            read_passage(SCOPE, article, granted, load).version, "v1"
+            read_passage(SCOPE, article, granted, load).version, "a" * 64
         )
 
     def test_revocation_even_on_cached_read(self) -> None:

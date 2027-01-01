@@ -9,7 +9,7 @@ import json
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from enum import Enum, auto
 
 
@@ -50,6 +50,65 @@ class Scope:
 
 
 @dataclass(frozen=True)
+class LegalWindow:
+    """Separate public availability at replay time from the date under review.
+
+    The reviewer supplies the civil dates in the jurisdiction of the stage.
+    An open end is the absence of a known expiry at the historical cutoff.
+    """
+
+    published: datetime | None
+    start: date | None
+    end: date | None
+    on: date
+    issued: date | None = None
+    governing_on: date | None = None
+    expiry_unknown: bool = False
+
+    def covers(self, available: datetime, cutoff: date) -> bool:
+        """Gate consultation only. A transitional claim needs a separate review."""
+        if self.on > cutoff:
+            return False
+        if self.published is not None:
+            publication = _instant(self.published)
+            if publication is None or publication > available:
+                return False
+        if self.issued is not None:
+            return (
+                self.start is None
+                and self.end is None
+                and not self.expiry_unknown
+                and self.governing_on is None
+                and self.issued <= cutoff
+                and (
+                    self.published is None
+                    or self.issued <= self.published.date()
+                )
+            )
+        governing = self.governing_on or self.on
+        return (
+            self.start is not None
+            and self.start <= governing <= cutoff
+            and not (self.expiry_unknown and self.end is not None)
+            and (self.end is None or governing < self.end)
+        )
+
+    def stamp(self) -> tuple[str, ...]:
+        """Bind publication, pronouncement and validity as distinct evidence."""
+        return tuple(
+            v.isoformat() if v else ""
+            for v in (
+                self.published,
+                self.start,
+                self.end,
+                self.on,
+                self.issued,
+                self.governing_on,
+            )
+        ) + ("unknown" if self.expiry_unknown else "",)
+
+
+@dataclass(frozen=True)
 class Admission:
     scope: Scope
     key: str
@@ -61,6 +120,7 @@ class Admission:
     attribution: str = ""
     version: str = ""
     applicable_until: datetime | None = None
+    law: LegalWindow | None = None
 
     def eligible(self, scope: Scope) -> bool:
         """Check dates at instant precision. Date-only records need explicit review."""
@@ -69,6 +129,7 @@ class Admission:
             scope != self.scope
             or cutoff is None
             or cutoff != _instant(self.scope.cutoff)
+            or scope.cutoff.date() != self.scope.cutoff.date()
         ):
             return False
         required = (
@@ -93,14 +154,21 @@ class Admission:
             until = _instant(self.applicable_until)
             if until is None or until <= cutoff:
                 return False
+        if self.kind is Material.AUTHORITY:
+            return (
+                not self.attribution
+                and self.law is not None
+                and self.law.covers(available, scope.cutoff.date())
+                and re.fullmatch(r"[a-f0-9]{64}", self.version) is not None
+            )
+        if self.law is not None:
+            return False
         if self.kind is Material.ATTRIBUTION:
             return scope.mode is Mode.ENRICHED and bool(
                 self.attribution.strip()
             )
         if self.attribution:
             return False
-        if self.kind is Material.AUTHORITY:
-            return bool(self.version.strip())
         return self.kind is Material.DOCUMENT
 
 
@@ -110,6 +178,7 @@ class Passage:
     text: str
     attribution: str
     version: str
+    law: LegalWindow | None
 
 
 def read_passage(
@@ -128,9 +197,18 @@ def read_passage(
         text = payload.decode()
     except (OSError, UnicodeError, LookupError):
         raise PermissionError from None
-    if not authorize(scope, entry.key):
+    if (
+        not text.strip()
+        or len(text) > 2048
+        or any(
+            not c.isprintable() and c not in "\n\t\u00a0\u202f" for c in text
+        )
+        or not authorize(scope, entry.key)
+    ):
         raise PermissionError
-    return Passage(entry.kind, text, entry.attribution, entry.version)
+    return Passage(
+        entry.kind, text, entry.attribution, entry.version, entry.law
+    )
 
 
 @dataclass(frozen=True, repr=False)
@@ -183,10 +261,16 @@ class Packet:
                     item.applicable_until.isoformat()
                     if item.applicable_until
                     else "",
+                    *(item.law.stamp() if item.law else ()),
                 )
             )
+        schema = (
+            "replay.v2"
+            if any(item.law for item in self.entries)
+            else "replay.v1"
+        )
         encoded = json.dumps(
-            ("replay.v1", stamp, items), separators=(",", ":")
+            (schema, stamp, items), separators=(",", ":")
         ).encode()
         return hashlib.sha256(encoded).hexdigest()
 
@@ -202,15 +286,6 @@ class Packet:
         items: list[Passage] = []
         for entry in self.entries:
             part = read_passage(self.scope, entry, authorize, read)
-            if (
-                not part.text.strip()
-                or len(part.text) > 2048
-                or any(
-                    not c.isprintable() and c not in "\n\t\u00a0\u202f"
-                    for c in part.text
-                )
-            ):
-                raise PermissionError
             items.append(part)
         if not all(authorize(self.scope, entry.key) for entry in self.entries):
             raise PermissionError
