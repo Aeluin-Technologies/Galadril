@@ -34,10 +34,12 @@ from business_library import (
 from business_persistence import Writer, open_case, persist
 from business_references import (
     MandateItem,
+    attachment_prompt,
     dump_mandate,
     mandate_context,
     research_gap,
     review_decisions,
+    supplemental_keys,
     verify_pages,
     writing_contract,
     writing_directory,
@@ -59,6 +61,7 @@ from clients import (
 )
 from galadril_plugin_runtime.instances import InstanceRejected
 from galadril_plugins.contentieux_administratif.litigation.inquiry import (
+    AttachmentDirectory,
     Inquiry,
     PreparationRejected,
 )
@@ -486,6 +489,13 @@ async def exercise(
     mark("Library indexed")
     ready = perf_counter()
     if preflight:
+        directory = AttachmentDirectory.scoped(
+            tuple(library.mail.values()),
+            library.selected_documents,
+            library.permitted,
+        )
+        if directory.leads(set()):
+            raise ValueError("Unexpected lead before evidence delivery")
         await compare(
             session.gateway,
             session.uploader_token,
@@ -568,6 +578,7 @@ async def exercise(
         f"E2E stage: analysis document searches={calls.get('document_search', 0)}",
         flush=True,
     )
+    analysis_aliases = library.aliases()
     pending = inquiry.evidence() - delivered
     inquiry = inquiry.defer_unseen(delivered)
     inquiry.validate_record(delivered, consulted, day)
@@ -616,6 +627,12 @@ async def exercise(
     if links != original_links:
         raise PreparationRejected("stale_scope")
     eligible = {key: prepared.labels[key] for key in sorted(links)}
+    pending.update(supplemental_keys(analysis_aliases, library.aliases()))
+    attachments = AttachmentDirectory.scoped(
+        tuple(library.mail.values()),
+        library.selected_documents,
+        library.permitted,
+    )
     writing_shape = writing_contract(_SHAPE, eligible)
     updated = await execute_pengolo_object_mutation(
         session.gateway,
@@ -643,6 +660,7 @@ async def exercise(
         + json.dumps(eligible, ensure_ascii=False)
         + "\nLiens vérifiés entre autorités et sources de l’analyse : "
         + json.dumps(links, sort_keys=True)
+        + attachment_prompt(attachments.leads(delivered))
         + "\nQuestions préparatoires pseudonymisées à consulter par document_search, en ciblant chaque axe utile et ses objections. Vérifie les lacunes dans les sources complémentaires. Répertoire des questions : "
         + json.dumps({row.key: row.topic for row in prepared.questions})
         + ". Recoupe les originaux avant de les citer. Références à retrouver par document_search, interdites comme preuves avant lecture des résultats correspondants : "
@@ -939,23 +957,33 @@ async def exercise(
         }
         if not linked:
             raise ValueError("Missing GOL evidence")
-        results.extend(
-            await compare(
-                session.gateway,
-                owner,
-                foreign,
-                library,
-                inputs.mission,
-                context=binding,
-                allowed=linked,
+        # No temporary model grants until both the offline render and the
+        # independent, scope-bound search (including its denial probe) finish.
+        async with asyncio.TaskGroup() as checks:
+            checks.create_task(
+                asyncio.to_thread(
+                    compile_pleading, dict(draft.variables), output
+                )
             )
-        )
+            scoped_search = checks.create_task(
+                compare(
+                    session.gateway,
+                    owner,
+                    foreign,
+                    library,
+                    inputs.mission,
+                    context=binding,
+                    allowed=linked,
+                )
+            )
+        results.extend(scoped_search.result())
         write_artifact(
             output / "search.json",
             {
                 "counts": counts,
                 "review_issues": list(draft.review_issues),
                 "document_review": saved.document_review,
+                "attachment_review": attachments.review(used, delivered, cited),
                 "originals": library.files,
                 "messages": library.mail,
                 "modes": results,
@@ -987,7 +1015,6 @@ async def exercise(
                 *draft.review_issues,
                 "mandate.owner_decision_required",
             ]
-        await asyncio.to_thread(compile_pleading, dict(draft.variables), output)
         mark("PDF rendered")
         grants = tuple(
             law.grant(row, "readers") for row in neighborhood.instances

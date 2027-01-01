@@ -47,6 +47,40 @@ def writing_contract(template: str, eligible: dict[str, str]) -> str:
     return shape
 
 
+def supplemental_keys(
+    before: dict[str, str], current: dict[str, str]
+) -> set[str]:
+    """Project only new local document keys from the reauthorized, append-only scope."""
+    if (
+        not before.items() <= current.items()
+        or len(set(current.values())) != len(current)
+        or any(not re.fullmatch(r"[MD][0-9]{2,3}", key) for key in current)
+    ):
+        raise ValueError("Changed evidence directory")
+    return {
+        key for key in current.keys() - before.keys() if key.startswith("D")
+    }
+
+
+def attachment_prompt(links: dict[str, list[str]]) -> str:
+    """Expose the opaque lookup keys only. A pointer never substantiates a claim."""
+    if not links:
+        return ""
+    if sum(map(len, links.values())) > 512 or any(
+        not re.fullmatch(r"M[0-9]{2,3}", parent)
+        or not documents
+        or len(set(documents)) != len(documents)
+        or any(not re.fullmatch(r"D[0-9]{2,3}", key) for key in documents)
+        for parent, documents in links.items()
+    ):
+        raise ValueError("Invalid attachment leads")
+    return (
+        "\nPièces jointes à retrouver par document_search, sans présumer leur lecture : "
+        + json.dumps(links, sort_keys=True, separators=(",", ":"))
+        + ". Vérifie le passage et la page de l’original. Si le courriel seul étaye un fait, réserve-le à la revue privée ou explicite la limite probatoire."
+    )
+
+
 def writing_directory(
     source_sets: dict[str, set[str]],
     aliases: dict[str, str],

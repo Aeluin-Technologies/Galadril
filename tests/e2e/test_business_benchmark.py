@@ -1279,6 +1279,39 @@ class BenchmarkContracts(unittest.IsolatedAsyncioTestCase):
                 '{"ranking":[],"events":[],"grade":1}'
             )
 
+    def test_unseen_parent_does_not_hide_new_document_lookup_key(self) -> None:
+        from business_references import supplemental_keys
+
+        original = {"M01": "mail", "D01": "old"}
+        expanded = {**original, "M02": "more", "D02": "new", "D03": "other"}
+        self.assertEqual(supplemental_keys(original, expanded), {"D02", "D03"})
+        self.assertEqual(supplemental_keys(original, original), set())
+        for wrong in (
+            {**expanded, "M01": "replaced"},
+            {"D01": "old"},
+            {**expanded, "D03": "new"},
+        ):
+            with self.assertRaises(ValueError):
+                supplemental_keys(original, wrong)
+
+    def test_writer_gets_only_bounded_opaque_attachment_leads(self) -> None:
+        from business_references import attachment_prompt
+
+        self.assertEqual(attachment_prompt({}), "")
+        prompt = attachment_prompt({"M01": ["D09", "D12"]})
+        self.assertIn("M01", prompt)
+        self.assertIn("D12", prompt)
+        self.assertIn("document_search", prompt)
+        for invalid in (
+            {"M01": ["D01", "D01"]},
+            {"D01": ["M01"]},
+            {"M01": ["nom.pdf"]},
+        ):
+            with self.assertRaises(ValueError):
+                attachment_prompt(invalid)
+        with self.assertRaises(ValueError):
+            attachment_prompt({"M01": [f"D{i:03}" for i in range(1, 514)]})
+
     def test_writing_directory_requires_visible_evidence_links(self) -> None:
         from business_references import writing_directory
 
