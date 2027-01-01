@@ -50,6 +50,7 @@ from galadril_plugins.contentieux_administratif.litigation.monitor import (
 )
 from galadril_plugins.contentieux_administratif.litigation.petition import (
     Packet,
+    ResearchArchive,
 )
 from galadril_plugins.contentieux_administratif.litigation.reads import (
     ordered_map,
@@ -447,7 +448,48 @@ async def _application(
     session.request.attachments.append(Attachment(kind="text", text=released))
     reviewer = _Petition()
     graph = session.resume(reviewer, release)
-    result = await session.cabinet.prepare_application(graph, authorize)
+    snapshots: dict[str, str] = {}
+
+    async def record(snapshot: ResearchArchive) -> None:
+        await refresh()
+        assert snapshot.scope == pin
+        assert snapshot.issue_keys == (
+            None,
+            None,
+            "power",
+            "ground",
+            None,
+            None,
+        )
+        assert len({key for _, key, _ in snapshot.trace}) == 6
+        assert len({ref for _, _, ref in snapshot.trace}) == 6
+        assert all(role != "redaction" for role, _, _ in snapshot.trace)
+        encoded = snapshot.model_dump_json()
+        if pin not in snapshots:
+            snapshots[pin] = encoded
+            raise InterruptedError("after research")
+        assert snapshots[pin] == encoded
+
+    async def read_archive() -> ResearchArchive:
+        await refresh()
+        return ResearchArchive.model_validate_json(snapshots[pin])
+
+    with pytest.raises(InterruptedError, match="after research"):
+        await session.cabinet.prepare_application(
+            graph, authorize, record_research=record
+        )
+    assert graph.spent.requests == 6 and "redaction" not in reviewer.roles
+    saved = await read_archive()
+    continuation = session.resume(reviewer, release)
+    result = await session.cabinet.prepare_application(
+        continuation, authorize, record_research=record
+    )
+    assert saved.reports == result.reports and saved.trace == result.trace[:-1]
+    assert continuation.spent.requests == 1
+    print(
+        "E2E stage: two distinct issue reports saved before writing and only the draft executed on resume",
+        flush=True,
+    )
     assert reviewer.roles == [
         "procedure",
         "faits",
@@ -466,7 +508,10 @@ async def _application(
         "jurisprudence.ground",
         "normes.ground",
     )
-    assert len(result.trace) == 7 and graph.spent.requests == 7
+    assert (
+        len(result.trace) == 7
+        and graph.spent.requests + continuation.spent.requests == 7
+    )
     assert not any(key.startswith("public_report:") for key in session.state)
     replay = session.resume(reviewer, release)
     again = await session.cabinet.prepare_application(replay, authorize)
@@ -542,7 +587,13 @@ async def _application(
             user_id=UPLOADER_ID,
             minimum_revision=token,
         )
-        for engine in (graph, session.resume(reviewer, release)):
+        with pytest.raises(InstanceRejected):
+            await read_archive()
+        print(
+            "E2E stage: revoked evidence blocks the private research snapshot",
+            flush=True,
+        )
+        for engine in (graph, continuation, session.resume(reviewer, release)):
             with pytest.raises(InstanceRejected):
                 await engine.run(next(iter(graph.specs.values())))
             assert not engine.results
