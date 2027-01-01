@@ -1,0 +1,93 @@
+# Active review of an admitted causal question
+
+Experimental, test-only. No default, RPC, plugin registration, identity update
+or production wheel entry point. The kernel cannot grant access, spend a
+live budget or certify a mechanism. [Review protocols](../../../../../benchmarks/science/causal_memory/PATHS.md)
+and [industrial comparison](../../../../../benchmarks/science/causrca_eval/ACTIVE.md)
+specify two different targets and populations.
+
+## Contract
+
+1. A trusted host freezes a scope (tenant, investigation, estimand, revision,
+   snapshot), the original analysis and its full authenticated lineage. Expose
+   mutually exclusive worlds with positive masses, a total partition mapping
+   worlds to the actual question and a finite price ceiling. Provide explicit
+   omitted-model alternatives where support is uncertain.
+2. The public capability roster contains no subject data. Resolve each menu only
+   after current read and release decisions. No capability is required. Each
+   option must describe an observable binary answer, a price, the likelihood
+   of yes in **each** world and its canonical provenance families. Withhold
+   unsupported or out-of-domain menus. Missing information, unauthorized
+   access and negative evidence have different meanings.
+3. Amarth preserves the autonomous analysis, prices eligible questions,
+   asks at most one at a time and replans after each reading. Every step
+   records the prior plan, the offer, evidence and revised uncertainty.
+   A baseline with no net-positive action incurs no acquisition. Controls can
+   force a legal alternative only in the pure replay kernel. Paid histories
+   retain their full cost. Repeated, inconsistent or impossible histories
+   fail closed. Disagreement with positive joint likelihood is preserved.
+4. The host must authenticate every answer and its link to the offer, model
+   and snapshot. An observation cannot reuse a conclusion, transitive
+   dependency or source root. Distinct roots alone do not establish
+   conditional independence. Shared calibration errors or dependent records
+   require a joint model or a single admissible reading. No causal inference
+   can be recycled as an independent identity signal.
+5. Refresh access for every contributing method before each transfer and
+   disclosure. Invalidate the entire trace on a relevant revision or withdrawal.
+   Rebuild from the new admitted cut. Never move a posterior, reading or tariff
+   to another scope. The caller must fence revocations at commit, preserve
+   spent budget across retries, and supply current credential and digest
+   bindings. Local checks do not provide distributed transactions.
+
+Potential roles are a GOL constraint limiting admissibility before pricing,
+a versioned ESKG observation, an LI partition already marginalized into
+worlds, or an independently measured Vision or provider response. This is a
+generic port. No service is assumed available. The only ESKG delivery
+exercise here uses the existing Rust test peer. It must match flat delivery.
+Its inputs are the same normalized scenarios, never independent replication.
+
+## Objective and proof obligations
+
+Let T be the requested target and p its current distribution. Under summed
+[Brier loss](https://journals.ametsoc.org/view/journals/mwre/78/1/1520-0493_1950_078_0001_vofeit_2_0_co_2.xml),
+the Bayes act is p and the risk is 1 minus the squared norm of p. For
+a binary response A let s be its predictive probability of yes and
+j the vector of joint masses P(T=t,A=yes). Marginalize over all worlds
+sharing a target **before** calculating gain. Conditional expectation and
+the law of total variance give
+
+    gain = E ||P(T | A) - p||² = ||j - s p||² / (s (1-s)).
+
+At s=0 or s=1 the posterior is constant almost surely and gain is zero.
+An irrelevant split of nuisance worlds has zero value. Subtract the quoted
+price once. Stop on nonpositive value. Exact fractions give deterministic
+tie handling. This is a one-step Bayes decision under the stated likelihoods.
+Two individually uninformative questions can be jointly informative.
+A fixed pair can outperform this policy. Brier risk and abstention loss can
+also rank the same two policies differently.
+
+For any possible answer, multiply each world mass by its likelihood and
+divide by the strictly positive sum. This preserves normalization and
+cannot introduce new support. With strictly positive likelihoods the
+support is unchanged. An observation with zero predictive mass invalidates
+the model for that history. Each accepted step consumes a positive price
+within remaining credit and a disjoint nonempty lineage. After at most 16
+readings the policy stops. For W worlds, Q offers and H earlier answers,
+a replan takes O(W(Q+H)+Q log Q) rational operations plus validation of
+bounded provenance. The WQ input matrix is capped at 65,536 cells. There
+is no graph enumeration by this kernel. Generating worlds can itself be
+exponential. The river example removes only arcs that no simple local path
+can contain. No general scaling result follows.
+
+## What counts as a causal conclusion
+
+The bridge to the earlier exact planner binds the full question, reviewed
+records, graph support, applicability and calibration to one cut. The
+conditional DAG forecast concerns existence of a path. Even probability
+one says nothing about cancellation of effects or unobserved mechanisms.
+The original adjustment certificate remains separate. Local objections
+block the bridge. Latent confounding requires a richer identification
+analysis such as [Jaber et al.](https://proceedings.mlr.press/v97/jaber19a.html).
+Cross-domain use requires explicit [transport assumptions](https://proceedings.mlr.press/v31/bareinboim13a.html).
+Neither is inferred from agreement. These are mathematical checks and
+executable finite tests, without a machine-checked proof of this Python code.
