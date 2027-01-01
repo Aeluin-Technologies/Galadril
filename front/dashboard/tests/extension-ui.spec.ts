@@ -1215,3 +1215,187 @@ test("a study compares approved runs locally and shows scientific changes", asyn
   await expect(page.getByText("Cloud cover", { exact: true })).toHaveCount(0);
   expect(calls).toBe(0);
 });
+
+test("document profile keeps identity and layout in the selected record vault", async ({
+  page,
+}) => {
+  await installExtensionShell(page, weatherRoutes);
+  const fields = [
+    { id: "display_name", label: "Owner name", type: "text", required: true },
+    { id: "office", label: "Registered office", type: "text", required: true },
+    {
+      id: "show_ids",
+      label: "Print identifiers",
+      type: "boolean",
+      default: false,
+    },
+  ];
+  const release = {
+    ...weatherExtension,
+    installationId: "66e1fe70-cdef-4574-98de-99fadd46641d",
+    installationVersion: "0.1",
+    frontend: {
+      version: 1,
+      permission: "view",
+      actions: [],
+      entries: [
+        {
+          id: "station",
+          kind: "page",
+          title: "Stations",
+          route: "/extensions/weather/measurements",
+        },
+        {
+          id: "document_profile",
+          kind: "settings",
+          title: "Printed reports",
+          route: "/settings/document_profile",
+          target: "station",
+          fields,
+        },
+      ],
+      business_context: {
+        version: 1,
+        ontology_id: "fixture.weather",
+        roots: ["Station"],
+        relations: [],
+        documents: true,
+        max_nodes: 12,
+        vault: fields.map(({ id }) => ({
+          slot: id,
+          kind: "private",
+          purposes: ["create", "update", "document_inject"],
+          retention_days: 7,
+        })),
+      },
+    },
+  };
+  const definition = {
+    ontology_id: "fixture.weather",
+    module_version: "1.0.0",
+    generation: "a".repeat(32),
+    sha256: "f".repeat(64),
+    source_revision: "r1",
+    symbol: "Station",
+    kind: "entity",
+  };
+  const schema = {
+    name: "Station",
+    kind: "entity",
+    properties: [{ name: "serial", type_name: "String" }],
+    roles: [],
+  };
+  const rows = [
+    "be3272bf-c9c3-462b-a2f4-893c89b800a2",
+    "f7522106-eb73-4e16-bd50-9812ff071cce",
+  ].map((id, i) => ({
+    tenant_id: "lab",
+    actor_id: "reader",
+    installation_id: release.installationId,
+    workspace_id: release.installationId,
+    definition,
+    instance_id: id,
+    revision: 7,
+    state: "active",
+    body: {
+      fields: { serial: i ? "South" : "North" },
+      roles: {},
+      documents: [],
+      assertions: [],
+    },
+  }));
+  await page.route("**/auth/session", (route) =>
+    route.fulfill({ json: extensionSession("lab", "reader") }),
+  );
+  await page.route("**/graphql", (route) => {
+    const input = graphQL(route.request().postDataJSON());
+    expect(JSON.stringify(input)).not.toMatch(/private-owner|private-office/);
+    expect(input.query).not.toContain("extensionOperation");
+    const catalog =
+      extensionQuery(route, input, [release]) ??
+      extensionMarketplace(route, input, [release]);
+    if (catalog) return catalog;
+    if (!input.query.includes("pluginContext"))
+      return route.fulfill({ json: { data: {} } });
+    const request = parseObject(input.variables.request);
+    return route.fulfill({
+      json: {
+        data: {
+          pluginContext: JSON.stringify(
+            request.operation === "describe" ? { definition, schema } : rows,
+          ),
+        },
+      },
+    });
+  });
+  const commands: unknown[] = [];
+  await page.route("**/plugin-vault/v1", (route) => {
+    expect(route.request().method()).toBe("POST");
+    commands.push(route.request().postDataJSON());
+    return route.fulfill({
+      json: {
+        reference: "5ad7a4da-c1db-4c64-976b-abfa52409fc0",
+        revision: commands.length === 4 ? 2 : 1,
+      },
+    });
+  });
+  await page.goto(configurationPath(release, "document_profile"));
+  const owner = page.getByLabel("Owner name");
+  await page.getByRole("button", { name: "Load records" }).click();
+  await expect(owner).toHaveCount(0);
+  await page.getByRole("button", { name: /South/ }).click();
+  await owner.fill("private-owner");
+  await page.getByRole("button", { name: "Store in vault" }).first().click();
+  await expect(owner).toHaveValue("");
+  const office = page.getByLabel("Registered office");
+  await office.fill("private-office");
+  const save = page.getByRole("button", { name: "Store in vault" });
+  await expect(save).toHaveCount(2);
+  await save.first().click();
+  await expect(office).toHaveValue("");
+  await expect(save).toHaveCount(1);
+  const toggle = page.getByRole("checkbox", { name: "Print identifiers" });
+  await expect(toggle).not.toBeChecked();
+  await toggle.check();
+  await page.getByRole("button", { name: "Store in vault" }).last().click();
+  await expect(page.getByRole("button", { name: "Replace value" })).toHaveCount(
+    3,
+  );
+  await toggle.uncheck();
+  await page.getByRole("button", { name: "Replace value" }).last().click();
+  await expect.poll(() => commands.length).toBe(4);
+  const scope = {
+    resource_id: rows[1]?.instance_id,
+    workspace_id: release.installationId,
+  };
+  expect(commands).toMatchObject([
+    {
+      ...scope,
+      slot: "display_name",
+      command: { operation: "create", value: "private-owner" },
+    },
+    {
+      ...scope,
+      slot: "office",
+      command: { operation: "create", value: "private-office" },
+    },
+    {
+      ...scope,
+      slot: "show_ids",
+      command: { operation: "create", value: "true" },
+    },
+    {
+      ...scope,
+      slot: "show_ids",
+      command: { operation: "update", revision: 1, value: "false" },
+    },
+  ]);
+  await owner.fill("unsaved");
+  await page.getByRole("button", { name: /North/ }).click();
+  await expect(owner).toHaveValue("");
+  await expect(page.getByRole("button", { name: "Replace value" })).toHaveCount(
+    0,
+  );
+  await page.getByLabel("Workspace ID").fill("");
+  await expect(owner).toHaveCount(0);
+});

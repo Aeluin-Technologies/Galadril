@@ -908,6 +908,8 @@
     "unknown": "Neither support nor refutation was derived for this revision."
   },
   "instances": {
+    "noProfileRecords": "No accessible records in this workspace.",
+    "profileHelp": "Save each setting separately. This form does not read stored values. Recover an existing reference before replacing its value. Use the references when preparing the document.",
     "pageOrder": "Order this page by",
     "pair": "Store a username and password",
     "username": "Connector username",

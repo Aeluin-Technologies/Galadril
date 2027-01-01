@@ -817,6 +817,8 @@
     }
   },
   "instances": {
+    "noProfileRecords": "Aucun enregistrement accessible dans cet espace.",
+    "profileHelp": "Enregistrez chaque réglage séparément. Le formulaire ne relit pas vos valeurs. Pour modifier un réglage existant, récupérez sa référence avant de le remplacer. Utilisez les références pour préparer le document.",
     "conclusionChoice": "Conclusion seule · {name} · {program} / {predicate}({args})",
     "conclusionConsent": "Pour cette question, j’accepte de partager avec {model} uniquement le statut de cette conclusion à la révision {revision}. Les observations et les preuves restent privées.",
     "provisioned": "Saisissez l’UUID pour lequel vous avez reçu les droits de création dans cet espace.",

@@ -1,7 +1,7 @@
 //! An owner requests one PDF. A nonreusable lease holds the exact references
 //! in Gateway while the compiler persists only the unbound submission.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use galadril_document_compiler::delegation::{
     Action, AuthorizationRequest, Grant,
@@ -75,6 +75,20 @@ pub(super) struct Permit {
     bound: OnceLock<()>,
 }
 
+fn matches_fields<'a>(
+    declarations: impl IntoIterator<Item = (&'a str, bool)>,
+    keys: impl Iterator<Item = &'a str>,
+) -> bool {
+    let mut supplied: BTreeSet<_> = keys.collect();
+    for (name, required) in declarations {
+        if !supplied.remove(name) && (required || !name.starts_with("vault_"))
+        {
+            return false;
+        }
+    }
+    supplied.is_empty()
+}
+
 fn fields_for(
     template: &Template,
     context: &BusinessContext,
@@ -100,10 +114,12 @@ fn fields_for(
         );
     }
     ensure!(
-        template
-            .bound_variables()
-            .map(|(name, _)| name)
-            .eq(fields.keys()),
+        matches_fields(
+            template.bound_variables().map(|(name, variable)| {
+                (name.as_str(), variable.required)
+            }),
+            fields.keys().map(String::as_str),
+        ),
         "Invalid document binding set"
     );
     Ok(fields)
@@ -442,6 +458,25 @@ mod tests {
     use galadril_document_compiler::delegation::TemplatePolicy;
 
     use super::*;
+
+    #[test]
+    fn only_optional_vault_fields_may_be_omitted() {
+        let matches = |keys: &[&str]| {
+            matches_fields(
+                [
+                    ("vault_name", true),
+                    ("vault_number", false),
+                    ("profile_id", false),
+                ],
+                keys.iter().copied(),
+            )
+        };
+        assert!(matches(&["vault_name", "profile_id"]));
+        assert!(matches(&["vault_name", "profile_id", "vault_number"]));
+        assert!(!matches(&["profile_id"]));
+        assert!(!matches(&["vault_name"]));
+        assert!(!matches(&["vault_name", "profile_id", "vault_other"]));
+    }
 
     #[test]
     fn only_a_bound_plugin_revision_can_request_substitution() -> Result<()> {

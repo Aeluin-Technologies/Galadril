@@ -19,6 +19,8 @@ _PUBLIC_FIELDS = frozenset(
         "quality",
         "address_intro",
         "coparties",
+        "opponent_names",
+        "coparty_names",
         "opponents",
         "court",
         "number",

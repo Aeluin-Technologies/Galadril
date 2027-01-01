@@ -104,6 +104,7 @@ impl ObjectStore for Objects {
 }
 
 struct Authority {
+    number_paragraphs: bool,
     synthetic_case: bool,
     profile: bool,
     pin: TemplateRef,
@@ -163,6 +164,12 @@ impl Authorizer for Authority {
             } else {
                 bindings.insert("vault_party_name".into(), json!(signer));
                 bindings.insert("vault_party_address".into(), json!(address));
+                if self.number_paragraphs {
+                    bindings.insert(
+                        "vault_number_paragraphs".into(),
+                        json!("true"),
+                    );
+                }
             }
         }
         Ok(Grant {
@@ -207,6 +214,9 @@ async fn main() -> Result<()> {
     ensure!(profile || source.is_none(), "No source on GOL path");
     let template = package.installed(TENANT)?;
     let authority = Arc::new(Authority {
+        number_paragraphs: std::env::var("GALADRIL_FIXTURE_NUMBERING")
+            .as_deref() ==
+            Ok("1"),
         profile,
         synthetic_case: public.is_some() &&
             std::env::var("GALADRIL_TEST_SIGNER").as_deref() ==

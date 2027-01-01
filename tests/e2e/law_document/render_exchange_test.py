@@ -14,6 +14,24 @@ from tests.e2e.law_document.render_exchange import (
 
 
 class ExchangeTests(unittest.TestCase):
+    def test_caption_names_are_literal_and_preferences_are_server_bound(
+        self,
+    ) -> None:
+        fields = {
+            "exhibits": "1. Décision",
+            "opponent_names": "Agence & associés",
+            "coparty_names": "Client 2",
+        }
+        self.assertEqual(public_fields(json.dumps(fields).encode()), fields)
+        for key in (
+            "number_paragraphs",
+            "vault_number_paragraphs",
+            "vault_party_name",
+            "vault_party_address",
+        ):
+            with self.assertRaises(ValueError):
+                public_fields(json.dumps({**fields, key: "true"}).encode())
+
     def test_match_page_references_within_each_section(self) -> None:
         from tests.e2e.law_document.render_exchange import check_callouts
 

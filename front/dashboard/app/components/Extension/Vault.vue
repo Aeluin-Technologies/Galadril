@@ -6,6 +6,8 @@ const props = defineProps<{
   workspaceId: string;
   resourceId: string;
   slots: VaultSlot[];
+  label?: string;
+  toggle?: boolean;
 }>();
 const { t } = useI18n();
 const selected = ref(props.slots[0]?.slot ?? "");
@@ -19,6 +21,7 @@ const choices = computed(() =>
   })),
 );
 const value = ref("");
+const flag = ref(false);
 const pair = ref(false);
 const username = ref("");
 const eraseInput = () => {
@@ -36,6 +39,7 @@ const clear = () => {
   controller?.abort();
   controller = undefined;
   eraseInput();
+  flag.value = false;
   pair.value = false;
   handle.value = undefined;
   revoked.value = false;
@@ -92,8 +96,9 @@ const perform = async (operation: Operation) => {
         ...previous,
         ...(operation === "create" || operation === "update"
           ? {
-              value:
-                pair.value && slot.value.kind === "credential"
+              value: props.toggle
+                ? String(flag.value)
+                : pair.value && slot.value.kind === "credential"
                   ? JSON.stringify({
                       username: username.value,
                       password: value.value,
@@ -138,6 +143,7 @@ const perform = async (operation: Operation) => {
     @submit.prevent="perform(save)"
   >
     <UiSelect
+      v-if="!label"
       v-model="selected"
       :options="choices"
       :label="t('instances.slot')"
@@ -175,13 +181,19 @@ const perform = async (operation: Operation) => {
         :disabled="pending"
       />
     </template>
+    <UiCheckbox
+      v-if="allowed(save) && toggle"
+      v-model="flag"
+      :label="label ?? t('instances.private')"
+      :disabled="pending"
+    />
     <UiInput
-      v-if="allowed(save)"
+      v-else-if="allowed(save)"
       v-model="value"
       autocomplete="new-password"
       type="password"
       maxlength="16384"
-      :label="t('instances.private')"
+      :label="label ?? t('instances.private')"
       required
       :disabled="pending"
     />
@@ -190,7 +202,7 @@ const perform = async (operation: Operation) => {
         v-if="allowed(save)"
         type="submit"
         :loading="pending"
-        :disabled="!value || (pair && !username)"
+        :disabled="(!toggle && !value) || (pair && !username)"
         >{{ t(handle ? "instances.replace" : "instances.store") }}</UiButton
       >
       <UiButton

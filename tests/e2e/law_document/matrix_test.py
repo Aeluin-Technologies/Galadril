@@ -28,7 +28,9 @@ _REQUEST = {
     "quality": "requérante, agissant en son nom propre, sans avocat",
     "address_intro": "demeurant",
     "coparties": "",
-    "opponents": "Organisme fictif",
+    "opponents": "Organisme fictif, siège EXEMPLE815",
+    "opponent_names": "Organisme fictif",
+    "coparty_names": "",
     "contested": "DECISION681",
     "subject": "Annulation SUJET523",
     "document_date": "13/12/2026",
@@ -53,6 +55,8 @@ _MEMOIR = {
     "brief_number": "4",
     "coparties": "COPARTIE182\n\nCOPARTIE183",
     "opponents": "ORGANISME167\n\nORGANISME168",
+    "opponent_names": "ORGANISME167 et ORGANISME168",
+    "coparty_names": "COPARTIE182 et COPARTIE183",
     "exhibits": (
         "1|2026-03-26. Décision initiale\n\n"
         "2|2026-03-26. Notification\n\n3. Croquis"
@@ -124,6 +128,7 @@ def trials() -> tuple[Trial, ...]:
     """Exercise literal GOL data separately from user-authored draft fragments."""
     return (
         Trial("letter", "none"),
+        Trial("default_layout", fields=_REQUEST),
         Trial(
             "rep",
             fields={
@@ -381,6 +386,27 @@ def _check_text(trial: Trial, pages: list[str]) -> None:
             if trial.name == "reply_without_new_evidence"
             else ["1", "2", "3", "4"]
         )
+        if trial.name == "default_layout":
+            expected = []
+        caption = re.split(r"\bpour\s*:", text, maxsplit=1)[0]
+        if trial.name in {"default_layout", "rep", "defense"}:
+            claim, _, respondent = caption.partition("c/ ")
+            names = (
+                (
+                    "organisme167 et organisme168",
+                    "zora754 et copartie182 et copartie183",
+                )
+                if trial.name == "defense"
+                else ("zora754", "organisme fictif")
+            )
+            if (
+                names[0] not in claim
+                or names[1] not in respondent
+                or any(value in caption for value in ("quai827", "exemple815"))
+            ):
+                raise ValueError(
+                    f"Incorrect or overly detailed party caption {caption[:165]!r}"
+                )
         if numbering != expected:
             raise ValueError(
                 f"Discontinuous paragraphs {numbering!r} in {prose[:225]!r}"
@@ -474,6 +500,8 @@ def main() -> None:
                 *(Path(path).resolve() for path in resources),
                 pleading=trial.fields,
                 profile=trial.profile,
+                number_paragraphs=trial.fields is not None
+                and trial.name != "default_layout",
                 source=trial.source,
             )
         inspect(trial, content, output, inspector)

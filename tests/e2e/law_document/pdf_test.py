@@ -29,6 +29,7 @@ def render(
     *,
     pleading: dict[str, str] | None = None,
     profile: bool = False,
+    number_paragraphs: bool = False,
     library_copy: bool = False,
     source: str | None = None,
 ) -> bytes:
@@ -66,6 +67,10 @@ def render(
     )
     result = subprocess.run(
         [str(binary)],
+        env={
+            **os.environ,
+            "GALADRIL_FIXTURE_NUMBERING": "1" if number_paragraphs else "0",
+        },
         cwd=root,
         user=1000 if os.getuid() == 0 else None,
         group=1000 if os.getuid() == 0 else None,
