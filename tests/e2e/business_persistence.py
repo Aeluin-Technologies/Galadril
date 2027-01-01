@@ -18,6 +18,9 @@ from galadril_plugins.contentieux_administratif.pleadings import (
     Selection,
     prepare_pleading,
 )
+from galadril_plugins.contentieux_administratif.pleadings.application import (
+    Pleading,
+)
 from galadril_plugins.contentieux_administratif.pleadings.prose import (
     ExhibitCheck,
 )
@@ -35,6 +38,43 @@ class Saved:
     projected_body: str = field(repr=False)
     position_ids: tuple[str, ...]
     literal_body: str = field(repr=False)
+    document_review: dict[str, dict[str, list[str]]] = field(repr=False)
+
+
+def compare_sources(
+    projection: Pleading,
+    points: tuple[str, ...],
+    entries: dict[str, tuple[str, ...]],
+    aliases: dict[str, str],
+) -> dict[str, dict[str, list[str]]]:
+    """Route private leads to review without promoting them to public exhibits.
+
+    The validated placements give the order of the public grounds. The private
+    assessment order can differ and includes abandoned alternatives. The two
+    lists are joined only by the retained point, never by a shared citation.
+    """
+    lookup = {value: key for key, value in aliases.items()}
+    if (
+        len(lookup) != len(aliases)
+        or len(set(points)) != len(points)
+        or set(points) != set(entries)
+        or {target.ground for target in projection.proofs if target.ground}
+        != set(range(1, len(points) + 1))
+    ):
+        raise ValueError("Invalid documentary assessment scope")
+    result: dict[str, dict[str, list[str]]] = {}
+    for number, point in enumerate(points, 1):
+        reviewed = frozenset(entries[point])
+        if not reviewed or not reviewed.issubset(lookup):
+            raise ValueError("Unknown assessment source")
+        gap = projection.compare_documents(number, reviewed)
+        result[point] = {
+            "outside_inventory": sorted(
+                lookup[doc] for doc in gap.outside_inventory
+            ),
+            "elsewhere": sorted(lookup[doc] for doc in gap.elsewhere),
+        }
+    return result
 
 
 @dataclass
@@ -583,6 +623,21 @@ async def persist(
         or not draft.variables["body"]
     ):
         raise ValueError("Unexpected pleading projection")
+    assessed = {
+        row.instance_id: row.body.documents
+        for row in saved
+        if row.instance_id in position_ids
+    }
+    gaps = compare_sources(
+        draft,
+        tuple(bindings),
+        {
+            ground.point: assessed[key]
+            for ground, key in zip(answer.grounds, position_ids, strict=True)
+            if ground.point
+        },
+        library.aliases(),
+    )
     return Saved(
         case,
         selection,
@@ -590,4 +645,5 @@ async def persist(
         draft.variables["body"],
         position_ids,
         literal_body,
+        gaps,
     )

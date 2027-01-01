@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import tempfile
+from collections.abc import Callable
 from dataclasses import replace
 from importlib.resources import files
 from pathlib import Path
@@ -182,6 +183,7 @@ async def generate(
     writing: bool = False,
     context: dict[str, object] | None = None,
     calls: dict[str, int] | None = None,
+    checkpoint: Callable[[str], None] | None = None,
 ) -> tuple[str, str, UsageActivity]:
     """Collect only terminal live assistant output and reject partial generations."""
     inputs: dict[str, object] = {
@@ -202,6 +204,14 @@ async def generate(
     generation = string(
         require_mapping(sent.get("generation"), "generation"), "id"
     )
+    reported: set[str] = set()
+
+    def report(stage: str) -> None:
+        if checkpoint is not None and stage not in reported:
+            checkpoint(stage)
+            reported.add(stage)
+
+    report("request accepted")
     after = 0
     usage: UsageActivity | None = None
 
@@ -210,13 +220,23 @@ async def generate(
         if context is not None:
             # Temporary reads reauthorize the entire bounded GOL projection.
             await asyncio.sleep(8 if after else 2)
-        page = await read_pengolo_events(
-            session.gateway,
-            generation,
-            temporary=context is not None,
-            after=after,
-        )
-        for event in require_sequence(page.get("events"), "events"):
+        try:
+            page = await read_pengolo_events(
+                session.gateway,
+                generation,
+                temporary=context is not None,
+                after=after,
+            )
+        except httpx.TimeoutException:
+            report("event read timed out")
+            raise
+        except asyncio.CancelledError:
+            report("event read cancelled")
+            raise
+        events = require_sequence(page.get("events"), "events")
+        if events:
+            report("events received")
+        for event in events:
             item = require_mapping(event, "event")
             sequence = item.get("sequence")
             if type(sequence) is not int or sequence <= after:
@@ -249,6 +269,8 @@ async def generate(
                             flush=True,
                         )
                     usage = observed
+                    if observed.requests:
+                        report("usage received")
             if calls is not None and item.get("kind") == "tool":
                 tool = string(item, "content")
                 if tool in (
@@ -287,6 +309,7 @@ async def generate(
         or usage.stop_reason is not None
     ):
         raise GenerationFailure("Missing or incomplete Scribe usage")
+    report("terminal received")
     message = require_mapping(page.get("message"), "final message")
     if message.get("role") != "assistant":
         raise ValueError("Missing assistant answer")
@@ -925,6 +948,8 @@ async def exercise(
             output / "search.json",
             {
                 "counts": counts,
+                "review_issues": list(draft.review_issues),
+                "document_review": saved.document_review,
                 "originals": library.files,
                 "messages": library.mail,
                 "modes": results,
@@ -980,14 +1005,17 @@ async def exercise(
                 project_id,
                 "Rappelle uniquement le titre exact de cette affaire issu des faits GOL autorisés.",
                 context=context,
+                checkpoint=lambda stage: mark("GOL recall " + stage),
             )
             if other == chat or _CASE_TITLE.casefold() not in reply.casefold():
                 raise ValueError(
                     "New conversation did not recover the selected root"
                 )
+            mark("GOL recall title confirmed")
         finally:
             for grant in grants:
                 await session.spicedb.delete(grant)
+            mark("GOL temporary grants removed")
         with pytest.raises(InstanceRejected):
             await reopened.model_context(saved.case.instance_id)
         with pytest.raises(GraphQLOperationError) as revoked:

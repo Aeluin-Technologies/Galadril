@@ -463,6 +463,9 @@ async def _exercise() -> None:
             ),
         )
         first, second, withdrawn = saved.position_ids
+        assert set(saved.document_review) == {"admissibility:1", "internal:1"}
+        for row in saved.document_review.values():
+            assert row == {"outside_inventory": ["M01"], "elsewhere": ["D01"]}
         linked = {
             row.body.roles["position"][0]
             for row in saved.records
@@ -506,6 +509,8 @@ async def _exercise() -> None:
                 "0|La décision du 4 mars refuse la demande"
             )
             assert projection.literal_body == saved.literal_body
+            assert "evidence.review_required" in projection.review_issues
+            assert [proof.ground for proof in projection.proofs] == [0, 1, 2]
             assert "law.prose/1" in projection.literal_body
             assert "||N|LEGIARTI000000000123|" in projection.variables["body"]
             assert draft.exhibits[0].title == "Refus du 4 mars 2026"
