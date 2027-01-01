@@ -287,3 +287,19 @@ def check_callouts(source: str, rendered: str) -> None:
     )
     if named - Counter(printed):
         raise ValueError("Missing or altered named exhibit page")
+
+
+def check_compiled_relief(source: str, rendered: str) -> None:
+    """Match the v3 ConclusionsGOL transformation before exact ordered comparison.
+
+    Only the first item selects the infinitive mode for the entire block.
+    Never strip a preposition from the PDF or accept a mix of both modes.
+    """
+    if re.match(r"[A-ZÉÀa-zéà][a-zà-ÿ]+(?:er|ir|re|oir)\s", source):
+        if not all(item.strip() for item in source.split("\n\n")):
+            raise ValueError("Missing approved relief")
+        source = "\n\n".join(
+            ("d’" if item.startswith(tuple("AEÉIOUaeéiou")) else "de ") + item
+            for item in source.split("\n\n")
+        )
+    check_relief(source, rendered)

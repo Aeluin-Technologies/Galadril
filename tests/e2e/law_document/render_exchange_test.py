@@ -9,6 +9,7 @@ from unittest.mock import patch
 from tests.e2e.law_document.render_exchange import (
     Receipt,
     check_authorities,
+    check_compiled_relief,
     check_relief,
     exchange,
     public_fields,
@@ -17,6 +18,30 @@ from tests.e2e.law_document.render_exchange import (
 
 
 class ExchangeTests(unittest.TestCase):
+    def test_compiled_relief_preserves_the_scope_of_each_infinitive(
+        self,
+    ) -> None:
+        source = (
+            "Annuler le refus.\n\nEnjoindre un réexamen.\n\nRejeter le surplus."
+        )
+        expected = "1o) d’annuler le refus. 2o) d’enjoindre un réexamen. 3o) de rejeter le surplus."
+        check_compiled_relief(source, expected)
+        with self.assertRaises(ValueError):
+            check_compiled_relief(
+                "Annuler le refus.\n\n", "1o) d’annuler le refus. 2o) de"
+            )
+        check_compiled_relief("d'annuler le refus.", "1o) d’annuler le refus.")
+        for altered in (
+            expected.replace("d’enjoindre", "enjoindre"),
+            expected.replace("d’enjoindre", "de ne pas enjoindre"),
+            expected.replace("d’annuler", "d’annuler partiellement"),
+            expected.replace("2o) d’enjoindre un réexamen. ", ""),
+            expected + " 4o) de condamner au paiement.",
+            expected.replace("réexamen", "retrait"),
+        ):
+            with self.subTest(altered=altered), self.assertRaises(ValueError):
+                check_compiled_relief(source, altered)
+
     def test_links_match_distinct_sources_and_repeated_occurrences(
         self,
     ) -> None:

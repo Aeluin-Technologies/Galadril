@@ -16,7 +16,7 @@ from galadril_plugin_runtime import PluginRegistry
 from tests.e2e.law_document.render_exchange import (
     check_authorities,
     check_callouts,
-    check_relief,
+    check_compiled_relief,
     exchange,
     has_inventory,
     without_running_footer,
@@ -116,7 +116,11 @@ def verify(content: bytes) -> None:
 
 
 def compile_pleading(
-    variables: dict[str, str], output: Path, *, companion_motion: bool = False
+    variables: dict[str, str],
+    output: Path,
+    *,
+    companion_motion: bool = False,
+    companion_letter: bool = False,
 ) -> None:
     """Compile the reviewed public fields and inspect each rendered page offline."""
     _ = has_inventory(variables)
@@ -124,8 +128,12 @@ def compile_pleading(
         raise ValueError("Invalid public variables")
     if spool := os.environ.get("GALADRIL_RENDER_DIR"):
         job = Path(spool)
-        if companion_motion:
-            if variables["nature"] != "demande-instruction":
+        if companion_motion or companion_letter:
+            if companion_motion == companion_letter or variables["nature"] != (
+                "demande-instruction"
+                if companion_motion
+                else "reponse-mediation"
+            ):
                 raise ValueError("Unexpected second compilation")
             job = job.with_name(job.name + "-motion")
         inspect_pleading(exchange(job, variables), output, variables)
@@ -360,7 +368,7 @@ def _closing(main: str, variables: dict[str, str]) -> int:
     _, separator, requests = closing.partition(":")
     if not separator:
         raise ValueError("Missing relief introduction")
-    check_relief(variables["relief"], requests)
+    check_compiled_relief(variables["relief"], requests)
     return relief
 
 

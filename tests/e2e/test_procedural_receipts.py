@@ -75,6 +75,8 @@ from galadril_plugins.contentieux_administratif.pleadings.prose import (
     ExhibitCheck,
 )
 from galadril_plugins.contentieux_administratif.research.identities import (
+    AddressResult,
+    DirectorySpecialist,
     identify,
     persist_reviewed,
 )
@@ -268,6 +270,8 @@ class _Session:
 
 _EXCERPT = "Le refus témoin a été reçu le 3 janvier 2026."
 _REQUESTS = ("Annuler le refus.", "Enjoindre un réexamen.")
+_FIXTURE_SIGNER = "Les Traverses de Valdorne"
+_FIXTURE_ADDRESS = "8, passage des Tisserands, Valdorne"
 
 
 class _PageRecord(BaseModel):
@@ -372,6 +376,95 @@ class _Petition(_Review):
         )
 
 
+async def _review_respondent(
+    app: ApplicationSession, opened: OpenCase
+) -> tuple[Instance, AddressResult]:
+    """Qualify the service on the actual opposing party, never a detached copy."""
+    (opponent,) = (
+        row
+        for row in opened.records
+        if row.definition.symbol == "Party"
+        and row.body.fields.get("name") == opened.owner.respondent
+    )
+    assert not opponent.body.fields.get("public_postal_address")
+    live = os.environ.get("GALADRIL_PUBLIC_DIRECTORY_TEST") == "1"
+    service = (
+        UUID("e9574875-e653-40e2-bba1-1f4fd55ddcd0") if live else UUID(int=1)
+    )
+
+    def synthetic(request: httpx.Request) -> httpx.Response:
+        assert not live
+        return httpx.Response(
+            200,
+            json=dict(
+                total_count=1,
+                results=[
+                    dict(
+                        id=str(service),
+                        nom="Mairie - Commune fictive",
+                        code_insee_commune="00000",
+                        url_service_public=f"https://lannuaire.service-public.gouv.fr/test/test/{service}",
+                        adresse=json.dumps(
+                            [
+                                dict(
+                                    type_adresse="Adresse",
+                                    numero_voie="2 rue du Test",
+                                    code_postal="75001",
+                                    nom_commune="Paris",
+                                )
+                            ]
+                        ),
+                    )
+                ],
+            ),
+        )
+
+    sent: list[str] = []
+
+    async def verify(request: httpx.Request) -> None:
+        assert request.url.host == "api-lannuaire.service-public.gouv.fr"
+        assert request.url.params["where"] == f'id="{service}"'
+        assert set(request.url.params) == {"where", "limit", "select"}
+        assert not {"authorization", "cookie"} & set(request.headers.keys())
+        sent.append(request.method)
+
+    async with httpx.AsyncClient(
+        transport=None if live else httpx.MockTransport(synthetic),
+        trust_env=False,
+        event_hooks={"request": [verify]},
+    ) as public:
+        roles = {opponent.instance_id: service}
+        blocked = await DirectorySpecialist(public, roles)(opponent)
+        assert blocked.status == "closed" and not sent
+        lead = await DirectorySpecialist(public, roles, True)(opponent)
+        assert sent == ["GET"]
+    assert lead.status == "candidate" and lead.kind == "administrative"
+    assert lead.address and lead.name and lead.digest
+    assert ("Lyon" if live else "Commune fictive") in lead.name
+    assert ("69001 Lyon" if live else "2 rue du Test") in lead.address
+    accepted = sha256(lead.model_dump_json().encode()).hexdigest()
+    with pytest.raises(ValueError, match="stale"):
+        await persist_reviewed(
+            app.store,
+            opened.claimant.instance_id,
+            lead,
+            approved_digest=accepted,
+        )
+    saved = await Cabinet.persist_party_address(
+        app.store, opponent.instance_id, lead, approved_digest=accepted
+    )
+    assert saved == await app.store.get(opponent.instance_id)
+    assert saved.body.fields["public_postal_address"] == lead.address
+    assert saved.body.fields["name"] == opened.owner.respondent
+    print(
+        "E2E stage: "
+        + ("live DILA" if live else "synthetic DILA")
+        + " respondent reviewed and reloaded through Gateway",
+        flush=True,
+    )
+    return saved, lead
+
+
 async def _application(
     app: ApplicationSession, http: httpx.AsyncClient, opened: OpenCase
 ) -> None:
@@ -466,7 +559,10 @@ async def _application(
         + json.dumps(dict(page=page.model_dump(), event=event.instance_id))
     )
     text_hash = sha256(released.encode()).hexdigest()
+    opponent, address = await _review_respondent(app, opened)
+    assert address.address and address.digest
     held = (
+        opponent,
         opened.case,
         opened.proceeding,
         opened.claimant,
@@ -510,20 +606,20 @@ async def _application(
                 side="respondent",
                 nature="public",
                 representation_checked=True,
-                source="record",
-                receipt=pin,
+                source="directory",
+                receipt=address.digest,
                 address_kind="administrative",
-                available_at=datetime(2026, 1, 6, tzinfo=UTC),
+                available_at=address.checked_at,
                 confirmed=True,
                 name_hash=fingerprint(opened.owner.respondent),
-                address_hash=fingerprint(opened.owner.seat or ""),
+                address_hash=fingerprint(address.address),
             ),
         ),
     )
     packet = Packet(
         party_register=register,
         scope=pin,
-        cutoff=datetime(2026, 1, 6, tzinfo=UTC),
+        cutoff=datetime.now(UTC),
         mandate=" ".join(_REQUESTS),
         parties=("client", "autorite"),
         acts=("refus",),
@@ -671,6 +767,55 @@ async def _application(
     assert _PRIVATE not in json.dumps(projection.variables)
     assert _PRIVATE not in filing.model_dump_json()
     assert projection.review_issues
+    assert address.address in projection.variables["opponents"]
+    assert not any(
+        key == opponent.instance_id for key, _ in projection.address_searches
+    )
+    assert any(
+        key == opened.claimant.instance_id
+        for key, _ in projection.address_searches
+    )
+    output = Path(os.environ["TEST_UNDECLARED_OUTPUTS_DIR"]) / "application"
+    output.mkdir()
+    await asyncio.to_thread(
+        compile_pleading, dict(projection.variables), output
+    )
+    pdf = await asyncio.to_thread((output / "requete.pdf").read_bytes)
+    text = await asyncio.to_thread(court_copy_text, pdf)
+    assert _PRIVATE not in text
+    assert opened.owner.respondent in text and address.address in text
+    assert text.count(address.address) == 1
+    # The dedicated compiler binds the applicant from its synthetic vault.
+    # Neither the vault address nor the review belongs in the model's output.
+    assert _FIXTURE_ADDRESS not in json.dumps(
+        projection.variables, ensure_ascii=False
+    )
+    applicant_block, separator, remainder = text.partition("POUR")[2].partition(
+        "CONTRE"
+    )
+    respondent_block, subject, _ = remainder.partition("OBJET")
+    assert separator and subject
+    assert (
+        _FIXTURE_SIGNER in applicant_block
+        and _FIXTURE_ADDRESS in applicant_block
+    )
+    assert (
+        opened.owner.respondent in respondent_block
+        and address.address in respondent_block
+    )
+    assert (
+        _FIXTURE_ADDRESS not in respondent_block
+        and address.address not in applicant_block
+    )
+    assert text.count(_FIXTURE_ADDRESS) == 1
+    print(
+        "E2E stage: vault and public addresses printed once each under their respective parties",
+        flush=True,
+    )
+    print(
+        "E2E stage: approved respondent address preserved through GOL and compiled application",
+        flush=True,
+    )
     print(
         "E2E stage: both requests and checked evidence preserved in diagnostic projection",
         flush=True,
@@ -712,11 +857,13 @@ async def _exercise(
     opened = await open_case(
         app,
         Owner(
-            claimant="Association témoin",
-            respondent="Commune fictive",
+            claimant=_FIXTURE_SIGNER,
+            respondent="Commune de Lyon"
+            if os.environ.get("GALADRIL_PUBLIC_DIRECTORY_TEST") == "1"
+            else "Commune fictive",
             court="Tribunal administratif de test",
             court_address="1 rue du Test",
-            seat="2 rue du Test",
+            seat=None,
             claimant_representative="sa présidente",
             respondent_representative="son maire",
         ),
@@ -904,7 +1051,9 @@ async def _exercise(
     )
     output = Path(os.environ["TEST_UNDECLARED_OUTPUTS_DIR"]) / "mediation"
     output.mkdir()
-    await asyncio.to_thread(compile_pleading, dict(letter.variables), output)
+    await asyncio.to_thread(
+        compile_pleading, dict(letter.variables), output, companion_letter=True
+    )
     pdf = await asyncio.to_thread((output / "requete.pdf").read_bytes)
     text = await asyncio.to_thread(court_copy_text, pdf)
     assert _PRIVATE not in text and "prolongation" in text.lower()
