@@ -163,6 +163,31 @@ def frozen_pilot():
         tags = ["manual", "benchmark"],
     )
 
+def _clock_batch(tool, index, inputs):
+    """Allow a second autonomous view without any expert or archive access."""
+    views = [path.replace("/batches/", "/clock/") for path in inputs[:-1]]
+    response = "replay/clock/%s.out" % index
+    _stage(
+        "prepare_clock_%s" % index,
+        inputs,
+        views,
+        tool,
+        "@tool @root %s" % index,
+    )
+    _stage(
+        "predict_clock_%s" % index,
+        views,
+        [response],
+        ":official_worker",
+        """test ! -e @root/machine.zip
+        test ! -e @root/upstream/published.csv
+        test ! -e @root/upstream/official.py
+        test ! -e @root/batches
+        @tool @root/clock/%s > $@
+        """ % index,
+    )
+    return views + [response]
+
 def upstream_controls():
     """Give each official comparator only one anonymous partition and prior."""
     upstream = "//benchmarks/science/causrca_eval:"
@@ -200,6 +225,10 @@ def upstream_controls():
     replies = []
     anonymous_test = []
     expert_panels = []
+    training = []
+    planning = []
+    clock = []
+    evaluation = []
     counts = [13, 6, 6, 33, 5, 3, 26, 3, 5]
     for i, count in enumerate(counts + counts):
         directory = "replay/batches/%s/" % i
@@ -209,6 +238,13 @@ def upstream_controls():
         batches.extend(cases)
         response = "replay/batches/%s.out" % i
         replies.append(response)
+        if i % 3 == 0:
+            training.extend(cases + [response])
+        elif i < len(counts):
+            planning.extend(cases + [response])
+            clock.extend(_clock_batch(upstream + "run_clock_view", i, cases + [response]))
+        else:
+            evaluation.extend(cases + [response])
         if i % 3 == 2:
             anonymous_test.append(response)
             if i < len(counts):
@@ -233,8 +269,19 @@ def upstream_controls():
         upstream + "project",
         _IN_REPLAY,
     )
+    _stage(
+        "bind_clock",
+        planning + clock,
+        ["replay/clock.sha256"],
+        upstream + "run_clock_view",
+        "@tool @root > $@",
+    )
     # Keep the blinded replay and the custodian's archive in separate actions.
     for label, inputs in [
+        ("triage_training", training),
+        ("triage_autonomous", planning),
+        ("clock_panels", clock + [":bind_clock"]),
+        ("triage_expert", evaluation),
         ("diagnosis_rankings", anonymous_test),
         ("diagnosis_panels", expert_panels),
         ("diagnosis_archive", [":fetch_causrca"]),
@@ -273,3 +320,75 @@ def upstream_controls():
         },
         tags = ["manual", "benchmark"],
     )
+
+def path_replay():
+    """Expose only blinded histories to the proposer and grade topology separately."""
+    py_binary(
+        name = "path_project",
+        testonly = True,
+        srcs = ["network.py", "path_project.py"],
+        main = "path_project.py",
+        imports = ["../.."],
+        legacy_create_init = False,
+        deps = ["//benchmarks/science/rivers"],
+    )
+    _stage(
+        "project_path_windows",
+        [":fetch_rivers"],
+        ["replay/path-windows.jsonl"],
+        ":path_project",
+        "@tool $(location :fetch_rivers) > $@",
+    )
+    native.filegroup(
+        name = "path_inputs",
+        testonly = True,
+        srcs = [":project_path_windows"],
+        tags = ["manual"],
+        visibility = ["//benchmarks/science/causal_memory:__pkg__"],
+    )
+    py_test(
+        name = "path_reference",
+        size = "medium",
+        srcs = ["network.py", "path_reference.py"],
+        data = [":fetch_rivers"],
+        main = "path_reference.py",
+        imports = ["../.."],
+        legacy_create_init = False,
+        exec_properties = {
+            "test.container-image": LINUX_IMAGE,
+            "test.network": "off",
+            "test.workload-isolation-type": "firecracker",
+        },
+        tags = ["manual", "benchmark"],
+        deps = [
+            "//benchmarks/science:evidence",
+            "//benchmarks/science/rivers",
+        ],
+    )
+
+def transfer_replay():
+    """Only explicit role requests can open a historical transfer cut."""
+    py_binary(
+        name = "transfer_input",
+        testonly = True,
+        srcs = ["transfer_input.py"],
+        legacy_create_init = False,
+        deps = [":transfer_cut"],
+    )
+    for region in ("bav", "east"):
+        for role in ("current", "history", "reference"):
+            stem = "transfer_%s_%s" % (region, role)
+            _stage(
+                "project_" + stem,
+                [":fetch_rivers"],
+                ["replay/" + stem],
+                ":transfer_input",
+                "@tool $(location :fetch_rivers) %s %s > $@" % (region, role),
+            )
+            native.filegroup(
+                name = stem,
+                testonly = True,
+                srcs = [":project_" + stem],
+                tags = ["manual"],
+                visibility = ["//benchmarks/science/causal_memory:__pkg__"],
+            )

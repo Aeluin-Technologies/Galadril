@@ -1295,6 +1295,22 @@ pipeline_e2e_test(
 )
 
 pipeline_e2e_test(
+    name = "investigation_lineage_test",
+    src = "test_investigation_lineage.py",
+    vision_database = True,
+    tags = ["manual"],
+    deps = [
+        ":e2e_assertions",
+        ":e2e_clients",
+        ":gateway_scenario",
+        "//platform/amarth/src/amarth/knowledge",
+        "//platform/amarth/src/amarth/reassessment",
+        "@pip//anyio",
+        "@pip//psycopg",
+    ],
+)
+
+pipeline_e2e_test(
     name = "eskg_authority_test",
     src = "test_eskg_authority.py",
     vision_database = True,

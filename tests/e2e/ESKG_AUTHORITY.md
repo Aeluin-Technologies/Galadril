@@ -50,3 +50,32 @@ With 1,023 denials the page fails, while explicit top-one still returns A.
 The cap bounds rows, not their byte size. Exhaustion can affect availability.
 Separate sources and requests do not share a snapshot. These checks do not
 serialize revocation with publication across services.
+
+## A private Amarth result after an input changes
+
+Request `//tests/e2e:investigation_lineage_test` explicitly on a fresh
+BuildBuddy Docker executor. The test uses the same service fixture and
+the [active investigation contract](../../platform/amarth/src/amarth/knowledge/ACTIVE.md).
+All eight events are fixture-owned data. The reader is a member without
+tenant administration. A method check sees the terminal result only.
+The lineage check compares the expected dependencies with current
+Gateway event projections for this reader. The base, terms and answer
+have distinct event types. Optional answers are excluded from baseline
+and catalogue requests even if other rows disappear.
+
+| Change with terminal rights intact | Required observation |
+| --- | --- |
+| Remove access to an unrelated event | Identical result without a second purchase |
+| Remove access to the sensor source, its intermediate transformation, or the catalogue source separately | Only that input is absent. The whole retained trace is refused |
+| Restore each grant | The previous handle stays invalid. A new analysis recovers the original trace |
+| Correct the source while preserving its identifier and the terminal payload | A visible but changed digest invalidates the trace without buying another answer |
+
+The binary instrument has stipulated rates 1/4 and 3/4, equal prior masses
+and cost 1/100. A positive response must produce probability 3/4 on the
+second world. Four fresh analyses consume exactly four readings. The
+displayed probabilities are contract fixtures, without empirical calibration.
+The fixture declares the lineage. Direct SQL seeds and corrects events,
+while inspection uses authenticated Gateway requests. Both actions here
+are private to the same reader. No external transfer, journal publication,
+or distributed atomicity is exercised. A service error does not count
+as successful revocation.

@@ -8,6 +8,11 @@ abstained on all thirteen. This is a deliberately difficult set of ambiguous
 classes. It does not estimate a prevalence, a mean gain, calibration or the
 accuracy of a discovery provider.
 
+[Physical randomized follow-up](WIND_RESULTS.md) found that a fixed
+engineering prior and adaptive scheduling partly substitute for one
+another on a wind tunnel. The original protocol failed input validation.
+The separate 49-row design is descriptive and disabled outside tests.
+
 ## Source audit
 
 The trace below uses Galadril `2398658a3c62f3aa585ec6ce20f929e42edaac9f`.

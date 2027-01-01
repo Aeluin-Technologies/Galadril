@@ -237,3 +237,460 @@ py_test(
         "//benchmarks/science/causrca",
     ],
 )
+
+py_library(
+    name = "active",
+    testonly = True,
+    srcs = ["active.py"],
+    imports = ["../.."],
+    deps = [
+        ":investigation",
+        ":open_cases",
+        "//platform/amarth/src/amarth/knowledge",
+        "@pip//pydantic",
+    ],
+)
+
+py_library(
+    name = "active_grade",
+    testonly = True,
+    srcs = ["active_grade.py"],
+    deps = [":active"],
+)
+
+py_test(
+    name = "active_test",
+    size = "small",
+    srcs = ["active_test.py"],
+    deps = [":active", ":active_grade"],
+)
+
+py_binary(
+    name = "blind_active",
+    testonly = True,
+    srcs = ["active.py"],
+    main = "active.py",
+    imports = ["../.."],
+    deps = [
+        ":investigation",
+        ":open_cases",
+        "//platform/amarth/src/amarth/knowledge",
+        "@pip//pydantic",
+    ],
+)
+
+genrule(
+    name = "freeze_active",
+    testonly = True,
+    srcs = [":freeze_open_cases"],
+    outs = ["active.jsonl"],
+    cmd = """
+        set -eu
+        tool="$$PWD/$(location :blind_active)"
+        output="$$PWD/$@"
+        cd "$(RULEDIR)"
+        "$$tool" > "$$output"
+    """,
+    exec_properties = {
+        "container-image": LINUX_IMAGE,
+        "network": "off",
+        "workload-isolation-type": "firecracker",
+    },
+    tags = ["manual", "benchmark"],
+    tools = [":blind_active"],
+)
+
+py_test(
+    name = "active_replay",
+    size = "large",
+    srcs = ["active_replay.py", "open_replay.py"],
+    main = "active_replay.py",
+    data = [
+        ":freeze_active",
+        ":freeze_open_cases",
+        "//benchmarks/science/pilot:diagnosis_archive",
+    ],
+    exec_properties = {
+        "test.EstimatedMemory": "6GB",
+        "test.container-image": LINUX_IMAGE,
+        "test.network": "off",
+        "test.workload-isolation-type": "firecracker",
+    },
+    tags = ["manual", "benchmark"],
+    deps = [
+        ":active",
+        ":active_grade",
+        ":causrca_eval",
+        ":check_grades",
+        ":investigation",
+        ":open_cases",
+        ":open_inspection",
+        "//benchmarks/science:evidence",
+        "//benchmarks/science/causrca",
+    ],
+)
+
+py_library(
+    name = "sensitivity",
+    testonly = True,
+    srcs = ["sensitivity.py"],
+    imports = ["../.."],
+    deps = [
+        ":active",
+        "//benchmarks/science:evidence",
+        "//platform/amarth/src/amarth/knowledge",
+        "@pip//pydantic",
+    ],
+)
+
+py_test(
+    name = "sensitivity_test",
+    size = "small",
+    srcs = ["sensitivity_test.py"],
+    deps = [":active", ":sensitivity"],
+)
+
+py_test(
+    name = "support_audit",
+    size = "large",
+    srcs = ["sensitivity.py"],
+    main = "sensitivity.py",
+    data = [":freeze_active"],
+    exec_properties = {
+        "test.EstimatedMemory": "6GB",
+        "test.container-image": LINUX_IMAGE,
+        "test.network": "off",
+        "test.workload-isolation-type": "firecracker",
+    },
+    tags = ["manual", "benchmark"],
+    deps = [
+        ":active",
+        "//benchmarks/science:evidence",
+        "//platform/amarth/src/amarth/knowledge",
+        "@pip//pydantic",
+    ],
+)
+
+py_library(
+    name = "advice_graph",
+    testonly = True,
+    srcs = ["advice_graph.py"],
+    deps = [
+        ":investigation",
+        "//benchmarks/science/causrca",
+        "//platform/amarth/src/amarth/knowledge",
+    ],
+)
+
+py_test(
+    name = "advice_graph_test",
+    size = "small",
+    srcs = ["advice_graph_test.py"],
+    legacy_create_init = False,
+    deps = [
+        ":advice_graph",
+        ":investigation",
+        "//benchmarks/science/causal_memory:delivery",
+        "//benchmarks/science/causrca",
+    ],
+)
+
+py_library(
+    name = "triage_score",
+    testonly = True,
+    srcs = ["triage_score.py"],
+    deps = [":causrca_eval", "//platform/amarth/src/amarth/knowledge", "@pip//pydantic"],
+)
+
+py_test(
+    name = "triage_score_test",
+    size = "small",
+    srcs = ["triage_score_test.py"],
+    legacy_create_init = False,
+    deps = [":triage_score"],
+)
+
+py_test(
+    name = "triage_replay_test",
+    size = "small",
+    srcs = ["triage_replay_test.py"],
+    legacy_create_init = False,
+    deps = [":triage_plan", ":triage_replay_lib", ":triage_score"],
+)
+
+py_library(
+    name = "triage_plan",
+    testonly = True,
+    srcs = ["triage_plan.py"],
+    deps = [":causrca_eval", ":investigation", ":triage_score", "@pip//pydantic"],
+)
+
+py_library(
+    name = "triage_train",
+    testonly = True,
+    srcs = ["triage_train.py"],
+    deps = [
+        ":advice_graph",
+        ":causrca_eval",
+        ":triage_plan",
+        ":triage_score",
+        "//benchmarks/science/causal_memory:delivery",
+        "//benchmarks/science/causrca",
+    ],
+)
+
+py_library(
+    name = "triage_replay_lib",
+    testonly = True,
+    srcs = ["triage_replay.py"],
+    deps = [
+        ":causrca_eval",
+        ":triage_plan",
+        ":triage_score",
+        ":triage_train",
+        "//benchmarks/science:evidence",
+        "//benchmarks/science/causrca",
+        "//platform/amarth/src/amarth/knowledge",
+    ],
+)
+
+[
+    py_binary(
+        name = "run_" + module,
+        testonly = True,
+        srcs = [module + ".py"],
+        main = module + ".py",
+        legacy_create_init = False,
+        deps = [":" + module],
+    )
+    for module in ["triage_train", "triage_plan"]
+]
+
+genrule(
+    name = "train_advice",
+    testonly = True,
+    srcs = [
+        "//benchmarks/science/pilot:diagnosis_archive",
+        "//benchmarks/science/pilot:triage_training",
+    ],
+    outs = ["triage_fit.json"],
+    cmd = """
+        set -eu
+        test ! -e "$(BINDIR)/benchmarks/science/pilot/replay/batches/1.out"
+        $(location :run_triage_train) "$(BINDIR)/benchmarks/science/pilot/replay" > "$@"
+    """,
+    exec_properties = {
+        "container-image": LINUX_IMAGE,
+        "network": "off",
+        "workload-isolation-type": "firecracker",
+    },
+    tags = ["manual", "benchmark"],
+    tools = [":run_triage_train"],
+)
+
+genrule(
+    name = "pool_advice",
+    testonly = True,
+    srcs = ["//benchmarks/science/pilot:triage_autonomous"],
+    outs = ["triage_roster.txt"],
+    cmd = """
+        set -eu
+        $(location :run_triage_plan) "$(BINDIR)/benchmarks/science/pilot/replay/batches" > "$@"
+    """,
+    exec_properties = {
+        "container-image": LINUX_IMAGE,
+        "network": "off",
+        "workload-isolation-type": "firecracker",
+    },
+    tags = ["manual", "benchmark"],
+    tools = [":run_triage_plan"],
+)
+
+genrule(
+    name = "plan_advice",
+    testonly = True,
+    srcs = [
+        ":train_advice",
+        ":pool_advice",
+    ],
+    outs = ["triage_actions.txt"],
+    cmd = """
+        set -eu
+        test ! -e "$(BINDIR)/benchmarks/science/pilot/replay"
+        $(location :run_triage_plan) "$(location :pool_advice)" "$(location :train_advice)" > "$@"
+    """,
+    exec_properties = {
+        "container-image": LINUX_IMAGE,
+        "network": "off",
+        "workload-isolation-type": "firecracker",
+    },
+    tags = ["manual", "benchmark"],
+    tools = [":run_triage_plan"],
+)
+
+py_test(
+    name = "triage_replay",
+    size = "medium",
+    srcs = ["triage_replay.py"],
+    data = [
+        ":plan_advice",
+        ":train_advice",
+        "//benchmarks/science/pilot:diagnosis_archive",
+        "//benchmarks/science/pilot:triage_training",
+        "//benchmarks/science/pilot:triage_autonomous",
+        "//benchmarks/science/pilot:triage_expert",
+    ],
+    exec_properties = {
+        "test.EstimatedMemory": "6GB",
+        "test.container-image": LINUX_IMAGE,
+        "test.network": "off",
+        "test.workload-isolation-type": "firecracker",
+    },
+    legacy_create_init = False,
+    tags = ["manual", "benchmark"],
+    deps = [":triage_replay_lib"],
+)
+
+py_library(
+    name = "opportunity",
+    testonly = True,
+    srcs = ["opportunity.py", "opportunity_oracle.py"],
+    deps = [":triage_score", "//platform/amarth/src/amarth/knowledge"],
+)
+
+py_test(
+    name = "opportunity_test",
+    size = "small",
+    srcs = ["opportunity_test.py"],
+    legacy_create_init = False,
+    deps = [
+        ":opportunity",
+        ":opportunity_lib",
+        ":triage_plan",
+        ":triage_replay_lib",
+        ":triage_score",
+        ":triage_train",
+        "//benchmarks/science/causrca",
+    ],
+)
+
+py_test(
+    name = "triage_opportunity",
+    size = "medium",
+    srcs = ["triage_opportunity.py"],
+    data = [
+        ":plan_advice",
+        ":train_advice",
+        "//benchmarks/science/pilot:diagnosis_archive",
+        "//benchmarks/science/pilot:triage_training",
+        "//benchmarks/science/pilot:triage_autonomous",
+        "//benchmarks/science/pilot:triage_expert",
+    ],
+    exec_properties = {
+        "test.EstimatedMemory": "6GB",
+        "test.container-image": LINUX_IMAGE,
+        "test.network": "off",
+        "test.workload-isolation-type": "firecracker",
+    },
+    legacy_create_init = False,
+    tags = ["manual", "benchmark"],
+    deps = [":opportunity_lib"],
+)
+
+py_library(
+    name = "opportunity_lib",
+    testonly = True,
+    srcs = ["triage_opportunity.py"],
+    deps = [
+        ":causrca_eval",
+        ":investigation",
+        ":opportunity",
+        ":triage_plan",
+        ":triage_replay_lib",
+        ":triage_score",
+        ":triage_train",
+        "//benchmarks/science:evidence",
+    ],
+)
+
+py_test(
+    name = "clock_view_test",
+    size = "small",
+    srcs = ["clock_view_test.py"],
+    legacy_create_init = False,
+    deps = [":clock_view"],
+)
+
+py_library(
+    name = "clock_view",
+    testonly = True,
+    srcs = ["clock_oracle.py", "clock_view.py"],
+    deps = [
+        ":causrca_eval",
+        ":triage_plan",
+        "//benchmarks/science:files",
+        "//benchmarks/science/causrca",
+        "//platform/amarth/src/amarth/knowledge",
+    ],
+)
+
+py_binary(
+    name = "run_clock_view",
+    testonly = True,
+    srcs = ["clock_view.py"],
+    main = "clock_view.py",
+    legacy_create_init = False,
+    visibility = ["//benchmarks/science/pilot:__pkg__"],
+    deps = [":clock_view"],
+)
+
+py_test(
+    name = "clock_score_test",
+    size = "small",
+    srcs = ["clock_score_test.py"],
+    legacy_create_init = False,
+    deps = [":clock_score", ":clock_view", "//platform/amarth/src/amarth/knowledge"],
+)
+
+py_library(
+    name = "clock_score",
+    testonly = True,
+    srcs = ["clock_score.py"],
+    deps = [":clock_view", ":triage_replay_lib", ":triage_score"],
+)
+
+py_test(
+    name = "clock_replay",
+    size = "medium",
+    srcs = ["clock_replay.py"],
+    data = [
+        ":plan_advice",
+        ":train_advice",
+        "//benchmarks/science/pilot:clock_panels",
+        "//benchmarks/science/pilot:diagnosis_archive",
+        "//benchmarks/science/pilot:triage_training",
+        "//benchmarks/science/pilot:triage_autonomous",
+        "//benchmarks/science/pilot:triage_expert",
+    ],
+    exec_properties = {
+        "test.EstimatedMemory": "6GB",
+        "test.container-image": LINUX_IMAGE,
+        "test.network": "off",
+        "test.workload-isolation-type": "firecracker",
+    },
+    legacy_create_init = False,
+    tags = ["manual", "benchmark"],
+    deps = [
+        ":advice_graph",
+        ":causrca_eval",
+        ":clock_score",
+        ":clock_view",
+        ":investigation",
+        ":triage_plan",
+        ":triage_replay_lib",
+        ":triage_score",
+        ":triage_train",
+        "//benchmarks/science:evidence",
+        "//benchmarks/science/causal_memory:delivery",
+    ],
+)

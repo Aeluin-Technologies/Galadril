@@ -16,7 +16,8 @@ from science.causrca_eval.runner import SYSTEMS, project_prefix
 from science.evidence import publish
 
 
-def _verify(source: Path, frozen: bytes) -> list[tuple[Recording, Trial]]:
+def verify(source: Path, frozen: bytes) -> list[tuple[Recording, Trial]]:
+    """Rebuild the entire ordered challenge from raw inputs before opening labels."""
     inventory = recordings(source)
     graph = tuple((e.source, e.target) for e in expert_edges(source, "full"))
     trials: list[tuple[Recording, Trial]] = []
@@ -82,7 +83,7 @@ def main() -> None:
     root = Path("benchmarks/science")
     source = (root / "pilot/replay/machine.zip").resolve(strict=True)
     frozen = (root / "causrca_eval/open_cases.jsonl").read_bytes()
-    trials = _verify(source, frozen)
+    trials = verify(source, frozen)
     publish("open_cases.jsonl", frozen)
     totals: dict[str, Counter[str]] = {}
     ledger: list[str] = []

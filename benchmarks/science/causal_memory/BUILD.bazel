@@ -1,4 +1,5 @@
-load("@rules_python//python:defs.bzl", "py_library", "py_test")
+load("@rules_python//python:defs.bzl", "py_binary", "py_library", "py_test")
+load("//benchmarks/eskg:worker.bzl", "LINUX_IMAGE")
 
 py_library(
     name = "delivery",
@@ -6,6 +7,7 @@ py_library(
     srcs = ["delivery.py"],
     data = ["//benchmarks/science/causal_memory/peer:peer"],
     imports = ["../.."],
+    visibility = ["//benchmarks/science/causrca_eval:__pkg__"],
 )
 
 py_test(
@@ -82,4 +84,323 @@ py_test(
         "//platform/amarth/src/amarth/knowledge",
         "@pip//pydantic",
     ],
+)
+
+py_library(
+    name = "noisy",
+    testonly = True,
+    srcs = ["noisy.py"],
+    imports = ["../.."],
+    deps = ["//platform/amarth/src/amarth/knowledge"],
+)
+
+py_test(
+    name = "noisy_test",
+    size = "medium",
+    srcs = ["noisy_test.py"],
+    legacy_create_init = False,
+    deps = [":noisy", "//benchmarks/science:evidence"],
+)
+
+py_library(
+    name = "score_noisy",
+    testonly = True,
+    srcs = ["score_noisy.py"],
+    imports = ["../.."],
+)
+
+py_test(
+    name = "score_noisy_test",
+    size = "medium",
+    srcs = ["score_noisy_test.py"],
+    legacy_create_init = False,
+    deps = [":score_noisy"],
+)
+
+py_library(
+    name = "path_review",
+    testonly = True,
+    srcs = ["path_review.py"],
+    imports = ["../.."],
+    deps = [":delivery", "//platform/amarth/src/amarth/knowledge"],
+)
+
+py_test(
+    name = "path_review_test",
+    size = "medium",
+    srcs = ["path_review_test.py", "path_score.py"],
+    main = "path_review_test.py",
+    imports = ["../.."],
+    legacy_create_init = False,
+    deps = [":path_review", ":score_noisy"],
+)
+
+py_test(
+    name = "path_forecast",
+    size = "large",
+    srcs = ["path_forecast.py"],
+    data = ["//benchmarks/science/pilot:path_inputs"],
+    env = {"OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1"},
+    exec_properties = {
+        "test.container-image": LINUX_IMAGE,
+        "test.network": "off",
+        "test.workload-isolation-type": "firecracker",
+    },
+    legacy_create_init = False,
+    tags = ["manual", "benchmark"],
+    deps = [
+        ":noisy",
+        ":path_review",
+        "//benchmarks/science:contracts",
+        "//benchmarks/science/engine",
+        "//benchmarks/science:evidence",
+        "@pip//pydantic",
+    ],
+)
+
+py_library(
+    name = "transfer_record",
+    testonly = True,
+    srcs = ["transfer_record.py"],
+    imports = ["../.."],
+    deps = [":delivery", "//platform/amarth/src/amarth/knowledge"],
+)
+
+py_test(
+    name = "transfer_record_test",
+    size = "medium",
+    srcs = ["transfer_record_test.py"],
+    legacy_create_init = False,
+    deps = [":delivery", ":transfer_record"],
+)
+
+py_library(
+    name = "transfer",
+    testonly = True,
+    srcs = ["transfer.py"],
+    imports = ["../.."],
+    deps = ["//platform/amarth/src/amarth/knowledge"],
+)
+
+py_test(
+    name = "transfer_test",
+    size = "small",
+    srcs = ["transfer_test.py"],
+    legacy_create_init = False,
+    deps = [":transfer"],
+)
+
+[
+    py_test(
+        name = "transfer_" + job,
+        size = "large",
+        srcs = ["transfer_replay.py"],
+        main = "transfer_replay.py",
+        data = ["//benchmarks/science/pilot:transfer_" + role for role in roles],
+        env = {
+            "OMP_NUM_THREADS": "1",
+            "OPENBLAS_NUM_THREADS": "1",
+            "TRANSFER_JOB": job,
+        },
+        exec_properties = {
+            "test.EstimatedMemory": "6GB",
+            "test.container-image": LINUX_IMAGE,
+            "test.network": "off",
+            "test.workload-isolation-type": "firecracker",
+        },
+        legacy_create_init = False,
+        tags = ["manual", "benchmark"],
+        deps = [
+            ":transfer",
+            ":transfer_record",
+            "//benchmarks/science:contracts",
+            "//benchmarks/science/engine",
+            "//benchmarks/science:evidence",
+            "@pip//pydantic",
+        ],
+    )
+    for job, roles in {
+        "train": ["bav_current", "bav_history", "bav_reference"],
+        "current": ["east_current"],
+        "history": ["east_history"],
+        "reference": ["east_reference"],
+    }.items()
+]
+
+py_test(
+    name = "transfer_score_test",
+    size = "small",
+    srcs = ["transfer_score.py", "transfer_score_test.py"],
+    main = "transfer_score_test.py",
+    imports = ["../.."],
+    legacy_create_init = False,
+)
+
+py_test(
+    name = "pair_test",
+    size = "medium",
+    srcs = ["cases.py", "pair_test.py"],
+    main = "pair_test.py",
+    imports = ["../.."],
+    legacy_create_init = False,
+    deps = [
+        ":delivery",
+        ":noisy",
+        "//platform/amarth/src/amarth/knowledge",
+        "//platform/amarth/src/amarth/reassessment",
+    ],
+)
+
+py_test(
+    name = "pair_table",
+    size = "large",
+    srcs = ["pair_table.py"],
+    exec_properties = {
+        "test.container-image": LINUX_IMAGE,
+        "test.network": "off",
+        "test.workload-isolation-type": "firecracker",
+    },
+    legacy_create_init = False,
+    tags = ["manual", "benchmark"],
+    deps = [":noisy", "//benchmarks/science:evidence"],
+)
+
+py_library(
+    name = "wind_prior",
+    testonly = True,
+    srcs = ["wind_prior.py"],
+    imports = ["../.."],
+    deps = [":delivery", "//platform/amarth/src/amarth/knowledge"],
+)
+
+py_library(
+    name = "wind_input",
+    testonly = True,
+    srcs = ["wind_input.py"],
+    imports = ["../.."],
+    deps = [":wind_prior"],
+)
+
+py_library(
+    name = "wind_oracle",
+    testonly = True,
+    srcs = ["wind_oracle.py"],
+    imports = ["../.."],
+)
+
+[
+    py_test(
+        name = "wind_" + component + "_test",
+        size = "small",
+        srcs = ["wind_" + component + "_test.py"],
+        legacy_create_init = False,
+        deps = dependencies,
+    )
+    for component, dependencies in {
+        "input": [":wind_input", ":wind_prior"],
+        "oracle": [":wind_oracle"],
+        "prior": [":wind_prior", ":delivery"],
+    }.items()
+]
+
+py_binary(
+    name = "wind_fetch",
+    testonly = True,
+    srcs = ["wind_fetch.py"],
+    legacy_create_init = False,
+    tags = ["manual"],
+    deps = ["@pip//httpx"],
+)
+
+genrule(
+    name = "wind_release",
+    testonly = True,
+    outs = ["wind.zip"],
+    cmd = "$(location :wind_fetch) > $@",
+    exec_properties = {
+        "container-image": LINUX_IMAGE,
+        "network": "external",
+        "workload-isolation-type": "firecracker",
+    },
+    tags = ["manual", "benchmark", "requires-network"],
+    tools = [":wind_fetch"],
+)
+
+py_library(
+    name = "wind_replay",
+    testonly = True,
+    srcs = ["wind_replay.py"],
+    imports = ["../.."],
+    deps = [
+        ":wind_input",
+        ":wind_oracle",
+        ":wind_prior",
+        "//benchmarks/science:evidence",
+        "//platform/amarth/src/amarth/knowledge",
+        "@pip//pydantic",
+    ],
+)
+
+py_test(
+    name = "wind_replay_test",
+    size = "small",
+    srcs = ["wind_replay_test.py"],
+    legacy_create_init = False,
+    deps = [":wind_input", ":wind_replay", "//platform/amarth/src/amarth/knowledge"],
+)
+
+py_test(
+    name = "wind_study",
+    size = "large",
+    srcs = ["wind_replay.py"],
+    main = "wind_replay.py",
+    data = [":wind_release"],
+    exec_properties = {
+        "test.container-image": LINUX_IMAGE,
+        "test.network": "off",
+        "test.workload-isolation-type": "firecracker",
+    },
+    legacy_create_init = False,
+    tags = ["manual", "benchmark"],
+    deps = [":wind_replay"],
+)
+
+py_test(
+    name = "wind_integrity_test",
+    size = "small",
+    srcs = ["wind_integrity_test.py"],
+    legacy_create_init = False,
+    deps = [":wind_input"],
+)
+
+py_test(
+    name = "wind_integrity",
+    size = "large",
+    srcs = ["wind_integrity.py"],
+    data = [":wind_release"],
+    exec_properties = {
+        "test.EstimatedMemory": "6GB",
+        "test.container-image": LINUX_IMAGE,
+        "test.network": "off",
+        "test.workload-isolation-type": "firecracker",
+    },
+    legacy_create_init = False,
+    tags = ["manual", "benchmark"],
+    deps = [":wind_input"],
+)
+
+py_test(
+    name = "wind_descriptive",
+    size = "large",
+    srcs = ["wind_descriptive.py"],
+    data = [":wind_release"],
+    exec_properties = {
+        "test.EstimatedMemory": "6GB",
+        "test.container-image": LINUX_IMAGE,
+        "test.network": "off",
+        "test.workload-isolation-type": "firecracker",
+    },
+    legacy_create_init = False,
+    tags = ["manual", "benchmark"],
+    deps = [":wind_replay"],
 )
