@@ -486,32 +486,19 @@ impl Session<'_> {
                     );
                     self.admit(edge, InstanceOperation::Read).await
                 });
-                for (edge, validated) in
-                    batch.iter().zip(try_join_all(checks).await?)
-                {
+                let validated = try_join_all(checks).await?;
+                for record in &validated {
                     ensure!(
-                        validated
+                        record
                             .references
                             .iter()
                             .any(|link| link.instance_id == root),
                         "Disconnected relation"
                     );
-                    let targets = self
-                        .checked_endpoints(
-                            edge,
-                            &validated,
-                            InstanceOperation::Read,
-                            &[],
-                            &projection.rows,
-                            PROJECTION_BATCH,
-                        )
-                        .await?;
-                    if targets.len() >= usize::from(projection.remaining()) {
-                        continue;
-                    }
-                    projection.include(self, targets, operation).await?;
-                    projection.insert(edge.clone())?;
                 }
+                projection
+                    .extend_edges(self, batch, &validated, operation)
+                    .await?;
             }
         }
         // Reject mixed revisions, deletions and revocations during traversal.
@@ -564,6 +551,68 @@ impl Projection {
             "Invalid graph member"
         );
         self.rows.push(row);
+        Ok(())
+    }
+
+    /// Parallelize only independent edges. Shared endpoints must see every
+    /// preceding insertion, including capacity skips and duplicate checks.
+    async fn extend_edges(
+        &mut self,
+        session: &Session<'_>,
+        batch: &[Instance],
+        validated: &[Validated],
+        operation: InstanceOperation,
+    ) -> Result<()> {
+        ensure!(
+            batch.len() == validated.len() && batch.len() <= PROJECTION_BATCH,
+            "Invalid edge batch"
+        );
+        let mut pending = BTreeSet::new();
+        let disjoint = batch.len() > 1 &&
+            validated.iter().all(|record| {
+                record.references.iter().all(|link| {
+                    self.ids.contains(&link.instance_id) ||
+                        (!batch.iter().any(|edge| {
+                            edge.instance_id == link.instance_id
+                        }) && pending.insert(&link.instance_id))
+                })
+            });
+        let mut prefetched = if disjoint {
+            let reads = batch.iter().zip(validated).map(|(edge, record)| {
+                session.checked_endpoints(
+                    edge,
+                    record,
+                    InstanceOperation::Read,
+                    &[],
+                    &self.rows,
+                    1,
+                )
+            });
+            try_join_all(reads).await?.into_iter()
+        } else {
+            Vec::new().into_iter()
+        };
+        for (edge, record) in batch.iter().zip(validated) {
+            let targets = match prefetched.next() {
+                Some(checked) => checked,
+                None => {
+                    session
+                        .checked_endpoints(
+                            edge,
+                            record,
+                            InstanceOperation::Read,
+                            &[],
+                            &self.rows,
+                            PROJECTION_BATCH,
+                        )
+                        .await?
+                },
+            };
+            if targets.len() < usize::from(self.remaining()) {
+                self.include(session, targets, operation).await?;
+                self.insert(edge.clone())?;
+            }
+        }
         Ok(())
     }
 

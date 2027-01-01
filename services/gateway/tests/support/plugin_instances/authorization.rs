@@ -695,3 +695,105 @@ async fn endpoint_batches_share_the_document_limit() -> Result<()> {
     assert_eq!(store.document_peak.load(Ordering::SeqCst), 4);
     Ok(())
 }
+
+#[tokio::test]
+async fn disjoint_edges_overlap_without_changing_the_order_or_budget()
+-> Result<()> {
+    let installation = install();
+    let root = item(&installation);
+    let mut rows = vec![root.clone()];
+    for id in 1..=4 {
+        let mut target = item(&installation);
+        target.body.documents.push(format!("{id:032x}"));
+        let mut edge = item(&installation);
+        edge.definition.kind = "relation".into();
+        edge.definition.symbol = "Link".into();
+        edge.body.roles.insert(
+            "participants".into(),
+            vec![root.instance_id.clone(), target.instance_id.clone()],
+        );
+        rows.extend([target, edge]);
+    }
+    let context = QueryContext::default();
+    let user = actor(&context);
+    for capacity in 1..=9_u8 {
+        let (api, store) = service(rows.clone(), capacity, None);
+        let view = api
+            .model_context(&user, &installation, &root.instance_id)
+            .await?;
+        let expected = 1 + 2 * usize::from((capacity - 1) / 2);
+        let members = view
+            .get("instances")
+            .and_then(Value::as_array)
+            .context("No context")?;
+        assert_eq!(members.len(), expected);
+        for (node, row) in members.iter().zip(&rows) {
+            assert_eq!(
+                node.get("instance_id").and_then(Value::as_str),
+                Some(row.instance_id.as_str())
+            );
+        }
+        let candidates = usize::from(capacity - 1).min(4);
+        assert_eq!(
+            store.document_reads.load(Ordering::SeqCst),
+            candidates + expected / 2
+        );
+        assert_eq!(store.document_peak.load(Ordering::SeqCst), candidates);
+    }
+    let (api, store) = service(rows, 9, None);
+    store.deny_document_at.store(5, Ordering::SeqCst);
+    ensure!(
+        api.model_context(&user, &installation, &root.instance_id)
+            .await
+            .is_err()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn shared_endpoints_retain_each_edge_and_reject_a_changed_head()
+-> Result<()> {
+    let installation = install();
+    let root = item(&installation);
+    let mut shared = item(&installation);
+    shared.body.documents.push("a".repeat(32));
+    let mut rows = vec![root.clone(), shared.clone()];
+    for _ in 0..4 {
+        let mut edge = item(&installation);
+        edge.definition.kind = "relation".into();
+        edge.definition.symbol = "Link".into();
+        edge.body.roles.insert(
+            "participants".into(),
+            vec![root.instance_id.clone(), shared.instance_id.clone()],
+        );
+        rows.push(edge);
+    }
+    let context = QueryContext::default();
+    let user = actor(&context);
+    let (api, store) = service(rows.clone(), 6, None);
+    let view = api
+        .model_context(&user, &installation, &root.instance_id)
+        .await?;
+    let members = view
+        .get("instances")
+        .and_then(Value::as_array)
+        .context("No context")?;
+    assert_eq!(members.len(), rows.len());
+    for (node, row) in members.iter().zip(&rows) {
+        assert_eq!(
+            node.get("instance_id").and_then(Value::as_str),
+            Some(row.instance_id.as_str())
+        );
+    }
+    assert_eq!(store.document_reads.load(Ordering::SeqCst), 2);
+    store
+        .change_on_reload
+        .set(shared.instance_id)
+        .map_err(|_| anyhow::anyhow!("Already changing"))?;
+    ensure!(
+        api.model_context(&user, &installation, &root.instance_id)
+            .await
+            .is_err()
+    );
+    Ok(())
+}
