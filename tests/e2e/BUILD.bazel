@@ -1508,7 +1508,13 @@ pipeline_e2e_test(
     name = "procedural_receipts_test",
     src = "test_procedural_receipts.py",
     scribe = True,
+    environment = {"GALADRIL_PLUGIN_ALLOWLIST": "law,contentieux_administratif,utils"},
     deps = [
+        "//machine-learning/scribe/python/galadril_scribe",
+        "//platform/plugin_runtime",
+        "//platform/plugin_runtime:instances",
+        "@pip//pydantic",
+        "@pip//pydantic_ai_slim",
         ":business_journey",
         ":e2e_assertions",
         ":pengolo_support",

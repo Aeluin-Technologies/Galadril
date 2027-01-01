@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+from collections.abc import AsyncIterator
 from dataclasses import replace
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -13,9 +14,9 @@ import pytest
 from business_persistence import Writer, open_case
 from business_submission import Owner
 from clients import UPLOADER_ID, gateway_tls_context
+from galadril_plugin_runtime import PluginRegistry
 from galadril_plugin_runtime.instances import InstanceRejected
 from galadril_plugin_sdk.instances import InstanceSearch
-from galadril_plugin_sdk.scribe import Question, TaskResult, TaskSpec
 from galadril_plugins.contentieux_administratif.litigation.calendar import (
     Kind,
     Notice,
@@ -44,15 +45,32 @@ from galadril_plugins.contentieux_administratif.litigation.reminders import (
     Delivery,
     Preferences,
 )
-from galadril_plugins.contentieux_administratif.litigation.tools import tools
+from galadril_plugins.contentieux_administratif.litigation.tools import Cabinet
 from galadril_plugins.contentieux_administratif.pleadings import (
     Selection,
     prepare_pleading,
 )
+from galadril_scribe.agents import NativeAgentBinding
+from galadril_scribe.builtin import SecretPolicy
+from galadril_scribe.contracts import RunRequest
+from galadril_scribe.dependencies import Dependencies
+from galadril_scribe.media import StorageMedia
+from galadril_scribe.teams import TeamRegistry, WorkflowSkill
+from galadril_scribe.workflow_execution import WorkflowExecutor
+from galadril_scribe.workflows import TaskGraph
 from gateway_scenario import gateway_scenario
 from gateway_scenario import require_nonempty_string_field as string
 from official_applications import ApplicationSession, install, official_catalog
 from pengolo_library import execute_pengolo_object_mutation, upload_pengolo_file
+from pydantic import JsonValue, SecretStr
+from pydantic_ai import Agent
+from pydantic_ai.messages import (
+    ModelMessage,
+    UserPromptPart,
+)
+from pydantic_ai.models.function import AgentInfo, FunctionModel
+from pydantic_ai.toolsets import FunctionToolset
+from pydantic_ai.usage import RunUsage, UsageLimits
 
 from tests.e2e.law_document.pdf_test import compile_pleading, court_copy_text
 
@@ -61,23 +79,44 @@ _PRIVATE = "RESERVE913"
 
 
 class _Review:
-    """Only the specialists are scripted. No model or procedural advice is being graded."""
+    """Supply synthetic answers at the provider boundary and record actual calls."""
 
     def __init__(self) -> None:
-        self.results: dict[str, TaskResult] = {}
-        self.waiting: dict[str, float] = {}
         self.roles: list[str] = []
 
-    async def run(self, spec: TaskSpec) -> TaskResult:
-        self.roles.append(spec.role)
+    async def model(
+        self, messages: list[ModelMessage], info: AgentInfo
+    ) -> AsyncIterator[str]:
+        mission = info.instructions or ""
+        role = mission.partition("Task role: ")[2].split("\n")[0]
+        self.roles.append(role)
+        assert (
+            "# Suivre l’instance pour la partie représentée" in mission
+        ) == (role == "suivi-instance")
+        assert "read_skill_reference" in {
+            tool.name for tool in info.function_tools
+        }
+        prompt = "\n".join(
+            part.content
+            if isinstance(part.content, str)
+            else "\n".join(
+                value for value in part.content if isinstance(value, str)
+            )
+            for message in messages
+            for part in message.parts
+            if isinstance(part, UserPromptPart)
+        )
+        if role == "procedure":
+            assert _PRIVATE not in prompt and _PROPOSAL not in prompt
+        yield await self.answer(role, prompt)
+
+    async def answer(self, role: str, prompt: str) -> str:
         advice = None
-        if spec.role == "suivi-instance":
-            if _PROPOSAL in spec.prompt:
-                assert (
-                    "2026-01-24" in spec.prompt and "2026-01-28" in spec.prompt
-                )
+        if role == "suivi-instance":
+            if _PROPOSAL in prompt:
+                assert "2026-01-24" in prompt and "2026-01-28" in prompt
             else:
-                assert "2026-02-10" in spec.prompt
+                assert "2026-02-10" in prompt
             advice = Advice(
                 merits="Discutés",
                 evidence=_PRIVATE,
@@ -109,24 +148,86 @@ class _Review:
                 ),
             ),
             "procedure": Acknowledgment(impact="Préparer la réponse"),
-        }[spec.role]
-        result = TaskResult(id=spec.id, content=answer.model_dump_json())
-        self.results[spec.id] = result
-        return result
+        }[role]
+        return answer.model_dump_json()
 
-    async def run_many(
-        self, specs: tuple[TaskSpec, ...]
-    ) -> tuple[TaskResult, ...]:
-        raise AssertionError("Unexpected group")
 
-    async def investigate(
-        self,
-        questions: tuple[Question, ...],
-        workers: dict[str, tuple[str, ...]],
-        *,
-        coordinator_calls: int = 0,
-    ) -> tuple[TaskResult, ...]:
-        raise AssertionError("Unexpected delegation")
+class _Session:
+    """Use installed skills and native Scribe checkpoints inside this test only."""
+
+    def __init__(self, http: httpx.AsyncClient) -> None:
+        self.http = http
+        self.registry = PluginRegistry.discover()
+        (factory,) = (
+            load
+            for capability, load in self.registry.toolsets()
+            if capability.id == "contentieux_administratif.algorithm.dossier"
+        )
+        driver = factory()
+        assert isinstance(driver, Cabinet)
+        self.cabinet = driver
+        self.teams = TeamRegistry(
+            (),
+            tuple(
+                WorkflowSkill(
+                    capability=skill.capability,
+                    instructions=skill.instructions,
+                    primary=skill.primary,
+                )
+                for skill in self.registry.skills()
+            ),
+        )
+        self.state: dict[str, JsonValue] = {}
+        self.request = RunRequest(
+            prompt="Examiner le nouvel acte reçu dans le dossier.",
+            execution_mode="research",
+            capability=SecretStr(uuid4().hex + uuid4().hex),
+            tool_ids=(
+                "contentieux_administratif.algorithm.dossier",
+                "contentieux_administratif.mcp.research",
+            ),
+            execution_context="contentieux_administratif.administratif",
+        )
+
+    async def storage(self, key: str, value: JsonValue | None) -> JsonValue:
+        if value is None:
+            return self.state.get(key)
+        self.state[key] = value
+        return True
+
+    async def emit(self, activity: str) -> None:
+        assert _PRIVATE not in activity and _PROPOSAL not in activity
+
+    def resume(self, review: _Review) -> TaskGraph:
+        """Reopen from serialized tasks without sharing in-memory task results."""
+        grant = self.request.capability.get_secret_value()
+        executor = WorkflowExecutor(
+            parent=Dependencies(
+                self.http, "", grant, None, StorageMedia(self.http)
+            ),
+            request=self.request,
+            workflow=self.cabinet,
+            teams=self.teams,
+            catalog=self.registry.catalog,
+            policy=SecretPolicy((grant,)),
+            team_id="user.team.cabinet",
+            agent=NativeAgentBinding(
+                Agent[Dependencies, str](deps_type=Dependencies)
+            ),
+            model=FunctionModel(stream_function=review.model),
+            model_settings={},
+            base_tools=FunctionToolset(),
+            emit=self.emit,
+            storage=self.storage,
+        )
+        return TaskGraph(
+            executor,
+            self.storage,
+            RunUsage(),
+            UsageLimits(
+                request_limit=64, total_tokens_limit=500000, tool_calls_limit=16
+            ),
+        )
 
 
 async def _exercise(
@@ -183,9 +284,71 @@ async def _exercise(
         documents=(document,),
     )
     writer = Writer(app, [])
-    graph = _Review()
-    cabinet = tools()
+    session = _Session(http)
+    cabinet = session.cabinet
+
+    async def interrupt(after: str, expected: list[str]) -> None:
+        """Withdraw the triggering GOL grant while one specialist is active."""
+
+        class Interrupt(_Review):
+            async def answer(self, role: str, prompt: str) -> str:
+                result = await super().answer(role, prompt)
+                if role == after:
+                    (trigger,) = (
+                        row
+                        for row in writer.saved
+                        if row.definition.symbol == "TimelineEntry"
+                    )
+                    grant = replace(
+                        app.grant(trigger, "readers"), relation="writers"
+                    )
+                    revision = await app.scenario.spicedb.delete_fenced(grant)
+                    assert not await app.scenario.spicedb.allowed_since(
+                        resource_type="gol_resource",
+                        resource_id=grant.resource_id,
+                        permission="read",
+                        user_id=UPLOADER_ID,
+                        minimum_revision=revision,
+                    )
+                return result
+
+        interrupted = Interrupt()
+        with pytest.raises(InstanceRejected):
+            await cabinet.accept(
+                session.resume(interrupted), app.store, writer, scope, item, now
+            )
+        assert interrupted.roles == expected
+        assert not any(
+            row.definition.symbol == "Position" for row in writer.saved
+        )
+        (trigger,) = (
+            row
+            for row in writer.saved
+            if row.definition.symbol == "TimelineEntry"
+        )
+        with pytest.raises(InstanceRejected):
+            await app.store.get(trigger.instance_id)
+        await app.scenario.spicedb.touch(
+            replace(app.grant(trigger, "readers"), relation="writers")
+        )
+        assert await app.store.get(trigger.instance_id) == trigger
+        print(
+            f"E2E stage: interrupted after {after} without downstream delivery",
+            flush=True,
+        )
+
+    await interrupt("suivi-instance", ["suivi-instance"])
+    await interrupt("coordination", ["coordination"])
+    reviewer = _Review()
+    graph = session.resume(reviewer)
     first = await cabinet.accept(graph, app.store, writer, scope, item, now)
+    for symbol in (
+        "TimelineEntry",
+        "CaseTimeline",
+        "CaseDeadlines",
+        "Position",
+    ):
+        assert sum(row.definition.symbol == symbol for row in writer.saved) == 1
     writes = len(writer.saved)
     fresh = app.app.client(
         http,
@@ -196,7 +359,15 @@ async def _exercise(
     )
     assert await cabinet.accept(graph, fresh, writer, scope, item, now) == first
     assert len(writer.saved) == writes
-    assert graph.roles == ["suivi-instance", "coordination", "procedure"]
+    assert reviewer.roles == ["procedure"]
+    assert len(graph.results) == 3
+    assert graph.spent.requests == 1
+    assert graph.recovered.requests == 2
+    assert graph.usage.requests == 3
+    print(
+        "E2E stage: resumed two Scribe checkpoints and invoked only the pending specialist",
+        flush=True,
+    )
     keys = (first.instance_id,)
     history = await cabinet.restore_history(fresh, scope, keys, now)
     (event,) = history
@@ -334,7 +505,12 @@ async def _exercise(
             await cabinet.reminders(fresh, scope, revised, later, prefs)
         with pytest.raises((InstanceRejected, ValueError)):
             await prepare_pleading(fresh, amended)
-        assert len(graph.roles) == 6
+        assert reviewer.roles == [
+            "procedure",
+            "suivi-instance",
+            "coordination",
+            "procedure",
+        ]
         print(
             "E2E stage: revoked receipt blocks reminders and reprojection",
             flush=True,
