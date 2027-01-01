@@ -91,3 +91,39 @@ analysis such as [Jaber et al.](https://proceedings.mlr.press/v97/jaber19a.html)
 Cross-domain use requires explicit [transport assumptions](https://proceedings.mlr.press/v31/bareinboim13a.html).
 Neither is inferred from agreement. These are mathematical checks and
 executable finite tests, without a machine-checked proof of this Python code.
+
+## Optional two-inspection planning
+
+`TwoStep` binds a scope and autonomous evidence digest to a loss. It
+requires point likelihoods for each retained offer. A point likelihood
+can describe a fallible report. It does not certify the reliability of
+that report. Missing bands and non-point intervals make the offer
+ineligible. Malformed supplied calibrations fail validation. This mode
+cannot be combined with the separate sensitivity profile. Without an
+explicit request the original policy remains unchanged.
+
+For target probabilities p, use either R(p) = 1 − Σ pᵢ² (summed Brier)
+or R(p) = min(1 − max pᵢ, a) (unit error and abstention price a).
+Use the same units for the tariff and the chosen risk. The trace exposes
+probabilities. The decision benchmark abstains at equality. With h
+accepted answers and d = 2 − |h|, minimize remaining loss by
+
+    V₀(h) = R(p(h))
+    Vd(h) = min(R(p(h)), min_j [price(j) + Σ_y P(y|h,j) Vd−1(h,j,y)]).
+
+Only positive-mass branches enter the sum. Each feasible continuation
+fits its own remaining credit and lineage exclusions. For a fixed first
+reading the two branches can be optimized separately because exactly one
+will be taken. Induction therefore gives the same minimum as enumerating
+every feasible tree under this model. Prefer stopping at equal loss, then
+fewer expected readings, then sorted keys. A zero standalone gain does
+not rule out a useful pair. The full prefix counts toward the limit.
+Recheck authority at each transfer and replan from the realized answer.
+A stored branch prediction grants no permission.
+
+The kernel bounds WQ² at 65,536 on the admitted point menu. This bounds
+the likelihood work in rational operations. It does not bound bit cost,
+remote latency or world generation. Revocation can prevent a planned
+purchase. A misspecified support, correlated errors or miscalibration
+can reverse the nominal advantage. See the [locked comparison](../../../../../benchmarks/science/causal_memory/PAIR.md)
+and [retrospective results](../../../../../benchmarks/science/causal_memory/PAIR_RESULTS.md).
