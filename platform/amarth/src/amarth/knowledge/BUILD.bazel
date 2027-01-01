@@ -99,3 +99,11 @@ py_test(
     legacy_create_init = False,
     deps = [":knowledge"],
 )
+
+py_test(
+    name = "sequential_test",
+    size = "small",
+    srcs = ["sequential_test.py"],
+    legacy_create_init = False,
+    deps = [":knowledge"],
+)

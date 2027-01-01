@@ -1,4 +1,4 @@
-load("@rules_python//python:defs.bzl", "py_library", "py_test")
+load("@rules_python//python:defs.bzl", "py_binary", "py_library", "py_test")
 load("//benchmarks/eskg:worker.bzl", "LINUX_IMAGE")
 
 py_library(
@@ -263,4 +263,104 @@ py_test(
     legacy_create_init = False,
     tags = ["manual", "benchmark"],
     deps = [":noisy", "//benchmarks/science:evidence"],
+)
+
+py_library(
+    name = "wind_prior",
+    testonly = True,
+    srcs = ["wind_prior.py"],
+    imports = ["../.."],
+    deps = [":delivery", "//platform/amarth/src/amarth/knowledge"],
+)
+
+py_library(
+    name = "wind_input",
+    testonly = True,
+    srcs = ["wind_input.py"],
+    imports = ["../.."],
+    deps = [":wind_prior"],
+)
+
+py_library(
+    name = "wind_oracle",
+    testonly = True,
+    srcs = ["wind_oracle.py"],
+    imports = ["../.."],
+)
+
+[
+    py_test(
+        name = "wind_" + component + "_test",
+        size = "small",
+        srcs = ["wind_" + component + "_test.py"],
+        legacy_create_init = False,
+        deps = dependencies,
+    )
+    for component, dependencies in {
+        "input": [":wind_input", ":wind_prior"],
+        "oracle": [":wind_oracle"],
+        "prior": [":wind_prior", ":delivery"],
+    }.items()
+]
+
+py_binary(
+    name = "wind_fetch",
+    testonly = True,
+    srcs = ["wind_fetch.py"],
+    legacy_create_init = False,
+    tags = ["manual"],
+    deps = ["@pip//httpx"],
+)
+
+genrule(
+    name = "wind_release",
+    testonly = True,
+    outs = ["wind.zip"],
+    cmd = "$(location :wind_fetch) > $@",
+    exec_properties = {
+        "container-image": LINUX_IMAGE,
+        "network": "external",
+        "workload-isolation-type": "firecracker",
+    },
+    tags = ["manual", "benchmark", "requires-network"],
+    tools = [":wind_fetch"],
+)
+
+py_library(
+    name = "wind_replay",
+    testonly = True,
+    srcs = ["wind_replay.py"],
+    imports = ["../.."],
+    deps = [
+        ":wind_input",
+        ":wind_oracle",
+        ":wind_prior",
+        "//benchmarks/science:evidence",
+        "//platform/amarth/src/amarth/knowledge",
+        "@pip//pydantic",
+    ],
+)
+
+py_test(
+    name = "wind_replay_test",
+    size = "small",
+    srcs = ["wind_replay_test.py"],
+    legacy_create_init = False,
+    deps = [":wind_input", ":wind_replay", "//platform/amarth/src/amarth/knowledge"],
+)
+
+py_test(
+    name = "wind_study",
+    size = "large",
+    srcs = ["wind_replay.py"],
+    main = "wind_replay.py",
+    data = [":wind_release"],
+    exec_properties = {
+        "test.container-image": LINUX_IMAGE,
+        "test.network": "off",
+        "test.workload-isolation-type": "firecracker",
+    },
+    legacy_create_init = False,
+    tags = ["manual", "benchmark"],
+    deps = [":wind_replay"],
 )

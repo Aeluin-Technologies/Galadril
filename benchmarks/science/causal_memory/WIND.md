@@ -106,3 +106,16 @@ conditional on protecting the first 50. Inspect no more than 1,400 rows
 per protocol for ceilings. Keep oracle and delivery overhead separate.
 Report all failures. One platform, dependent experiments and selected
 settings preclude a sampling confidence interval for scheduler superiority.
+
+### Implementation conventions fixed before execution
+
+The half-wealth inequality compares unstopped mixtures on the same prefix.
+The first lagged observation enters neither rank nor KT counts until the
+second flag arrives. Designs must have at least 50 rows. Protected oracle
+prices are excess costs above 50, paid from savings on earlier crossings.
+For priority only, use binary64 with log1p below a relative gap of one
+and floor the distance at the smallest positive normal binary64 value.
+Use exact arithmetic for all decisions. CPU measures the Python process.
+Wall time includes subprocesses. Full archive decoding precedes allocation.
+A paid observation means logical access inside a retrospective replay.
+Public hashes are tie breakers, not a confidentiality mechanism.
