@@ -10,6 +10,51 @@ _AUTHORITY_ANCHOR = re.compile(r"\[a([1-9][0-9]?)\]")
 _REFERENCE = re.compile(r"(?<!\w)[MD][0-9]{2,3}(?!\w)", re.IGNORECASE)
 
 
+class LateConsultation(TypedDict):
+    """One append after handoff, with the last observed digest for that version."""
+
+    identifier: str
+    fingerprint: str
+    source: str
+    seen_in_analysis: bool
+    changed_source: bool
+
+
+def consultation_delta(
+    initial: tuple[tuple[str, str], ...],
+    final: tuple[tuple[str, str], ...],
+    before: dict[str, str],
+    after: dict[str, str],
+) -> list[LateConsultation]:
+    """Audit the append-only catalog without granting new citation rights.
+
+    Docker logs are bounded. Prior receipts may have rolled off, but a new
+    append requires a matching final receipt. Repeated reads of one version
+    share the last observed source digest, not a per-call content attestation.
+    """
+    if (
+        final[: len(initial)] != initial
+        or {digest for _, digest in initial} != before.keys()
+        or {digest for _, digest in final} != before.keys() | after.keys()
+    ):
+        raise ValueError("Inconsistent official catalog history")
+    result: list[LateConsultation] = []
+    for key, digest in final[len(initial) :]:
+        source = after.get(digest)
+        if source is None or not re.fullmatch("[0-9a-f]{64}", source):
+            raise ValueError("Missing final consultation receipt")
+        result.append(
+            LateConsultation(
+                identifier=key,
+                fingerprint=digest,
+                source=source,
+                seen_in_analysis=digest in before,
+                changed_source=digest in before and before[digest] != source,
+            )
+        )
+    return result
+
+
 def research_gap(
     delivered: set[str], links: dict[str, list[str]]
 ) -> Literal["evidence_not_delivered", "unbound_source"] | None:

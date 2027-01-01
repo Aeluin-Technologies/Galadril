@@ -36,6 +36,7 @@ from business_persistence import Writer, open_case, persist
 from business_references import (
     MandateItem,
     attachment_prompt,
+    consultation_delta,
     dump_mandate,
     mandate_context,
     research_gap,
@@ -846,7 +847,20 @@ async def exercise(
         for event in answer.events
     ):
         raise ValueError("Forward-dated fact or decision")
-    final_observed, _ = await session.environment.research_receipts()
+    (
+        final_observed,
+        final_sources,
+    ) = await session.environment.research_receipts()
+    final_catalog = [
+        OfficialVersion.model_validate_json(line)
+        for line in await session.environment.public_versions()
+    ]
+    late = consultation_delta(
+        tuple((row.identifier, row.fingerprint()) for row in catalog),
+        tuple((row.identifier, row.fingerprint()) for row in final_catalog),
+        consulted,
+        final_sources,
+    )
     delivered = evidence_delivery(library.receipts, observed, final_observed)
     by_digest = {
         **{key: f"M{i:02}" for i, key in enumerate(library.mail.values(), 1)},
@@ -895,6 +909,7 @@ async def exercise(
     receipt["review"] = {
         **review,
         "consulted_versions": sorted(row.identifier for row in catalog),
+        "drafting_consultations": late,
         "retained": sorted(prepared.labels),
         "available_to_writer": sorted(eligible),
         "used_in_discussion": sorted(

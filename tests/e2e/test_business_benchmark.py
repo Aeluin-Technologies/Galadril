@@ -19,6 +19,40 @@ def sample(uid: int) -> bytes:
 
 
 class BenchmarkContracts(unittest.IsolatedAsyncioTestCase):
+    def test_late_versions_do_not_extend_the_writing_directory(self) -> None:
+        from business_references import consultation_delta
+
+        first = ("LEGIARTI000000000001", "a" * 64)
+        late = ("CETATEXT000000000002", "b" * 64)
+        before = {first[1]: "c" * 64}
+        after = {first[1]: "d" * 64, late[1]: "e" * 64}
+        self.assertEqual(
+            consultation_delta(
+                (first,), (first, late, first, late), before, after
+            ),
+            [
+                {
+                    "identifier": key,
+                    "fingerprint": digest,
+                    "source": after[digest],
+                    "seen_in_analysis": digest in before,
+                    "changed_source": digest in before,
+                }
+                for key, digest in (late, first, late)
+            ],
+        )
+        self.assertEqual(before, {first[1]: "c" * 64})
+        self.assertEqual(consultation_delta((first,), (first,), before, {}), [])
+        for catalog, receipts in (
+            ((), before),
+            ((late, first), after),
+            ((first, late), before),
+            ((first, late), {late[1]: "invalid"}),
+            ((first,), after),
+        ):
+            with self.assertRaises(ValueError):
+                consultation_delta((first,), catalog, before, receipts)
+
     def test_indexing_dates_does_not_rewrite_the_narrative(self) -> None:
         from business_references import resolve
 
