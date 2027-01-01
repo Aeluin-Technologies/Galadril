@@ -14,9 +14,11 @@ from amarth.knowledge.investigation import (
     Answer,
     Baseline,
     Calibration,
+    Dependency,
     Menu,
     TwoStep,
     investigate,
+    retain,
 )
 from amarth.knowledge.records import parse
 from amarth.reassessment.authority import Action, Evidence, Scope
@@ -53,6 +55,27 @@ class _Host:
             self.withdraw and self.calls != [] and method == "eskg"
         )
 
+    def permits_lineage(
+        self,
+        scope: Scope,
+        dependencies: tuple[Dependency, ...],
+        action: Action,
+    ) -> bool:
+        archive = {
+            ("amarth", "b" * 64): frozenset({"c" * 64}),
+            ("eskg", "d" * 64): frozenset({"e" * 64}),
+            ("eskg", "4" * 64): frozenset({"5" * 64}),
+            ("identity", "f" * 64): frozenset({"1" * 64}),
+            ("identity", ("2" if self.identity else "6") * 64): frozenset(
+                {"3" * 64}
+            ),
+        }
+        return bool(dependencies) and all(
+            self.permits(scope, d.method, action)
+            and d.references == archive.get((d.method, d.digest))
+            for d in dependencies
+        )
+
     def initial(self, scope: Scope) -> Baseline:
         # The target is a direction in the current names. It agrees with the
         # old orientation only when the two aliases have not been swapped.
@@ -85,7 +108,11 @@ class _Host:
     def observe(self, scope: Scope, method: str, offer: Offer) -> Answer:
         self.calls.append(method)
         if method == "identity":
-            return Answer(offer, self.identity, _evidence(method, "2", "3"))
+            return Answer(
+                offer,
+                self.identity,
+                _evidence(method, "2" if self.identity else "6", "3"),
+            )
         (packet,) = (p for p in panels() if p.label == "candidate")
         data = packet.frame()
         if self.denied:
@@ -134,6 +161,15 @@ class CouplingTest(unittest.TestCase):
                 self.assertEqual(
                     trace.initial.probabilities, follow.review.probabilities
                 )
+
+    def test_retained_identity_answer_is_bound_to_its_bit(self) -> None:
+        host = _Host(read_journal)
+        result = retain(_SCOPE, _METHODS, host, host, two_step=_GOAL)
+        result.read()
+        host.identity = False
+        with self.assertRaises(PermissionError):
+            result.read()
+        self.assertEqual(host.calls, ["eskg", "identity"])
 
     def test_withdrawal_or_peer_denial_prevents_second_read(self) -> None:
         for denied in (False, True):

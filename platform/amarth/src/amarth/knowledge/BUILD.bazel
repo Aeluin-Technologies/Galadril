@@ -8,6 +8,7 @@ py_library(
     visibility = [
         "//benchmarks/science/causal_memory:__pkg__",
         "//benchmarks/science/causrca_eval:__pkg__",
+        "//tests/e2e:__pkg__",
     ],
     deps = [
         "//platform/amarth/src/amarth",

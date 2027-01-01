@@ -1,6 +1,7 @@
 """Fixture authority and authenticated readings for an offline decision loop."""
 
 import unittest
+from copy import copy
 from dataclasses import replace
 from fractions import Fraction
 
@@ -10,10 +11,13 @@ from amarth.knowledge.investigation import (
     Answer,
     Baseline,
     Calibration,
+    Dependency,
     Diagnostic,
     Menu,
+    Retained,
     TwoStep,
     investigate,
+    retain,
 )
 from amarth.reassessment.authority import Action, Evidence, Scope
 
@@ -33,6 +37,11 @@ class _Host:
         self.deny: set[str] = set()
         self.seen: list[str] = []
         self.calls: list[str] = []
+        self.blocked: set[str] = set()
+        self.block_action = Action.RELEASE
+        self.block_after = 0
+        self.unavailable = False
+        self.nested: Retained | None = None
         self.revoke = False
         self.withdraw_earlier = False
         self.first = Evidence(
@@ -44,6 +53,25 @@ class _Host:
             return False
         return scope == _SCOPE and method not in self.deny
 
+    def permits_lineage(
+        self,
+        scope: Scope,
+        dependencies: tuple[Dependency, ...],
+        action: Action,
+    ) -> bool:
+        if self.nested is not None:
+            nested, self.nested = self.nested, None
+            nested.read()
+        if self.unavailable:
+            raise TimeoutError("Fixture authority unavailable")
+        if action != self.block_action or len(self.calls) < self.block_after:
+            return True
+        return scope == _SCOPE and all(
+            d.digest not in self.blocked
+            and d.references.isdisjoint(self.blocked)
+            for d in dependencies
+        )
+
     def initial(self, scope: Scope) -> Baseline:
         self.seen.append("amarth")
         return Baseline(
@@ -52,8 +80,14 @@ class _Host:
 
     def describe(self, scope: Scope, method: str) -> Menu:
         self.seen.append(method)
+        digest, root = ("2", "3") if method == "eskg" else ("4", "5")
         return Menu(
-            scope, method, (_FIRST,) if method == "eskg" else (_SECOND,)
+            scope,
+            method,
+            (_FIRST,) if method == "eskg" else (_SECOND,),
+            Evidence(
+                scope, method, digest * 64, frozenset({root * 64}), frozenset()
+            ),
         )
 
     def observe(self, scope: Scope, method: str, offer: Offer) -> Answer:
@@ -106,7 +140,7 @@ class _Instruments(_Host):
     def describe(self, scope: Scope, method: str) -> Menu:
         self.seen.append(method)
         record = (
-            None
+            self.records[method]
             if method in self.missing
             else Calibration(
                 _BASE.digest, self.records[method], (self.ranges[method],)
@@ -120,6 +154,155 @@ class _Instruments(_Host):
             result,
             value=self.initial_reading if method == "eskg" else self.follow_up,
         )
+
+
+class WithdrawalTest(unittest.TestCase):
+    """Object access may change independently of every method grant."""
+
+    def test_denied_dependency_stops_before_another_purchase(self) -> None:
+        for action in Action:
+            for digit, calls in (
+                ("c", 0),
+                ("3", 0),
+                ("d", 1),
+                ("e", 1),
+                ("6", 1),
+            ):
+                with self.subTest(action=action, digit=digit):
+                    host = _Instruments()
+                    host.first = replace(
+                        host.first, ancestors=frozenset({"6" * 64})
+                    )
+                    host.blocked.add(digit * 64)
+                    host.block_action = action
+                    with self.assertRaises(PermissionError):
+                        investigate(
+                            _SCOPE,
+                            ("eskg", "vision"),
+                            host,
+                            host,
+                            diagnostic=_GOAL,
+                        )
+                    self.assertEqual(len(host.calls), calls)
+                    if digit == "c":
+                        self.assertEqual(host.seen, ["amarth"])
+
+    def test_ancestor_lost_during_later_read(self) -> None:
+        host = _Host()
+        host.first = replace(host.first, ancestors=frozenset({"6" * 64}))
+        host.blocked.add("6" * 64)
+        host.block_after = 2
+        with self.assertRaises(PermissionError):
+            investigate(_SCOPE, ("eskg", "vision"), host, host)
+        self.assertEqual(host.calls, ["eskg", "vision"])
+
+    def test_retained_results_require_every_right_on_every_read(self) -> None:
+        # The full Cartesian product includes both calibrations, both
+        # readings, the baseline and a non-terminal ancestor of the first.
+        for action in Action:
+            for digit in "bc2345de6f1":
+                with self.subTest(action=action, digit=digit):
+                    host = _Instruments()
+                    host.first = replace(
+                        host.first, ancestors=frozenset({"6" * 64})
+                    )
+                    held = retain(
+                        _SCOPE,
+                        ("eskg", "vision"),
+                        host,
+                        host,
+                        diagnostic=_GOAL,
+                    )
+                    first = held.read()
+                    host.blocked.add("7" * 64)
+                    self.assertEqual(held.read(), first)
+                    host.block_action = action
+                    host.blocked.add(digit * 64)
+                    with self.assertRaises(PermissionError):
+                        held.read()
+                    host.blocked.clear()
+                    with self.assertRaises(PermissionError):
+                        held.read()
+                    self.assertEqual(host.calls, ["eskg", "vision"])
+                    self.assertEqual(host.seen, ["amarth", "eskg", "vision"])
+
+    def test_offer_that_was_never_bought_can_invalidate_the_plan(self) -> None:
+        host = _Instruments()
+        host.initial_reading = True
+        held = retain(_SCOPE, ("eskg", "vision"), host, host, diagnostic=_GOAL)
+        self.assertEqual(len(held.read().steps), 1)
+        self.assertEqual(host.calls, ["eskg"])
+        host.blocked.add("5" * 64)
+        with self.assertRaises(PermissionError):
+            held.read()
+
+    def test_method_withdrawal_and_outage_destroy_the_retained_cut(
+        self,
+    ) -> None:
+        for outage in (False, True):
+            host = _Instruments()
+            held = retain(_SCOPE, ("eskg",), host, host)
+            held.read()
+            host.unavailable = outage
+            if not outage:
+                host.deny.add("eskg")
+            with self.assertRaises(TimeoutError if outage else PermissionError):
+                held.read()
+            host.unavailable = False
+            host.deny.clear()
+            with self.assertRaises(PermissionError):
+                held.read()
+
+    def test_menu_without_rates_still_has_revocable_terms(self) -> None:
+        host = _Host()
+        result = retain(
+            _SCOPE,
+            ("eskg",),
+            host,
+            host,
+            two_step=TwoStep(_SCOPE, _BASE.digest, None),
+        )
+        self.assertFalse(result.read().steps)
+        host.blocked.add("3" * 64)
+        with self.assertRaises(PermissionError):
+            result.read()
+        self.assertFalse(host.calls)
+
+    def test_unrated_menu_cannot_recycle_the_baseline(self) -> None:
+        host = _Instruments()
+        host.missing.add("eskg")
+        host.records["eskg"] = replace(host.records["eskg"], roots=_BASE.roots)
+        with self.assertRaises(ValueError):
+            investigate(_SCOPE, ("eskg",), host, host)
+        self.assertFalse(host.calls)
+
+    def test_an_alias_cannot_restore_an_invalidated_handle(self) -> None:
+        host = _Host()
+        held = retain(_SCOPE, (), host, host)
+        other = copy(held)
+        host.deny.add("amarth")
+        with self.assertRaises(PermissionError):
+            held.read()
+        host.deny.clear()
+        with self.assertRaises(PermissionError):
+            other.read()
+
+    def test_reentrant_authority_cannot_obtain_the_pending_result(self) -> None:
+        host = _Host()
+        held = retain(_SCOPE, (), host, host)
+        host.nested = held
+        with self.assertRaises(RuntimeError):
+            held.read()
+        with self.assertRaises(PermissionError):
+            held.read()
+
+    def test_stop_with_no_offers_still_requires_the_baseline(self) -> None:
+        host = _Host()
+        held = retain(_SCOPE, (), host, host)
+        host.blocked.add(_BASE.digest)
+        with self.assertRaises(PermissionError):
+            held.read()
+        self.assertFalse(host.calls)
 
 
 class TwoStepTest(unittest.TestCase):

@@ -8,6 +8,7 @@ This module cannot authenticate attestations, transact or issue live requests.
 
 from dataclasses import dataclass, replace
 from fractions import Fraction
+from threading import Lock
 from typing import Protocol
 
 from amarth.knowledge.acquisition import (
@@ -87,12 +88,17 @@ class Calibration:
 
 @dataclass(frozen=True, slots=True, repr=False)
 class Menu:
-    """Authorized pre-answer contract bound to the exact problem release."""
+    """Authorized pre-answer contract bound to the exact problem release.
+
+    In the absence of calibration the host must still attest the complete
+    catalogue, including prices and model, on this baseline. Its evidence
+    guards planning and disclosure. It adds no observation or rate bounds.
+    """
 
     scope: Scope
     method: str
     offers: tuple[Offer, ...]
-    calibration: Calibration | None = None
+    attestation: Calibration | Evidence
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -149,12 +155,110 @@ class Trace:
     plans: tuple[Plan, ...] = ()
 
 
+@dataclass(frozen=True, slots=True, repr=False)
+class Dependency:
+    """One result and every input the host attested for its derivation.
+
+    The digest identifies the payload in this scope and method. References
+    cover the union of canonical roots and intermediate ancestors. Resolving
+    this entire obligation at the pinned revision is mandatory.
+    """
+
+    method: str
+    digest: str
+    references: frozenset[str]
+
+
+class LineageAuthority(Authority, Protocol):
+    """Caller-bound rights on methods and their individual inputs."""
+
+    def permits_lineage(
+        self,
+        scope: Scope,
+        dependencies: tuple[Dependency, ...],
+        action: Action,
+    ) -> bool:
+        """Check all digests and references together against current rights.
+
+        Authenticate the exact scope, original input bindings and complete
+        closure independently. Refuse missing, changed or stale dependencies.
+        A method grant never substitutes for this decision. Propagate outages.
+        """
+        ...
+
+
+class Retained(Protocol):
+    """Private, non-transferable result held by its authenticated owner."""
+
+    def read(self) -> Trace:
+        """Check the original authority again and release the entire trace.
+
+        Raises:
+            PermissionError: Access was lost or the handle was invalidated.
+            RuntimeError: Another read is in progress. Never wait on a
+                reentrant authority. Authority exceptions propagate and
+                invalidate the handle just like an explicit refusal.
+        """
+        ...
+
+
 def _check(
-    scope: Scope, methods: tuple[str, ...], authority: Authority
+    scope: Scope,
+    methods: tuple[str, ...],
+    authority: LineageAuthority,
+    evidence: tuple[Evidence, ...] = (),
 ) -> None:
     for name in ("amarth", *methods):
         authorize(authority, scope, name, Action.READ)
         authorize(authority, scope, name, Action.RELEASE)
+    if evidence:
+        dependencies = tuple(
+            Dependency(e.method, e.digest, e.roots | e.ancestors)
+            for e in evidence
+        )
+        for action in (Action.READ, Action.RELEASE):
+            if (
+                authority.permits_lineage(scope, dependencies, action)
+                is not True
+            ):
+                raise PermissionError("Investigation dependency denied")
+
+
+class _Held:
+    """Keep the original authorization binding private across local rereads."""
+
+    def __init__(
+        self,
+        trace: Trace,
+        authority: LineageAuthority,
+        evidence: tuple[Evidence, ...],
+    ) -> None:
+        self._lock = Lock()
+        self._authority = authority
+        self._pending: tuple[Trace, tuple[Evidence, ...]] | None = (
+            trace,
+            evidence,
+        )
+
+    def __copy__(self) -> "_Held":
+        """Every alias shares the original lock and invalidation state."""
+        return self
+
+    def read(self) -> Trace:
+        """Restore the private record only after every check succeeds."""
+        if not self._lock.acquire(blocking=False):
+            raise RuntimeError("Investigation read already in progress")
+        try:
+            if self._pending is None:
+                raise PermissionError("Invalidated investigation")
+            trace, evidence = self._pending
+            self._pending = None
+            methods = tuple(m.method for m in trace.menus)
+            _check(trace.baseline.scope, methods, self._authority, evidence)
+            self._pending = (trace, evidence)
+            return trace
+        finally:
+            self._lock.release()
 
 
 def _menus(
@@ -194,8 +298,11 @@ def _calibrations(
     evidence = (baseline,)
     intervals: list[Interval] = []
     for menu in menus:
-        calibration = menu.calibration
-        if calibration is None:
+        calibration = menu.attestation
+        if type(calibration) is Evidence:
+            if not validate_evidence(scope, menu.method, calibration, evidence):
+                raise ValueError("Catalogue shares previous inputs")
+            evidence += (calibration,)
             continue
         if (
             type(calibration) is not Calibration
@@ -225,12 +332,37 @@ def _calibrations(
 def investigate(
     scope: Scope,
     methods: tuple[str, ...],
-    authority: Authority,
+    authority: LineageAuthority,
     host: Host,
     *,
     diagnostic: Diagnostic | None = None,
     two_step: TwoStep | None = None,
 ) -> Trace:
+    """Run the same investigation as retain and disclose it immediately.
+
+    The release is valid for this read only. For later access keep the
+    private handle returned by retain instead of caching a disclosed Trace.
+    Propagates the acquisition and disclosure errors of retain and read.
+    """
+    return retain(
+        scope,
+        methods,
+        authority,
+        host,
+        diagnostic=diagnostic,
+        two_step=two_step,
+    ).read()
+
+
+def retain(
+    scope: Scope,
+    methods: tuple[str, ...],
+    authority: LineageAuthority,
+    host: Host,
+    *,
+    diagnostic: Diagnostic | None = None,
+    two_step: TwoStep | None = None,
+) -> Retained:
     """Replan after each optional reading without pooling repeated evidence.
 
     Args:
@@ -240,14 +372,17 @@ def investigate(
         host: Source of admitted contracts and full authenticated provenance.
         diagnostic: Optional decision-first contract. Missing instrument
             bounds exclude a question from this profile only. Any supplied
-            calibration becomes a dependency in either mode, even on a
-            rejected offer. Its withdrawal invalidates the entire trace.
+            calibration or uncalibrated catalogue becomes a dependency in
+            every mode, even when none of its offers are selected. Its
+            withdrawal invalidates the entire trace.
         two_step: Separate point-model contract. Never relax a diagnostic
             envelope by combining the two modes. Preserve every plan, even
             the final stop. Re-authorize between the conditional readings.
 
     Returns:
-        The prior and every revision. Unavailable capabilities add no evidence.
+        A private handle to the prior and every revision. Unavailable
+        capabilities add no evidence. Hold this handle only inside the
+        original trusted caller. It cannot revoke previously released bytes.
 
     Raises:
         PermissionError: Current access is lost. No trace may be released.
@@ -263,6 +398,7 @@ def investigate(
     ):
         raise ValueError("Expected autonomous baseline")
     validate_evidence(scope, "amarth", base.evidence, ())
+    _check(scope, (), authority, (base.evidence,))
     initial = evaluate(base.model)
     if two_step is not None:
         if (
@@ -296,13 +432,14 @@ def investigate(
             raise ValueError("Unbound diagnostic contract")
     menus = _menus(scope, methods, authority, host)
     admitted = tuple(m.method for m in menus)
-    _check(scope, admitted, authority)
+    _check(scope, admitted, authority, (base.evidence,))
     model = replace(
         base.model, offers=tuple(o for m in menus for o in m.offers)
     )
     # Provider-local caps do not bound the combined world by offer matrix.
     validate_menu(model)
     intervals, evidence = _calibrations(scope, base.evidence, menus)
+    _check(scope, admitted, authority, evidence)
     if two_step is not None:
         points = {i.key for i in intervals if i.lower == i.upper}
         model = replace(
@@ -334,9 +471,9 @@ def investigate(
     history: History = ()
     while before.next_key is not None:
         method, offer = options[before.next_key]
-        _check(scope, admitted, authority)
+        _check(scope, admitted, authority, evidence)
         answer = host.observe(scope, method, offer)
-        _check(scope, admitted, authority)
+        _check(scope, admitted, authority, evidence)
         if (
             type(answer) is not Answer
             or type(answer.offer) is not Offer
@@ -349,12 +486,12 @@ def investigate(
                 "Evidence shares inputs with an earlier conclusion"
             )
         evidence += (answer.evidence,)
+        _check(scope, admitted, authority, evidence)
         history += ((offer.key, answer.value),)
         after = plan(history)
         steps.append(Step(before, replace(answer, offer=offer), after))
         before = after
-    _check(scope, admitted, authority)
-    return Trace(
+    trace = Trace(
         base.evidence,
         initial,
         menus,
@@ -365,3 +502,4 @@ def investigate(
         two_step,
         tuple(plans),
     )
+    return _Held(trace, authority, evidence)

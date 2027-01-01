@@ -42,9 +42,46 @@ specify two different targets and populations.
 Potential roles are a GOL constraint limiting admissibility before pricing,
 a versioned ESKG observation, an LI partition already marginalized into
 worlds, or an independently measured Vision or provider response. This is a
-generic port. No service is assumed available. The only ESKG delivery
-exercise here uses the existing Rust test peer. It must match flat delivery.
-Its inputs are the same normalized scenarios, never independent replication.
+generic port. No service is assumed available. The scientific comparison
+uses the existing Rust test peer. It must match flat delivery on the same
+normalized scenarios. Neither delivery is independent replication.
+
+## Retaining an investigation under changing rights
+
+The test-only host implements both method admission and `permits_lineage`.
+Bind them to one authenticated caller. After validating the baseline,
+every admitted menu and each new answer, Amarth supplies the method,
+result digest and union of roots and transitive ancestors for every input
+so far. The tuple is prefix-ordered. A catalogue without calibration needs
+its own evidence even when its offers are not purchased. A calibrated menu
+uses the existing joint attestation. Neither contributes a likelihood term.
+
+Check each binding against the original authorized scope and the current
+resource state, including the complete menu, response value, price and
+model revision. Never infer the closure from returned, visible rows. Resolve
+the expected obligations independently. Hidden, missing or changed inputs
+must fail the whole check. The host owns the completeness of the declared
+graph and the admission of each read before returning its bytes. The domain
+does not authenticate a digest or roll back an incurred charge.
+
+Use `retain` inside the trusted service to keep one result. `read()` accepts
+no replacement principal, scope, revision or list of sources. Every read
+requires both permissions for every method and a positive decision on
+the entire lineage for both actions. It never issues another observation.
+A concurrent or reentrant read is refused immediately. An authority error
+or refusal permanently invalidates the handle and its aliases. Restoring
+rights requires a new analysis with fresh admission and existing budget
+accounting. `investigate` is the immediate disclosure path using the same
+checks. Treat its returned value as a one-read view, never as a cache key
+or a grant for another principal.
+
+This is pull-time invalidation under single-owner custody. It cannot recall
+bytes already handed out, detect an unobserved revoke-and-restore between
+reads or serialize a final release against concurrent external revocation.
+External publication still needs a durable authority fence. The
+[isolated live control](../../../../../tests/e2e/ESKG_AUTHORITY.md)
+exercises private rechecks through Gateway and SpiceDB. It does not activate
+the policy or qualify the canonical study journal for delivery.
 
 ## Objective and proof obligations
 

@@ -10,6 +10,7 @@ py_library(
         "//benchmarks/science/cooperation:__pkg__",
         "//platform/amarth/src/amarth/knowledge:__pkg__",
         "//platform/amarth/tests/verification:__pkg__",
+        "//tests/e2e:__pkg__",
     ],
 )
 
