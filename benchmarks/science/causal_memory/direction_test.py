@@ -28,7 +28,9 @@ class DirectionTest(unittest.TestCase):
             reviews(3, (96, 132))
 
     def test_no_query_for_a_collider(self) -> None:
-        (plan,) = reviews(3, (36,))
+        plans = reviews(3, (36,))
+        self.assertEqual(len(plans), 1)
+        plan = plans[0]
         self.assertEqual((plan.state, plan.new, plan.old), ("refusal", (), ()))
 
 
