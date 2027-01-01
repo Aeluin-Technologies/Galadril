@@ -136,6 +136,21 @@ def _instance(source: str, local: str) -> str:
     )
 
 
+def subject_manifest(
+    tenant: str, command: str, uploads: tuple[Upload, ...]
+) -> dict[str, Upload]:
+    """Require the original dispatch and all 30 distinct positional paths.
+
+    Raises:
+        ValueError: If the review names a foreign or incomplete input set.
+    """
+    if len(uploads) != 30:
+        raise ValueError("Incomplete subject roster")
+    if command != "raw:" + uploads[0].key:
+        raise ValueError("Foreign dispatch source")
+    return {item.path(tenant, i): item for i, item in enumerate(uploads)}
+
+
 def bind_sources(
     tenant: str,
     command: str,
@@ -152,11 +167,9 @@ def bind_sources(
     Raises:
         ValueError: If any occurrence, bytes or source coordinates disagree.
     """
-    if len(uploads) != 30 or len(sink_rows) != 30 or len(events) != 30:
+    if len(sink_rows) != 30 or len(events) != 30:
         raise ValueError("Incomplete source evidence")
-    expected = {item.path(tenant, i): item for i, item in enumerate(uploads)}
-    if command != "raw:" + uploads[0].key:
-        raise ValueError("Foreign dispatch source")
+    expected = subject_manifest(tenant, command, uploads)
     bound: dict[str, Upload] = {}
     records: set[str] = set()
     for row in sink_rows:

@@ -1881,6 +1881,7 @@ py_test(
         ":study_review",
         ":study_trial",
         "//platform/amarth/src/amarth",
+        "//platform/vision/science/live:checkpoint",
         "//platform/vision/tests/causal/offer:scalar_offer",
     ],
 )

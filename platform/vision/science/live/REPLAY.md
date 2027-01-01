@@ -58,7 +58,9 @@ After each confirmed promotion the fixture owner pairs the raw path
 with the byte count and SHA-256 digest of the original immutable upload.
 Parse those same bytes independently of the inference model and commit
 to the ordered binary64 encodings of z, x and y. Retain only the path,
-size and digests. Keep all six decoys out of this manifest. Join the thirty subject witnesses to the completed sink
+size and digests. Keep all six decoys out of this manifest. Check tenant, entity, study key, dispatch and all thirty paths
+before opening the database connection for this review. A mismatch
+aborts the lookup. Join the thirty subject witnesses to the completed sink
 records, events and observation states in the study snapshot. Require a
 bijection at this tenant, pipeline revision, step and event time. Bind
 the dispatch to the first upload. Reject duplicate records, missing

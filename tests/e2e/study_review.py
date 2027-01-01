@@ -22,6 +22,7 @@ from study_manifest import (
     StudyRow,
     Upload,
     bind_sources,
+    subject_manifest,
 )
 from study_permit import ReviewAccess, checked_read
 from study_trial import StudyOrigin, adjusted_design
@@ -39,7 +40,13 @@ class StudyCandidates:
 async def study_candidates(
     tenant: str, entity: str, run: str, *, review: "StudyReview | None" = None
 ) -> StudyCandidates:
-    """Take the complete subject roster without discarding malformed rows."""
+    """Take a bounded snapshot after checking the review scope locally.
+
+    Raises:
+        ValueError: If the review scope, subject manifest or stored rows
+            are inconsistent. An incompatible request never opens a connection.
+    """
+    paths = review.paths(tenant, entity, run) if review is not None else []
     async with await psycopg.AsyncConnection.connect(POSTGRES_DSN) as db:
         await db.execute(
             "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"
@@ -66,12 +73,6 @@ async def study_candidates(
         inputs: Sequence[tuple[object, ...]] = ()
         if review is not None:
             handoff = review.original
-            if (tenant, entity, run) != (
-                handoff.tenant,
-                review.entity,
-                review.run,
-            ) or len(review.uploads) != 30:
-                raise ValueError("Inconsistent source review")
             cursor = await db.execute(
                 """SELECT sink.result #>> '{output,record,storage_path}',
                           sink.result #>> '{output,record,payload_ref,content_hash}',
@@ -94,10 +95,7 @@ async def study_candidates(
                     entity,
                     tenant,
                     "/".join((tenant, handoff.pipeline, handoff.revision)),
-                    [
-                        upload.path(tenant, i)
-                        for i, upload in enumerate(review.uploads)
-                    ],
+                    paths,
                 ),
             )
             inputs = await fetch_probe_rows(cursor)
@@ -250,6 +248,22 @@ class StudyReview:
     run: str
     origin: StudyOrigin
     uploads: tuple[Upload, ...]
+
+    def paths(self, tenant: str, entity: str, run: str) -> list[str]:
+        """Resolve the original paths without consulting any database.
+
+        Raises:
+            ValueError: If any coordinate or the promoted roster differs.
+        """
+        if (tenant, entity, run) != (
+            self.original.tenant,
+            self.entity,
+            self.run,
+        ):
+            raise ValueError("Inconsistent source review")
+        return list(
+            subject_manifest(tenant, self.original.source, self.uploads)
+        )
 
     async def open(self, call: WorkerRequest) -> ReviewAccess:
         """Reauthorize the source under a distinct review computation."""

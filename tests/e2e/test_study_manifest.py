@@ -2,17 +2,21 @@
 
 import asyncio
 import json
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from random import Random
 from unittest import TestCase
+from unittest.mock import patch
+from uuid import UUID
 
 from amarth.observations import Observation, ObservationWindow
 from amarth.study import Investigation
 from scalar_offer import produce
+from study_checkpoint import Handoff
 from study_manifest import ObservationRow, StudyRow, Upload, bind_sources
-from study_review import replay_commitment
-from study_trial import adjusted_design
+from study_review import StudyReview, replay_commitment, study_candidates
+from study_trial import StudyOrigin, adjusted_design
 
 _TICK = datetime(2026, 12, 1, tzinfo=UTC)
 _KIND = "E2E_OBSERVATION"
@@ -102,6 +106,80 @@ class UploadTest(TestCase):
         return ObservationRow.parse(
             _row(event=event, instance=self.scoped(sender, local)), "test"
         )
+
+    def test_foreign_cut_stops_before_opening_a_connection(self) -> None:
+        """A study cannot look up candidates from a different declared cut."""
+        transfer = Handoff(
+            "lab",
+            "analysis",
+            "rev",
+            "causal",
+            self.first,
+            "target",
+            UUID(int=1),
+            "proof",
+        )
+        review = StudyReview(
+            transfer,
+            "one",
+            "run",
+            StudyOrigin("scope", bytes(32), 0.0),
+            self.files,
+        )
+
+        async def connected(_: str) -> None:
+            raise ConnectionError("attempted database lookup")
+
+        with patch(
+            "study_review.psycopg.AsyncConnection.connect", new=connected
+        ):
+            for tenant, entity, run, case in (
+                ("other", "one", "run", review),
+                ("lab", "two", "run", review),
+                ("lab", "one", "other", review),
+                ("lab", "one", "run", replace(review, uploads=self.files[:-1])),
+                (
+                    "lab",
+                    "one",
+                    "run",
+                    replace(review, uploads=self.files[::-1]),
+                ),
+                (
+                    "lab",
+                    "one",
+                    "run",
+                    replace(
+                        review,
+                        uploads=(
+                            *self.files[:-2],
+                            self.files[-1],
+                            self.files[-2],
+                        ),
+                    ),
+                ),
+                (
+                    "lab",
+                    "one",
+                    "run",
+                    replace(
+                        review,
+                        original=replace(
+                            transfer,
+                            source="raw:" + self.files[1].key,
+                        ),
+                    ),
+                ),
+            ):
+                with self.assertRaises(ValueError):
+                    asyncio.run(
+                        study_candidates(tenant, entity, run, review=case)
+                    )
+            with self.assertRaisesRegex(
+                ConnectionError, "attempted database lookup"
+            ):
+                asyncio.run(
+                    study_candidates("lab", "one", "run", review=review)
+                )
 
     def test_invalid_upload_cannot_authorize_measurements(self) -> None:
         original = self.subject(0)
