@@ -5,7 +5,7 @@ import hashlib
 import json
 import os
 from dataclasses import replace
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from time import perf_counter
 from uuid import UUID, uuid4
@@ -25,16 +25,35 @@ from clients import (
     gateway_tls_context,
 )
 from evidence_budget import EvidenceBudget
+from galadril_plugins.contentieux_administratif.litigation.calendar import (
+    Kind,
+    Notice,
+)
+from galadril_plugins.contentieux_administratif.litigation.incidents import (
+    InstructionPlan,
+)
 from galadril_plugins.contentieux_administratif.litigation.inquiry import (
     Inquiry,
+)
+from galadril_plugins.contentieux_administratif.litigation.monitor import (
+    CabinetScope,
+    Incoming,
+    admit,
+    timeline_fields,
 )
 from galadril_plugins.contentieux_administratif.litigation.research_graph import (
     WorkingRecord,
     record_inquiry,
 )
 from galadril_plugins.contentieux_administratif.pleadings import (
+    Dossier,
+    Selection,
+    Submission,
     prepare_pleading,
+    record_draft,
 )
+from galadril_plugins.law.strategy import Assessment, SelectionReview
+from galadril_plugins.law.writing import Ground, Passage
 from gateway_scenario import GatewayScenario, gateway_scenario
 from gateway_scenario import require_nonempty_string_field as string
 from official_applications import ApplicationSession, install, official_catalog
@@ -279,6 +298,172 @@ async def _recall(app: ApplicationSession, saved: Saved) -> None:
     require_rejection(revoked.value, "sendPengolo")
     assert await app.store.get(root.instance_id) == root
     print("E2E stage: model transfer revoked", flush=True)
+
+
+async def _motion(
+    app: ApplicationSession, opened: OpenCase, output: Path
+) -> None:
+    """Persist and compile two requests independently of the private recommendation."""
+    plan = InstructionPlan(
+        measures=("production", "formal_notice"),
+        reason="Option confidentielle",
+        checks="Vérifier la prorogation",
+    )
+    requests = (
+        "Je sollicite la production du registre.",
+        "Je sollicite une mise en demeure.",
+    )
+    dossier = Dossier(
+        case=opened.case,
+        proceeding=opened.proceeding,
+        author=opened.claimant,
+        requests=requests,
+        approved_support=frozenset({"delai"}),
+        instruction=plan,
+    )
+    ground = Ground(
+        heading="Analyse du retard",
+        paragraphs=(
+            Passage(text="Le délai imparti paraît expiré."),
+            Passage(text="Une prorogation reste possible."),
+        ),
+    )
+    review = SelectionReview(
+        assessments=(
+            Assessment(
+                key="delai",
+                change="initial",
+                use="support",
+                reason="Contrôle interne",
+                ground=ground,
+            ),
+        )
+    )
+    submission = Submission(
+        kind="demande_instruction",
+        subject="Communication du registre et calendrier",
+        review=review,
+    )
+    row = await record_draft(Writer(app, []), submission, dossier, served={})
+    assert (await app.store.get(row.instance_id)).body.fields[
+        "requested_measures"
+    ] == list(plan.measures)
+    selection = Selection(
+        case_id=opened.case.instance_id,
+        proceeding_id=opened.proceeding.instance_id,
+        author_id=opened.claimant.instance_id,
+        filing_id=row.instance_id,
+        signed_on=date(2026, 5, 8),
+    )
+    result = await prepare_pleading(app.store, selection)
+    assert result.variables["relief"] == "\n\n".join(requests)
+    assert all(
+        v not in str(result.variables)
+        for v in (plan.reason, plan.checks, ground.heading)
+    )
+    output.mkdir(mode=0o700)
+    await asyncio.to_thread(
+        compile_pleading, dict(result.variables), output, companion_motion=True
+    )
+    print("E2E stage: motion reread and compiled", flush=True)
+
+
+async def _procedural_acts(app: ApplicationSession, opened: OpenCase) -> None:
+    """Round-trip the procedural facts and distinguish the opinion from the judgment."""
+    scope = CabinetScope(
+        case=opened.case.instance_id,
+        proceeding=opened.proceeding.instance_id,
+        party=opened.claimant.instance_id,
+        side="claimant",
+    )
+    writer = Writer(app, [])
+    base = datetime(2026, 5, 10, 10, tzinfo=UTC)
+    listed = base + timedelta(days=20)
+    held = listed + timedelta(days=7)
+    now = held + timedelta(days=9)
+    judgment = await writer.entity(
+        "JudicialDecision",
+        kind="judgment",
+        date=now.date().isoformat(),
+        disposition="Article 1er. Rejet.",
+    )
+    await writer.link(
+        "ProceedingDecisions", source=opened.proceeding, target=judgment
+    )
+    entries = (
+        Notice(
+            kind=Kind.INQUIRY,
+            at=base,
+            available=base,
+            due=listed,
+            measures=("production",),
+            items=("Registre",),
+        ),
+        Notice(kind=Kind.SUMMONS, at=base, available=base, hearing=listed),
+        Notice(
+            kind=Kind.POSTPONE,
+            at=base,
+            available=base,
+            previous_hearing=listed,
+            hearing=held,
+        ),
+        Notice(
+            kind=Kind.OPINION_NOTICE,
+            at=listed,
+            available=listed,
+            hearing=held,
+            rapporteur_direction="Annulation proposée",
+        ),
+        Notice(kind=Kind.HEARING, at=held, available=held),
+        Notice(
+            kind=Kind.OPINION,
+            at=held,
+            available=held,
+            rapporteur_summary="Vice de procédure",
+            rapporteur_proposal="Annulation et réexamen",
+        ),
+        Notice(
+            kind=Kind.JUDGMENT,
+            at=now,
+            available=now,
+            decision=judgment.instance_id,
+        ),
+    )
+    for entry in entries:
+        item = Incoming(
+            reference=entry.kind.value, notice=entry, projection="Acte vérifié"
+        )
+        receipt = await admit(app.store, writer, scope, item, now)
+        saved = await app.store.get(receipt.act.event)
+        assert saved.definition.module_version == "0.9.0"
+        assert all(
+            saved.body.fields[key] == value
+            for key, value in timeline_fields(entry).items()
+        )
+        assert await admit(app.store, writer, scope, item, now) == receipt
+        if entry.kind == Kind.INQUIRY:
+            response = Incoming(
+                reference="response",
+                projection="Le registre a été produit.",
+                notice=Notice(
+                    kind=Kind.RESPONSE,
+                    at=listed,
+                    available=listed,
+                    measures=("production",),
+                    items=("Registre",),
+                    request=receipt.act.event,
+                    satisfies=(receipt.act.event,),
+                ),
+                history=(receipt.act,),
+            )
+            reply = await admit(app.store, writer, scope, response, now)
+            assert await admit(app.store, writer, scope, response, now) == reply
+            assert await admit(app.store, writer, scope, item, now) == receipt
+            print("E2E stage: request and response reread", flush=True)
+        print(f"E2E stage: reread {entry.kind.value}", flush=True)
+    assert (await app.store.get(judgment.instance_id)).body.fields[
+        "disposition"
+    ] == "Article 1er. Rejet."
 
 
 async def _exercise() -> None:
@@ -530,6 +715,8 @@ async def _exercise() -> None:
         assert (output / "requete.pdf").is_file()
         assert len(list(output.glob("page-*.png"))) >= 2
         assert not (output / "journey.json").exists()
+        await _procedural_acts(app, opened)
+        await _motion(app, opened, output / "motion")
 
 
 def test_independent_project_projection() -> None:

@@ -88,6 +88,37 @@ class ExchangeTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             public_fields(json.dumps(fields).encode())
 
+    def test_letters_never_transport_private_instruction_plans(self) -> None:
+        for nature in (
+            "note-delibere",
+            "demande-instruction",
+            "renouvellement-instruction",
+        ):
+            fields = {
+                "nature": nature,
+                "exhibits": "",
+                "body": "Le délai doit être vérifié.",
+                "relief": ""
+                if nature == "note-delibere"
+                else "Je sollicite une production.",
+            }
+            self.assertEqual(public_fields(json.dumps(fields).encode()), fields)
+            for key in (
+                "initiative",
+                "reason",
+                "checks",
+                "requested_measures",
+                "rapporteur_summary",
+                "decision",
+            ):
+                with (
+                    self.subTest(nature=nature, key=key),
+                    self.assertRaises(ValueError),
+                ):
+                    public_fields(
+                        json.dumps({**fields, key: "Confidentiel"}).encode()
+                    )
+
     def test_brief_number_is_checked_before_transport(self) -> None:
         fields = {
             "exhibits": "1. Exemple",

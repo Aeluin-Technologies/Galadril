@@ -64,6 +64,8 @@ def has_inventory(fields: dict[str, str]) -> bool:
     if exhibits != "" or fields.get("nature") not in {
         "memoire",
         "note-delibere",
+        "demande-instruction",
+        "renouvellement-instruction",
     }:
         raise ValueError("Invalid public variables")
     body = fields.get("body", "")

@@ -215,17 +215,60 @@ def trials() -> tuple[Trial, ...]:
                 ("duplique", "Mémoire en duplique"),
             )
         ),
-        Trial(
-            "note",
-            fields={
-                **_MEMOIR,
-                "nature": "note-delibere",
-                "subject": "Précisions demandées à l’audience SUJET523",
-                "relief": "",
-                "brief": "",
-                "brief_number": "",
-            },
-            markers=("Note en délibéré",),
+        *(
+            Trial(
+                name,
+                slot="sender",
+                fields={
+                    **_MEMOIR,
+                    "nature": nature,
+                    "subject": purpose,
+                    "relief": ""
+                    if name == "note"
+                    else "Je sollicite une production.\n\nJe sollicite un délai.",
+                    "brief": "",
+                    "brief_number": "",
+                    "facts": "",
+                    "body": (
+                        "La décision (||I|1|2||) précise la date."
+                        if name != "renewal"
+                        else "Le délai initial est expiré."
+                    )
+                    + "\n\nUne précision demeure utile.",
+                    "exhibits": ""
+                    if name == "renewal"
+                    else "1. Décision initiale",
+                    "coparties": "",
+                    "opponents": "Organisation fictive",
+                    "position": "defendeur"
+                    if name == "renewal"
+                    else "requerant",
+                },
+                markers=(title, "Une précision demeure utile.", to),
+            )
+            for name, nature, title, purpose, to in (
+                (
+                    "note",
+                    "note-delibere",
+                    "Note en délibéré",
+                    "Précisions demandées à l’audience SUJET523",
+                    "À la présidence de la formation de jugement",
+                ),
+                (
+                    "motion",
+                    "demande-instruction",
+                    "Demande de mesures d’instruction",
+                    "Production du registre SUJET523",
+                    "Au greffe",
+                ),
+                (
+                    "renewal",
+                    "renouvellement-instruction",
+                    "Renouvellement de la demande de mesures d’instruction",
+                    "Suites de la demande SUJET523",
+                    "Au greffe",
+                ),
+            )
         ),
         Trial("memoir"),
         Trial("petition", source=r"\input{requete}"),
@@ -310,6 +353,10 @@ def _check_text(trial: Trial, pages: list[str]) -> None:
             or text.count(purpose) != 1
         ):
             raise ValueError(f"Unexpected synthetic purpose {subject[:110]!r}")
+        if trial.slot == "sender":
+            if trial.name == "renewal" and "bordereau des pièces" in text:
+                raise ValueError("Unexpected new inventory")
+            return
         if trial.name == "rep" and not re.search(
             r"texte de contrôle \(pièce n\s*[oº°]\s*1\s*:\s*décision initiale \(p\.\s*2\)\) puis la suite",
             text,

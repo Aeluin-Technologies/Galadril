@@ -1403,6 +1403,7 @@ pipeline_e2e_test(
         ":pengolo_library",
         "//platform/plugin_sdk",
         "//tests/compatibility:contentieux_administratif",
+        "//tests/compatibility:law",
         "//tests/e2e/law_document:native_pleading",
         "@pip//httpx",
     ],

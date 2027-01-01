@@ -90,13 +90,20 @@ def verify(content: bytes) -> None:
         document.close()
 
 
-def compile_pleading(variables: dict[str, str], output: Path) -> None:
+def compile_pleading(
+    variables: dict[str, str], output: Path, *, companion_motion: bool = False
+) -> None:
     """Compile the reviewed public fields and inspect each rendered page offline."""
     _ = has_inventory(variables)
     if any(key.startswith("vault_") for key in variables):
         raise ValueError("Invalid public variables")
     if spool := os.environ.get("GALADRIL_RENDER_DIR"):
-        inspect_pleading(exchange(Path(spool), variables), output, variables)
+        job = Path(spool)
+        if companion_motion:
+            if variables["nature"] != "demande-instruction":
+                raise ValueError("Unexpected second compilation")
+            job = job.with_name(job.name + "-motion")
+        inspect_pleading(exchange(job, variables), output, variables)
         return
     resources = (
         Path(__file__)
@@ -158,12 +165,52 @@ def inspect_pleading(
         document.close()
 
 
+def _check_letter(main: str, variables: dict[str, str]) -> None:
+    """Check that the v3 letter controls frame the text, without a pleading plan."""
+    heading, greeting, prose = main.partition("madame, monsieur,")
+    body, closing, _ = prose.rpartition("considération respectueuse.")
+    if (
+        not greeting
+        or not closing
+        or not body.strip()
+        or "objet" not in heading
+    ):
+        raise ValueError("Missing letter controls")
+    if "faits et procédure" in main or "par ces motifs" in main:
+        raise ValueError("Unexpected litigation sections")
+    if not variables["relief"] and "il est demandé" in body:
+        raise ValueError("Unexpected relief for a note")
+    check_callouts(variables["facts"] + "\n" + variables["body"], body)
+    if (
+        variables["nature"] != "note-delibere"
+        and not variables["relief"].strip()
+    ):
+        raise ValueError("Missing motion")
+    cursor = 0
+    for request in variables["relief"].split("\n\n"):
+        if request:
+            target = normalized(request)
+            index = re.sub(r"(?<=\w)- (?=\w)", "", body).find(target, cursor)
+            if index < 0:
+                raise ValueError("Missing or unordered request")
+            cursor = index + len(target)
+
+
 def _check_sections(main: str, variables: dict[str, str]) -> None:
     if re.search(
         r"sources citées|(?:cetatext|legiarti|juritext)\d|\|\||\[piece:|\[[ap]\d",
         main,
     ):
         raise ValueError("Technical reference leaked into pleading")
+    if "note interne — confidentiel" in main:
+        raise ValueError("Private review in public document")
+    if variables["nature"] in {
+        "note-delibere",
+        "demande-instruction",
+        "renouvellement-instruction",
+    }:
+        _check_letter(main, variables)
+        return
     facts = main.find("faits et procédure")
     discussion = main.find("discussion")
     relief = _closing(main, variables)
@@ -179,8 +226,6 @@ def _check_sections(main: str, variables: dict[str, str]) -> None:
             raise ValueError("Missing address introduction")
     elif intro and intro in author:
         raise ValueError("Unexpected address introduction on follow-up")
-    if "note interne — confidentiel" in main:
-        raise ValueError("Private review in public document")
     if (
         "sans avocat" in variables.get("quality", "")
         and "sans avocat" not in author
@@ -224,10 +269,6 @@ def _closing(main: str, variables: dict[str, str]) -> int:
         not city and "fait à " in main[main.find("discussion") :]
     ):
         raise ValueError("Unexpected signing place or date")
-    if variables["nature"] == "note-delibere" and not variables["relief"]:
-        if "par ces motifs" in main or "il est demandé" in main:
-            raise ValueError("Unexpected relief for a note")
-        return signed
     relief = main.find("par ces motifs")
     closing = main[relief:signed]
     if (

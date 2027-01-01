@@ -12,7 +12,7 @@ and `write`.
 
 Law 0.5.0 owns the shared modules `law.core`, `law.filings`, `law.arguments`,
 `law.evidence` and `law.litigation`. They and the three French modules use
-GOL version 0.8.0. The optional `law.correspondence` 1.2.0 integration
+GOL version 0.9.0. The optional `law.correspondence` 1.3.0 integration
 requires Utils 1.1.0. Both French distributions pin Law 0.5.0 exactly.
 `contentieux_administratif` publishes
 `law.administratif`. `contentieux_judiciaire` publishes `law.judiciaire`
@@ -144,8 +144,15 @@ event records the underlying document, the observed instant when known and
 the recording instant. Notifications carry separate dispatch and receipt
 evidence. Deadline assessments keep their assumptions and the verified
 versions of normative sources. The administrative plugin uses
-`law.core` 0.8.0
-as its Studio workspace. Invariants check positive filing revisions and
+`law.core` 0.9.0 as its Studio workspace. Each procedural receipt
+binds the case, proceeding and recipient. A linked response keeps its original
+request. The announced and actual hearing times, advance notice of the public
+rapporteur's position, oral conclusions and operative part of the judgment
+remain distinct. An instruction proposal stays in a private assessment until
+the owner selects the requests for a draft. The native renderer receives
+only the reviewed public fields.
+
+Invariants check positive filing revisions and
 nonempty evidence spans on positive page numbers. Representation belongs to
 a participation in a particular proceeding.
 

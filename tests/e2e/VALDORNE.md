@@ -165,7 +165,10 @@ If the runner hosting Docker lacks native sandbox support, use a disposable
 BuildBuddy Linux checkout with a separate Firecracker compiler. Prefix the
 Bazel command with `bash tests/e2e/law_document/with_renderer.sh` and add
 `--test_env=GALADRIL_RENDER_DIR`. The wrapper handles one explicit trial.
-Use only with approved synthetic inputs. Bazel sends the public projection
+The synthetic projection test can also submit a companion motion through a
+separate, single-use directory with its own receipt. A retry cannot use the
+first job's directory, PDF or hashes. Use only with approved synthetic inputs.
+Bazel sends the public projection
 and retrieves the rendered PDF through its action store. The dedicated test
 has networking disabled and receives no provider secrets or model answers
 apart from the rendered public fields. The caller checks both hashes and
