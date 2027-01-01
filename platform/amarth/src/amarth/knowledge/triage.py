@@ -1,6 +1,7 @@
 """Exact expected allocation of a common budget of unit-cost reviews."""
 
 from fractions import Fraction
+from math import comb
 
 
 def review_shares(
@@ -54,3 +55,62 @@ def review_shares(
         share if g == boundary else Fraction(g is not None and g > boundary)
         for g in gains
     )
+
+
+def review_counts(
+    shares: tuple[Fraction, ...], members: tuple[bool, ...]
+) -> tuple[Fraction, ...]:
+    """Recover the exact subgroup count law for a review_shares lottery.
+
+    The caller must retain the original one-boundary draw without
+    replacement. Marginals alone do not identify a general joint design.
+    Use only within one authorized roster. This computes a distribution,
+    never a decision about whom to review.
+
+    Args:
+        shares: Sealed inclusion probabilities in original order.
+        members: Membership indicators on the same roster.
+
+    Returns:
+        Probabilities indexed by the number of subgroup reviews, including
+        impossible counts. Always-selected members shift a hypergeometric
+        draw over the seats remaining among the tied cases.
+
+    Raises:
+        ValueError: Invalid roster or inconsistent single-boundary design.
+    """
+    if (
+        type(shares) is not tuple
+        or type(members) is not tuple
+        or not len(shares) == len(members) <= 4096
+    ):
+        raise ValueError("Invalid review panel")
+    certain = tied = inside = 0
+    boundary = Fraction()
+    for share, member in zip(shares, members, strict=True):
+        if (
+            type(member) is not bool
+            or type(share) is not Fraction
+            or share.denominator > len(shares)
+            or not 0 <= share <= 1
+        ):
+            raise ValueError("Invalid inclusion probability or membership")
+        if share == 1:
+            certain += member
+        elif share:
+            if boundary and share != boundary:
+                raise ValueError("Multiple distinct tie probabilities")
+            boundary = share
+            tied += 1
+            inside += member
+    seats = boundary * tied
+    if seats.denominator != 1:
+        raise ValueError("Nonintegral tie budget")
+    count = seats.numerator
+    draws = comb(tied, count)
+    law = [Fraction()] * (sum(members) + 1)
+    for k in range(max(0, count - (tied - inside)), min(inside, count) + 1):
+        law[certain + k] = Fraction(
+            comb(inside, k) * comb(tied - inside, count - k), draws
+        )
+    return tuple(law)

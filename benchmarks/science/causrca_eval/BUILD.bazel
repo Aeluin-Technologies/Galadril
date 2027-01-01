@@ -550,3 +550,65 @@ py_test(
     tags = ["manual", "benchmark"],
     deps = [":triage_replay_lib"],
 )
+
+py_library(
+    name = "opportunity",
+    testonly = True,
+    srcs = ["opportunity.py", "opportunity_oracle.py"],
+    deps = [":triage_score", "//platform/amarth/src/amarth/knowledge"],
+)
+
+py_test(
+    name = "opportunity_test",
+    size = "small",
+    srcs = ["opportunity_test.py"],
+    legacy_create_init = False,
+    deps = [
+        ":opportunity",
+        ":opportunity_lib",
+        ":triage_plan",
+        ":triage_replay_lib",
+        ":triage_score",
+        ":triage_train",
+        "//benchmarks/science/causrca",
+    ],
+)
+
+py_test(
+    name = "triage_opportunity",
+    size = "medium",
+    srcs = ["triage_opportunity.py"],
+    data = [
+        ":plan_advice",
+        ":train_advice",
+        "//benchmarks/science/pilot:diagnosis_archive",
+        "//benchmarks/science/pilot:triage_training",
+        "//benchmarks/science/pilot:triage_autonomous",
+        "//benchmarks/science/pilot:triage_expert",
+    ],
+    exec_properties = {
+        "test.EstimatedMemory": "6GB",
+        "test.container-image": LINUX_IMAGE,
+        "test.network": "off",
+        "test.workload-isolation-type": "firecracker",
+    },
+    legacy_create_init = False,
+    tags = ["manual", "benchmark"],
+    deps = [":opportunity_lib"],
+)
+
+py_library(
+    name = "opportunity_lib",
+    testonly = True,
+    srcs = ["triage_opportunity.py"],
+    deps = [
+        ":causrca_eval",
+        ":investigation",
+        ":opportunity",
+        ":triage_plan",
+        ":triage_replay_lib",
+        ":triage_score",
+        ":triage_train",
+        "//benchmarks/science:evidence",
+    ],
+)

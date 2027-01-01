@@ -154,20 +154,31 @@ def _check_groups(source: Path) -> None:
             raise ValueError("Cross-partition scenario")
 
 
-def main() -> None:
-    """Verify the complete blind plan and all inputs before reading evaluation truth."""
+@dataclass(frozen=True)
+class Panel:
+    """Grader-only evaluation inputs. Never release to the planner."""
+
+    cases: tuple[Case, ...]
+    labels: tuple[Ranking, ...]
+    model: Fit
+
+
+def replay(
+    costs: dict[str, list[int]], *, expected_plan: str | None = None
+) -> tuple[bytes, dict[str, Panel]]:
+    """Check all inputs and optionally pin an earlier plan before evaluation truth."""
     root = Path("benchmarks/science")
     pilot = root / "pilot/replay"
     source = (pilot / "machine.zip").resolve(strict=True)
     evidence = root / "causrca_eval"
-    start, cpu = perf_counter_ns(), process_time_ns()
     _check_groups(source)
     raw = read(evidence / "triage_fit.json")
     if training(pilot) != raw:
         raise ValueError("Training release mismatch")
     model = Fit.model_validate_json(raw)
     plans = read(evidence / "triage_actions.txt")
-    costs: dict[str, list[int]] = {"flat": [], "journal": []}
+    if expected_plan is not None and sha256(plans).hexdigest() != expected_plan:
+        raise ValueError("Unexpected sealed actions")
     partitions = {
         PARTITIONS[s]: tuple(
             row for b in range(s, 9, 3) for row in inputs(pilot, b, costs)
@@ -186,11 +197,23 @@ def main() -> None:
         training_json=raw.decode("ascii"),
         plans_sha256=sha256(plans).hexdigest(),
     )
+    panels: dict[str, Panel] = {}
     for name, cases in partitions.items():
         labels = tuple(truth(source, row.key.selection) for row in cases)
+        panels[name] = Panel(cases, labels, model)
         result[name] = {p: _grade(cases, labels, model, p) for p in PROVIDERS}
     if len(costs["flat"]) != len(costs["journal"]):
         raise ValueError("Mismatched graph access counts")
+    return json.dumps(
+        result, sort_keys=True, separators=(",", ":")
+    ).encode(), panels
+
+
+def main() -> None:
+    """Publish the complete sealed score and a separate timing artifact."""
+    start, cpu = perf_counter_ns(), process_time_ns()
+    costs: dict[str, list[int]] = {"flat": [], "journal": []}
+    result, _ = replay(costs)
     times = {
         key: dict(
             n=len(values),
@@ -208,10 +231,7 @@ def main() -> None:
         )
         for key, values in costs.items()
     }
-    publish(
-        "triage.json",
-        json.dumps(result, sort_keys=True, separators=(",", ":")).encode(),
-    )
+    publish("triage.json", result)
     publish(
         "timing.json",
         json.dumps(
