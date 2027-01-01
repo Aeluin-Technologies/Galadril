@@ -2,6 +2,7 @@
 
 load("@rules_python//python:defs.bzl", "py_library", "py_test")
 load("@rules_rust//rust:defs.bzl", "rust_binary")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
 
 rust_binary(
     name = "compile_letter",
@@ -120,4 +121,11 @@ py_test(
     srcs = ["render_exchange_test.py", "render_exchange.py"],
     legacy_create_init = False,
     deps = ["@pip//pydantic"],
+)
+
+sh_test(
+    name = "renderer_lifecycle_test",
+    size = "small",
+    srcs = ["renderer_lifecycle_test.sh"],
+    data = ["with_renderer.sh"],
 )

@@ -165,6 +165,14 @@ If the runner hosting Docker lacks native sandbox support, use a disposable
 BuildBuddy Linux checkout with a separate Firecracker compiler. Prefix the
 Bazel command with `bash tests/e2e/law_document/with_renderer.sh` and add
 `--test_env=GALADRIL_RENDER_DIR`. The wrapper handles one explicit trial.
+The forwarded spool enables a background build of the compiler target while
+the client is working. The checkout must initially contain no render input.
+Pass the pinned artifacts as an absolute `--distdir=/path/to/dist` argument.
+No other client flags are forwarded. The test only runs after a projection
+arrives, with its own single-use receipt. A preparation failure fails the
+wrapper even if the client returns success. Lexical-only preflights omit
+the spool flag and skip preparation. Include the overlapping work in the
+journey clock and measure request-to-receipt latency separately.
 The synthetic projection test can also submit a companion motion through a
 separate, single-use directory with its own receipt. A retry cannot use the
 first job's directory, PDF or hashes. Use only with approved synthetic inputs.
