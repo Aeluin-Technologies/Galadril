@@ -28,7 +28,9 @@ _REQUEST = {
     "quality": "requérante, agissant en son nom propre, sans avocat",
     "address_intro": "demeurant",
     "coparties": "",
-    "opponents": "Organisme fictif",
+    "opponents": "Organisme fictif, siège EXEMPLE815",
+    "opponent_names": "Organisme fictif",
+    "coparty_names": "",
     "contested": "DECISION681",
     "subject": "Annulation SUJET523",
     "document_date": "13/12/2026",
@@ -47,11 +49,14 @@ _REQUEST = {
 _MEMOIR = {
     **_REQUEST,
     "nature": "memoire",
+    "subject": "Production du croquis SUJET523",
     "number": "2677123",
     "brief": "complementaire",
     "brief_number": "4",
     "coparties": "COPARTIE182\n\nCOPARTIE183",
     "opponents": "ORGANISME167\n\nORGANISME168",
+    "opponent_names": "ORGANISME167 et ORGANISME168",
+    "coparty_names": "COPARTIE182 et COPARTIE183",
     "exhibits": (
         "1|2026-03-26. Décision initiale\n\n"
         "2|2026-03-26. Notification\n\n3. Croquis"
@@ -123,7 +128,17 @@ def trials() -> tuple[Trial, ...]:
     """Exercise literal GOL data separately from user-authored draft fragments."""
     return (
         Trial("letter", "none"),
-        Trial("rep", fields=_REQUEST),
+        Trial("default_layout", fields=_REQUEST),
+        Trial(
+            "rep",
+            fields={
+                **_REQUEST,
+                "body": _REQUEST["body"].replace(
+                    "Texte de contrôle.",
+                    "Texte de contrôle (||I|1|2||) puis la suite (||P|1|-|| ; ||P|2|6||).||D|2|-||",
+                ),
+            },
+        ),
         *(
             Trial(
                 procedure,
@@ -161,6 +176,19 @@ def trials() -> tuple[Trial, ...]:
             markers=("référé-suspension", "au juge des référés"),
         ),
         Trial(
+            "reply_without_new_evidence",
+            fields={
+                **_MEMOIR,
+                "brief": "replique",
+                "subject": "Observations sur les nouvelles pièces SUJET523",
+                "brief_number": "",
+                "facts": "0|La défense a été communiquée.",
+                "exhibits": "",
+                "relief": "d’annuler la décision.",
+            },
+            markers=("Mémoire en réplique",),
+        ),
+        Trial(
             "numbered",
             fields=_MEMOIR,
             markers=(
@@ -181,6 +209,7 @@ def trials() -> tuple[Trial, ...]:
                     "opponents": "ORGANISME167. ORGANISME168",
                     "quality": "défenderesse",
                     "brief": kind,
+                    "subject": "Réponse au grief de procédure SUJET523",
                     "brief_number": "",
                     "relief": "de rejeter la requête.",
                 },
@@ -191,16 +220,83 @@ def trials() -> tuple[Trial, ...]:
                 ("duplique", "Mémoire en duplique"),
             )
         ),
+        *(
+            Trial(
+                name,
+                slot="sender",
+                fields={
+                    **_MEMOIR,
+                    "nature": nature,
+                    "subject": purpose,
+                    "relief": ""
+                    if name == "note"
+                    else "Je sollicite une production.\n\nJe sollicite un délai.",
+                    "brief": "",
+                    "brief_number": "",
+                    "facts": "",
+                    "body": (
+                        "La décision (||I|1|2||) précise la date."
+                        if name != "renewal"
+                        else "Le délai initial est expiré."
+                    )
+                    + "\n\nUne précision demeure utile.",
+                    "exhibits": ""
+                    if name == "renewal"
+                    else "1. Décision initiale",
+                    "coparties": "",
+                    "opponents": "Organisation fictive",
+                    "position": "defendeur"
+                    if name == "renewal"
+                    else "requerant",
+                },
+                markers=(title, "Une précision demeure utile.", to),
+            )
+            for name, nature, title, purpose, to in (
+                (
+                    "note",
+                    "note-delibere",
+                    "Note en délibéré",
+                    "Précisions demandées à l’audience SUJET523",
+                    "À la présidence de la formation de jugement",
+                ),
+                (
+                    "motion",
+                    "demande-instruction",
+                    "Demande de mesures d’instruction",
+                    "Production du registre SUJET523",
+                    "Au greffe",
+                ),
+                (
+                    "renewal",
+                    "renouvellement-instruction",
+                    "Renouvellement de la demande de mesures d’instruction",
+                    "Suites de la demande SUJET523",
+                    "Au greffe",
+                ),
+            )
+        ),
         Trial(
-            "note",
+            "mediation",
+            slot="sender",
             fields={
                 **_MEMOIR,
-                "nature": "note-delibere",
-                "relief": "",
+                "nature": "reponse-mediation",
+                "subject": "Précisions sur le coût et la durée",
                 "brief": "",
                 "brief_number": "",
+                "facts": "",
+                "body": "Vous avez proposé aux parties une médiation.",
+                "relief": "Je sollicite une précision sur les frais envisagés.",
+                "exhibits": "",
+                "coparties": "",
+                "opponents": "Organisation fictive",
             },
-            markers=("Note en délibéré",),
+            markers=(
+                "Réponse à la proposition de médiation",
+                "Madame, Monsieur,",
+                "frais envisagés",
+                "considération respectueuse",
+            ),
         ),
         Trial("memoir"),
         Trial("petition", source=r"\input{requete}"),
@@ -260,7 +356,8 @@ def _check_numbered(pages: list[str]) -> None:
             raise ValueError("Incorrect numbered brief footer")
     text = " ".join(pages)
     if (
-        text.count("produit le 26/03/2026") != 1
+        text.count("produit le 26 mars 2026") != 1
+        or "26/03/2026" in text
         or text.count("produit le") != 1
         or "date de production non renseignée" not in text
     ):
@@ -274,6 +371,72 @@ def _check_text(trial: Trial, pages: list[str]) -> None:
     ):
         raise ValueError("Incomplete or unresolved fixture")
     if trial.fields:
+        opening = trial.fields["nature"] == "requete"
+        if ("quai827" in text) != opening:
+            raise ValueError("Unexpected party address visibility")
+        subject = text.partition("faits et procédure")[0].partition("objet")[2]
+        purpose = normalized(trial.fields["subject"])
+        if (
+            not subject.lstrip(" :").startswith(purpose)
+            or text.count(purpose) != 1
+        ):
+            raise ValueError(f"Unexpected synthetic purpose {subject[:110]!r}")
+        if trial.slot == "sender":
+            if (
+                trial.name in ("renewal", "mediation")
+                and "bordereau des pièces" in text
+            ):
+                raise ValueError("Unexpected new inventory")
+            return
+        if trial.name == "rep" and not re.search(
+            r"texte de contrôle \(pièce n\s*[oº°]\s*1\s*:\s*décision initiale \(p\.\s*2\)\) puis la suite",
+            text,
+        ):
+            raise ValueError(
+                f"Missing inline reference {text.partition('texte de contrôle')[2][:100]!r}"
+            )
+        if trial.name == "rep" and not re.search(
+            r"puis la suite \(pièce n\s*[oº°]\s*1\s*;\s*pièce n\s*[oº°]\s*2,\s*p\.\s*6\)\.\s*pièce n\s*[oº°]\s*2\s*:\s*notification",
+            text,
+        ):
+            raise ValueError("Missing grouped or displayed reference")
+        prose = text.partition("faits et procédure")[2].partition(
+            "par ces motifs"
+        )[0]
+        numbering = re.findall(
+            r"\b([1-9]\d*)\.\s*(?:acte de test|notification|la défense a été communiquée|texte de contrôle|texte littéral)",
+            prose,
+        )
+        expected = (
+            ["1", "2", "3"]
+            if trial.name == "reply_without_new_evidence"
+            else ["1", "2", "3", "4"]
+        )
+        if trial.name == "default_layout":
+            expected = []
+        caption = re.split(r"\bpour\s*:", text, maxsplit=1)[0]
+        if trial.name in {"default_layout", "rep", "defense"}:
+            claim, _, respondent = caption.partition("c/ ")
+            names = (
+                (
+                    "organisme167 et organisme168",
+                    "zora754 et copartie182 et copartie183",
+                )
+                if trial.name == "defense"
+                else ("zora754", "organisme fictif")
+            )
+            if (
+                names[0] not in claim
+                or names[1] not in respondent
+                or any(value in caption for value in ("quai827", "exemple815"))
+            ):
+                raise ValueError(
+                    f"Incorrect or overly detailed party caption {caption[:165]!r}"
+                )
+        if numbering != expected:
+            raise ValueError(
+                f"Discontinuous paragraphs {numbering!r} in {prose[:225]!r}"
+            )
         for index, _ in enumerate(
             trial.fields["relief"].split("\n\n")
             if trial.fields["relief"]
@@ -363,6 +526,8 @@ def main() -> None:
                 *(Path(path).resolve() for path in resources),
                 pleading=trial.fields,
                 profile=trial.profile,
+                number_paragraphs=trial.fields is not None
+                and trial.name != "default_layout",
                 source=trial.source,
             )
         inspect(trial, content, output, inspector)

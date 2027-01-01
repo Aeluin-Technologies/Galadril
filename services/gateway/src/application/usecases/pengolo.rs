@@ -2582,6 +2582,12 @@ impl PengoloService {
                 payload.insert("library_enabled".into(), Value::Bool(false));
                 payload.remove("user_instructions");
                 if let Some(consent) = &selection.facts {
+                    if self.plugin_fields_only(selection) {
+                        payload.insert(
+                            "plugin_fields_only".into(),
+                            Value::Bool(true),
+                        );
+                    }
                     payload.insert(
                         "plugin_consent".into(),
                         serde_json::to_value(consent)?,

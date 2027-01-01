@@ -12,7 +12,7 @@ and `write`.
 
 Law 0.5.0 owns the shared modules `law.core`, `law.filings`, `law.arguments`,
 `law.evidence` and `law.litigation`. They and the three French modules use
-GOL version 0.8.0. The optional `law.correspondence` 1.2.0 integration
+GOL version 0.10.0. The optional `law.correspondence` 1.4.0 integration
 requires Utils 1.1.0. Both French distributions pin Law 0.5.0 exactly.
 `contentieux_administratif` publishes
 `law.administratif`. `contentieux_judiciaire` publishes `law.judiciaire`
@@ -144,8 +144,15 @@ event records the underlying document, the observed instant when known and
 the recording instant. Notifications carry separate dispatch and receipt
 evidence. Deadline assessments keep their assumptions and the verified
 versions of normative sources. The administrative plugin uses
-`law.core` 0.8.0
-as its Studio workspace. Invariants check positive filing revisions and
+`law.core` 0.10.0 as its Studio workspace. Each procedural receipt
+binds the case, proceeding and recipient. A linked response keeps its original
+request. The announced and actual hearing times, advance notice of the public
+rapporteur's position, oral conclusions and operative part of the judgment
+remain distinct. An instruction proposal stays in a private assessment until
+the owner selects the requests for a draft. The native renderer receives
+only the reviewed public fields.
+
+Invariants check positive filing revisions and
 nonempty evidence spans on positive page numbers. Representation belongs to
 a participation in a particular proceeding.
 
@@ -167,6 +174,56 @@ argument through references. The stored link has both Legal and Mailbox
 compartments. Law's other packages remain available without Utils. Registry
 still requires the exact published, authorized GOL dependencies to compile
 the integration package.
+
+## Linked proceedings in an authorized workspace
+
+A link is a reviewed claim about two independent records. Law 0.10.0 uses
+a directed ProceedingLink, references to evidence, and separate private
+WorkDocument and JoinderReview records. These records use the existing
+plugin APIs. No edge writes a SpiceDB relationship. Select the same
+installation and project for both proceedings. Each participant needs a
+current grant on every endpoint and each attached document. Resolve a
+representative through Appearance in the specific proceeding.
+
+Studio reads the visible Proceedings for an exact docket query and submits
+versioned proposals and reviews through commitPluginInstance. It shows
+working documents separately from the production register. Loading a working
+document for search creates a new context and file scope. Local display
+state expires on access invalidation. An empty result discloses no foreign
+match count. The owner-side Workspace API also supports signal matching and
+dual-session review of an opaque locator. A worker cannot delegate a session.
+
+### Authorization boundaries
+
+1. Gateway starts a GOL admission with a fully consistent SpiceDB probe. The
+   returned revision is opaque. Reuse an answer only at that exact revision
+   and within that admission. A new request must obtain a fresh snapshot.
+   A client's stale consent, instance revision or file fingerprint is
+   insufficient. The test probe independently checks the lower bound of
+   a deletion using the write response's ZedToken and at_least_as_fresh.
+2. Scope search before candidate ranking and check the same linked document
+   set again before returning hits. Never expand a legal link transitively.
+   Resolve original records again on selection, service review and rendering.
+   A transfer decision is independent of permission to consult a document.
+3. A reference remains dependent on its original. An Exhibit retained under
+   an independent authorization has a distinct Library identity, an approved
+   public title, a production receipt, a local party and a local number.
+   Keep the mapping and private rationale on the restricted work record.
+   Verify the original, copy and filing receipt before matching. Recording
+   service requires a distinct receipt and local recipients. These operations
+   do not submit a document or send a notice.
+4. Selection.appendices requires an exact record revision. Draft entries
+   require an approved title and the draft stage. An independently filed copy
+   uses its own title. Never use a private title as a public fallback.
+   Treat conflicting numbers and ambiguous historical producers as review
+   failures. Revalidate the inventory before printing. Optimistic revision
+   checks on one record do not serialize simultaneous drafts on other rows.
+
+Use the remote pleading_projection_test for actual Gateway, SpiceDB, GOL,
+Library and synthetic Scribe checks. The browser test uses a stubbed release.
+It checks rendering and refresh behavior independently of server enforcement.
+A test receipt establishes an application transition only. Verify the legal
+significance of the underlying document independently.
 
 ## Pipeline resource actions
 

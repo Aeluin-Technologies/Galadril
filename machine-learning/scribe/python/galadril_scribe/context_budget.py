@@ -6,7 +6,7 @@ import hashlib
 import json
 import os
 import re
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Protocol
 from uuid import uuid4
@@ -47,6 +47,11 @@ from galadril_scribe.dependencies import Dependencies
 logger = get_logger(__name__)
 
 
+def closing_due(elapsed: float, previous: float) -> bool:
+    """Reserve the writing half when repeating the last tool round would consume it."""
+    return elapsed + max(0.0, elapsed - previous) >= 0.5
+
+
 def conclusion_due(remaining: int | None) -> bool:
     """Share the closing threshold between the prompt and the request planner."""
     return remaining is not None and remaining <= 3
@@ -76,7 +81,16 @@ class Forecast:
         maximum: int,
         calls: int,
         window: TokenWindow | None = None,
+        elapsed_fraction: float = 0.0,
+        recent_growth: int = 0,
+        synthesis_due: bool = False,
     ) -> Forecast:
+        """Reserve the last half of an opted-in deadline for structured synthesis.
+
+        Request limits do not account for time spent persisting tool effects.
+        Signal review after the first quarter so another evidence round can
+        finish before the midpoint. The outer timeout remains authoritative.
+        """
         available = limit - spent - incoming
         if calls < 1 or available < min(maximum, 512):
             raise UsageLimitExceeded("Insufficient budget for the next answer")
@@ -90,16 +104,22 @@ class Forecast:
         if ceiling < min(maximum, 512):
             raise UsageLimitExceeded("Model context window exhausted")
         writing = maximum if window is None else min(ceiling, 2 * maximum)
-        closing = incoming + writing + max(512, incoming // 5)
+        # A second batch of similar size must still leave room for synthesis.
+        # Shrinking history never earns credit against future provider usage.
+        headroom = max(512, incoming // 5, recent_growth)
+        closing = incoming + writing + headroom
         verification = incoming + min(maximum, 1536)
         final = (
             calls == 1
+            or synthesis_due
+            or elapsed_fraction >= 0.5
             or available < closing + min(1024, maximum)
             or (window is not None and conclusion_due(calls))
         )
         reserve = 0 if final else closing
         if (
             not final
+            and elapsed_fraction < 0.25
             and calls > 2
             and not (window is not None and conclusion_due(calls - 1))
             and available >= closing + verification + maximum
@@ -133,6 +153,46 @@ def instruction_receipts(
     }
 
 
+_RECORD = TypeAdapter(dict[str, JsonValue])
+
+
+def _delivery_markers(text: str) -> Iterable[str]:
+    """Accept legacy passage canaries or a complete structured evidence row.
+
+    A chunk ending after the metadata must never attest delivery of its body.
+    Distinct marker namespaces keep truncated records out of the legacy path.
+    """
+    for match in re.finditer(r"trace[a-f0-9]{32}\b", text):
+        yield match.group()
+    if "entry" not in text:
+        return
+    for line in text.split("\n"):
+        if "entry" not in line:
+            continue
+        try:
+            row = _RECORD.validate_json(line)
+        except ValueError:
+            continue
+        marker, body = row.get("receipt"), row.get("text")
+        if (
+            isinstance(marker, str)
+            and re.fullmatch(r"entry[a-f0-9]{32}", marker)
+            and isinstance(body, str)
+            and body.strip()
+        ):
+            yield marker
+
+
+def passage_receipts(text: str) -> set[str]:
+    """Resolve anonymous canaries in one bounded passage without logging content."""
+    result: set[str] = set()
+    for index, marker in enumerate(_delivery_markers(text)):
+        if index == 128:
+            break
+        result.add(hashlib.sha256(marker.encode()).hexdigest())
+    return result
+
+
 def delivery_receipts(messages: Sequence[ModelMessage]) -> set[str]:
     """Hash anonymous per-passage canaries from returned hits, never prompts or replies."""
     result: set[str] = set()
@@ -155,14 +215,7 @@ def delivery_receipts(messages: Sequence[ModelMessage]) -> set[str]:
             for hit in hits[:20]:
                 text = hit.get("text") if isinstance(hit, dict) else None
                 if isinstance(text, str):
-                    for index, match in enumerate(
-                        re.finditer(r"trace[a-f0-9]{32}\b", text)
-                    ):
-                        if index == 128:
-                            break
-                        result.add(
-                            hashlib.sha256(match.group().encode()).hexdigest()
-                        )
+                    result.update(passage_receipts(text))
     return result
 
 
@@ -315,6 +368,23 @@ class Components:
         )
 
     @classmethod
+    def for_turn(
+        cls,
+        context: ModelRequestContext,
+        skills: tuple[str, ...],
+        *,
+        closing: bool,
+        owner: str | None = None,
+    ) -> Components:
+        """Price the immutable closing view before rejecting a scheduled synthesis.
+
+        A long placeholder reserves space for the actual token count. The real
+        instruction is built once the output allowance has been established.
+        """
+        view = _synthesis(context, 2**53, owner=owner) if closing else context
+        return cls.measure(view, skills)
+
+    @classmethod
     def measure(
         cls, context: ModelRequestContext, skills: tuple[str, ...]
     ) -> Components:
@@ -382,8 +452,107 @@ class Components:
         )
 
 
+_VISIBLE_ALIAS = re.compile(r"\^([A-Z])\[0-9\]\{2,3\}\$")
+_SOURCE_DECLARATION = re.compile(r"([A-Z][0-9]{2,3})=(direct|[a-f0-9]{24})")
+
+
+def _current_choices(
+    messages: Sequence[ModelMessage], owner: str | None
+) -> dict[str, list[str]]:
+    """Restrict suggestions, never grant access. Only the current turn can narrow choices."""
+    for index in range(len(messages) - 1, -1, -1):
+        # A tool may append its own UserPromptPart for text or media. It can
+        # deliver evidence but can never declare or replace the owner scope.
+        if any(
+            isinstance(item, ToolReturnPart) for item in messages[index].parts
+        ):
+            continue
+        for part in reversed(messages[index].parts):
+            if not isinstance(part, UserPromptPart):
+                continue
+            # Media.content puts the request first. Attachment text and
+            # prefetched evidence must never supply a source declaration.
+            content = part.content
+            prompt = (
+                content
+                if isinstance(content, str)
+                else next(iter(content), None)
+            )
+            # A detached tool attachment may appear as another user message.
+            # Bind to the actual run input, never to its appended content.
+            if owner is not None and prompt != owner:
+                continue
+            if not isinstance(prompt, str):
+                raise ValueError("Missing current source declaration")
+            lines = [
+                line
+                for line in prompt.splitlines()
+                if line.startswith("@sources ")
+            ]
+            if len(lines) != 1 or len(lines[0]) > 4096:
+                raise ValueError("Missing or repeated source declaration")
+            seen = {s[:24] for s in delivery_receipts(messages[index + 1 :])}
+            result: dict[str, list[str]] = {}
+            keys: set[str] = set()
+            for item in lines[0].split()[1:]:
+                match = _SOURCE_DECLARATION.fullmatch(item)
+                if match is None or match[1] in keys:
+                    raise ValueError("Invalid source binding")
+                alias, stamp = match.groups()
+                keys.add(alias)
+                if stamp == "direct" or stamp in seen:
+                    result.setdefault(alias[0], []).append(alias)
+            return result
+    raise ValueError("No current request")
+
+
+def observed_output(
+    output: OutputObjectDefinition | None,
+    messages: Sequence[ModelMessage],
+    *,
+    owner: str | None = None,
+) -> OutputObjectDefinition | None:
+    """Close opt-in project alias fields over observed hits, leaving other formats intact.
+
+    Declarations and retrieval markers are untrusted presentation hints. The
+    owner still verifies entitlement, full delivery, pages and versions before use.
+    Never mutate the shared definition or accept a receipt from an older turn.
+    """
+    if output is None or output.name != "project_answer":
+        return output
+    choices: dict[str, list[str]] | None = None
+
+    def resolve(node: JsonValue) -> JsonValue:
+        nonlocal choices
+        if isinstance(node, list):
+            return [resolve(item) for item in node]
+        if not isinstance(node, dict):
+            return node
+        pattern = node.get("pattern")
+        if (
+            node.get("type") == "string"
+            and isinstance(pattern, str)
+            and (match := _VISIBLE_ALIAS.fullmatch(pattern))
+        ):
+            if choices is None:
+                choices = _current_choices(messages, owner)
+            allowed = choices.get(match[1], [])
+            if not 1 <= len(allowed) <= 32:
+                raise ValueError("Retrieve or group records before synthesis")
+            return {"type": "string", "enum": list[JsonValue](sorted(allowed))}
+        return {key: resolve(value) for key, value in node.items()}
+
+    original = TypeAdapter(dict[str, JsonValue]).validate_python(
+        output.json_schema
+    )
+    closed = {key: resolve(item) for key, item in original.items()}
+    return (
+        replace(output, json_schema=closed) if choices is not None else output
+    )
+
+
 def _synthesis(
-    context: ModelRequestContext, maximum: int
+    context: ModelRequestContext, maximum: int, *, owner: str | None = None
 ) -> ModelRequestContext:
     """Close structured research without replaying private reasoning or changing evidence roles."""
     # Hosted results may exist only by provider item ID. In that case the
@@ -419,6 +588,9 @@ def _synthesis(
             parameters,
             native_tools=[],
             function_tools=[],
+            output_object=observed_output(
+                parameters.output_object, messages, owner=owner
+            ),
             instruction_parts=[
                 *(parameters.instruction_parts or ()),
                 InstructionPart(
@@ -441,10 +613,13 @@ class ContextBudget(AbstractCapability[Dependencies]):
     output: OutputObjectDefinition | None = None
     reserve_structured_output: bool = False
     window: TokenWindow | None = None
+    elapsed_fraction: Callable[[], float] | None = None
     cache_key: str = field(
         default_factory=lambda: uuid4().hex, init=False, repr=False
     )
     previous: int = field(default=0, init=False)
+    synthesis_due: bool = field(default=False, init=False)
+    previous_fraction: float | None = field(default=None, init=False)
 
     delivered: set[str] = field(default_factory=set, init=False, repr=False)
 
@@ -499,7 +674,35 @@ class ContextBudget(AbstractCapability[Dependencies]):
                 parameters, output_mode="native", output_object=self.output
             )
             context = replace(context, model_request_parameters=parameters)
-        components = Components.measure(context, self.skills)
+        usage = ctx.usage
+        structured = self.output is not None and parameters.allow_text_output
+        elapsed = (
+            self.elapsed_fraction()
+            if structured
+            and self.reserve_structured_output
+            and usage.requests > 0
+            and self.elapsed_fraction is not None
+            else 0.0
+        )
+        prompt = ctx.prompt
+        first = (
+            prompt
+            if isinstance(prompt, str)
+            else next(iter(prompt or ()), None)
+        )
+        owner = first if isinstance(first, str) else None
+        previous = self.previous_fraction
+        if usage.requests > 0:
+            self.previous_fraction = elapsed
+        closing = structured and (
+            self.synthesis_due
+            or closing_due(
+                elapsed, previous if previous is not None else elapsed
+            )
+        )
+        components = Components.for_turn(
+            context, self.skills, closing=closing, owner=owner
+        )
         last = next(
             (
                 m.usage.input_tokens
@@ -509,8 +712,10 @@ class ContextBudget(AbstractCapability[Dependencies]):
             0,
         )
         estimate = components.total
+        growth = 0
         if self.previous and last:
-            estimate = max(last, last + components.total - self.previous)
+            growth = max(0, components.total - self.previous)
+            estimate = last + growth
         self.previous = components.total
         estimate += max(128, estimate // 10)
         settings: ModelSettings = {**(context.model_settings or {})}
@@ -521,9 +726,12 @@ class ContextBudget(AbstractCapability[Dependencies]):
                 )
             )
         maximum = settings.get("max_tokens", 4096)
-        usage = ctx.usage
-        structured = self.output is not None and parameters.allow_text_output
         plan = Forecast.plan(
+            synthesis_due=closing,
+            recent_growth=growth
+            if structured and self.reserve_structured_output
+            else 0,
+            elapsed_fraction=elapsed,
             window=self.window
             if structured and limits.total_tokens_limit is not None
             else None,
@@ -540,9 +748,15 @@ class ContextBudget(AbstractCapability[Dependencies]):
             )
             - usage.requests,
         )
+        # A small tool result must not reopen a completed review. This state
+        # belongs to one generation, including any structured output repair.
+        if structured and self.reserve_structured_output:
+            self.synthesis_due = plan.review or plan.final
         if plan.final and structured:
             context = _synthesis(
-                replace(context, model_settings=settings), plan.output
+                replace(context, model_settings=settings),
+                plan.output,
+                owner=owner,
             )
             settings = {**(context.model_settings or {})}
             if (

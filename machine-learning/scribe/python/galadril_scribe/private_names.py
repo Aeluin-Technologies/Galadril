@@ -3,6 +3,7 @@
 import re
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+from itertools import batched
 
 import re2
 
@@ -58,12 +59,22 @@ def _windows(text: str) -> Iterator[tuple[int, str]]:
 
 
 def pseudonymize(text: str, detect: NameDetector) -> str:
+    """Preserve the single-window contract for independent detectors."""
+    return project_windows(text, lambda windows: [detect(w) for w in windows])
+
+
+def project_windows(
+    text: str, detect: Callable[[list[str]], list[list[tuple[int, int]]]]
+) -> str:
+    """Group consecutive windows on one page, keeping the original overlap and offsets."""
     spans: list[_Span] = []
-    for start, window in _windows(text):
-        for a, b in detect(window):
-            if not 0 <= a < b <= len(window):
-                raise ValueError("Invalid private detector offsets")
-            spans.append(_Span(start + a, start + b))
+    for group in batched(_windows(text), 4):
+        rows = detect([window for _, window in group])
+        for (start, window), offsets in zip(group, rows, strict=True):
+            for a, b in offsets:
+                if not 0 <= a < b <= len(window):
+                    raise ValueError("Invalid private detector offsets")
+                spans.append(_Span(start + a, start + b))
     spans.extend(
         _Span(*match.span("name"))
         for rule in (_TITLE, _INITIAL)

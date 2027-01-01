@@ -908,13 +908,7 @@ impl DocumentRetrieval {
             AppliedRanking::first_stage()
         };
 
-        let mut counts = HashMap::<String, usize>::new();
-        candidates.hits.retain(|hit| {
-            let count = counts.entry(hit.source_id.clone()).or_default();
-            *count += 1;
-            *count <= 2
-        });
-        candidates.hits.truncate(parameters.limit);
+        input.select_page(&mut candidates.hits);
         for hit in &mut candidates.hits {
             hit.eskg_refs = graph
                 .links

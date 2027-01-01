@@ -19,6 +19,363 @@ def sample(uid: int) -> bytes:
 
 
 class BenchmarkContracts(unittest.IsolatedAsyncioTestCase):
+    def test_persistence_failure_preserves_only_private_citation_checks(
+        self,
+    ) -> None:
+        import json
+
+        from business_submission import preserve_citation_checks
+
+        with TemporaryDirectory() as location:
+            output = Path(location)
+            path = output / "incomplete-citations.json"
+            review: dict[str, object] = {
+                "grounds": "private",
+                "authority_follow_up": {"q1": ["not_proposed"]},
+                "drafting_consultations": [],
+                "available_to_writer": ["LEGIARTI000000000001"],
+                "used_in_discussion": [],
+            }
+            with preserve_citation_checks(output, review):
+                pass
+            self.assertFalse(path.exists())
+            with self.assertRaisesRegex(ValueError, "unit failure"):
+                with preserve_citation_checks(output, review):
+                    raise ValueError("unit failure")
+            self.assertEqual(list(output.iterdir()), [path])
+            expected = {
+                "complete": False,
+                "stage": "persistence",
+                **{k: v for k, v in review.items() if k != "grounds"},
+            }
+            self.assertEqual(
+                path.read_text(), json.dumps(expected, indent=2) + "\n"
+            )
+
+    def test_late_versions_do_not_extend_the_writing_directory(self) -> None:
+        from business_references import consultation_delta
+
+        first = ("LEGIARTI000000000001", "a" * 64)
+        late = ("CETATEXT000000000002", "b" * 64)
+        before = {first[1]: "c" * 64}
+        after = {first[1]: "d" * 64, late[1]: "e" * 64}
+        self.assertEqual(
+            consultation_delta(
+                (first,), (first, late, first, late), before, after
+            ),
+            [
+                {
+                    "identifier": key,
+                    "fingerprint": digest,
+                    "source": after[digest],
+                    "seen_in_analysis": digest in before,
+                    "changed_source": digest in before,
+                }
+                for key, digest in (late, first, late)
+            ],
+        )
+        self.assertEqual(before, {first[1]: "c" * 64})
+        self.assertEqual(consultation_delta((first,), (first,), before, {}), [])
+        for catalog, receipts in (
+            ((), before),
+            ((late, first), after),
+            ((first, late), before),
+            ((first, late), {late[1]: "invalid"}),
+            ((first,), after),
+        ):
+            with self.assertRaises(ValueError):
+                consultation_delta((first,), catalog, before, receipts)
+
+    def test_indexing_dates_does_not_rewrite_the_narrative(self) -> None:
+        from business_references import resolve
+
+        events = [
+            {"date": "2027-01-03", "sources": ["M01"]},
+            {"date": "2026-03-08", "sources": ["D01"]},
+            {"date": "2026-03-08", "sources": ["M01"]},
+        ]
+        data = {
+            "events": events,
+            "narrative": "D’abord le refus.\nPuis un rappel de la demande.",
+            "grounds": [],
+            "exhibits": [],
+        }
+        expanded = resolve(data, ("mail",), ("file",))
+        self.assertEqual(expanded["narrative"], data["narrative"])
+        self.assertEqual(events[0]["date"], "2027-01-03")
+        self.assertEqual(
+            expanded["events"],
+            [
+                {"date": "2026-03-08", "sources": ["file"]},
+                {"date": "2026-03-08", "sources": ["mail"]},
+                {"date": "2027-01-03", "sources": ["mail"]},
+            ],
+        )
+        for field, value in (("sources", ["D99"]), ("date", "2026-02-31")):
+            with self.assertRaises(ValueError):
+                resolve(
+                    {**data, "events": [{**events[0], field: value}]},
+                    ("mail",),
+                    ("file",),
+                )
+
+    def test_missing_grounding_is_not_a_missing_authority(self) -> None:
+        from business_references import research_gap
+
+        self.assertEqual(research_gap(set(), {}), "evidence_not_delivered")
+        self.assertEqual(research_gap({"M01"}, {}), "unbound_source")
+        self.assertEqual(
+            research_gap({"M01"}, {"law": ["D02"]}), "unbound_source"
+        )
+        self.assertIsNone(research_gap({"M01"}, {"law": ["M01"]}))
+
+    def test_grading_scope_is_bound_before_drafting(self) -> None:
+        from score_business import verify_objectives
+
+        rows = [
+            {
+                "key": "claim",
+                "kind": "principal",
+                "objective": "Contester la décision de refus.",
+            },
+            {
+                "key": "follow_up",
+                "kind": "accessory",
+                "objective": "Obtenir un nouvel examen de notre demande avant la manifestation.",
+            },
+        ]
+        verify_objectives(rows)
+        for changed in (rows[:1], rows[::-1], [], None):
+            with self.assertRaises(ValueError):
+                verify_objectives(changed)
+
+    def test_assessment_is_explicit_and_never_uses_an_identifier_as_reason(
+        self,
+    ) -> None:
+        from business_submission import Assessment
+
+        digest = "f" * 64
+        event: dict[str, object] = dict(
+            date="2026-03-20",
+            statement="Une remise est invoquée.",
+            kind="notification",
+            status="contested",
+            rationale="Le reçu ne porte aucune signature.",
+            sources=[digest],
+            channel="courrier",
+            receipt_on="",
+        )
+        self.assertEqual(Assessment.model_validate(event).status, "contested")
+        for patch in (
+            {"rationale": digest},
+            {"rationale": " D01 "},
+            {"rationale": " "},
+            {"status": "judicially_found"},
+            {"status": "corroborated"},
+            {"kind": "letter"},
+            {"receipt_on": "2026-02-31"},
+        ):
+            with self.subTest(patch=patch), self.assertRaises(ValueError):
+                Assessment.model_validate({**event, **patch})
+        for key in ("kind", "status", "rationale"):
+            with self.assertRaises(ValueError):
+                Assessment.model_validate(
+                    {k: v for k, v in event.items() if k != key}
+                )
+
+    def test_same_document_cannot_create_a_legal_citation(self) -> None:
+        from business_submission import Ground, bind_placements
+
+        document = "b" * 64
+        first, second = "LEGIARTI000000000121", "CETATEXT000000000322"
+        placements = [
+            {
+                "section": "admissibility",
+                "paragraph": 1,
+                "authority": first,
+                "offset": 20,
+            },
+            {
+                "section": "internal",
+                "paragraph": 1,
+                "authority": second,
+                "offset": 73,
+            },
+        ]
+        shared: dict[str, object] = dict(
+            status="serious",
+            argument="Critère applicable.",
+            objection="Une exception est invoquée.",
+            sources=[document],
+            against=[],
+            conditions="Examen de la date.",
+            gap="",
+            operance="Le texte s’applique.",
+            incidence="Le sens de la décision peut changer.",
+            disposition="retain",
+        )
+        a = Ground.model_validate(
+            {**shared, "topic": "admissibility", "point": "admissibility:1"}
+        )
+        b = Ground.model_validate(
+            {**shared, "topic": "merits", "point": "internal:1"}
+        )
+        c = Ground.model_validate(
+            {
+                **shared,
+                "topic": "procedure",
+                "point": "",
+                "disposition": "defer",
+                "against": [document],
+            }
+        )
+        for ordered in ([a, b, c], [c, b, a], [b, c, a]):
+            bound = bind_placements(ordered, placements, {first, second})
+            self.assertEqual(
+                bound, {"admissibility:1": (first,), "internal:1": (second,)}
+            )
+        for invalid in ([a, c], [a, a, b], [a, b, b]):
+            with self.assertRaises(ValueError):
+                bind_placements(invalid, placements, {first, second})
+        with self.assertRaises(ValueError):
+            bind_placements([a, b], placements, {first})
+        for patch in (
+            {"point": ""},
+            {"disposition": "defer"},
+            {"topic": "merits"},
+            {"against": ["f" * 64]},
+            {"against": [document, document]},
+            {"incidence": "  "},
+        ):
+            with self.assertRaises(ValueError):
+                Ground.model_validate({**a.model_dump(), **patch})
+
+    def test_receipt_requires_same_timeline_type_rationale_and_assertions(
+        self,
+    ) -> None:
+        from score_business import verify_timeline
+
+        key = "a" * 64
+        search: dict[str, object] = dict(
+            messages={"mail": key},
+            originals={},
+            admitted=[key],
+            selected_documents=[],
+        )
+        event: dict[str, object] = dict(
+            statement="Affirmation.",
+            date="2026-02-02",
+            sources=[key],
+            kind="filing",
+            status="inferred",
+            rationale="Le reçu est indirect.",
+            channel="",
+            receipt_on="",
+        )
+        timeline = {
+            "description": event["statement"],
+            "occurred_on": event["date"],
+            "kind": event["kind"],
+        }
+        fact = {k: event[k] for k in ("statement", "status", "rationale")}
+
+        def data(
+            date_fields: dict[str, object],
+            fact_fields: dict[str, object],
+            file: str = "mail",
+        ) -> dict[str, object]:
+            return {
+                "instances.json": [
+                    {
+                        "symbol": "TimelineEntry",
+                        "body": {
+                            "fields": date_fields,
+                            "documents": ["mail"],
+                            "assertions": [
+                                {"field": "description", "document": file}
+                            ],
+                        },
+                    },
+                    {
+                        "symbol": "FactAssessment",
+                        "body": {
+                            "fields": fact_fields,
+                            "documents": ["mail"],
+                            "assertions": [
+                                {"field": "statement", "document": file}
+                            ],
+                        },
+                    },
+                ]
+            }
+
+        verify_timeline(data(timeline, fact), search, [event])
+        for mutation in (
+            data(timeline, {**fact, "rationale": key}),
+            data({**timeline, "kind": "other"}, fact),
+            data(timeline, {**fact, "status": "documented"}),
+            data(timeline, fact, "foreign"),
+        ):
+            with self.assertRaises(ValueError):
+                verify_timeline(mutation, search, [event])
+
+    def test_attachment_discovery_uses_the_question_window(self) -> None:
+        from business_retrieval import select_passages
+        from galadril_plugins.contentieux_administratif.litigation.inquiry import (
+            attachment_leads,
+        )
+
+        questions = tuple(f"topic{i}" for i in range(12))
+        known = {f"prior-{q}-{n}": [q] for q in questions for n in range(2)}
+        files = {**known, "new": ["topic0 observations"]}
+        initial = select_passages(files, "", supplemental=questions)
+        self.assertEqual(set(initial), set(known))
+        leads = select_passages(
+            files,
+            "",
+            supplemental=questions,
+            select_followup=lambda queues: attachment_leads(
+                queues, frozenset(known)
+            ),
+        )
+        self.assertEqual(leads, {"new": ["topic0 observations"]})
+
+    def test_followup_selection_spends_slots_on_new_spans(self) -> None:
+        from functools import partial
+
+        from business_retrieval import select_passages
+        from galadril_plugins.contentieux_administratif.litigation.inquiry import (
+            complementary_passages,
+            passage_key,
+        )
+
+        files = {f"file{i}": ["notice"] for i in range(24)}
+        files["file0"].append("notice signed supplement")
+        files["new"] = ["notice sent and received"]
+        prior = frozenset(passage_key(k, "notice") for k in files if k != "new")
+        select = partial(complementary_passages, projected=prior)
+        followup = select_passages(
+            files, "", supplemental=("notice",), select_followup=select
+        )
+        self.assertEqual(
+            followup,
+            {
+                "file0": ["notice signed supplement"],
+                "new": ["notice sent and received"],
+            },
+        )
+        first = select_passages(files, "notice")
+        self.assertEqual(len(first), 12)
+        with self.assertRaises(ValueError):
+            select_passages(
+                files,
+                "notice",
+                supplemental=("notice",),
+                select_followup=select,
+            )
+        with self.assertRaises(ValueError):
+            select_passages(files, "", select_followup=select)
+
     def test_supplementary_queries_preserve_primary_and_find_distinct_records(
         self,
     ) -> None:
@@ -84,6 +441,73 @@ class BenchmarkContracts(unittest.IsolatedAsyncioTestCase):
         ):
             with self.assertRaises(ValueError):
                 cite(value, labels)
+
+    def test_scoped_support_is_bound_to_the_sentence_and_verified_page(
+        self,
+    ) -> None:
+        from business_references import cite, evidence_locators, verify_pages
+
+        labels = {"LEGIARTI000000000123": "art. R. 10 du CJA"}
+        self.assertEqual(
+            cite(
+                {
+                    "body": "La règle [a1]. Son application.",
+                    "basis": list(labels),
+                },
+                labels,
+            ),
+            "La règle (art. R. 10 du CJA). Son application.",
+        )
+        with self.assertRaises(ValueError):
+            cite({"body": "La règle [a2].", "basis": list(labels)}, labels)
+        bound = evidence_locators("Le rapport [p2:3].", {"D02": "Rapport"})
+        self.assertEqual(bound, "Le rapport [piece:1:3].")
+        verify_pages(bound, [{3}])
+        named = evidence_locators("Le rapport [p2:3!].", {"D02": "Rapport"})
+        self.assertEqual(named, bound)
+        with self.assertRaises(ValueError):
+            verify_pages(named, [{2}])
+        for bad in ("[p2!]", "[p1:3]", "[p2:0]", "[piece:1:3]", "[p2:erreur]"):
+            with self.assertRaises(ValueError):
+                evidence_locators(bad, {"D02": "Rapport"})
+        with self.assertRaises(ValueError):
+            verify_pages(bound, [{2}])
+
+    def test_follow_up_exhibits_keep_their_filing_numbers(self) -> None:
+        from business_references import evidence_locators, verify_pages
+
+        filed = {"D04": "Plan", "D01": "Lettre"}
+        for start in (1, 2, 19, 9998):
+            with self.subTest(start=start):
+                body = evidence_locators(
+                    "[p1:5] [p4:2] [p1]", filed, first_number=start
+                )
+                self.assertEqual(
+                    body,
+                    f"[piece:{start + 1}:5] [piece:{start}:2] [piece:{start + 1}]",
+                )
+                verify_pages(body, [{2}, {5}], first_number=start)
+                with self.assertRaises(ValueError):
+                    verify_pages(body, [{5}, {2}], first_number=start)
+                for outside in (start - 1, start + 2):
+                    with self.assertRaises(ValueError):
+                        verify_pages(
+                            f"[piece:{outside}:5]",
+                            [{2}, {5}],
+                            first_number=start,
+                        )
+
+    def test_invalid_exhibit_ranges_are_rejected(self) -> None:
+        from business_references import evidence_locators, verify_pages
+
+        for start in (True, False, -1, 0, 9999, 10000):
+            with self.subTest(start=start):
+                with self.assertRaises(ValueError):
+                    evidence_locators(
+                        "", {"D01": "Avis", "D02": "Plan"}, first_number=start
+                    )
+                with self.assertRaises(ValueError):
+                    verify_pages("", [{1}, {2}], first_number=start)
 
     def test_follow_up_can_retrieve_the_end_of_an_already_seen_message(
         self,
@@ -153,6 +577,13 @@ class BenchmarkContracts(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(warm.units, cold.units)
                 self.assertEqual(warm.reused_files, 1)
                 self.assertEqual(warm.ocr_pages, 0)
+                with patch(
+                    "business_documents._profile", return_value="f" * 64
+                ):
+                    with self.assertRaises(ValueError):
+                        await DocumentIndex.build(
+                            [], {"one.pdf": raw}, cache=cache
+                        )
                 with self.assertRaises(ValueError):
                     await DocumentIndex.build(
                         [], {"one.pdf": b"changed"}, cache=cache
@@ -171,6 +602,134 @@ class BenchmarkContracts(unittest.IsolatedAsyncioTestCase):
             path.write_bytes(updated)
             with self.assertRaises(ValueError):
                 ExtractionCache.load(path, hashlib.sha256(updated).hexdigest())
+
+    def test_followup_projection_is_local_to_one_batch(self) -> None:
+        from unittest.mock import patch
+
+        from business_documents import DocumentIndex
+        from business_retrieval import MailIndex, original_text
+        from galadril_plugins.utils.connectors.mime import parse_message
+
+        rows = [
+            (str(i), parse_message(sample(i).replace(b"Test", body)))
+            for i, body in enumerate((b"orchid", b"invoice", b"clock"), 1)
+        ]
+        index = MailIndex.create(
+            rows, DocumentIndex({}, {name: () for name, _ in rows}, {}, 0, 0)
+        )
+        questions = ("orchid", "invoice", "orchid")
+        expected = tuple(
+            index.rank(q, attachments=True, threads=True, limit=6)
+            for q in questions
+        )
+        self.assertNotEqual(expected[0], expected[1])
+        with patch(
+            "business_retrieval.original_text", wraps=original_text
+        ) as read:
+            for n in (1, 2):
+                ranked = index.rank_many(
+                    questions, attachments=True, threads=True, limit=6
+                )
+                self.assertEqual(ranked, expected)
+                self.assertEqual(read.call_count, n * len(rows))
+            with self.assertRaises(ValueError):
+                index.rank_many(
+                    questions * 5, attachments=True, threads=True, limit=6
+                )
+            self.assertEqual(read.call_count, 2 * len(rows))
+
+    async def test_trial_identity_rechecks_profile_and_inputs(self) -> None:
+        from unittest.mock import patch
+
+        from business_documents import DocumentIndex
+        from business_retrieval import MailIndex
+        from galadril_plugins.utils.connectors.mime import parse_message
+        from galadril_scribe.retrieval_contracts import TextUnit
+        from galadril_scribe.retrieval_models import PdfParser
+
+        rows = [("one", parse_message(sample(1)))]
+        raw = {"source.pdf": b"input"}
+        unit = TextUnit(ordinal=0, text="example", start=0, end=7, page=1)
+        with patch.object(PdfParser, "parse", return_value=(unit,)):
+            documents = await DocumentIndex.build(rows, raw)
+        first = MailIndex.create(rows, documents)
+        scope = first.trial_scope("tenant", "project", "case", raw)
+        self.assertEqual(
+            scope, first.trial_scope("tenant", "project", "case", raw)
+        )
+        self.assertNotEqual(
+            scope,
+            MailIndex.create(rows, documents).trial_scope(
+                "tenant", "project", "case", raw
+            ),
+        )
+        for args in (
+            ("other", "project", "case"),
+            ("tenant", "other", "case"),
+            ("tenant", "project", "other"),
+        ):
+            self.assertNotEqual(scope, first.trial_scope(*args, raw))
+        for data in ({}, {"source.pdf": b"modified"}):
+            with self.assertRaises(ValueError):
+                first.trial_scope("tenant", "project", "case", data)
+        with patch("business_documents._profile", return_value="f" * 64):
+            with self.assertRaises(ValueError):
+                first.trial_scope("tenant", "project", "case", raw)
+        key = documents.library["source.pdf"]
+        documents.units[key] = (unit.model_copy(update={"text": "changed"}),)
+        self.assertNotEqual(
+            scope, first.trial_scope("tenant", "project", "case", raw)
+        )
+        documents.units[key] = (unit,)
+        first.messages.clear()
+        self.assertNotEqual(
+            scope, first.trial_scope("tenant", "project", "case", raw)
+        )
+
+    def test_scoped_mail_search_discovers_distinct_threads(self) -> None:
+        from business_documents import DocumentIndex
+        from business_retrieval import MailIndex
+        from galadril_plugins.utils.connectors.mime import parse_message
+
+        rows = [
+            (
+                str(i),
+                parse_message(
+                    (
+                        f"From: author{i}@example.test\r\nTo: owner@example.test\r\n"
+                        f"Cc: {cc}@example.test\r\n"
+                        f"Message-ID: <{i}@example.test>\r\nSubject: {subject}\r\n\r\n{body}"
+                    ).encode()
+                ),
+            )
+            for i, (subject, body, cc) in enumerate(
+                (
+                    ("Juniper copper", "orchid", "shared"),
+                    ("Orchid", "copper cobalt diamond", "other"),
+                    ("Planning", "schedule", "shared"),
+                    ("Cobalt", "diamond", "someone"),
+                    ("Contact", "shared@example.test", "distinct"),
+                    ("Other", "material", "second"),
+                    ("Mail", "unrelated", "third"),
+                )
+            )
+        ]
+        index = MailIndex.create(
+            rows, DocumentIndex({}, {key: () for key, _ in rows}, {}, 0, 0)
+        )
+        direct, by_topic, by_cc, *_ = index.messages
+        self.assertEqual(
+            index.rank("juniper", attachments=False, threads=False, limit=20),
+            [direct],
+        )
+        budget = EvidenceBudget()
+        self.assertEqual(
+            index.search(
+                "juniper", budget, attachments=False, threads=True, limit=20
+            ),
+            (direct, by_topic, by_cc),
+        )
+        self.assertEqual(budget.consulted, 3)
 
     def test_related_mail_uses_only_query_connected_library_text(self) -> None:
         from business_documents import DocumentIndex
@@ -291,6 +850,33 @@ class BenchmarkContracts(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(selected[0], expected)
             self.assertEqual(len(selected), 2)
 
+    def test_supplemental_passages_link_only_admitted_parent_mail(self) -> None:
+        from business_retrieval import attachment_parents, evidence_delivery
+
+        mail = ("first", "second", "third")
+        allowed = {
+            "old": {"first"},
+            "new": {"third", "first", "foreign"},
+            "denied": {"foreign"},
+        }
+        self.assertEqual(
+            attachment_parents(mail, allowed, "new"), ("M01", "M03")
+        )
+        self.assertEqual(attachment_parents(mail, allowed, "denied"), ())
+        self.assertEqual(attachment_parents(mail, allowed, "unknown"), ())
+        self.assertEqual(attachment_parents(mail[:1], allowed, "new"), ("M01",))
+        self.assertEqual(attachment_parents(mail, allowed, "old"), ("M01",))
+        self.assertEqual(
+            evidence_delivery({"prior": "M01", "doc": "D02"}, {"prior"}, set()),
+            {"M01"},
+        )
+        self.assertEqual(
+            evidence_delivery({"prior": "M01", "doc": "D02"}, set(), {"doc"}),
+            {"D02"},
+        )
+        with self.assertRaises(ValueError):
+            attachment_parents(mail + mail, allowed, "new")
+
     def test_receipts_survive_log_rotation_without_trusting_unknown_markers(
         self,
     ) -> None:
@@ -389,6 +975,68 @@ class BenchmarkContracts(unittest.IsolatedAsyncioTestCase):
             result["title"],
             "Annulation du refus du 3 janvier 2026 de délivrer le titre",
         )
+        purpose = "Annulation du refus de titre du 3 janvier 2026"
+        distinct = resolve(
+            {**data, "subject": purpose},
+            (mail,),
+            (first, second),
+            owner=owner,
+            titles=labels,
+        )
+        self.assertEqual(distinct, {**result, "title": purpose})
+        standalone = "Décision refusant le renouvellement du titre"
+        self.assertEqual(
+            resolve(
+                {**data, "subject": purpose, "contested": standalone},
+                (mail,),
+                (first, second),
+                owner=owner,
+                titles=labels,
+            ),
+            {**distinct, "contested": standalone},
+        )
+        for invalid_act in (
+            "...",
+            "Acte\nObjet",
+            "Acte [p1:2]",
+            "Acte ||",
+            "M01",
+        ):
+            with self.assertRaises(ValueError):
+                resolve(
+                    {**data, "subject": purpose, "contested": invalid_act},
+                    (mail,),
+                    (first, second),
+                    owner=owner,
+                    titles=labels,
+                )
+        with self.assertRaises(ValueError):
+            resolve(
+                {**data, "contested": standalone},
+                (mail,),
+                (first, second),
+                owner=owner,
+                titles=labels,
+            )
+        for invalid_subject in (
+            "Requête introductive d’instance",
+            "Permettre un nouvel examen avant la rentrée",
+            "Mémoire en défense – annulation du refus",
+            "",
+            None,
+            "Annulation",
+            "Annulation du refus\nObjet",
+            result["title"],
+            "d’annuler l’acte",
+        ):
+            with self.assertRaises(ValueError):
+                resolve(
+                    {**data, "subject": invalid_subject},
+                    (mail,),
+                    (first, second),
+                    owner=owner,
+                    titles=labels,
+                )
         self.assertIn("[interne]", str(result["discussion"]))
         self.assertIn(
             "[moyen]Sur la qualification des faits", str(result["discussion"])
@@ -398,6 +1046,61 @@ class BenchmarkContracts(unittest.IsolatedAsyncioTestCase):
         )
         self.assertNotIn("[externe]", str(result["discussion"]))
         self.assertNotIn("captions", result)
+        missing_address = {
+            key: value for key, value in owner.items() if key != "seat"
+        }
+        projection = resolve(
+            data,
+            (mail,),
+            (first, second),
+            owner=missing_address,
+            titles=labels,
+        )
+        self.assertIn("seat", projection)
+        self.assertIsNone(projection["seat"])
+        with self.assertRaises(ValueError):
+            resolve(
+                {**data, "seat": "Adresse inventée"},
+                (mail,),
+                (first, second),
+                owner=missing_address,
+                titles=labels,
+            )
+        selection = [
+            {
+                **row,
+                "production": "internal" if row["source"] == "D01" else "file",
+                "reason": "Contrôle de cohérence"
+                if row["source"] == "D01"
+                else "Preuve de la notification",
+            }
+            for row in captions
+        ]
+        narrowed = resolve(
+            {**data, "captions": selection},
+            (mail,),
+            (first, second),
+            owner=owner,
+            titles=labels,
+        )
+        self.assertEqual(
+            narrowed["exhibits"],
+            [{"digest": second, "title": captions[1]["title"]}],
+        )
+        self.assertIn(first, str(narrowed["grounds"]))
+        self.assertNotIn(first, str(narrowed["exhibits"]))
+        with self.assertRaises(ValueError):
+            resolve(
+                {
+                    **data,
+                    "captions": selection,
+                    "relief": ["d’annuler le refus [a1]"],
+                },
+                (mail,),
+                (first, second),
+                owner=owner,
+                titles=labels,
+            )
         without_titles = {k: v for k, v in data.items() if k != "captions"}
         with self.assertRaises(ValueError):
             resolve(
@@ -604,6 +1307,82 @@ class BenchmarkContracts(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             score(("m", "m"), {"m"}, set())
 
+    def test_page_review_is_limited_to_the_attested_original_and_page(
+        self,
+    ) -> None:
+        from business_documents import DocumentIndex
+        from galadril_scribe.retrieval_contracts import TextUnit
+
+        def part(page: int, value: str) -> TextUnit:
+            return TextUnit(
+                ordinal=0, text=value, start=0, end=len(value), page=page
+            )
+
+        index = DocumentIndex(
+            {
+                "selected": (
+                    part(1, "wrong page"),
+                    part(2, "First"),
+                    part(2, "Second"),
+                ),
+                "other": (part(2, "not selected"),),
+            },
+            {},
+            {},
+            0,
+            0,
+        )
+        self.assertEqual(
+            index.page_texts(frozenset({("selected", 2), ("selected", 3)})),
+            {("selected", 2): "First\nSecond"},
+        )
+        self.assertFalse(index.page_texts(frozenset()))
+
+    def test_followup_balances_workers_and_preserves_large_batch_limits(
+        self,
+    ) -> None:
+        from business_documents import projection_batches
+
+        # A greedy 24 KiB split leaves the second worker just the tail.
+        rows = [bytes([letter]) * 3000 for letter in range(65, 75)]
+        batches = projection_batches(rows, followup=True)
+        self.assertEqual(batches, (b"\n".join(rows[:5]), b"\n".join(rows[5:])))
+        larger = rows * 2
+        batches = projection_batches(larger, followup=True)
+        self.assertEqual(len(batches), 3)
+        self.assertEqual(b"\n".join(batches), b"\n".join(larger))
+        self.assertTrue(all(len(item) <= 24576 for item in batches))
+
+    def test_parallel_batches_balance_whole_records_without_losing_receipts(
+        self,
+    ) -> None:
+        from business_documents import projection_batches
+
+        # The nearest legal split comes after the second full row, including UTF-8 bytes.
+        parts = [b"a" * 9000, "é".encode() * 4500, b"c" * 6000, b"d" * 12000]
+        self.assertEqual(
+            projection_batches(parts),
+            (b"\n".join(parts[:2]), b"\n".join(parts[2:])),
+        )
+        for rows in (
+            [],
+            [b"x"],
+            [b"a" * 19000],
+            parts,
+            parts * 3,
+            [b"x" * 18000] * 3,
+        ):
+            groups = projection_batches(rows)
+            self.assertEqual(b"\n".join(groups), b"\n".join(rows))
+            self.assertTrue(all(len(item) <= 24576 for item in groups))
+        for bad in (
+            [b"bad\nline", b"x" * 18000],
+            [b"", b"x" * 17000],
+            [b"x" * 65537],
+        ):
+            with self.assertRaises(ValueError):
+                projection_batches(bad)
+
     def test_private_batches_preserve_message_boundaries_and_byte_limits(
         self,
     ) -> None:
@@ -700,6 +1479,149 @@ class BenchmarkContracts(unittest.IsolatedAsyncioTestCase):
                 '{"ranking":[],"events":[],"grade":1}'
             )
 
+    def test_unseen_parent_does_not_hide_new_document_lookup_key(self) -> None:
+        from business_references import supplemental_keys
+
+        original = {"M01": "mail", "D01": "old"}
+        expanded = {**original, "M02": "more", "D02": "new", "D03": "other"}
+        self.assertEqual(supplemental_keys(original, expanded), {"D02", "D03"})
+        self.assertEqual(supplemental_keys(original, original), set())
+        for wrong in (
+            {**expanded, "M01": "replaced"},
+            {"D01": "old"},
+            {**expanded, "D03": "new"},
+        ):
+            with self.assertRaises(ValueError):
+                supplemental_keys(original, wrong)
+
+    def test_writer_gets_only_bounded_opaque_attachment_leads(self) -> None:
+        from business_references import attachment_prompt
+
+        self.assertEqual(attachment_prompt({}), "")
+        prompt = attachment_prompt({"M01": ["D09", "D12"]})
+        self.assertIn("M01", prompt)
+        self.assertIn("D12", prompt)
+        self.assertIn("document_search", prompt)
+        for invalid in (
+            {"M01": ["D01", "D01"]},
+            {"D01": ["M01"]},
+            {"M01": ["nom.pdf"]},
+        ):
+            with self.assertRaises(ValueError):
+                attachment_prompt(invalid)
+        with self.assertRaises(ValueError):
+            attachment_prompt({"M01": [f"D{i:03}" for i in range(1, 514)]})
+
+    def test_writing_directory_requires_visible_evidence_links(self) -> None:
+        from business_references import writing_directory
+
+        aliases = {"M01": "first", "D01": "second", "M02": "unseen"}
+        links: dict[str, set[str]] = {
+            "active": {"first", "second"},
+            "unread": {"unseen"},
+            "foreign": {"outside"},
+            "empty": set(),
+        }
+        directory = writing_directory(links, aliases, {"D01", "M01", "M03"})
+        self.assertEqual(directory, {"active": ["D01", "M01"]})
+        self.assertEqual(writing_directory(links, aliases, set()), {})
+        self.assertEqual(links["unread"], {"unseen"})
+        with self.assertRaises(ValueError):
+            writing_directory(links, {"M01": "first", "M02": "first"}, {"M01"})
+        with self.assertRaises(ValueError):
+            writing_directory(
+                links, {"private-name": "first"}, {"private-name"}
+            )
+
+    def test_valdorne_requests_only_the_specialists_for_the_phase(self) -> None:
+        from valdorne_inputs import specialist_skills
+
+        research = specialist_skills(writing=False)
+        drafting = specialist_skills(writing=True)
+        for group in (research, drafting):
+            self.assertLessEqual(len(group), 8)
+            self.assertEqual(len(group), len(set(group)))
+            self.assertIn("contentieux_administratif.skill.fond", group)
+            self.assertNotIn(
+                "contentieux_administratif.skill.partie-adverse", group
+            )
+        self.assertIn("contentieux_administratif.skill.normes", research)
+        self.assertNotIn("contentieux_administratif.skill.redaction", research)
+        self.assertIn("contentieux_administratif.skill.redaction", drafting)
+        self.assertNotIn(
+            "contentieux_administratif.skill.jurisprudence", drafting
+        )
+
+    def test_v2_judge_rejects_mixed_conditions_and_unverified_reference(
+        self,
+    ) -> None:
+        from score_business import (
+            MANIFEST_SHA256,
+            MISSION_SHA256,
+            validate_cohort,
+            verified_oracle,
+        )
+
+        with TemporaryDirectory() as work:
+            archive = Path(work) / "reference.zip"
+            archive.write_bytes(b"wrong archive")
+            with self.assertRaises(ValueError):
+                verified_oracle(archive, 1, 2)
+        receipt: dict[str, object] = {
+            "mission_sha256": MISSION_SHA256,
+            "manifest_sha256": MANIFEST_SHA256,
+            "architecture": "single",
+            "model": "gpt-test",
+            "effort_policy": "test",
+            "skills_sha256": "c" * 64,
+            "format_sha256": "a" * 64,
+            "protocol_sha256": "b" * 64,
+            "research_limits": {"requests_per_generation": 12},
+        }
+        cohort = [dict(receipt, chat=str(i)) for i in range(3)]
+        validate_cohort(cohort)
+        with self.assertRaises(ValueError):
+            validate_cohort(
+                [*cohort[:2], {**cohort[2], "researcher": "gpt-other"}]
+            )
+        validate_cohort([{**r, "researcher": "gpt-other"} for r in cohort])
+        for key in (*receipt, "chat"):
+            with self.subTest(field=key), self.assertRaises(ValueError):
+                validate_cohort([cohort[0], cohort[1], {**cohort[2], key: "0"}])
+        with self.assertRaises(ValueError):
+            validate_cohort(cohort[:2])
+        with self.assertRaises(ValueError):
+            validate_cohort(
+                [{**r, "manifest_sha256": "0" * 64} for r in cohort]
+            )
+
+    def test_mail_handoff_is_measured_independently_of_selection(self) -> None:
+        from score_business import Judgments, mail_handoff
+
+        keys = ("a" * 64, "b" * 64, "c" * 64)
+        labels = Judgments(set(keys[:2]), {keys[1]}, {})
+        self.assertIsNone(mail_handoff({}, keys, labels))
+        trace = {
+            "retrieved": ["D01", "M01", "M02", "M03"],
+            "transmitted": ["M01", "D01", "M03"],
+            "exploited": ["M01", "D01"],
+        }
+        stages = mail_handoff({"evidence": trace}, keys, labels)
+        if stages is None:
+            self.fail("Missing receipt counts")
+        self.assertEqual(stages["retrieved"].critical, 1)
+        self.assertEqual(stages["transmitted"].critical, 0)
+        self.assertEqual(stages["transmitted"].total, 2)
+        self.assertEqual(stages["exploited"].relevant, 1)
+        for override in (
+            {"retrieved": ["M01"]},
+            {"transmitted": ["M04"]},
+            {"transmitted": ["M01", "M01", "D01"]},
+            {"exploited": ["M02"]},
+        ):
+            with self.assertRaises(ValueError):
+                mail_handoff({"evidence": trace | override}, keys, labels)
+
     def test_judge_selects_only_the_designated_qrels(self) -> None:
         import hashlib
         import zipfile
@@ -744,6 +1666,14 @@ class BenchmarkContracts(unittest.IsolatedAsyncioTestCase):
         ):
             with self.assertRaises(ValueError):
                 evaluate_selection(invalid, labels)
+
+    def test_slow_initial_diagnostics_do_not_qualify(self) -> None:
+        from score_business import within_initial_limit
+
+        for duration in (1, 599_999, 600_000):
+            self.assertTrue(within_initial_limit(duration))
+        for duration in (False, True, None, -1, 0, 600_001, 1_500_000, 20.0):
+            self.assertFalse(within_initial_limit(duration))
 
     def test_judge_requires_the_identical_live_answer(self) -> None:
         import hashlib
@@ -795,6 +1725,7 @@ class BenchmarkContracts(unittest.IsolatedAsyncioTestCase):
                 }
             )
             artifacts = {
+                "mail.json": [{"mail": "M01", "source_sha256": key}],
                 "answer.json": raw,
                 "generation.json": {
                     "provider": "openai",
@@ -822,6 +1753,7 @@ class BenchmarkContracts(unittest.IsolatedAsyncioTestCase):
                     p.name: hashlib.sha256(p.read_bytes()).hexdigest()
                     for p in folder.iterdir()
                 },
+                "total_ms": 600000,
                 "reopened": True,
                 "model_access_revoked": True,
             }
@@ -830,6 +1762,132 @@ class BenchmarkContracts(unittest.IsolatedAsyncioTestCase):
             seal["pdf_sha256"] = hashlib.sha256(pdf).hexdigest()
             (folder / "journey.json").write_text(json.dumps(seal))
             report = evaluate_trial(folder, labels)
+            evidence = (
+                "analysis_raw.json",
+                "sources_analysis.json",
+                "consultations.json",
+                "receipt_index.json",
+            )
+            hashes = {
+                p.name: hashlib.sha256(p.read_bytes()).hexdigest()
+                for p in folder.glob("*.json")
+                if p.name != "journey.json"
+            }
+            for name in evidence:
+                (folder / name).write_bytes(b"{}")
+                hashes[name] = hashlib.sha256(b"{}").hexdigest()
+                (folder / "journey.json").write_text(
+                    json.dumps({**seal, "artifacts": hashes})
+                )
+                if name != evidence[-1]:
+                    with self.assertRaises(ValueError):
+                        evaluate_trial(folder, labels)
+            self.assertEqual(evaluate_trial(folder, labels), report)
+            private = "confidential-review.json"
+            review: dict[str, object] = {
+                "audience": "owner_only",
+                "assessments": sample["events"],
+                "risks": sample["grounds"],
+                "review_note": None,
+            }
+
+            def persist_review(value: dict[str, object]) -> None:
+                encoded = json.dumps(value).encode()
+                (folder / private).write_bytes(encoded)
+                hashes[private] = hashlib.sha256(encoded).hexdigest()
+                (folder / "journey.json").write_text(
+                    json.dumps({**seal, "artifacts": hashes})
+                )
+
+            persist_review(review)
+            self.assertEqual(evaluate_trial(folder, labels), report)
+            changes: tuple[dict[str, object], ...] = (
+                {"audience": "public"},
+                {"assessments": []},
+                {"risks": [{}]},
+                {"review_note": "Unrelated"},
+                {"extra": True},
+            )
+            for change in changes:
+                with self.subTest(change=change), self.assertRaises(ValueError):
+                    persist_review({**review, **change})
+                    evaluate_trial(folder, labels)
+            persist_review(review)
+            generation = folder / "generation.json"
+            original = generation.read_bytes()
+
+            def bind_review(pin: str) -> None:
+                encoded = json.dumps(
+                    {
+                        "provider": "openai",
+                        "model": "gpt-test",
+                        "usage": {"output_tokens": 2},
+                        "answer_sha256": hashlib.sha256(
+                            raw.encode()
+                        ).hexdigest(),
+                        "chat": "f" * 32,
+                        "owner_review_sha256": pin,
+                    }
+                ).encode()
+                generation.write_bytes(encoded)
+                hashes["generation.json"] = hashlib.sha256(encoded).hexdigest()
+                (folder / "journey.json").write_text(
+                    json.dumps({**seal, "artifacts": hashes})
+                )
+
+            bind_review("0" * 64)
+            with self.assertRaises(ValueError):
+                evaluate_trial(folder, labels)
+            bind_review(hashes[private])
+            self.assertEqual(evaluate_trial(folder, labels), report)
+            (folder / "unexpected.json").write_bytes(
+                (folder / private).read_bytes()
+            )
+            hashes["unexpected.json"] = hashes[private]
+            persist_review(review)
+            with self.assertRaises(ValueError):
+                evaluate_trial(folder, labels)
+            (folder / "unexpected.json").unlink()
+            del hashes["unexpected.json"]
+            del hashes[private]
+            (folder / "journey.json").write_text(
+                json.dumps({**seal, "artifacts": hashes})
+            )
+            with self.assertRaises(ValueError):
+                evaluate_trial(folder, labels)
+            (folder / private).unlink()
+            with self.assertRaises(ValueError):
+                evaluate_trial(folder, labels)
+            generation.write_bytes(original)
+            hashes["generation.json"] = hashlib.sha256(original).hexdigest()
+            (folder / "journey.json").write_text(
+                json.dumps({**seal, "artifacts": hashes})
+            )
+            for name in evidence:
+                (folder / name).write_bytes(b"[]")
+                with self.assertRaises(ValueError):
+                    evaluate_trial(folder, labels)
+                (folder / name).write_bytes(b"{}")
+            for name in evidence:
+                (folder / name).unlink()
+            for duration in (600001, 1500000):
+                (folder / "journey.json").write_text(
+                    json.dumps({**seal, "total_ms": duration})
+                )
+                self.assertEqual(evaluate_trial(folder, labels), report)
+            for duration in (True, 0, -1, 0.5):
+                (folder / "journey.json").write_text(
+                    json.dumps({**seal, "total_ms": duration})
+                )
+                with self.assertRaises(ValueError):
+                    evaluate_trial(folder, labels)
+            (folder / "journey.json").write_text(json.dumps(seal))
+            chronology = folder / "mail.json"
+            original = chronology.read_bytes()
+            chronology.write_text("[]")
+            with self.assertRaises(ValueError):
+                evaluate_trial(folder, labels)
+            chronology.write_bytes(original)
             self.assertEqual(report.scores.recall, 0.5)
             self.assertEqual(report.scores.critical_recall, 0)
             self.assertEqual(report.dated_sources, 1)

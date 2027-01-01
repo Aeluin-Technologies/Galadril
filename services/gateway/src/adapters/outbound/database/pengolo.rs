@@ -1844,8 +1844,25 @@ mod tests {
                 expires_at: Some(now() + 60000),
                 revision: 1,
                 updated_at: now(),
-                data: json!({"checkpoint":"private-state"}),
+                data: json!({
+                    "key": "native:task:qualification",
+                    "value": "x".repeat(1_572_864 - 2)
+                }),
             };
+            let mut oversized = checkpoint.clone();
+            oversized.data = json!({"value": "x".repeat(2_097_152)});
+            assert!(
+                store
+                    .save(
+                        "tenant_a",
+                        Collection::AgentState,
+                        &oversized,
+                        temporary,
+                        None
+                    )
+                    .await
+                    .is_err()
+            );
             let saved = store
                 .save(
                     "tenant_a",

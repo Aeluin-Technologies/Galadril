@@ -14,3 +14,17 @@ py_test(
         "@pip//pydantic",
     ],
 )
+
+py_test(
+    name = "failure_traces_test",
+    srcs = ["test_failure_traces.py"],
+    main = "test_failure_traces.py",
+    legacy_create_init = False,
+    deps = [
+        "//platform/mcp:galadril_mcp_core",
+        "@pip//httpx",
+        "@pip//httpx2",
+        "@pip//opentelemetry_api",
+        "@pip//opentelemetry_sdk",
+    ],
+)

@@ -33,12 +33,16 @@ from galadril_scribe.media import StorageMedia
 from galadril_scribe.model_gateway import RetrievalPort, model_tenant
 from galadril_scribe.registry_generation import RegistryGeneration
 from galadril_scribe.registry_workflow import registry_workflow
-from galadril_scribe.runtime import Runtime, create_app
+from galadril_scribe.runtime import Runtime, create_app, document_search
 from galadril_scribe.teams import (
     AgentDefinition,
     TeamDefinition,
 )
-from galadril_scribe.workflow_execution import TaskScope, WorkflowExecutor
+from galadril_scribe.workflow_execution import (
+    SkillReferences,
+    TaskScope,
+    WorkflowExecutor,
+)
 from galadril_scribe.workflows import (
     Question,
     TaskCheckpoint,
@@ -73,7 +77,7 @@ _SELECTION = (
     "contentieux_administratif.algorithm.dossier",
     "contentieux_administratif.mcp.research",
 )
-_ROLES = {"normes", "jurisprudence", "preuves", "objections"}
+_ROLES = {"question", "objections"}
 _JSON = TypeAdapter(JsonValue)
 _OBJECT = TypeAdapter(dict[str, JsonValue])
 
@@ -143,12 +147,12 @@ def _report(mission: Mission) -> str:
             "action": action,
         }
         for target, action in (
-            ("q2.normes", "verify"),
-            ("q2.normes", "verify"),
+            ("q2.question", "verify"),
+            ("q2.question", "verify"),
             ("q1.procedure", "consult"),
         )
         if mission.question_id == "q1"
-        and mission.role == "normes"
+        and mission.role == "question"
         and not mission.inbox
     ]
     return json.dumps(
@@ -236,6 +240,7 @@ class CabinetTransportTest(unittest.IsolatedAsyncioTestCase):
         self.restricted = False
         self.resolved: set[str] = set()
         self.assertTrue(self.extensions.mediated(_SELECTION[1]))
+        self.library_enabled = False
         self.wave = asyncio.Barrier(4)
         self.waves: list[tuple[str, str]] = []
         self.received: list[Mission] = []
@@ -245,7 +250,7 @@ class CabinetTransportTest(unittest.IsolatedAsyncioTestCase):
         self.activities: list[str] = []
         self.invalid_reports = 0
         self.stop_retry = False
-        self.norms_attempts: list[Mission] = []
+        self.issue_attempts: list[Mission] = []
         self.interrupt = False
         self.internal_id = ""
         self.events: list[dict[str, JsonValue]] = []
@@ -371,6 +376,7 @@ class CabinetTransportTest(unittest.IsolatedAsyncioTestCase):
         request = RunRequest(
             capability=SecretStr("b" * 64),
             prompt=_BRIEF,
+            library_enabled=self.library_enabled,
             execution_mode="research",
             team=self.team,
             tool_ids=_SELECTION,
@@ -408,6 +414,7 @@ class CabinetTransportTest(unittest.IsolatedAsyncioTestCase):
             model=FunctionModel(self._model, stream_function=self._stream),
             model_settings={},
             base_tools=FunctionToolset(),
+            library_tools=FunctionToolset(tools=[document_search]),
             policy=SecretPolicy((request.capability.get_secret_value(),)),
             emit=self._emit,
             storage=access,
@@ -504,14 +511,14 @@ class CabinetTransportTest(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("PRIVATE_ANALYSIS", prompt)
             worker = (mission.question_id, role)
             if worker in self.waves:
-                self.assertEqual(worker, ("q1", "normes"))
+                self.assertEqual(worker, ("q1", "question"))
                 self.assertGreater(self.invalid_reports, 0)
             else:
                 self.waves.append(worker)
                 await asyncio.wait_for(self.wave.wait(), timeout=10)
-            if worker == ("q1", "normes"):
-                self.norms_attempts.append(mission)
-                if len(self.norms_attempts) <= self.invalid_reports:
+            if worker == ("q1", "question"):
+                self.issue_attempts.append(mission)
+                if len(self.issue_attempts) <= self.invalid_reports:
                     return '{"analysis":"PRIVATE_MALFORMED'
                 if self.stop_retry:
                     raise RuntimeError("Interrupted during correction")
@@ -593,7 +600,47 @@ class CabinetTransportTest(unittest.IsolatedAsyncioTestCase):
             "# Raisonnement juridique et prose contentieuse",
         ):
             self.assertEqual(mission.count(header), 1, (role, header))
+        for requirement in (
+            "Barel",
+            "Cordière",
+            "Romieu",
+            "Blum",
+            "Hauriou",
+            "Danthony",
+            "L. 911-1",
+            "L. 911-2",
+            "seriously_supported",
+            "corroborated",
+        ):
+            self.assertIn(requirement, mission)
+        for appendix in (
+            "### Jean Lessi",
+            "The renumbering blind spot",
+            "FR.TA.JUGE_REFERES",
+        ):
+            self.assertNotIn(appendix, mission)
         self.assertNotIn("# Composer avec recoursadmin.cls", mission)
+        if role.endswith("_refere_suspension") or role in _ROLES | {
+            "procedure"
+        }:
+            tools = {item.name for item in info.function_tools}
+            self.assertTrue(
+                {
+                    "search_decisions",
+                    "search_norms",
+                    "get_decision",
+                    "get_norm",
+                    "consult_official_law",
+                }
+                <= tools
+            )
+            self.assertEqual("document_search" in tools, self.library_enabled)
+            for title in (
+                "# Recherche de jurisprudence",
+                "# Déterminer le droit applicable",
+                "# Instruction factuelle et probatoire",
+            ):
+                self.assertEqual(mission.count(title), 1, (role, title))
         if role.endswith("_refere_suspension"):
             self.assertIn("# Référé-suspension", mission)
             self.assertNotIn("# Instance au fond", mission)
@@ -609,7 +656,10 @@ class CabinetTransportTest(unittest.IsolatedAsyncioTestCase):
         if role == "fixture":
             return ModelResponse(parts=[TextPart(self.draft)])
         if role in _ROLES | {"procedure"}:
+            self.assertIn("read_skill_reference", tools)
             self.assertIn("search_official_law", tools)
+            self.assertIn("search_decisions", tools)
+            self.assertIn("search_norms", tools)
         return ModelResponse(parts=[TextPart(await self._answer(role, prompt))])
 
     async def _answer(self, role: str, prompt: str) -> str:
@@ -691,7 +741,7 @@ class CabinetTransportTest(unittest.IsolatedAsyncioTestCase):
                 event.notice["recipient"],
                 mission.question_id + "." + mission.role,
             )
-            self.assertEqual(event.sender, "q1.normes")
+            self.assertEqual(event.sender, "q1.question")
             self.assertEqual(event.revision, "initial")
             self.assertEqual(event.source["identifier"], "CE-12345")
             self.assertEqual(event.source["passage"], "pt 2")
@@ -708,8 +758,12 @@ class CabinetTransportTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn(event.task_id, processor.depends_on)
             self.assertNotIn(event.task_id, processor.input_ids)
             self.assertIn(event.message_id, graph.results[processor.id].content)
-        self.assertCountEqual([m.role for m in self.dependent[:4]], _ROLES)
-        self.assertCountEqual([m.role for m in self.dependent[4:]], _ROLES)
+        self.assertCountEqual(
+            [m.role for m in self.dependent[: len(_ROLES)]], _ROLES
+        )
+        self.assertCountEqual(
+            [m.role for m in self.dependent[len(_ROLES) :]], _ROLES
+        )
         self.assertNotEqual(
             self.dependent[-1].premises, self.dependent[0].premises
         )
@@ -721,7 +775,7 @@ class CabinetTransportTest(unittest.IsolatedAsyncioTestCase):
         self.interrupt = True
         with self.assertRaisesRegex(RuntimeError, "Interrupted after delivery"):
             await self._instruct(graph)
-        self.assertEqual(len(self.waves), 8)
+        self.assertEqual(len(self.waves), 2 * len(_ROLES))
         self.assertEqual(
             Counter(q for q, _ in self.waves[:4]), {"q1": 2, "q2": 2}
         )
@@ -731,7 +785,7 @@ class CabinetTransportTest(unittest.IsolatedAsyncioTestCase):
             )
         self.assertCountEqual(
             [(m.question_id, m.role) for m in self.received],
-            [("q2", "normes"), ("q1", "procedure")],
+            [("q2", "question"), ("q1", "procedure")],
         )
         self.assertEqual(len({m.inbox[0].message_id for m in self.received}), 2)
         self.internal_id = next(
@@ -788,9 +842,9 @@ class CabinetTransportTest(unittest.IsolatedAsyncioTestCase):
             RuntimeError, "Interrupted during correction"
         ):
             await self._instruct(graph)
-        self.assertEqual(len(self.waves), 8)
-        self.assertEqual(len(self.norms_attempts), 2)
-        self.assertEqual(self.norms_attempts[0], self.norms_attempts[1])
+        self.assertEqual(len(self.waves), 2 * len(_ROLES))
+        self.assertEqual(len(self.issue_attempts), 2)
+        self.assertEqual(self.issue_attempts[0], self.issue_attempts[1])
         self.assertFalse(self.received)
         self.internal_id = next(
             spec.id
@@ -805,7 +859,7 @@ class CabinetTransportTest(unittest.IsolatedAsyncioTestCase):
         (correction,) = graph.specs.keys() - graph.results.keys()
         self.assertNotEqual(correction, rejected)
         for key in (rejected, correction):
-            self.assertEqual(graph.specs[key].role, "normes")
+            self.assertEqual(graph.specs[key].role, "question")
         self.assertEqual(
             graph.specs[correction].evidence, graph.specs[rejected].evidence
         )
@@ -825,7 +879,7 @@ class CabinetTransportTest(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual({event.task_id for event in ledger}, {correction})
         self.assertEqual(self.calls["decomposition"], 1)
-        self.assertEqual(self.norms_attempts, [self.norms_attempts[0]] * 3)
+        self.assertEqual(self.issue_attempts, [self.issue_attempts[0]] * 3)
         self.assertEqual(
             self.calls.total(), len(resumed.results) + len(self.denied) + 1
         )
@@ -844,8 +898,8 @@ class CabinetTransportTest(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ValueError) as denied:
                 await self._instruct(graph)
             self.assertNotIn("PRIVATE_MALFORMED", str(denied.exception))
-            self.assertEqual(len(self.norms_attempts), 2)
-            self.assertEqual(self.calls.total(), 10)
+            self.assertEqual(len(self.issue_attempts), 2)
+            self.assertEqual(self.calls.total(), 2 + 2 * len(_ROLES))
             self.assertFalse(self.received)
             self.assertEqual(graph.held_requests, 0)
 
@@ -896,6 +950,73 @@ class CabinetTransportTest(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn(content, str(self.activities))
         self.assertEqual(self.calls, {"fixture": 3})
 
+    async def test_reference_reads_are_bounded_and_scoped(self) -> None:
+        context = "contentieux_administratif.administratif"
+        prefix = "contentieux_administratif.skill."
+        teams = self.runtime.teams
+        workflow = self.extensions.workflow(_SELECTION)
+        if workflow is None:
+            self.fail("Missing application workflow")
+        admitted = teams.reference_scope(
+            self.team, self.runtime.capabilities, context, workflow.skill_ids
+        )
+        self.assertIn(prefix + "raisonnement", admitted)
+        self.assertNotIn(prefix + "partie-adverse", admitted)
+        self.assertNotIn(prefix + "jurisprudence", admitted)
+        reader = SkillReferences(
+            teams, self.runtime.capabilities, context, admitted
+        )
+        for term in ("Jean Lessi", "The renumbering blind spot"):
+            result = await reader.read_skill_reference(term)
+            text = result.get("text")
+            if not isinstance(text, str):
+                self.fail("Missing targeted reference")
+            self.assertIn(term, text)
+            self.assertLessEqual(len(text), 1600)
+        for term in ("FR.TA.JUGE_REFERES", "Jean.*Lessi", "", "a" * 97):
+            self.assertEqual(
+                await reader.read_skill_reference(term),
+                {"status": "unavailable"},
+            )
+        denied = SkillReferences(
+            teams, self.runtime.capabilities, None, admitted
+        )
+        with self.assertRaises(ValueError):
+            await denied.read_skill_reference("Jean Lessi")
+
+    async def test_every_registered_investigator_receives_the_common_research_tools(
+        self,
+    ) -> None:
+        self.library_enabled = True
+        graph = self._graph()
+        workflow = self.extensions.workflow(_SELECTION)
+        if workflow is None:
+            self.fail("No registered administrative workflow")
+        names = tuple(
+            name
+            for name in workflow.workers
+            if name.endswith("_refere_suspension")
+        )
+        self.assertCountEqual(
+            names,
+            [
+                role + "_refere_suspension"
+                for role in ("facts", "admissibility", "question", "objections")
+            ],
+        )
+        issues = tuple(
+            Question(
+                id=f"issue{i}",
+                worker=name,
+                objective="Contrôler le point litigieux.",
+                criterion="Examiner les preuves pertinentes.",
+            )
+            for i, name in enumerate(names)
+        )
+        results = await graph.investigate(issues, workflow.workers)
+        self.assertEqual(len(results), len(issues))
+        self.assertCountEqual(self.calls.keys(), names)
+
     async def test_native_workers_select_one_route_and_preserve_scope(
         self,
     ) -> None:
@@ -904,8 +1025,8 @@ class CabinetTransportTest(unittest.IsolatedAsyncioTestCase):
         if workflow is None:
             self.fail("No registered administrative workflow")
         question = Question(
-            id="normes",
-            worker="normes_refere_suspension",
+            id="question",
+            worker="question_refere_suspension",
             objective="Examiner les conditions du référé-suspension.",
             criterion="Distinguer les deux conditions.",
         )

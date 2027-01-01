@@ -134,7 +134,7 @@ class Question(BaseModel):
     reopens: TaskId | None = None
     depends_on: tuple[TaskId, ...] = Field(default=(), max_length=16)
     input_ids: tuple[TaskId, ...] = Field(default=(), max_length=4)
-    request_budget: int = Field(default=3, ge=1, le=12)
+    request_budget: int = Field(default=16, ge=1, le=256)
 
     def bind(self, workers: dict[str, tuple[str, ...]]) -> TaskSpec:
         """Resolve roles against this installed workflow. Ordering never releases content."""
@@ -204,7 +204,7 @@ class TaskResult(BaseModel):
         extra="forbid", frozen=True, hide_input_in_errors=True
     )
     id: TaskId
-    content: str = Field(max_length=65536)
+    content: str = Field(max_length=196608)
     output_kind: Literal["internal", "draft"] = "internal"
     report_id: str = Field(default="", max_length=64)
 
@@ -270,6 +270,9 @@ class WorkflowToolset(FunctionToolset[Dependencies]):
     Workflow instructions apply to the coordinator and child missions.
     PydanticAI owns the toolset's native instruction registration.
     """
+
+    # Explicit opt-in for plugin-authored tasks, separate from dynamic workers.
+    library_tasks: frozenset[str] = frozenset()
 
     def __init__(
         self,

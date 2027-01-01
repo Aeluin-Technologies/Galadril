@@ -22,7 +22,7 @@ async fn endpoints_are_admitted_before_graph_disclosure() -> Result<()> {
         "participants".into(),
         vec![root.instance_id.clone(), other.instance_id.clone()],
     );
-    let rows = vec![root.clone(), other.clone(), edge];
+    let rows = vec![root.clone(), other.clone(), edge.clone()];
     let context = QueryContext::default();
     let user = actor(&context);
     let (api, _) = service(rows.clone(), 3, Some(other.instance_id.clone()));
@@ -41,6 +41,36 @@ async fn endpoints_are_admitted_before_graph_disclosure() -> Result<()> {
             .await
             .is_err()
     );
+    for row in [&other, &edge] {
+        let (limited, store) =
+            service(rows.clone(), 2, Some(row.instance_id.clone()));
+        let view = limited
+            .model_context(&user, &installation, &root.instance_id)
+            .await?;
+        let nodes = view
+            .get("instances")
+            .and_then(Value::as_array)
+            .context("No context")?;
+        assert_eq!(nodes.len(), 1);
+        assert!(!view.to_string().contains(&row.instance_id));
+        store
+            .revoked_read
+            .set(row.instance_id.clone())
+            .map_err(|_| anyhow::anyhow!("Already revoked"))?;
+        ensure!(
+            limited
+                .model_context(&user, &installation, &root.instance_id)
+                .await
+                .is_err()
+        );
+        let (full, _) =
+            service(rows.clone(), 3, Some(row.instance_id.clone()));
+        ensure!(
+            full.model_context(&user, &installation, &root.instance_id)
+                .await
+                .is_err()
+        );
+    }
     for capacity in 1..=4 {
         let (api, _) = service(rows.clone(), capacity, None);
         let view = api
@@ -607,5 +637,339 @@ async fn knowledge_rechecks_the_head_before_releasing_any_answer() -> Result<()>
     ensure!(api.query(&user, &installation, query()?).await.is_err());
     inventory.revoked.store(true, Ordering::SeqCst);
     ensure!(api.query(&user, &installation, query()?).await.is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn document_admission_is_bounded_and_repeated_before_release()
+-> Result<()> {
+    let installation = install();
+    let mut root = item(&installation);
+    root.body.documents = (1..=9).map(|id| format!("{id:032x}")).collect();
+    let context = QueryContext::default();
+    let user = actor(&context);
+    let (api, store) = service(vec![root.clone()], 1, None);
+    let view = api
+        .model_context(&user, &installation, &root.instance_id)
+        .await?;
+    assert_eq!(store.document_reads.load(Ordering::SeqCst), 18);
+    assert_eq!(store.document_peak.load(Ordering::SeqCst), 4);
+    for id in &root.body.documents {
+        ensure!(!view.to_string().contains(id));
+    }
+    // A grant can disappear between the two passes on a single request.
+    store.deny_document_at.store(28, Ordering::SeqCst);
+    ensure!(
+        api.model_context(&user, &installation, &root.instance_id)
+            .await
+            .is_err()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn endpoint_batches_share_the_document_limit() -> Result<()> {
+    let installation = install();
+    let root = item(&installation);
+    let mut edge = item(&installation);
+    edge.definition.kind = "relation".into();
+    edge.definition.symbol = "Link".into();
+    let mut rows = vec![root.clone()];
+    for _ in 0..6 {
+        let mut target = item(&installation);
+        target.body.documents =
+            (1..=5).map(|id| format!("{id:032x}")).collect();
+        rows.push(target);
+    }
+    edge.body.roles.insert(
+        "participants".into(),
+        rows.iter().map(|row| row.instance_id.clone()).collect(),
+    );
+    rows.push(edge);
+    let (api, store) = service(rows, 16, None);
+    let context = QueryContext::default();
+    let user = actor(&context);
+    api.model_context(&user, &installation, &root.instance_id)
+        .await?;
+    assert_eq!(store.document_reads.load(Ordering::SeqCst), 60);
+    assert_eq!(store.document_peak.load(Ordering::SeqCst), 4);
+    Ok(())
+}
+
+#[tokio::test]
+async fn disjoint_edges_overlap_without_changing_the_order_or_budget()
+-> Result<()> {
+    let installation = install();
+    let root = item(&installation);
+    let mut rows = vec![root.clone()];
+    for id in 1..=4 {
+        let mut target = item(&installation);
+        target.body.documents.push(format!("{id:032x}"));
+        let mut edge = item(&installation);
+        edge.definition.kind = "relation".into();
+        edge.definition.symbol = "Link".into();
+        edge.body.roles.insert(
+            "participants".into(),
+            vec![root.instance_id.clone(), target.instance_id.clone()],
+        );
+        rows.extend([target, edge]);
+    }
+    let context = QueryContext::default();
+    let user = actor(&context);
+    for capacity in 1..=9_u8 {
+        let (api, store) = service(rows.clone(), capacity, None);
+        let view = api
+            .model_context(&user, &installation, &root.instance_id)
+            .await?;
+        let expected = 1 + 2 * usize::from((capacity - 1) / 2);
+        let members = view
+            .get("instances")
+            .and_then(Value::as_array)
+            .context("No context")?;
+        assert_eq!(members.len(), expected);
+        for (node, row) in members.iter().zip(&rows) {
+            assert_eq!(
+                node.get("instance_id").and_then(Value::as_str),
+                Some(row.instance_id.as_str())
+            );
+        }
+        let candidates = usize::from(capacity - 1).min(4);
+        assert_eq!(
+            store.document_reads.load(Ordering::SeqCst),
+            candidates + expected / 2
+        );
+        assert_eq!(store.document_peak.load(Ordering::SeqCst), candidates);
+    }
+    let (api, store) = service(rows, 9, None);
+    store.deny_document_at.store(5, Ordering::SeqCst);
+    ensure!(
+        api.model_context(&user, &installation, &root.instance_id)
+            .await
+            .is_err()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn shared_endpoints_retain_each_edge_and_reject_a_changed_head()
+-> Result<()> {
+    let installation = install();
+    let root = item(&installation);
+    let mut shared = item(&installation);
+    shared.body.documents.push("a".repeat(32));
+    let mut rows = vec![root.clone(), shared.clone()];
+    for _ in 0..4 {
+        let mut edge = item(&installation);
+        edge.definition.kind = "relation".into();
+        edge.definition.symbol = "Link".into();
+        edge.body.roles.insert(
+            "participants".into(),
+            vec![root.instance_id.clone(), shared.instance_id.clone()],
+        );
+        rows.push(edge);
+    }
+    let context = QueryContext::default();
+    let user = actor(&context);
+    let (api, store) = service(rows.clone(), 6, None);
+    let view = api
+        .model_context(&user, &installation, &root.instance_id)
+        .await?;
+    let members = view
+        .get("instances")
+        .and_then(Value::as_array)
+        .context("No context")?;
+    assert_eq!(members.len(), rows.len());
+    for (node, row) in members.iter().zip(&rows) {
+        assert_eq!(
+            node.get("instance_id").and_then(Value::as_str),
+            Some(row.instance_id.as_str())
+        );
+    }
+    assert_eq!(store.document_reads.load(Ordering::SeqCst), 2);
+    store
+        .change_on_reload
+        .set(shared.instance_id)
+        .map_err(|_| anyhow::anyhow!("Already changing"))?;
+    ensure!(
+        api.model_context(&user, &installation, &root.instance_id)
+            .await
+            .is_err()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn relation_search_bounds_live_endpoint_and_document_checks()
+-> Result<()> {
+    let installation = install();
+    let context = QueryContext::default();
+    let user = actor(&context);
+    let mut targets = (0..13).map(|_| item(&installation)).collect::<Vec<_>>();
+    for target in &mut targets {
+        target.body.documents = vec!["a".repeat(32), "b".repeat(32)];
+    }
+    let mut edge = item(&installation);
+    edge.definition.kind = "relation".into();
+    edge.definition.symbol = "Link".into();
+    edge.body.roles.insert(
+        "participants".into(),
+        targets.iter().map(|row| row.instance_id.clone()).collect(),
+    );
+    let query = || {
+        serde_json::from_value(json!({
+            "operation": "search", "symbol": "Link", "instance_id": edge.instance_id
+        }))
+    };
+    let denied = targets
+        .last()
+        .context("Missing participant")?
+        .instance_id
+        .clone();
+    targets.push(edge.clone());
+    let (api, store) = service(targets, 32, None);
+    assert_eq!(
+        api.query(&user, &installation, query()?).await?,
+        json!([edge])
+    );
+    assert_eq!(store.admissions.load(Ordering::SeqCst), 14);
+    assert_eq!(store.document_reads.load(Ordering::SeqCst), 26);
+    assert!(store.document_peak.load(Ordering::SeqCst) <= 4);
+    let peak = store.concurrent_reads.load(Ordering::SeqCst);
+    assert!(
+        (2..=4).contains(&peak),
+        "Unexpected endpoint concurrency {peak}"
+    );
+
+    store.deny_document_at.store(27, Ordering::SeqCst);
+    assert_eq!(api.query(&user, &installation, query()?).await?, json!([]));
+    ensure!(store.revoked_read.set(denied).is_ok());
+    ensure!(api.query(&user, &installation, query()?).await.is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn paged_document_reauthorizes_the_last_record_and_file() -> Result<()> {
+    let selection = install();
+    let installation_id = Uuid::parse_str(&selection.revision)?;
+    let mut rows = (0..86).map(|_| item(&selection)).collect::<Vec<_>>();
+    rows.sort_by(|a, b| a.instance_id.cmp(&b.instance_id));
+    let last = rows
+        .last_mut()
+        .ok_or_else(|| anyhow::anyhow!("No last source"))?;
+    last.body.documents.push("a".repeat(32));
+    let denied = last.instance_id.clone();
+    let root = rows.first().ok_or_else(|| anyhow::anyhow!("No root"))?;
+    let pins: Vec<_> = rows
+        .iter()
+        .map(|r| (r.instance_id.clone(), r.revision))
+        .collect();
+    let pages = || pins.chunks(64).map(<[_]>::to_vec).collect();
+    let origin = DocumentOrigin::paged(
+        &root.instance_id,
+        root.revision,
+        rows.len(),
+        pages(),
+    )?;
+    let mut stale: Vec<Vec<_>> = pages();
+    if let Some((_, revision)) =
+        stale.last_mut().and_then(|page| page.last_mut())
+    {
+        *revision += 1;
+    }
+    let outdated = DocumentOrigin::paged(
+        &root.instance_id,
+        root.revision,
+        rows.len(),
+        stale,
+    )?;
+    let context = QueryContext::default();
+    let user = actor(&context);
+    let (api, store) = service(rows, 64, None);
+    api.document_sources(&user, &selection, &origin, installation_id)
+        .await?;
+    assert_eq!(store.admissions.load(Ordering::SeqCst), 86);
+    assert_eq!(store.document_reads.load(Ordering::SeqCst), 1);
+    ensure!(
+        api.document_sources(&user, &selection, &outdated, installation_id)
+            .await
+            .is_err()
+    );
+    store.deny_document_at.store(2, Ordering::SeqCst);
+    ensure!(
+        api.document_sources(&user, &selection, &origin, installation_id)
+            .await
+            .is_err()
+    );
+    ensure!(store.revoked_read.set(denied).is_ok());
+    ensure!(
+        api.document_sources(&user, &selection, &origin, installation_id)
+            .await
+            .is_err()
+    );
+    assert!(store.concurrent_reads.load(Ordering::SeqCst) <= 4);
+    Ok(())
+}
+
+#[tokio::test]
+async fn document_pin_batches_do_not_multiply_endpoint_concurrency()
+-> Result<()> {
+    let selection = install();
+    let installation_id = Uuid::parse_str(&selection.revision)?;
+    let root = item(&selection);
+    let mut rows = vec![root.clone()];
+    let mut pins = Vec::new();
+    for _ in 0..7 {
+        let mut edge = item(&selection);
+        edge.definition.kind = "relation".into();
+        edge.definition.symbol = "Link".into();
+        let endpoints = (0..5).map(|_| item(&selection)).collect::<Vec<_>>();
+        edge.body.roles.insert(
+            "participants".into(),
+            endpoints
+                .iter()
+                .map(|row| row.instance_id.clone())
+                .collect(),
+        );
+        pins.push((edge.instance_id.clone(), edge.revision));
+        rows.extend(endpoints);
+        rows.push(edge);
+    }
+    let origin =
+        DocumentOrigin::parse(&root.instance_id, root.revision, pins)?;
+    let context = QueryContext::default();
+    let user = actor(&context);
+    let (api, store) = service(rows, 64, None);
+    api.document_sources(&user, &selection, &origin, installation_id)
+        .await?;
+    assert_eq!(store.admissions.load(Ordering::SeqCst), 43);
+    assert!(store.concurrent_reads.load(Ordering::SeqCst) <= 4);
+    Ok(())
+}
+
+#[tokio::test]
+async fn search_classifies_endpoint_failures_in_canonical_order() -> Result<()>
+{
+    let installation = install();
+    let context = QueryContext::default();
+    let user = actor(&context);
+    let mut edge = item(&installation);
+    edge.definition.kind = "relation".into();
+    edge.definition.symbol = "Link".into();
+    let mut first = item(&installation);
+    let mut last = item(&installation);
+    if first.instance_id > last.instance_id {
+        std::mem::swap(&mut first, &mut last);
+    }
+    // A missing second reference fails immediately. The first is a slower
+    // document denial which must filter out this row just as in a serial scan.
+    first.body.documents.push("d".repeat(32));
+    edge.body.roles.insert(
+        "participants".into(),
+        vec![last.instance_id, first.instance_id.clone()],
+    );
+    let (api, _) = service(vec![first, edge], 4, None);
+    let query =
+        serde_json::from_value(json!({"operation":"search","symbol":"Link"}))?;
+    assert_eq!(api.query(&user, &installation, query).await?, json!([]));
     Ok(())
 }

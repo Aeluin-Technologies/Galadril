@@ -105,11 +105,12 @@ async def read_pengolo_events(
     identifier: str,
     *,
     actor: str = UPLOADER_ID,
+    tenant: str = TENANT_ID,
     temporary: bool = False,
     after: int = 0,
 ) -> dict[str, object]:
-    """Read bounded replay pages using the initiating actor and selected scope."""
-    token = authenticated_token(actor)
+    """Read bounded replay pages using the initiating tenant and actor."""
+    token = authenticated_token(actor, tenant_id=tenant)
     events: list[object] = []
     for _ in range(64):
         result = await gateway.execute(

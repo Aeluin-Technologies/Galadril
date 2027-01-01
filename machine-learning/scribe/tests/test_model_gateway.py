@@ -434,13 +434,15 @@ def test_generation_uses_the_admitted_slot_and_keeps_instructions(
         "linked",
         "linked_parent",
         "unapproved_mount",
+        "parallel",
     ),
 )
 def test_private_projection_requires_verified_binding_and_release(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
 ) -> None:
+    from galadril_scribe.model_gateway import model_identity
     from galadril_scribe.private_context import PrivateContextProcessor
-    from galadril_scribe.redaction import RedactionRuntime
+    from galadril_scribe.redaction import RedactionFailure, RedactionRuntime
 
     def digest(value: bytes) -> str:
         return hashlib.sha256(value).hexdigest()
@@ -492,12 +494,29 @@ def test_private_projection_requires_verified_binding_and_release(
 
     async def transport(request: httpx.Request) -> httpx.Response:
         assert b"classified" not in request.content
+        current = execution
+        if failure == "parallel":
+            tenant = model_identity()
+            current = dict(
+                execution,
+                tenant=tenant,
+                execution_id="bd4c7996-71be-4b13-bb54-72960ba7f99" + tenant[-1],
+            )
+            body = _BODY.validate_json(request.content)
+            if request.url.path.endswith("/resolve"):
+                assert body["tenant"] == tenant
+            else:
+                assert isinstance(body["execution"], dict)
+                assert body["execution"]["tenant"] == tenant
+                assert (
+                    body["execution"]["execution_id"] == current["execution_id"]
+                )
         calls.append(request.url.path.rsplit("/", 1)[-1])
         if request.url.path.endswith("/resolve"):
             return httpx.Response(
                 200,
                 json={
-                    "execution": execution,
+                    "execution": current,
                     "target": {"kind": "remote"}
                     if failure == "remote"
                     else {
@@ -530,19 +549,60 @@ def test_private_projection_requires_verified_binding_and_release(
             "verified": True
         }
         return httpx.Response(
-            403 if failure == "revoked" else 200,
-            json={"execution": execution, "output": {"confirmed": True}},
+            403
+            if failure == "revoked"
+            or (failure == "parallel" and current["tenant"] == "tenant_b")
+            else 200,
+            json={"execution": current, "output": {"confirmed": True}},
         )
 
     async def project(
         self: RedactionRuntime, batch: tuple[tuple[str, str], ...], model: str
     ) -> tuple[str, ...]:
+        if failure == "parallel":
+            assert model == str(root)
+            assert batch == (("text", "classified-" + model_identity()),)
+            entered.put_nowait(model_identity())
+            await release.wait()
+            return ("projected-" + model_identity(),)
         assert model == str(root) and batch == (("text", "classified"),)
         calls.append("isolated")
         return () if failure == "short" else ("projected",)
 
     monkeypatch.setattr(RedactionRuntime, "run_private", project)
     port = RetrievalPort("http://gateway", key, httpx.MockTransport(transport))
+    if failure == "parallel":
+        entered: asyncio.Queue[str] = asyncio.Queue()
+        release = asyncio.Event()
+        concurrent = PrivateContextProcessor("", broker=port, workers=2)
+
+        async def submit(tenant: str) -> tuple[str, ...]:
+            with model_tenant(tenant):
+                return await concurrent.project_sources(
+                    (("text", "classified-" + tenant),)
+                )
+
+        async def overlap() -> None:
+            async with asyncio.timeout(4):
+                first = asyncio.create_task(submit("tenant_a"))
+                second = asyncio.create_task(submit("tenant_b"))
+                try:
+                    assert {await entered.get(), await entered.get()} == {
+                        "tenant_a",
+                        "tenant_b",
+                    }
+                    with pytest.raises(RedactionFailure):
+                        await submit("tenant_c")
+                finally:
+                    release.set()
+                    await asyncio.gather(first, second, return_exceptions=True)
+                assert first.result() == ("projected-tenant_a",)
+                with pytest.raises(ValueError):
+                    second.result()
+
+        asyncio.run(overlap())
+        assert calls == ["resolve", "resolve", "execute", "execute"]
+        return
     processor = PrivateContextProcessor("", broker=port)
     with model_tenant("tenant_a"):
         request = processor.project_sources((("text", "classified"),))

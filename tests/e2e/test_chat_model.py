@@ -1,6 +1,8 @@
 """Checks the fixture against the production OpenAI agent adapter."""
 
+import hashlib
 import json
+from uuid import uuid4
 
 import httpx
 import pytest
@@ -420,6 +422,128 @@ async def test_document_search_then_read_uses_the_returned_document() -> None:
     assert chunks[-1].kind == "completed"
     assert operations == ["document_search", "read_file"]
     assert "forty-two" in "".join(chunk.content for chunk in chunks)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "access", ["owner", "revoked", "changed", "unacknowledged"]
+)
+async def test_long_specialist_report_survives_generation_recovery(
+    access: str,
+) -> None:
+    """A fresh runtime must load the archived report before resuming synthesis."""
+    from galadril_scribe.contracts import GenerationRequest
+    from galadril_scribe.teams import AgentDefinition, TeamDefinition
+
+    state: dict[str, JsonValue] = {}
+    reads: list[str] = []
+    fixture = httpx.ASGITransport(app=app)
+
+    async def route(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "model":
+            return await fixture.handle_async_request(request)
+        body = _JSON_OBJECT.validate_json(request.content)
+        assert (
+            request.url.host == "gateway" and body["operation"] == "agent_state"
+        )
+        key = body["key"]
+        assert isinstance(key, str)
+        if body.get("value") is None:
+            reads.append(key)
+            if key.startswith("public_report:"):
+                if access == "revoked":
+                    return httpx.Response(403)
+                if access == "changed":
+                    return httpx.Response(
+                        200,
+                        json={
+                            "id": key.split(":")[1],
+                            "agentId": "review",
+                            "content": "other",
+                        },
+                    )
+            return httpx.Response(200, content=json.dumps(state.get(key)))
+        state[key] = body["value"]
+        if key.startswith("public_report:") and access == "unacknowledged":
+            return httpx.Response(200, json=False)
+        return httpx.Response(200, json=True)
+
+    settings = Settings(
+        gateway_tools_url="http://gateway/internal/chat/tools",
+        models={
+            "fixture": ModelConfig(model="e2e", base_url="http://model/v1")
+        },
+        default_model="fixture",
+    )
+    request = GenerationRequest(
+        id="b" * 32,
+        execution_mode="research",
+        prompt=json.dumps(
+            dict(
+                entity_id=uuid4().hex,
+                causal_entity_id="test",
+                question="Measure",
+                report_probe=True,
+            )
+        ),
+        capability=SecretStr("a" * 64),
+        team=TeamDefinition(
+            id="user.team.chat",
+            name="Survey",
+            agents=(AgentDefinition(id="review", mission="Review"),),
+        ),
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(route)
+    ) as client:
+        for attempt in range(2):
+            runtime = Runtime(settings, client)
+            if attempt:
+                checkpoint = state["checkpoint"]
+                assert isinstance(checkpoint, str)
+                assert _JSON_OBJECT.validate_json(checkpoint)["safe"] is True
+                request = request.model_copy(
+                    update={
+                        "id": "c" * 32,
+                        "resume_state": checkpoint,
+                        "resume_source": request.id,
+                    }
+                )
+                reads.clear()
+            chunks = [chunk async for chunk in runtime.stream(request)]
+            if not attempt:
+                assert chunks[-1].kind == "failed"
+                assert "checkpoint" in state
+                reply = "".join(
+                    c.content for c in chunks if c.kind == "content"
+                )
+                if access != "owner":
+                    assert not reply
+                    return
+                digest = hashlib.sha256(
+                    ("review\0" + "界" * 196608).encode()
+                ).hexdigest()
+                assert reply == f"[Rapport 1](#report-{digest})"
+                assert "public_report:" + digest in reads
+                continue
+            assert chunks[-1].kind == "completed"
+            assert "team_report:review" in state
+            reply = "".join(c.content for c in chunks if c.kind == "content")
+            assert _JSON_OBJECT.validate_json(reply) == {
+                "observed": True,
+                "specialists": 1,
+            }
+        assert "team_report:review" in reads
+        reports = [
+            value
+            for key, value in state.items()
+            if key.startswith("public_report:")
+        ]
+        assert len(reports) == 1
+        assert (
+            isinstance(reports[0], dict)
+            and reports[0]["content"] == "界" * 196608
+        )
 
 
 if __name__ == "__main__":

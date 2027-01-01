@@ -6,7 +6,9 @@ import unittest
 from galadril_plugin_sdk.scribe import (
     MediatedToolset,
     ModelConfig,
+    Question,
     RegisteredModel,
+    TaskResult,
     TaskSpec,
     TokenWindow,
     WorkflowToolset,
@@ -15,6 +17,30 @@ from pydantic_ai.models.test import TestModel
 
 
 class WorkflowContractTest(unittest.TestCase):
+    def test_character_budget_is_distinct_from_utf8_size(self) -> None:
+        payload = "é" * 196608
+        self.assertEqual(
+            TaskResult(id="task", content=payload).content, payload
+        )
+        with self.assertRaises(ValueError):
+            TaskResult(id="task", content=payload + "x")
+
+    def test_extended_question_is_still_bounded_by_task_contract(self) -> None:
+        issue = Question(
+            id="q1",
+            worker="worker",
+            objective="Verify",
+            criterion="Evidence",
+            request_budget=48,
+        )
+        self.assertEqual(
+            issue.bind({"worker": ("fixture.skill",)}).request_budget, 48
+        )
+        with self.assertRaises(ValueError):
+            Question.model_validate(
+                {**issue.model_dump(), "request_budget": 257}
+            )
+
     def test_model_factory_without_host(self) -> None:
         model = TestModel(call_tools=[])
         config = ModelConfig(

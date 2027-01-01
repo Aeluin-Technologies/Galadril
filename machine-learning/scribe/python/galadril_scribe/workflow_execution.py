@@ -2,14 +2,16 @@
 
 import json
 import re
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from hashlib import sha256
 
 from galadril_pipeline.capabilities import CapabilityCatalog
 from pydantic import JsonValue
+from pydantic_ai import RunContext
+from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.messages import BinaryContent, UserContent
-from pydantic_ai.models import Model
+from pydantic_ai.models import Model, ModelRequestContext
 from pydantic_ai.settings import ModelSettings
 from pydantic_ai.toolsets import AbstractToolset, FunctionToolset
 from pydantic_ai.usage import RunUsage, UsageLimits
@@ -22,7 +24,11 @@ from galadril_scribe.context_budget import ContextBudget
 from galadril_scribe.contracts import Attachment, ProjectedPdf, RunRequest
 from galadril_scribe.dependencies import Dependencies
 from galadril_scribe.media import StorageMedia
-from galadril_scribe.teams import AgentDefinition, TeamRegistry
+from galadril_scribe.teams import (
+    AgentDefinition,
+    TeamRegistry,
+    defers_references,
+)
 from galadril_scribe.workflows import (
     PdfReviewMode,
     ProviderDeferred,
@@ -107,12 +113,74 @@ class ReviewRelease:
         )
 
 
+@dataclass(frozen=True, slots=True, repr=False)
+class SourceRelease:
+    """Host-only release for a closed corpus. No tools or network locators.
+
+    The host binds the pin to the subject, purpose, cutoff, source order and
+    grants. An optional online authority checks the same pin at every model
+    boundary, including continuations inside one task.
+    """
+
+    pin: str
+    digests: tuple[str, ...]
+    allowed: Callable[[str], bool]
+    refresh: Callable[[], Awaitable[None]] | None = None
+
+    def verify(self, request: RunRequest) -> None:
+        """Check the complete packet, even for a task reusing a prior report."""
+        if (
+            not re.fullmatch(r"[a-f0-9]{64}", self.pin)
+            or not self.allowed(self.pin)
+            or not self.digests
+            or len(self.digests) != len(request.attachments)
+            or any(
+                type(source) is not Attachment
+                or source.kind != "text"
+                or source.file_id is not None
+                or source.trusted_storage
+                or source.url
+                or sha256(source.text.encode()).hexdigest() != digest
+                or source.sha256 not in (None, digest)
+                for source, digest in zip(
+                    request.attachments, self.digests, strict=True
+                )
+            )
+        ):
+            raise PermissionError("Source release unavailable")
+
+    async def authorize(self, request: RunRequest) -> None:
+        """Recheck material and remote permission across an asynchronous boundary."""
+        self.verify(request)
+        if self.refresh is not None:
+            await self.refresh()
+            self.verify(request)
+
+
+@dataclass(repr=False)
+class _SourceGuard(AbstractCapability[Dependencies]):
+    check: Callable[[], Awaitable[None]]
+
+    async def before_model_request(
+        self,
+        ctx: RunContext[Dependencies],
+        request_context: ModelRequestContext,
+    ) -> ModelRequestContext:
+        await self.check()
+        return request_context
+
+
 class ArtifactReader:
     """Page only explicit input artifacts; ordering edges confer no read access."""
 
-    __slots__ = ("inputs",)
+    __slots__ = ("inputs", "check")
 
-    def __init__(self, inputs: tuple[TaskResult, ...]) -> None:
+    def __init__(
+        self,
+        inputs: tuple[TaskResult, ...],
+        check: Callable[[], Awaitable[None]] | None = None,
+    ) -> None:
+        self.check = check
         self.inputs = {item.id: item for item in inputs}
 
     async def read_task_source(
@@ -127,6 +195,8 @@ class ArtifactReader:
         Returns:
             A bounded passage and continuation offset, or an unavailable status.
         """
+        if self.check is not None:
+            await self.check()
         source = self.inputs.get(task_id)
         if source is None or not 0 <= offset <= len(source.content):
             return {"status": "unavailable"}
@@ -136,6 +206,48 @@ class ArtifactReader:
             "text": source.content[offset:end],
             "next_offset": end if end < len(source.content) else None,
         }
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class SkillReferences:
+    """Search packaged appendices within an already admitted mission only."""
+
+    teams: TeamRegistry
+    catalog: CapabilityCatalog
+    context: str | None
+    identifiers: tuple[str, ...]
+
+    async def read_skill_reference(
+        self, term: str, offset: int = 0
+    ) -> dict[str, JsonValue]:
+        """Find a literal term in the assigned skill references. Continue with next_offset."""
+        term = term.strip()
+        if not 2 <= len(term) <= 96 or not 0 <= offset < 262144:
+            return {"status": "unavailable"}
+        pattern = re.compile(re.escape(term), re.IGNORECASE)
+        base = 0
+        for identifier in self.identifiers:
+            complete = self.teams.instructions(
+                (identifier,), self.catalog, self.context
+            )
+            primary = self.teams.instructions(
+                (identifier,),
+                self.catalog,
+                self.context,
+                include_references=False,
+            )
+            appendix = complete[len(primary) :]
+            match = pattern.search(appendix, max(0, offset - base))
+            if match:
+                start = max(0, match.start() - 320)
+                end = min(len(appendix), start + 1600)
+                return {
+                    "skill": identifier,
+                    "text": appendix[start:end],
+                    "next_offset": base + end,
+                }
+            base += len(appendix)
+        return {"status": "unavailable"}
 
 
 @dataclass(slots=True, kw_only=True, repr=False)
@@ -187,7 +299,10 @@ class TaskScope:
         if spec.question and spec.question.bind(self.workflow.workers) != spec:
             raise ValueError("Invalid worker delegation")
         mission = self.teams.instructions(
-            spec.skill_ids, self.catalog, self.request.execution_context
+            spec.skill_ids,
+            self.catalog,
+            self.request.execution_context,
+            include_references=not defers_references(self.workflow),
         )
         member = AgentDefinition(
             id=spec.id, mission=mission[:8192], skill_ids=spec.skill_ids
@@ -245,6 +360,15 @@ class TaskScope:
             inputs
         )
 
+    def _allows_library(self, spec: TaskSpec) -> bool:
+        """Require request-level library access and explicit registration for this task kind."""
+        roles = (
+            self.workflow.library_workers
+            if spec.question is not None
+            else self.workflow.library_tasks
+        )
+        return self.request.library_enabled and spec.role in roles
+
     def checkpoint_scope(
         self, spec: TaskSpec, inputs: tuple[TaskResult, ...]
     ) -> str:
@@ -259,10 +383,27 @@ class TaskScope:
         sources = tuple(request.attachments[index] for index in spec.evidence)
         scope = (
             "workflow-v2",
+            *(
+                (
+                    self.teams.instructions(
+                        spec.skill_ids, self.catalog, request.execution_context
+                    ),
+                )
+                if defers_references(self.workflow)
+                else ()
+            ),
             self.team_id,
             request.execution_context,
             request.tool_ids,
             request.library_enabled,
+            *(
+                (
+                    self._allows_library(spec),
+                    spec.role in self.workflow.research_workers,
+                )
+                if spec.question is not None or self._allows_library(spec)
+                else ()
+            ),
             request.web_search,
             mission,
             tuple(
@@ -288,9 +429,31 @@ class WorkflowExecutor(TaskScope):
     storage: StateAccess
     library_tools: AbstractToolset[Dependencies] | None = None
 
-    @staticmethod
-    def _restricted(spec: TaskSpec) -> bool:
-        return spec.sealed or spec.role == "pdf-review"
+    release: SourceRelease | None = None
+
+    async def authorize_sources(self) -> None:
+        """Recheck the whole source grant before exposing any derived material."""
+        if self.release is not None:
+            await self.release.authorize(self.request)
+
+    def checkpoint_scope(
+        self, spec: TaskSpec, inputs: tuple[TaskResult, ...]
+    ) -> str:
+        """Never restore an unrestricted checkpoint into a restricted workflow."""
+        original = TaskScope.checkpoint_scope(self, spec, inputs)
+        if self.release is None:
+            return original
+        self.release.verify(self.request)
+        return sha256(
+            json.dumps(
+                ("closed-v1", original, self.release.pin, self.release.digests)
+            ).encode()
+        ).hexdigest()
+
+    def _restricted(self, spec: TaskSpec) -> bool:
+        return (
+            self.release is not None or spec.sealed or spec.role == "pdf-review"
+        )
 
     def _dependencies(self, spec: TaskSpec) -> Dependencies:
         """Never pass a delegation token, callback, shared budget or history to reviewers."""
@@ -350,18 +513,28 @@ class WorkflowExecutor(TaskScope):
     ) -> list[AbstractToolset[Dependencies]]:
         """A sealed invocation cannot even instantiate a plugin or parent toolset."""
         tools: list[AbstractToolset[Dependencies]] = [
-            FunctionToolset(tools=[ArtifactReader(inputs).read_task_source])
+            FunctionToolset(
+                tools=[
+                    ArtifactReader(
+                        inputs, self.authorize_sources if self.release else None
+                    ).read_task_source
+                ]
+            )
         ]
         if self._restricted(spec):
             return tools
+        if defers_references(self.workflow):
+            reader = SkillReferences(
+                self.teams,
+                self.catalog,
+                self.request.execution_context,
+                spec.skill_ids,
+            )
+            tools.append(FunctionToolset(tools=[reader.read_skill_reference]))
         tools.append(self.base_tools)
         if spec.question is None or spec.role in self.workflow.research_workers:
             tools.append(self.workflow.research_factory())
-        if (
-            spec.question
-            and self.library_tools
-            and spec.role in self.workflow.library_workers
-        ):
+        if self.library_tools is not None and self._allows_library(spec):
             tools.append(self.library_tools)
         return tools
 
@@ -373,6 +546,7 @@ class WorkflowExecutor(TaskScope):
         usage: RunUsage,
     ) -> str:
         """Execute a fresh conversation with no implicit access to sibling reports."""
+        await self.authorize_sources()
         mission = self._mission(spec)
         # Question identifiers originate in model output. Only installed roles belong in telemetry.
         agent_label = spec.role if spec.question else spec.id
@@ -391,6 +565,11 @@ class WorkflowExecutor(TaskScope):
                 model_settings=self.model_settings,
                 toolsets=self._tools(spec, inputs),
                 capabilities=[
+                    *(
+                        [_SourceGuard(self.authorize_sources)]
+                        if self.release
+                        else []
+                    ),
                     *core_capabilities(
                         self.policy,
                         self.emit,
@@ -412,9 +591,18 @@ class WorkflowExecutor(TaskScope):
         if spec.question is not None and deps.provider_delay is not None:
             raise ProviderDeferred(deps.provider_delay)
         content = self.policy.public_text(report)
-        identifier = sha256((spec.id + "\0" + content).encode()).hexdigest()
-        await self.storage(
-            "public_report:" + identifier,
-            {"id": identifier, "agentId": spec.id, "content": content},
-        )
+        if self.release is not None:
+            await self.authorize_sources()
         return content
+
+    async def publish_report(self, result: TaskResult) -> None:
+        """Publish only after TaskGraph validates the response contract."""
+        if self.release is None:
+            await self.storage(
+                "public_report:" + result.report_id,
+                {
+                    "id": result.report_id,
+                    "agentId": result.id,
+                    "content": result.content,
+                },
+            )

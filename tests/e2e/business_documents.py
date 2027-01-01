@@ -36,6 +36,35 @@ def private_batches(
         yield bytes(pending)
 
 
+def projection_batches(
+    rows: list[bytes], *, followup: bool = False
+) -> tuple[bytes, ...]:
+    """Balance two isolated workers at a record boundary, preserving receipt order.
+
+    Fall back to the original streaming layout when a pair would exceed the
+    existing 24 KiB projection target or the input fits in 16 KiB. Preserve
+    the original streaming limit for the initial and supplemental passes.
+    """
+    fallback = 24576 if followup else 16384
+    total = sum(map(len, rows)) + len(rows) - 1
+    if len(rows) < 2 or not 16384 < total <= 2 * 24576 + 1:
+        return tuple(private_batches(rows, target=fallback))
+
+    prefix = -1
+    best = total
+    split = 0
+    for index, row in enumerate(rows[:-1], 1):
+        prefix += len(row) + 1
+        largest = max(prefix, total - prefix - 1)
+        if largest < best:
+            best, split = largest, index
+    if not split or best > 24576:
+        return tuple(private_batches(rows, target=fallback))
+    return tuple(private_batches(rows[:split], target=best)) + tuple(
+        private_batches(rows[split:], target=best)
+    )
+
+
 def _profile() -> str:
     """Bind the extraction to Scribe's code and native parser releases."""
     source = files("galadril_scribe")
@@ -122,14 +151,38 @@ class DocumentIndex:
     ocr_empty: int
     media: dict[str, str] = field(repr=False, default_factory=dict)
     reused_files: int = 0
+    profile: str = field(default="", repr=False)
+
+    def page_texts(
+        self, selected: frozenset[tuple[str, int]]
+    ) -> dict[tuple[str, int], str]:
+        """Read only attested pages of the current owner's immutable extraction."""
+        texts: dict[tuple[str, int], list[str]] = {}
+        for digest in sorted({key for key, _ in selected}):
+            for part in self.units.get(digest, ()):
+                if part.page is not None and (digest, part.page) in selected:
+                    texts.setdefault((digest, part.page), []).append(part.text)
+        return {key: "\n".join(parts) for key, parts in texts.items()}
+
+    def verify_inputs(self, documents: dict[str, bytes]) -> None:
+        """Rebind a follow-up to the original parser profile and Library bytes."""
+        if self.profile != _profile():
+            raise ValueError("Incompatible extraction profile")
+        if self.library != {
+            name: hashlib.sha256(raw).hexdigest()
+            for name, raw in documents.items()
+        }:
+            raise ValueError("Changed Library sources")
 
     def save(self, path: Path) -> str:
         """Write a private, immutable snapshot from a cold run only."""
         if self.reused_files:
             raise ValueError("A replay cannot produce a fresh extraction")
+        if self.profile != _profile():
+            raise ValueError("Incompatible extraction profile")
         payload = (
             ExtractionCache(
-                profile=_profile(),
+                profile=self.profile,
                 documents={
                     key: CachedFile(mime=self.media[key], units=group)
                     for key, group in self.units.items()
@@ -154,6 +207,9 @@ class DocumentIndex:
         cache: ExtractionCache | None = None,
     ) -> "DocumentIndex":
         """Deduplicate by validated content while preserving every source occurrence."""
+        profile = _profile()
+        if cache is not None and cache.profile != profile:
+            raise ValueError("Incompatible extraction profile")
         ocr = MeasuredOcr()
         parser = PdfParser(ocr=ocr)
         units: dict[str, tuple[TextUnit, ...]] = {}
@@ -198,4 +254,5 @@ class DocumentIndex:
             ocr.empty,
             media,
             len(units) if cache else 0,
+            profile,
         )

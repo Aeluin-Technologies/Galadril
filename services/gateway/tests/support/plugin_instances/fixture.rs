@@ -26,6 +26,10 @@ pub(super) struct Inventory {
     reading: AtomicUsize,
     pub(super) concurrent_reads: AtomicUsize,
     pub(super) admissions: AtomicUsize,
+    documents_in_flight: AtomicUsize,
+    pub(super) document_peak: AtomicUsize,
+    pub(super) document_reads: AtomicUsize,
+    pub(super) deny_document_at: AtomicUsize,
     pub(super) change_on_reload: OnceLock<String>,
     observed: AtomicBool,
     pub(super) revoked: AtomicBool,
@@ -271,6 +275,17 @@ impl Authority for Access {
         _: crate::domain::instance_workspace::Workspace,
         id: &str,
     ) -> Result<Option<[u8; 32]>> {
+        let store = &self.inventory;
+        let visit = store.document_reads.fetch_add(1, Ordering::SeqCst) + 1;
+        let number =
+            store.documents_in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+        store.document_peak.fetch_max(number, Ordering::SeqCst);
+        tokio::task::yield_now().await;
+        store.documents_in_flight.fetch_sub(1, Ordering::SeqCst);
+        ensure!(
+            visit != store.deny_document_at.load(Ordering::SeqCst),
+            UnavailableAttachment
+        );
         ensure!(id != "d".repeat(32), UnavailableAttachment);
         Ok((id == "a".repeat(32)).then_some([0xab; 32]))
     }
@@ -317,6 +332,10 @@ pub(super) fn service(
         reading: AtomicUsize::new(0),
         concurrent_reads: AtomicUsize::new(0),
         admissions: AtomicUsize::new(0),
+        documents_in_flight: AtomicUsize::new(0),
+        document_peak: AtomicUsize::new(0),
+        document_reads: AtomicUsize::new(0),
+        deny_document_at: AtomicUsize::new(0),
         change_on_reload: OnceLock::new(),
         observed: AtomicBool::new(false),
         revoked: AtomicBool::new(false),

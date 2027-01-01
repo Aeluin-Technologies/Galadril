@@ -1,8 +1,9 @@
 """Blind lexical reference over authorized mail, optional OCR and message relations."""
 
 import hashlib
+import json
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 
 from business_documents import DocumentIndex
@@ -21,6 +22,20 @@ _QUOTE = re.compile(
     r"^(?:on .{1,512} wrote:|le .{1,512} a écrit\s*:|-{2,}\s*(?:original message|message d'origine|forwarded message)\s*-{2,})$",
     re.I,
 )
+
+
+def attachment_parents(
+    admitted: tuple[str, ...], permitted: Mapping[str, set[str]], document: str
+) -> tuple[str, ...]:
+    """Recover session-local mail aliases for a selected attachment without minting receipts."""
+    if len(set(admitted)) != len(admitted):
+        raise ValueError("Ambiguous mail aliases")
+    parents = permitted.get(document)
+    if not parents:
+        return ()
+    return tuple(
+        f"M{i:02}" for i, key in enumerate(admitted, 1) if key in parents
+    )
 
 
 def evidence_delivery(
@@ -117,8 +132,14 @@ def select_passages(
     query: str,
     *,
     supplemental: tuple[str, ...] = (),
+    select_followup: Callable[
+        [Sequence[Iterable[tuple[str, str]]]], dict[str, list[str]]
+    ]
+    | None = None,
 ) -> dict[str, list[str]]:
-    """Keep the leading twelve, then interleave independent questions within a second twelve."""
+    """Freeze initial ranking. Only a reauthorized follow-up skips existing passages."""
+    if select_followup is not None and (query or not supplemental):
+        raise ValueError("Expected supplemental questions only")
     candidates: dict[str, tuple[str, str]] = {}
     for digest, parts in units.items():
         for text in parts:
@@ -141,6 +162,10 @@ def select_passages(
     queues = [
         bm25_rank(texts, lexical_query(question)) for question in supplemental
     ]
+    if select_followup is not None:
+        return select_followup(
+            [map(candidates.__getitem__, queue) for queue in queues]
+        )
     for depth in range(max(map(len, queues), default=0)):
         for queue in queues:
             if depth >= len(queue):
@@ -189,12 +214,50 @@ class Evidence:
     digests: tuple[str, ...] = field(repr=False)
 
 
+@dataclass(frozen=True, slots=True, repr=False)
+class TrialScope:
+    """Bind follow-ups to one index lifetime, project pair and source snapshot."""
+
+    trial: object
+    tenant: str
+    project: str
+    writing_project: str
+    corpus: bytes
+
+
 @dataclass
 class MailIndex:
     """One authorized corpus. No global document cache or unscoped thread traversal."""
 
     messages: dict[str, Evidence] = field(repr=False)
     documents: DocumentIndex = field(repr=False)
+    _trial: object = field(default_factory=object, init=False, repr=False)
+
+    def trial_scope(
+        self,
+        tenant: str,
+        project: str,
+        writing_project: str,
+        documents: dict[str, bytes],
+    ) -> TrialScope:
+        """Recheck exact envelopes including encoded attachments and extracted text."""
+        self.documents.verify_inputs(documents)
+        digest = hashlib.sha256(self.documents.profile.encode())
+        digest.update(
+            json.dumps(self.documents.library, sort_keys=True).encode()
+        )
+        for key, evidence in self.messages.items():
+            digest.update(b"mail")
+            digest.update(json.dumps((key, evidence.digests)).encode())
+            digest.update(evidence.message.model_dump_json().encode())
+        for key, units in self.documents.units.items():
+            digest.update(b"units")
+            digest.update(json.dumps((key, self.documents.media[key])).encode())
+            for unit in units:
+                digest.update(unit.model_dump_json().encode())
+        return TrialScope(
+            self._trial, tenant, project, writing_project, digest.digest()
+        )
 
     @classmethod
     def create(
@@ -262,6 +325,23 @@ class MailIndex:
         self, query: str, *, attachments: bool, threads: bool, limit: int
     ) -> list[str]:
         """Compute internal candidates before metering the actual tool response."""
+        return self.rank_many(
+            (query,), attachments=attachments, threads=threads, limit=limit
+        )[0]
+
+    def rank_many(
+        self,
+        queries: tuple[str, ...],
+        *,
+        attachments: bool,
+        threads: bool,
+        limit: int,
+    ) -> tuple[list[str], ...]:
+        """Normalize the current corpus once per batch. Never cache decisions or rankings."""
+        if len(queries) > 12:
+            raise ValueError("Too many research questions")
+        if not queries:
+            return ()
         messages: dict[str, SearchableMail] = {}
         for key, evidence in self.messages.items():
             message = evidence.message
@@ -278,9 +358,8 @@ class MailIndex:
                     for digest in evidence.digests
                     for unit in self.documents.units[digest]
                 )
-            messages[key] = SearchableMail(
-                lexical_query("\n".join(fields)),
-                message.thread_id or message.message_id,
+            messages[key] = SearchableMail.from_message(
+                message, text=lexical_query("\n".join(fields))
             )
         library = (
             {
@@ -294,6 +373,9 @@ class MailIndex:
             if attachments
             else {}
         )
-        return rank_related_mail(
-            messages, library, lexical_query(query), threads=threads
-        )[:limit]
+        return tuple(
+            rank_related_mail(
+                messages, library, lexical_query(query), threads=threads
+            )[:limit]
+            for query in queries
+        )

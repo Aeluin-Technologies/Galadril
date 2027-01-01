@@ -66,10 +66,13 @@ class RedactionCapacity(RedactionFailure):
 class RedactionRuntime:
     __slots__ = ("active", "private_waiters", "private_gate")
 
-    def __init__(self) -> None:
+    def __init__(self, *, private_workers: int = 1) -> None:
+        """Bound child processes independently of the four-request admission limit."""
+        if private_workers not in (1, 2):
+            raise ValueError("Invalid private projection capacity")
         self.active = 0
         self.private_waiters = 0
-        self.private_gate = asyncio.Lock()
+        self.private_gate = asyncio.BoundedSemaphore(private_workers)
 
     async def run(self, request: RedactionInput) -> RedactionResult:
         payload = json.dumps(
@@ -166,22 +169,19 @@ class RedactionRuntime:
                         "MALLOC_ARENA_MAX": "2",
                     },
                 )
-                if process.stdin is None or process.stdout is None:
+                writer, reader = process.stdin, process.stdout
+                if writer is None or reader is None:
                     raise RedactionFailure("Private processing unavailable")
 
                 async def send() -> None:
-                    if process is None or process.stdin is None:
-                        raise RedactionFailure("Private processing unavailable")
-                    process.stdin.write(payload)
-                    await process.stdin.drain()
-                    process.stdin.close()
-                    await process.stdin.wait_closed()
+                    writer.write(payload)
+                    await writer.drain()
+                    writer.close()
+                    await writer.wait_closed()
 
                 async def receive() -> bytearray:
                     result = bytearray()
-                    if process is None or process.stdout is None:
-                        raise RedactionFailure("Private processing unavailable")
-                    while chunk := await process.stdout.read(65536):
+                    while chunk := await reader.read(65536):
                         if len(result) + len(chunk) > MAX_WIRE_BYTES:
                             raise RedactionFailure(
                                 "Private output exceeds limit"
@@ -192,9 +192,9 @@ class RedactionRuntime:
                 async with asyncio.timeout(timeout):
                     async with asyncio.TaskGroup() as group:
                         group.create_task(send())
-                        reader = group.create_task(receive())
+                        read_task = group.create_task(receive())
                     status = await process.wait()
-                    output = reader.result()
+                    output = read_task.result()
                 if status != 0:
                     raise RedactionFailure("Document redaction refused")
                 _OUTCOMES.add(1, {"outcome": "success"})

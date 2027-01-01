@@ -83,6 +83,41 @@ def anyio_backend() -> str:
     return "asyncio"
 
 
+async def test_project_identity_is_scoped_to_the_session_tenant() -> None:
+    """Equal actor and object identifiers remain independent across tenants."""
+    app = PluginApplication(CAPABILITY, VERSION, business_context())
+    installation, workspace, instance = (str(uuid4()) for _ in range(3))
+    pin = DefinitionPin(
+        ontology_id=app.context.ontology_id,
+        module_version=VERSION,
+        source_revision="fixture",
+        generation="a" * 32,
+        sha256="b" * 64,
+        symbol="Sample",
+        kind="entity",
+    )
+    primary = resource_id(installation, workspace, instance, pin)
+    secondary = resource_id(
+        installation, workspace, instance, pin, tenant_id=_ISOLATED
+    )
+    assert primary.startswith(TENANT_ID.encode().hex() + "-")
+    assert primary.partition("-")[2] == secondary.partition("-")[2]
+    assert secondary.startswith(_ISOLATED.encode().hex() + "-")
+    async with httpx.AsyncClient(trust_env=False) as http:
+        for tenant, other in ((TENANT_ID, _ISOLATED), (_ISOLATED, TENANT_ID)):
+            client = app.client(
+                http,
+                "fixture",
+                installation,
+                workspace,
+                tenant_id=tenant,
+                workspace_kind="project",
+            )
+            client.require_tenant(tenant)
+            with pytest.raises(InstanceRejected):
+                client.require_tenant(other)
+
+
 async def _reservation(
     scenario: GatewayScenario,
     app: PluginApplication,

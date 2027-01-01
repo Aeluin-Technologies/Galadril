@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import time
 from collections.abc import Awaitable, Callable
 from contextlib import AsyncExitStack
@@ -26,8 +27,23 @@ from galadril_plugin_sdk.scribe import (
     WorkflowToolset as WorkflowToolset,
 )
 from opentelemetry import trace
-from pydantic import BaseModel, ConfigDict, Field, JsonValue
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError
 from pydantic_ai.usage import RunUsage, UsageLimits
+
+# Mirrors Gateway's generation-scoped report state limit, including JSON framing.
+REPORT_STATE_BYTES = 1_572_864
+
+
+def _serialized_checkpoint(checkpoint: TaskCheckpoint) -> str:
+    """Budget private recovery after metering, including UTF-8 and wire escaping."""
+    text = checkpoint.model_dump_json()
+    if checkpoint.private_text is not None:
+        wire = json.dumps("t1:" + text, ensure_ascii=False)
+        if len(wire.encode()) > REPORT_STATE_BYTES:
+            checkpoint.discarded = True
+            checkpoint.private_text = None
+            return checkpoint.model_dump_json()
+    return text
 
 
 class Consumption(BaseModel):
@@ -58,10 +74,14 @@ class ProviderDeferred(Exception):
 class TaskCheckpoint(Consumption):
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
     fingerprint: str
-    status: Literal["running", "interrupted", "complete", "waiting"]
+    status: Literal["running", "interrupted", "complete", "waiting", "review"]
     retry_at: float | None = Field(default=None, ge=0, allow_inf_nan=False)
     result: TaskResult | None = None
     spec: TaskSpec | None = None
+    rejection: Literal["content_too_long", "invalid_result"] | None = None
+    discarded: bool = False
+    private_text: str | None = Field(default=None, repr=False)
+    recovery_digest: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
 
 
 ExecuteTask = Callable[
@@ -81,6 +101,20 @@ class PdfReviewSource(Protocol):
 
 
 @runtime_checkable
+class SourceAuthority(Protocol):
+    """Refresh permissions before returning an already computed result."""
+
+    async def authorize_sources(self) -> None: ...
+
+
+@runtime_checkable
+class ReportPublisher(Protocol):
+    """Expose only validated reports in workflows that allow release."""
+
+    async def publish_report(self, result: TaskResult) -> None: ...
+
+
+@runtime_checkable
 class TaskAuthority(Protocol):
     """A server executor must re-admit its task before any cached disclosure."""
 
@@ -92,6 +126,27 @@ class TaskAuthority(Protocol):
 def _validate_report(spec: TaskSpec, checkpoint: TaskCheckpoint) -> None:
     """A stored report cannot change its producer or become a released draft."""
     result = checkpoint.result
+    if checkpoint.status == "review":
+        if (
+            result is not None
+            or not checkpoint.rejection
+            or checkpoint.discarded != (checkpoint.private_text is None)
+            or not checkpoint.recovery_digest
+            or (
+                checkpoint.private_text is not None
+                and checkpoint.recovery_digest
+                != _recovery_key(checkpoint, checkpoint.private_text)
+            )
+        ):
+            raise ValueError("Invalid private recovery")
+        return
+    if (
+        checkpoint.private_text is not None
+        or checkpoint.recovery_digest
+        or checkpoint.rejection
+        or checkpoint.discarded
+    ):
+        raise ValueError("Unexpected private recovery")
     if checkpoint.status != "complete":
         if result is not None:
             raise ValueError("Unfinished task contains a report")
@@ -106,6 +161,12 @@ def _validate_report(spec: TaskSpec, checkpoint: TaskCheckpoint) -> None:
         ).hexdigest()
     ):
         raise ValueError("Task report changed")
+
+
+def _recovery_key(checkpoint: TaskCheckpoint, content: str) -> str:
+    return hashlib.sha256(
+        (checkpoint.fingerprint + "\0" + content).encode()
+    ).hexdigest()
 
 
 class TaskGraph:
@@ -225,6 +286,18 @@ class TaskGraph:
             for key in dependent:
                 current.pop(key)
 
+    async def _authorize_sources(self) -> None:
+        if isinstance(self.execute, SourceAuthority):
+            authorized = False
+            try:
+                await self.execute.authorize_sources()
+                authorized = True
+            finally:
+                if not authorized:
+                    # All results derive from this release. Keep durable checkpoints
+                    # private and require fresh authorization before restoring them.
+                    self.results.clear()
+
     async def investigate(
         self,
         questions: tuple[Question, ...],
@@ -237,7 +310,10 @@ class TaskGraph:
             raise ValueError("Invalid tool reservation")
         self.held_tools += coordinator_calls
         try:
-            return await self._frontier(questions, workers)
+            await self._authorize_sources()
+            results = await self._frontier(questions, workers)
+            await self._authorize_sources()
+            return results
         finally:
             self.held_tools -= coordinator_calls
 
@@ -389,7 +465,9 @@ class TaskGraph:
         self, specs: tuple[TaskSpec, ...]
     ) -> tuple[TaskResult, ...]:
         """Cancel and join sibling tasks before propagating an interrupted batch."""
+        await self._authorize_sources()
         await self._batch(specs, questions=False)
+        await self._authorize_sources()
         return tuple(self.results[spec.id] for spec in specs)
 
     def _recover_consumption(
@@ -461,6 +539,7 @@ class TaskGraph:
             raise ValueError("Invalid checkpoint frontier")
         for key in keys:
             saved = await self._read_checkpoint(key)
+            await self._authorize_sources()
             if (
                 saved is None
                 or saved.status not in {"complete", "waiting"}
@@ -659,7 +738,7 @@ class TaskGraph:
             )
             async with asyncio.timeout_at(self.deadline):
                 result = await self._invoke(
-                    spec, inputs, allocation, child_usage
+                    spec, inputs, allocation, child_usage, checkpoint
                 )
             checkpoint.result, checkpoint.status = result, "complete"
             self.waiting.pop(spec.id, None)
@@ -677,10 +756,10 @@ class TaskGraph:
             self.usage.incr(child_usage)
             self.spent.add(child_usage)
             checkpoint.add(child_usage)
-            if checkpoint.status not in {"complete", "waiting"}:
+            if checkpoint.status not in {"complete", "waiting", "review"}:
                 checkpoint.status = "interrupted"
             await self.storage(
-                "native:task:" + spec.id, checkpoint.model_dump_json()
+                "native:task:" + spec.id, _serialized_checkpoint(checkpoint)
             )
 
     async def _invoke(
@@ -689,6 +768,7 @@ class TaskGraph:
         inputs: tuple[TaskResult, ...],
         allocation: UsageLimits,
         usage: RunUsage,
+        checkpoint: TaskCheckpoint,
     ) -> TaskResult:
         """Trace task structure and consumption without recording private content."""
         with trace.get_tracer("galadril.scribe").start_as_current_span(
@@ -704,14 +784,59 @@ class TaskGraph:
         ) as span:
             content = await self.execute(spec, inputs, allocation, usage)
             span.set_attribute("task.requests", usage.requests)
-        return TaskResult(
-            id=spec.id,
-            content=content,
-            output_kind=spec.output_kind,
-            report_id=hashlib.sha256(
-                (spec.id + "\0" + content).encode()
-            ).hexdigest(),
-        )
+        try:
+            result = TaskResult(
+                id=spec.id,
+                content=content,
+                output_kind=spec.output_kind,
+                report_id=hashlib.sha256(
+                    (spec.id + "\0" + content).encode()
+                ).hexdigest(),
+            )
+        except ValidationError as error:
+            checkpoint.rejection = (
+                "content_too_long"
+                if any(
+                    e["loc"] == ("content",) and e["type"] == "string_too_long"
+                    for e in error.errors(include_input=False)
+                )
+                else "invalid_result"
+            )
+            checkpoint.status = "review"
+            checkpoint.discarded = True
+            checkpoint.recovery_digest = _recovery_key(checkpoint, content)
+            await self._authorize_sources()
+            self._fingerprint(spec, inputs)
+            checkpoint.private_text = content
+            checkpoint.discarded = False
+            trace.get_current_span().set_attribute(
+                "task.rejection", checkpoint.rejection
+            )
+            raise ValueError(
+                "Invalid task result, check private recovery"
+            ) from None
+
+        if isinstance(self.execute, ReportPublisher):
+            await self.execute.publish_report(result)
+        return result
+
+    async def private_recovery(self, spec: TaskSpec) -> str | None:
+        """Read a rejected response in the original host scope without executing a task.
+
+        Never promote these bytes to a task result, tool input or public report.
+        A missing payload can mean that the checkpoint size bound was reached.
+        """
+        async with self._task_lock(spec.id):
+            await self._authorize_sources()
+            inputs = self._inputs(spec)
+            checkpoint = await self._checkpoint(spec, inputs)
+            await self._authorize_sources()
+            self._fingerprint(spec, inputs)
+            return (
+                checkpoint.private_text
+                if checkpoint.status == "review"
+                else None
+            )
 
     async def run(self, spec: TaskSpec) -> TaskResult:
         """Execute or restore one immutable task after its prerequisites complete.
@@ -729,6 +854,7 @@ class TaskGraph:
             checkpoint = await self._prepare(spec)
             if checkpoint is not None:
                 await self._resume(spec, checkpoint, questions=False)
+            await self._authorize_sources()
             return self.results[spec.id]
 
     async def _prepare(self, spec: TaskSpec) -> TaskCheckpoint | None:
@@ -739,11 +865,16 @@ class TaskGraph:
         self.specs[spec.id] = spec
         inputs = self._inputs(spec)
         if spec.id in self.results:
+            await self._authorize_sources()
             self._fingerprint(spec, inputs)
             return None
         async with self.semaphore:
             checkpoint = await self._checkpoint(spec, inputs)
+        if checkpoint.status == "review":
+            await self._authorize_sources()
+            raise ValueError("Invalid task result, check private recovery")
         if checkpoint.status == "complete" and checkpoint.result is not None:
+            await self._authorize_sources()
             self.results[spec.id] = checkpoint.result
             return None
         return checkpoint

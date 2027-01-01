@@ -30,6 +30,36 @@ _SKILL = "environmental_observatory.skill."
 
 
 class RegistryWorkflowTest(unittest.IsolatedAsyncioTestCase):
+    def test_research_ceiling_preserves_chat_and_explicit_operator_caps(
+        self,
+    ) -> None:
+        self.assertEqual(self.settings.max_output_tokens, 4096)
+        self.assertEqual(self.settings.research_output_limit, 12288)
+        self.assertEqual(
+            self.settings.model_copy(
+                update={"max_output_tokens": 2048}
+            ).research_output_limit,
+            2048,
+        )
+        self.assertEqual(
+            self.settings.model_copy(
+                update={"research_output_tokens": 24576}
+            ).research_output_limit,
+            24576,
+        )
+
+    async def test_report_state_uses_gateway_serialized_byte_limit(
+        self,
+    ) -> None:
+        storage = self.runtime.generation_state(self.request)
+        key = "public_report:" + "d" * 64
+        report: dict[str, JsonValue] = {"content": "é" * 786425}
+        self.assertIs(await storage(key, report), True)
+        self.assertEqual(await storage(key, None), report)
+        with self.assertRaisesRegex(ValueError, "Gateway limit"):
+            await storage(key, {"content": "é" * 786425 + "x"})
+        self.assertEqual(await storage(key, None), report)
+
     async def asyncSetUp(self) -> None:
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)
@@ -168,6 +198,7 @@ class RegistryWorkflowTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(body["execution"], self.receipts)
         data = _OBJECT.validate_python(body["input"])
         self.assertEqual(set(data), {"messages", "temperature", "max_tokens"})
+        self.assertEqual(data["max_tokens"], 12288)
         self.assertNotIn(b"c" * 64, request.content)
         self.assertNotIn(b"CONFIDENTIAL_COORDINATION", request.content)
         self.assertIn(b"No tools", request.content)

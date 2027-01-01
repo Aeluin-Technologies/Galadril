@@ -9,6 +9,21 @@ load("//platform/vision/plugin_launcher:launcher_coverage.bzl", "launcher_covera
 load(":pipeline_test.bzl", "scientific_tests", "pipeline_e2e_test", "vision_cpu_e2e_tests", "vision_kafka_smoke_tests")
 
 py_library(
+    name = "historical_replay",
+    testonly = True,
+    srcs = ["historical_replay.py"],
+    imports = ["."],
+)
+
+py_test(
+    name = "historical_replay_test",
+    srcs = ["test_historical_replay.py"],
+    deps = [":historical_replay", "@pip//tzdata"],
+    main = "test_historical_replay.py",
+    imports = ["."],
+)
+
+py_library(
     name = "business_metrics",
     srcs = ["business_metrics.py"],
     imports = ["."],
@@ -31,7 +46,7 @@ py_library(
         ":business_mail",
         ":retrieval_benchmark",
         "//machine-learning/scribe/python/galadril_scribe",
-        "//machine-learning/scribe/python/galadril_scribe:retrieval_benchmarks",
+        "//machine-learning/scribe/python/galadril_scribe:local_ocr",
         "//tests/compatibility:utils",
         "@pip//pydantic",
     ],
@@ -48,6 +63,7 @@ py_test(
         ":business_retrieval",
         ":retrieval_benchmark",
         "//machine-learning/scribe/python/galadril_scribe",
+        "//tests/compatibility:contentieux_administratif",
         "//tests/compatibility:utils",
         "//tests/compatibility:mail_fixture",
     ],
@@ -1376,6 +1392,7 @@ py_library(
         ":pengolo_library",
         "//platform/plugin_sdk",
         "//tests/compatibility:contentieux_administratif",
+        "//tests/compatibility:law",
         "//tests/compatibility:utils",
         "@pip//pydantic",
     ],
@@ -1409,11 +1426,67 @@ pipeline_e2e_test(
     ],
 )
 
+py_library(
+    name = "business_projection",
+    testonly = True,
+    srcs = ["business_projection.py"],
+    imports = ["."],
+    deps = [
+        ":business_journey",
+        ":e2e_assertions",
+        ":e2e_clients",
+        ":gateway_scenario",
+        ":official_applications",
+        ":pengolo_library",
+        ":pengolo_support",
+        "//platform/plugin_sdk",
+        "@pip//pytest",
+    ],
+)
+
+py_library(
+    name = "historical_stage",
+    testonly = True,
+    srcs = ["historical_stage.py"],
+    imports = ["."],
+    deps = [
+        ":e2e_clients",
+        ":gateway_scenario",
+        ":historical_replay",
+        ":official_applications",
+        ":pengolo_library",
+        "//platform/plugin_sdk",
+        "//tests/compatibility:contentieux_administratif",
+    ],
+)
+
+pipeline_e2e_test(
+    name = "historical_stage_test",
+    src = "test_historical_stage.py",
+    scribe = True,
+    deps = [
+        ":e2e_assertions",
+        ":business_journey",
+        ":business_projection",
+        ":e2e_clients",
+        ":gateway_scenario",
+        ":historical_replay",
+        ":historical_stage",
+        ":official_applications",
+        ":pengolo_library",
+        "//platform/plugin_runtime:instances",
+        "//platform/plugin_sdk",
+        "//tests/compatibility:contentieux_administratif",
+        "@pip//httpx",
+    ],
+)
+
 pipeline_e2e_test(
     name = "pleading_projection_test",
     src = "test_pleading_projection.py",
     scribe = True,
     deps = [
+        ":business_projection",
         ":business_journey",
         ":e2e_assertions",
         ":pengolo_support",
@@ -1423,7 +1496,37 @@ pipeline_e2e_test(
         ":gateway_scenario",
         ":official_applications",
         ":pengolo_library",
+        "//platform/plugin_sdk",
         "//tests/compatibility:contentieux_administratif",
+        "//tests/compatibility:law",
+        "//tests/e2e/law_document:native_pleading",
+        "@pip//httpx",
+    ],
+)
+
+pipeline_e2e_test(
+    name = "procedural_receipts_test",
+    src = "test_procedural_receipts.py",
+    scribe = True,
+    environment = {"GALADRIL_PLUGIN_ALLOWLIST": "law,contentieux_administratif,utils"},
+    deps = [
+        "//machine-learning/scribe/python/galadril_scribe",
+        "//platform/plugin_runtime",
+        "//platform/plugin_runtime:instances",
+        "@pip//pydantic",
+        "@pip//pydantic_ai_slim",
+        ":business_journey",
+        ":e2e_assertions",
+        ":pengolo_support",
+        ":business_mail",
+        ":e2e_authentication",
+        ":e2e_clients",
+        ":gateway_scenario",
+        ":official_applications",
+        ":pengolo_library",
+        "//platform/plugin_sdk",
+        "//tests/compatibility:contentieux_administratif",
+        "//tests/compatibility:law",
         "//tests/e2e/law_document:native_pleading",
         "@pip//httpx",
     ],
@@ -1543,7 +1646,7 @@ pipeline_e2e_test(
     src = "test_pengolo_execution.py",
     scribe = True,
     vision_database = True,
-    deps = [":e2e_assertions", ":e2e_authentication", ":e2e_clients"],
+    deps = [":e2e_assertions", ":e2e_authentication", ":e2e_clients", "@pip//psycopg"],
 )
 
 exports_files(["environment/compose.yaml"], visibility = ["//infrastructure/docker/tests:__pkg__"])
@@ -1831,6 +1934,78 @@ py_test(
         "@pip//psycopg",
         "@pip//pytest",
     ],
+)
+
+py_test(
+    name = "business_review_test",
+    srcs = ["test_business_review.py"],
+    main = "test_business_review.py",
+    deps = [":business_mail"],
+)
+
+py_library(
+    name = "valdorne_court",
+    testonly = True,
+    srcs = ["valdorne_court.py"],
+    imports = ["."],
+    deps = ["@pip//pydantic"],
+)
+
+py_test(
+    name = "valdorne_court_test",
+    srcs = ["test_valdorne_court.py"],
+    main = "test_valdorne_court.py",
+    deps = [":valdorne_court", "@pip//pydantic"],
+)
+
+py_test(
+    name = "valdorne_history_test",
+    legacy_create_init = False,
+    srcs = ["test_valdorne_history.py", "valdorne_history.py"],
+    main = "test_valdorne_history.py",
+    deps = [
+        ":business_journey",
+        ":business_mail",
+        ":official_applications",
+        ":valdorne_court",
+        "//platform/plugin_sdk",
+        "//tests/compatibility:contentieux_administratif",
+        "@pip//pydantic",
+    ],
+)
+
+py_test(
+    name = "valdorne_exchange_test",
+    srcs = ["test_valdorne_exchange.py", "valdorne_diagnostics.py", "valdorne_exchange.py"],
+    main = "test_valdorne_exchange.py",
+    deps = [":valdorne_court"],
+)
+
+py_library(
+    name = "valdorne_incidents",
+    testonly = True,
+    srcs = ["valdorne_incidents.py"],
+    imports = ["."],
+    deps = [":valdorne_court", "@pip//pydantic"],
+)
+
+py_test(
+    name = "valdorne_incidents_test",
+    srcs = ["test_valdorne_incidents.py"],
+    main = "test_valdorne_incidents.py",
+    deps = [":valdorne_court", ":valdorne_incidents", "@pip//pydantic"],
+)
+
+py_test(
+    name = "valdorne_incident_history_test",
+    srcs = [
+        "test_valdorne_incident_history.py",
+        "valdorne_exchange.py",
+        "valdorne_history.py",
+        "valdorne_incident_history.py",
+    ],
+    main = "test_valdorne_incident_history.py",
+    deps = [":valdorne_court", ":valdorne_incidents", "@pip//pydantic"],
 )
 
 py_library(

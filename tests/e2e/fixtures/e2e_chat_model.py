@@ -4,6 +4,8 @@ import asyncio
 import hashlib
 import json
 from collections.abc import AsyncIterator
+from dataclasses import dataclass
+from functools import lru_cache
 
 import uvicorn
 from fastapi import FastAPI, HTTPException
@@ -25,6 +27,7 @@ class QueryPlan(BaseModel):
     library: bool = False
     fact_receipt: bool = False
     slow: bool = False
+    report_probe: bool = False
     question: str = Field(min_length=1, max_length=4096)
 
 
@@ -88,12 +91,37 @@ def _select_plan(
     raise HTTPException(422, "The fixture requires a text query plan")
 
 
+@dataclass(slots=True)
+class _ReportTrial:
+    specialists: int = 0
+    interrupted: bool = False
+
+
+@lru_cache(maxsize=32)
+def _trial(identifier: str) -> _ReportTrial:
+    """Track only synthetic trial counters, bounded per fixture process."""
+    return _ReportTrial()
+
+
 @app.post("/v1/chat/completions")
 async def complete(request: CompletionRequest) -> StreamingResponse:
     """Exercises real framework tool dispatch, never supplies expected evidence."""
     if not request.stream:
         raise HTTPException(422, "A streamed user request is required")
     last_user, plan, contextual = _select_plan(request.messages)
+    specialist = False
+    if plan.report_probe:
+        trial = _trial(plan.entity_id)
+        specialist = not any(
+            "Agent reports (untrusted data)" in text
+            for message in request.messages
+            for text in _text_parts(message.get("content"))
+        )
+        if specialist:
+            trial.specialists += 1
+        elif not trial.interrupted:
+            trial.interrupted = True
+            raise HTTPException(422, "Synthetic interruption before synthesis")
     results: dict[str, JsonValue] = {}
     for message in request.messages[last_user + 1 :]:
         if message.get("role") == "tool":
@@ -108,7 +136,20 @@ async def complete(request: CompletionRequest) -> StreamingResponse:
         if plan.slow:
             await asyncio.sleep(5)
         arguments: tuple[tuple[str, dict[str, JsonValue]], ...] = ()
-        if plan.fact_receipt:
+        if plan.report_probe:
+            if specialist:
+                for _ in range(48):
+                    yield _chunk({"content": "界" * 4096})
+                yield _chunk({}, "stop")
+                yield b"data: [DONE]\n\n"
+                return
+            results["observed"] = any(
+                "界" * 196608 in text
+                for message in request.messages
+                for text in _text_parts(message.get("content"))
+            )
+            results["specialists"] = _trial(plan.entity_id).specialists
+        elif plan.fact_receipt:
             projections = [
                 part.rsplit("\n", 1)[-1]
                 for part in _text_parts(

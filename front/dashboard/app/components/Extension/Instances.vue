@@ -120,6 +120,22 @@ const cancel = () => {
         >{{ $t("instances." + status) }}</UiAlert
       >
       <template v-if="schema">
+        <ExtensionProceedingLinks
+          v-if="
+            draft?.revision &&
+            symbol === 'Proceeding' &&
+            context.ontologyId === 'law.core' &&
+            schema.definition.module_version === '0.10.0' &&
+            context.roots.includes('ProceedingLink') &&
+            context.roots.includes('ExhibitReference')
+          "
+          :key="draft.id"
+          :root="draft.id"
+          :revision="draft.revision"
+          :workspace-id="workspaceId"
+          :release="release"
+          :context="context"
+        />
         <template
           v-if="
             draft &&

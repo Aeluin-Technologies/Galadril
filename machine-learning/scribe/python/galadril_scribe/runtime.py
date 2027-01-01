@@ -133,6 +133,7 @@ from galadril_scribe.extensions import (
 )
 from galadril_scribe.instructions import (
     DOCUMENT_GENERATION_INSTRUCTIONS,
+    PRIVATE_EVIDENCE_NOTICE,
     generation_instructions,
 )
 from galadril_scribe.interactions import InteractionBroker
@@ -155,9 +156,15 @@ from galadril_scribe.teams import (
     TeamRegistry,
     TeamReports,
     WorkflowSkill,
+    defers_references,
 )
-from galadril_scribe.workflow_execution import ReviewRelease, WorkflowExecutor
+from galadril_scribe.workflow_execution import (
+    ReviewRelease,
+    SkillReferences,
+    WorkflowExecutor,
+)
 from galadril_scribe.workflows import (
+    REPORT_STATE_BYTES,
     Consumption,
     StateAccess,
     TaskGraph,
@@ -206,6 +213,38 @@ async def _initial_message_history(
         else:
             history.append(ModelResponse(parts=[TextPart(message.content)]))
     return history
+
+
+async def _recovery_links(
+    disclosed: dict[str, str], state_access: StateAccess
+) -> str:
+    """Recover only acknowledged public references when synthesis produced no text.
+
+    Reopen every report under the generation grant. A failed or inconsistent read
+    withholds the entire list. Never inspect private checkpoints for this purpose.
+    """
+    links: list[str] = []
+    try:
+        async with asyncio.timeout(5):
+            for identifier, member in disclosed.items():
+                report = await state_access("public_report:" + identifier, None)
+                if (
+                    not isinstance(report, dict)
+                    or report.get("id") != identifier
+                    or report.get("agentId") != member
+                    or not isinstance(content := report.get("content"), str)
+                    or hashlib.sha256(
+                        (member + "\0" + content).encode()
+                    ).hexdigest()
+                    != identifier
+                ):
+                    return ""
+                links.append(
+                    f"[Rapport {len(links) + 1}](#report-{identifier})"
+                )
+    except (httpx.HTTPError, TimeoutError, ValueError, PermissionError):
+        return ""
+    return " · ".join(links)
 
 
 async def _restore_team_reports(
@@ -1206,7 +1245,9 @@ class Runtime:
             ):
                 relation_model = factory(extraction_config, settings, client)
         self.private_context = PrivateContextProcessor(
-            "" if managed else settings.private_model_dir, broker=retrieval
+            "" if managed else settings.private_model_dir,
+            broker=retrieval,
+            workers=settings.private_projection_workers,
         )
         self.documents = DocumentRuntime(
             private_context=self.private_context,
@@ -1362,12 +1403,26 @@ class Runtime:
         async def gateway_state_access(
             key: str, value: JsonValue | None
         ) -> JsonValue:
+            stored = value
+            if isinstance(value, str) and key != "checkpoint":
+                stored = pack_text(value)
+                if (
+                    key.startswith(("native:task:", "team_report:"))
+                    and len(codec.dump_json(stored)) > REPORT_STATE_BYTES
+                ):
+                    # An incompressible value may grow under base64 encoding.
+                    stored = "t1:" + value
+            if (
+                key.startswith(
+                    ("native:task:", "team_report:", "public_report:")
+                )
+                and len(codec.dump_json(stored)) > REPORT_STATE_BYTES
+            ):
+                raise ValueError("Report state exceeds Gateway limit")
             payload: dict[str, JsonValue] = {
                 "operation": "agent_state",
                 "key": key,
-                "value": pack_text(value)
-                if isinstance(value, str) and key != "checkpoint"
-                else value,
+                "value": stored,
             }
             response = await self.client.post(
                 self.settings.gateway_tools_url,
@@ -1501,7 +1556,12 @@ class Runtime:
             ),
             request.execution_context,
         )
-        return self.select_model_options(alias, request.reasoning_effort)
+        selected, options = self.select_model_options(
+            alias, request.reasoning_effort
+        )
+        if request.execution_mode == "research":
+            options["max_tokens"] = self.settings.research_output_limit
+        return selected, options
 
     def select_model_options(
         self, alias: str | None, reasoning_effort: ReasoningEffort | None = None
@@ -1604,6 +1664,8 @@ class Runtime:
             isinstance(request, GenerationRequest)
             and request.plugin_root is not None
         ):
+            if request.plugin_fields_only:
+                return []
             from galadril_scribe.plugin_context_tool import plugin_toolset
 
             return [
@@ -1813,6 +1875,7 @@ class Runtime:
             raise ValueError(
                 "The last tool execution needs review before recovery"
             )
+        pseudonymized = self.requires_private_context(request)
         remaining_web_budget = self.settings.max_tool_calls
         if resumed is not None and resumed.web_remaining is not None:
             remaining_web_budget = min(
@@ -1895,6 +1958,8 @@ class Runtime:
             deps.public_search = None
         accounting = _GenerationAccounting(resumed, emit)
         usage = accounting.usage
+        disclosed: dict[str, str] = {}
+        wrote_content = False
         saved_reports = resumed.team_reports if resumed else '{"reports":[]}'
         saved_report_ids = resumed.team_report_ids if resumed else ()
         memory = ResearchMemory()
@@ -2121,7 +2186,7 @@ class Runtime:
                                 (report.agent_id + "\0" + content).encode()
                             ).hexdigest()
                             if durable:
-                                await state_access(
+                                saved = await state_access(
                                     "public_report:" + identifier,
                                     {
                                         "id": identifier,
@@ -2129,6 +2194,8 @@ class Runtime:
                                         "content": content,
                                     },
                                 )
+                                if saved is True and output_contract is None:
+                                    disclosed[identifier] = report.agent_id
                             return {
                                 "agent_id": report.agent_id,
                                 "report_id": identifier,
@@ -2194,6 +2261,11 @@ class Runtime:
                                         prompt=sealed_prompt,
                                         mission=self.teams.sealed_instructions(
                                             member
+                                        )
+                                        + (
+                                            "\n\n" + PRIVATE_EVIDENCE_NOTICE
+                                            if pseudonymized
+                                            else ""
                                         ),
                                         deps=Dependencies(
                                             self.client,
@@ -2228,7 +2300,9 @@ class Runtime:
                                             else shared_prompt
                                         ),
                                         mission=generation_instructions(
-                                            request, member.mission
+                                            request,
+                                            member.mission,
+                                            pseudonymized=pseudonymized,
                                         )
                                         or member.mission,
                                         deps=deps,
@@ -2341,6 +2415,34 @@ class Runtime:
                                 "[Report title](#report-REPORT_ID), replacing REPORT_ID with its exact report_id. "
                                 "Never cite internal agent identifiers as references. Cite original external sources alongside the report when available."
                             )
+                    deferred: tuple[str, ...] = ()
+                    if (
+                        workflow is not None
+                        and team is not None
+                        and defers_references(workflow)
+                    ):
+                        deferred = self.teams.reference_scope(
+                            team,
+                            self.capabilities,
+                            request.execution_context,
+                            workflow.skill_ids,
+                        )
+                        if (
+                            deferred
+                            and self.settings.models[alias].provider
+                            != "registry"
+                        ):
+                            reader = SkillReferences(
+                                self.teams,
+                                self.capabilities,
+                                request.execution_context,
+                                deferred,
+                            )
+                            orchestrator_tools.append(
+                                FunctionToolset(
+                                    tools=[reader.read_skill_reference]
+                                )
+                            )
                     coordination = unique_blocks(
                         (
                             *(
@@ -2348,6 +2450,7 @@ class Runtime:
                                     team,
                                     self.capabilities,
                                     request.execution_context,
+                                    deferred=deferred,
                                 )
                                 if team is not None
                                 else ()
@@ -2376,8 +2479,13 @@ class Runtime:
                     checkpoint_mission = writing_mission
                     if coordination:
                         writing_mission += "\n" + "\n".join(coordination)
-                    text_only = (
-                        self.settings.models[alias].provider == "registry"
+                    # A field-only turn receives its consented values below.
+                    # Keep the live pre-request check even without a toolset.
+                    text_only = self.settings.models[
+                        alias
+                    ].provider == "registry" or (
+                        isinstance(request, GenerationRequest)
+                        and request.plugin_fields_only
                     )
                     if not text_only:
                         orchestrator_tools.append(
@@ -2500,7 +2608,9 @@ class Runtime:
                         if request.execution_mode == "research"
                         else orchestrator_tools,
                         instructions=generation_instructions(
-                            request, writing_mission
+                            request,
+                            writing_mission,
+                            pseudonymized=pseudonymized,
                         ),
                         model_settings=model_settings,
                         usage_limits=limits,
@@ -2518,6 +2628,10 @@ class Runtime:
                                 coordination,
                                 facts.check if facts is not None else None,
                                 output=output_contract,
+                                elapsed_fraction=lambda: (
+                                    accounting.elapsed_seconds()
+                                    / budget.timeout_seconds
+                                ),
                                 window=self.settings.models[
                                     alias
                                 ].structured_window
@@ -2543,6 +2657,8 @@ class Runtime:
                             )
                         ) as publication:
                             async for chunk in publication:
+                                if chunk.kind == "content" and chunk.content:
+                                    wrote_content = True
                                 yield chunk
                 await accounting.publish()
                 self.runs.add(1, {"status": "completed"})
@@ -2580,6 +2696,10 @@ class Runtime:
                     if isinstance(error, TimeoutError)
                     else "error"
                 )
+                if disclosed and not wrote_content:
+                    links = await _recovery_links(disclosed, state_access)
+                    if links:
+                        yield Chunk(kind="content", content=links)
                 yield Chunk(kind="failed", content="Agent generation failed")
             finally:
                 accounting.record(self, alias, request.execution_mode)

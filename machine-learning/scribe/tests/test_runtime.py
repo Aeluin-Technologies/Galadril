@@ -51,6 +51,89 @@ def test_contract_rejects_model_controlled_identity_and_system_history() -> (
         )
 
 
+@pytest.mark.anyio
+async def test_isolated_selected_fields_are_checked_without_extra_tools() -> (
+    None
+):
+    from galadril_scribe.contracts import GenerationRequest
+    from pydantic_ai.messages import ModelMessage
+    from pydantic_ai.models.function import AgentInfo, FunctionModel
+
+    consent = {
+        "selectedFields": ["category"],
+        "expectedRevision": 3,
+        "expectedDigest": "a" * 64,
+        "consent": True,
+    }
+    inputs: dict[str, object] = {
+        "id": "a" * 32,
+        "capability": "b" * 64,
+        "prompt": "Return the authorized category.",
+        "plugin_root": "fd824a34-6879-4cca-9af0-290d97f4d707",
+        "plugin_consent": consent,
+    }
+    selected = GenerationRequest.model_validate(
+        {**inputs, "plugin_fields_only": True}
+    )
+    for invalid in (
+        {"plugin_consent": None},
+        {"plugin_fields_only": "yes"},
+        {"library_enabled": True},
+    ):
+        with pytest.raises(ValidationError):
+            GenerationRequest.model_validate(
+                {**inputs, "plugin_fields_only": True, **invalid}
+            )
+    attempts = 0
+    replies = 0
+    deny = False
+
+    async def gateway(incoming: httpx.Request) -> httpx.Response:
+        nonlocal attempts
+        assert _JSON_OBJECT.validate_json(incoming.content) == {
+            "operation": "plugin_facts"
+        }
+        attempts += 1
+        if deny and attempts == 2:
+            return httpx.Response(403)
+        return httpx.Response(
+            200,
+            json={
+                "revision": 3,
+                "sha256": "a" * 64,
+                "fields": {"category": "restricted-sample"},
+            },
+        )
+
+    async def response(
+        messages: list[ModelMessage], info: AgentInfo
+    ) -> AsyncIterator[str]:
+        nonlocal replies
+        assert not info.function_tools
+        assert "restricted-sample" in str(messages)
+        replies += 1
+        yield "Category received."
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(gateway)
+    ) as client:
+        runtime = Runtime(
+            settings(), client, model=FunctionModel(stream_function=response)
+        )
+        assert runtime.toolsets(
+            GenerationRequest.model_validate(inputs), "local"
+        )
+        assert not runtime.toolsets(selected, "local")
+        chunks = [chunk async for chunk in runtime.stream(selected)]
+        assert chunks[-1].kind == "completed"
+        assert attempts == 2 and replies == 1
+        deny = True
+        attempts = 0
+        chunks = [chunk async for chunk in runtime.stream(selected)]
+        assert chunks[-1].kind == "failed"
+        assert attempts == 2 and replies == 1
+
+
 def test_contract_bounds_input() -> None:
     with pytest.raises(ValidationError):
         RunRequest(prompt="a" * 65537, capability=SecretStr("a" * 64))

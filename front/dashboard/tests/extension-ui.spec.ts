@@ -1,6 +1,6 @@
 import { expect } from "@playwright/test";
 import { test } from "../../testing/browser-test.ts";
-import { parseObject } from "../shared/records.ts";
+import { parseObject, record } from "../shared/records.ts";
 import {
   configurationPath,
   expectExtensionOperation,
@@ -1214,4 +1214,393 @@ test("a study compares approved runs locally and shows scientific changes", asyn
   await expect(scale).toHaveCount(0);
   await expect(page.getByText("Cloud cover", { exact: true })).toHaveCount(0);
   expect(calls).toBe(0);
+});
+
+test("document profile keeps identity and layout in the selected record vault", async ({
+  page,
+}) => {
+  await installExtensionShell(page, weatherRoutes);
+  const fields = [
+    { id: "display_name", label: "Owner name", type: "text", required: true },
+    { id: "office", label: "Registered office", type: "text", required: true },
+    {
+      id: "show_ids",
+      label: "Print identifiers",
+      type: "boolean",
+      default: false,
+    },
+  ];
+  const release = {
+    ...weatherExtension,
+    installationId: "66e1fe70-cdef-4574-98de-99fadd46641d",
+    installationVersion: "0.1",
+    frontend: {
+      version: 1,
+      permission: "view",
+      actions: [],
+      entries: [
+        {
+          id: "station",
+          kind: "page",
+          title: "Stations",
+          route: "/extensions/weather/measurements",
+        },
+        {
+          id: "document_profile",
+          kind: "settings",
+          title: "Printed reports",
+          route: "/settings/document_profile",
+          target: "station",
+          fields,
+        },
+      ],
+      business_context: {
+        version: 1,
+        ontology_id: "fixture.weather",
+        roots: ["Station"],
+        relations: [],
+        documents: true,
+        max_nodes: 12,
+        vault: fields.map(({ id }) => ({
+          slot: id,
+          kind: "private",
+          purposes: ["create", "update", "document_inject"],
+          retention_days: 7,
+        })),
+      },
+    },
+  };
+  const definition = {
+    ontology_id: "fixture.weather",
+    module_version: "1.0.0",
+    generation: "a".repeat(32),
+    sha256: "f".repeat(64),
+    source_revision: "r1",
+    symbol: "Station",
+    kind: "entity",
+  };
+  const schema = {
+    name: "Station",
+    kind: "entity",
+    properties: [{ name: "serial", type_name: "String" }],
+    roles: [],
+  };
+  const rows = [
+    "be3272bf-c9c3-462b-a2f4-893c89b800a2",
+    "f7522106-eb73-4e16-bd50-9812ff071cce",
+  ].map((id, i) => ({
+    tenant_id: "lab",
+    actor_id: "reader",
+    installation_id: release.installationId,
+    workspace_id: release.installationId,
+    definition,
+    instance_id: id,
+    revision: 7,
+    state: "active",
+    body: {
+      fields: { serial: i ? "South" : "North" },
+      roles: {},
+      documents: [],
+      assertions: [],
+    },
+  }));
+  await page.route("**/auth/session", (route) =>
+    route.fulfill({ json: extensionSession("lab", "reader") }),
+  );
+  await page.route("**/graphql", (route) => {
+    const input = graphQL(route.request().postDataJSON());
+    expect(JSON.stringify(input)).not.toMatch(/private-owner|private-office/);
+    expect(input.query).not.toContain("extensionOperation");
+    const catalog =
+      extensionQuery(route, input, [release]) ??
+      extensionMarketplace(route, input, [release]);
+    if (catalog) return catalog;
+    if (!input.query.includes("pluginContext"))
+      return route.fulfill({ json: { data: {} } });
+    const request = parseObject(input.variables.request);
+    return route.fulfill({
+      json: {
+        data: {
+          pluginContext: JSON.stringify(
+            request.operation === "describe" ? { definition, schema } : rows,
+          ),
+        },
+      },
+    });
+  });
+  const commands: unknown[] = [];
+  await page.route("**/plugin-vault/v1", (route) => {
+    expect(route.request().method()).toBe("POST");
+    commands.push(route.request().postDataJSON());
+    return route.fulfill({
+      json: {
+        reference: "5ad7a4da-c1db-4c64-976b-abfa52409fc0",
+        revision: commands.length === 4 ? 2 : 1,
+      },
+    });
+  });
+  await page.goto(configurationPath(release, "document_profile"));
+  const owner = page.getByLabel("Owner name");
+  await page.getByRole("button", { name: "Load records" }).click();
+  await expect(owner).toHaveCount(0);
+  await page.getByRole("button", { name: /South/ }).click();
+  await owner.fill("private-owner");
+  await page.getByRole("button", { name: "Store in vault" }).first().click();
+  await expect(owner).toHaveValue("");
+  const office = page.getByLabel("Registered office");
+  await office.fill("private-office");
+  const save = page.getByRole("button", { name: "Store in vault" });
+  await expect(save).toHaveCount(2);
+  await save.first().click();
+  await expect(office).toHaveValue("");
+  await expect(save).toHaveCount(1);
+  const toggle = page.getByRole("checkbox", { name: "Print identifiers" });
+  await expect(toggle).not.toBeChecked();
+  await toggle.check();
+  await page.getByRole("button", { name: "Store in vault" }).last().click();
+  await expect(page.getByRole("button", { name: "Replace value" })).toHaveCount(
+    3,
+  );
+  await toggle.uncheck();
+  await page.getByRole("button", { name: "Replace value" }).last().click();
+  await expect.poll(() => commands.length).toBe(4);
+  const scope = {
+    resource_id: rows[1]?.instance_id,
+    workspace_id: release.installationId,
+  };
+  expect(commands).toMatchObject([
+    {
+      ...scope,
+      slot: "display_name",
+      command: { operation: "create", value: "private-owner" },
+    },
+    {
+      ...scope,
+      slot: "office",
+      command: { operation: "create", value: "private-office" },
+    },
+    {
+      ...scope,
+      slot: "show_ids",
+      command: { operation: "create", value: "true" },
+    },
+    {
+      ...scope,
+      slot: "show_ids",
+      command: { operation: "update", revision: 1, value: "false" },
+    },
+  ]);
+  await owner.fill("unsaved");
+  await page.getByRole("button", { name: /North/ }).click();
+  await expect(owner).toHaveValue("");
+  await expect(page.getByRole("button", { name: "Replace value" })).toHaveCount(
+    0,
+  );
+  await page.getByLabel("Workspace ID").fill("");
+  await expect(owner).toHaveCount(0);
+});
+
+test("linked proceedings require separate review and erase revoked results", async ({
+  page,
+}) => {
+  await installExtensionShell(page, weatherRoutes);
+  const path = "/extensions/weather/measurements";
+  const installation = "66e1fe70-cdef-4574-98de-99fadd46641d";
+  const a = "be3272bf-c9c3-462b-a2f4-893c89b800a2";
+  const b = "f7522106-eb73-4e16-bd50-9812ff071cce";
+  const link = "ca3272bf-c9c3-462b-a2f4-893c89b800a2";
+  const release = {
+    ...weatherExtension,
+    installationId: installation,
+    installationVersion: "0.1",
+    frontend: {
+      version: 1,
+      permission: "view",
+      actions: [],
+      entries: [
+        { id: "proceeding", kind: "page", title: "Proceedings", route: path },
+      ],
+      business_context: {
+        version: 1,
+        ontology_id: "law.core",
+        roots: [
+          "Proceeding",
+          "ProceedingLink",
+          "ExhibitReference",
+          "WorkDocument",
+          "JoinderReview",
+          "Court",
+          "Party",
+          "Position",
+          "Exhibit",
+        ],
+        relations: ["ProceedingCourt", "CaseExhibits", "CasePositions"],
+        documents: true,
+        max_nodes: 12,
+      },
+    },
+  };
+  const definition = (symbol: string) => ({
+    ontology_id: "law.core",
+    module_version: "0.10.0",
+    generation: "a".repeat(32),
+    sha256: "f".repeat(64),
+    source_revision: "r1",
+    symbol,
+    kind: release.frontend.business_context.relations.includes(symbol)
+      ? "relation"
+      : "entity",
+  });
+  const row = (
+    id: string,
+    symbol: string,
+    fields: Record<string, unknown>,
+    revision = 1,
+  ) => ({
+    tenant_id: "lab",
+    actor_id: "reader",
+    installation_id: installation,
+    workspace_id: installation,
+    definition: definition(symbol),
+    instance_id: id,
+    revision,
+    state: "active",
+    body: { fields, roles: {}, documents: [], assertions: [] },
+  });
+  const first = row(a, "Proceeding", { number: "260001" });
+  const second = row(b, "Proceeding", { number: "260002", status: "pending" });
+  let saved = row(link, "ProceedingLink", {
+    source: a,
+    target: b,
+    kind: "connected_to",
+    reason: "shared_document",
+    origin: "automatic",
+    author: "reader",
+    status: "proposed",
+    certainty: "medium",
+    recorded_at: "2026-01-01T00:00:00.000000000Z",
+  });
+  const work = row("d13272bf-c9c3-462b-a2f4-893c89b800a2", "WorkDocument", {
+    proceeding: a,
+    title: "Private chronology",
+    stage: "excluded",
+    purpose: "chronology",
+  });
+  const review = row("a13272bf-c9c3-462b-a2f4-893c89b800a2", "JoinderReview", {
+    source: a,
+    target: b,
+    link,
+    status: "requested",
+  });
+  let allowed = true;
+  const writes: unknown[] = [];
+  await page.route("**/auth/session", (route) =>
+    route.fulfill({ json: extensionSession("lab", "reader") }),
+  );
+  await page.route("**/graphql", (route) => {
+    const input = graphQL(route.request().postDataJSON());
+    const catalog =
+      extensionQuery(route, input, [release]) ??
+      extensionMarketplace(route, input, [release]);
+    if (catalog) return catalog;
+    const write = input.query.includes("commitPluginInstance");
+    if (!write && !input.query.includes("pluginContext"))
+      return route.fulfill({ json: { data: {} } });
+    const request = parseObject(input.variables.request);
+    const symbol = String(request.symbol);
+    const names =
+      symbol === "Proceeding"
+        ? ["number", "status"]
+        : symbol === "WorkDocument"
+          ? Object.keys(work.body.fields)
+          : symbol === "JoinderReview"
+            ? Object.keys(review.body.fields)
+            : [...Object.keys(saved.body.fields), "reviewed_by", "reviewed_at"];
+    const result =
+      request.operation === "describe"
+        ? {
+            definition: definition(symbol),
+            schema: {
+              name: symbol,
+              kind: definition(symbol).kind,
+              properties: [...new Set(names)].map((name) => ({
+                name,
+                type_name: "String",
+              })),
+              roles: [],
+            },
+          }
+        : request.operation === "get"
+          ? [first, second, saved].find(
+              (x) => x.instance_id === request.instance_id,
+            )
+          : allowed && symbol === "WorkDocument"
+            ? [work]
+            : allowed && symbol === "JoinderReview" && saved.revision === 2
+              ? [review]
+              : symbol === "ProceedingLink"
+                ? allowed
+                  ? [saved]
+                  : []
+                : symbol === "Proceeding"
+                  ? [first]
+                  : [];
+    if (write) {
+      writes.push(request);
+      saved = row(
+        link,
+        "ProceedingLink",
+        {
+          ...saved.body.fields,
+          status: "confirmed",
+          reviewed_by: "reader",
+          reviewed_at: record(record(request.body).fields).reviewed_at,
+        },
+        2,
+      );
+    }
+    return route.fulfill({
+      json: {
+        data: {
+          [write ? "commitPluginInstance" : "pluginContext"]: JSON.stringify(
+            write ? saved : result,
+          ),
+        },
+      },
+    });
+  });
+  await page.goto(path);
+  const click = async (name: string) =>
+    page.getByRole("button", { name, exact: true }).click();
+  await click("Load records");
+  await click("Edit");
+  const area = page.getByRole("region", { name: "Linked proceedings" });
+  await expect(area).toContainText("260002");
+  await expect(area).toContainText("Private chronology");
+  await expect(area).toContainText("Excluded from filing");
+  expect(writes).toHaveLength(0);
+  await click("Confirm link");
+  await expect(area).toContainText("Confirmed");
+  await expect(area).toContainText("Requested");
+  await expect(area).not.toContainText("Ordered");
+  expect(writes).toMatchObject([
+    {
+      expected_revision: 1,
+      instance_id: link,
+      body: {
+        fields: {
+          source: a,
+          target: b,
+          status: "confirmed",
+          reviewed_by: "reader",
+        },
+        documents: [],
+      },
+    },
+  ]);
+  allowed = false;
+  await click("Refresh links");
+  await expect(area).not.toContainText("260002");
+  await expect(area).not.toContainText("Private chronology");
+  expect(writes).toHaveLength(1);
 });

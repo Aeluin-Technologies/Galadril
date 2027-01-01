@@ -1287,7 +1287,7 @@ async def test_oversized_agent_reports_never_reach_the_orchestrator() -> None:
         runtime = Runtime(
             settings(),
             client,
-            model=TestModel(call_tools=[], custom_output_text="x" * 65537),
+            model=TestModel(call_tools=[], custom_output_text="x" * 196609),
             teams=(team(),),
         )
         chunks = [

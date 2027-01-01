@@ -192,14 +192,14 @@ test("provisions deployed GOL packages as authorized, editable drafts", async ({
               ontologyId: "law." + module,
               pluginId: "law",
               pluginVersion: "0.5.0",
-              packageVersion: "0.8.0",
+              packageVersion: "0.10.0",
             }),
         ),
         expect.objectContaining({
           ontologyId: "law.administratif",
           pluginId: "contentieux_administratif",
           pluginVersion: "0.5.0",
-          packageVersion: "0.8.0",
+          packageVersion: "0.10.0",
         }),
         expect.objectContaining({
           ontologyId: "communication.mail",
@@ -208,7 +208,7 @@ test("provisions deployed GOL packages as authorized, editable drafts", async ({
         expect.objectContaining({
           ontologyId: "law.correspondence",
           pluginVersion: "0.5.0",
-          packageVersion: "1.2.0",
+          packageVersion: "1.3.0",
           requiredPlugins: [{ pluginId: "utils", pluginVersion: "1.1.0" }],
         }),
       ]),
@@ -228,7 +228,7 @@ test("provisions deployed GOL packages as authorized, editable drafts", async ({
     ).toEqual([]);
     const denied = await graphqlEnvelope(
       memberContext,
-      'mutation{installGolOntologyPackage(ontologyId:"law.core",pluginId:"law",pluginVersion:"0.5.0",packageVersion:"0.8.0"){ontologyId}}',
+      'mutation{installGolOntologyPackage(ontologyId:"law.core",pluginId:"law",pluginVersion:"0.5.0",packageVersion:"0.10.0"){ontologyId}}',
     );
     expect(denied.errors).toBeDefined();
   } finally {

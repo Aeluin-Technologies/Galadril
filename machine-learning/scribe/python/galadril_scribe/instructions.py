@@ -2,9 +2,18 @@
 
 from galadril_scribe.contracts import RunRequest
 
+PRIVATE_EVIDENCE_NOTICE = (
+    "Private projections may replace names with initials or masks. "
+    "They cannot establish original spelling or whether mentions identify the same or different people. "
+    "Distinguish roles from identity. Keep decisive uncertainty for authorized local review."
+)
+
 
 def generation_instructions(
-    request: RunRequest, mission: str | None = None
+    request: RunRequest,
+    mission: str | None = None,
+    *,
+    pseudonymized: bool = False,
 ) -> str | None:
     """Keep project preferences more specific than the user's general style."""
     parts: list[str] = []
@@ -22,6 +31,8 @@ def generation_instructions(
         parts.append("Personal preferences:\n" + personal)
     if request.project_instructions:
         parts.append("Project preferences:\n" + request.project_instructions)
+    if pseudonymized:
+        parts.append(PRIVATE_EVIDENCE_NOTICE)
     if mission:
         parts.append("Agent mission:\n" + mission)
     return "\n\n".join(parts) or None

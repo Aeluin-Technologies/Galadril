@@ -178,6 +178,18 @@ impl PengoloService {
         Ok(page)
     }
 
+    /// A lexical installation has no model neighborhood to expose on a
+    /// consented field read. The full graph is still checked for the digest.
+    pub(super) fn plugin_fields_only(
+        &self,
+        binding: &PluginSelection,
+    ) -> bool {
+        binding.facts.is_some() &&
+            self.documents
+                .as_ref()
+                .is_some_and(|documents| documents.lexical_only())
+    }
+
     async fn ranker_input(
         &self,
         actor: &Principal<'_>,
@@ -189,11 +201,7 @@ impl PengoloService {
                 .model_context(actor, &installation, &binding.instance_id)
                 .await?,
         )?;
-        let embedding_profile = if binding.facts.is_some() &&
-            self.documents
-                .as_ref()
-                .is_some_and(|documents| documents.lexical_only())
-        {
+        let embedding_profile = if self.plugin_fields_only(binding) {
             None
         } else {
             Some(

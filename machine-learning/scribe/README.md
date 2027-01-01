@@ -348,8 +348,14 @@ Compose mounts that directory read-only and defaults to a 5 GiB Scribe memory
 limit. Set `SCRIBE_PRIVATE_MODEL_HOST_DIR` to use a different host directory.
 On Kubernetes, mount the same provisioned assets read-only in the Scribe
 deployment overlay and set `SCRIBE_PRIVATE_MODEL_DIR` to the mount path.
-Only one automatic projection runs at a time. The worker loads local files
-with network downloads disabled.
+One automatic projection runs at a time by default. An operator with sufficient
+memory for two independent model copies can set
+`SCRIBE_PRIVATE_PROJECTION_WORKERS=2` for the local detector. Broker-managed
+requests each resolve their own tenant-bound plan, verify the snapshot and
+obtain independent release confirmation. Excess managed requests are rejected
+before resolution. Local requests without a broker may queue up to four total.
+Each child loads local files with network downloads disabled and exits after
+one payload. No projection cache or model state is shared between requests.
 
 Document redaction is also available through the native `redact_document` chat
 tool. It takes an explicitly attached file ID and up to sixteen declarative

@@ -15,7 +15,7 @@ from galadril_scribe.media import StorageMedia
 from galadril_scribe.private_context import PrivateContextProcessor
 from galadril_scribe.redaction_contracts import PrivateBatch
 from galadril_scribe.teams import TeamRegistry, WorkflowSkill
-from galadril_scribe.workflow_execution import WorkflowExecutor
+from galadril_scribe.workflow_execution import SourceRelease, WorkflowExecutor
 from galadril_scribe.workflows import (
     TaskCheckpoint,
     TaskGraph,
@@ -67,6 +67,85 @@ class Recorder:
 
 
 class SealedWorkflowTest(unittest.IsolatedAsyncioTestCase):
+    async def test_report_at_new_boundary_replays_without_truncation(
+        self,
+    ) -> None:
+        self.agent.draft = "é" * 196607 + "終"
+        for _ in range(2):
+            graph = self._graph()
+            result = await graph.run(self.draft)
+            self.assertEqual(result.content, self.agent.draft)
+            self.assertEqual(graph.consumption().requests, 1)
+        self.assertEqual(len(self.agent.calls), 1)
+        report = self.state["public_report:" + result.report_id]
+        if not isinstance(report, dict):
+            self.fail("Missing report")
+        self.assertEqual(report["content"], self.agent.draft)
+
+    async def test_long_private_response_reopens_without_rebilling(
+        self,
+    ) -> None:
+        secret = "PRIVATE" + "é" * 750000
+        self.agent.draft = secret
+        self.attachments = [Attachment(kind="text", text="controlled")]
+        grants = {"a" * 64}
+        release = SourceRelease(
+            "a" * 64,
+            (hashlib.sha256(b"controlled").hexdigest(),),
+            grants.__contains__,
+        )
+        for graph in (
+            self._graph(release=release),
+            self._graph(release=release),
+        ):
+            with self.assertRaisesRegex(ValueError, "private recovery"):
+                await graph.run(self.draft)
+            self.assertEqual(graph.consumption().requests, 1)
+            self.assertFalse(graph.results)
+            self.assertEqual(await graph.private_recovery(self.draft), secret)
+            with self.assertRaises(ValueError):
+                await graph.private_recovery(
+                    self.draft.model_copy(update={"prompt": "changed"})
+                )
+        self.assertEqual(len(self.agent.calls), 1)
+        self.assertFalse(
+            any(k.startswith("public_report:") for k in self.state)
+        )
+        grants.clear()
+        with self.assertRaises(PermissionError):
+            await graph.private_recovery(self.draft)
+
+    async def test_invalid_draft_is_never_public_or_silently_reissued(
+        self,
+    ) -> None:
+        self.agent.draft = "é" * 786432
+        for _ in range(2):
+            graph = self._graph()
+            with self.assertRaisesRegex(ValueError, "private recovery"):
+                await graph.run(self.draft)
+            self.assertIsNone(await graph.private_recovery(self.draft))
+            self.assertFalse(
+                any(k.startswith("public_report:") for k in self.state)
+            )
+        self.assertEqual(len(self.agent.calls), 1)
+
+    async def test_invalid_private_recovery_refuses_tampering(self) -> None:
+        self.agent.draft = "z" * 196609
+        with self.assertRaisesRegex(ValueError, "private recovery"):
+            await self._graph().run(self.draft)
+        key = "native:task:published"
+        raw = self.state[key]
+        if not isinstance(raw, str):
+            self.fail("Missing stored draft")
+        checkpoint = TaskCheckpoint.model_validate_json(raw)
+        self.assertEqual(checkpoint.rejection, "content_too_long")
+        self.assertFalse(checkpoint.discarded)
+        checkpoint.private_text = "replacement"
+        self.state[key] = checkpoint.model_dump_json()
+        with self.assertRaisesRegex(ValueError, "Invalid private recovery"):
+            await self._graph().private_recovery(self.draft)
+        self.assertEqual(len(self.agent.calls), 1)
+
     async def asyncSetUp(self) -> None:
         self.client = httpx.AsyncClient()
         self.addAsyncCleanup(self.client.aclose)
@@ -113,6 +192,7 @@ class SealedWorkflowTest(unittest.IsolatedAsyncioTestCase):
         *,
         library_enabled: bool = False,
         web_search: bool = False,
+        release: SourceRelease | None = None,
     ) -> TaskGraph:
         async def emit(_activity: str) -> None:
             return None
@@ -129,8 +209,13 @@ class SealedWorkflowTest(unittest.IsolatedAsyncioTestCase):
             web_enabled=True,
             web_budget=WebSearchBudget(8),
         )
+
+        class Workflow(WorkflowToolset):
+            library_tasks = frozenset({"question"})
+
         executor = WorkflowExecutor(
             parent=parent,
+            release=release,
             request=RunRequest(
                 prompt="PRIVATE_COORDINATION",
                 capability=SecretStr("z" * 64),
@@ -156,7 +241,7 @@ class SealedWorkflowTest(unittest.IsolatedAsyncioTestCase):
                 web_search=web_search,
                 attachments=self.attachments,
             ),
-            workflow=WorkflowToolset(
+            workflow=Workflow(
                 instructions="PRIVATE_DIRECTORY",
                 skill_ids=tuple(item.capability.id for item in self.skills),
                 research_factory=lambda: MediatedToolset(tools=[parent_only]),
@@ -176,6 +261,123 @@ class SealedWorkflowTest(unittest.IsolatedAsyncioTestCase):
         return TaskGraph(
             executor, self._store, RunUsage(), UsageLimits(request_limit=64)
         )
+
+    async def test_question_library_is_opt_in_and_never_implicit(self) -> None:
+        for index, (enabled, role) in enumerate(
+            ((False, "question"), (True, "other"), (True, "question"))
+        ):
+            await self._graph(library_enabled=enabled).run(
+                TaskSpec(
+                    id=f"task{index}",
+                    role=role,
+                    skill_ids=("fixture.skill.research",),
+                )
+            )
+        base, other, owner = self.agent.calls
+        self.assertEqual(len(base.toolsets), len(other.toolsets))
+        self.assertEqual(len(owner.toolsets), len(base.toolsets) + 1)
+
+    async def test_closed_research_rechecks_every_artifact_before_reuse(
+        self,
+    ) -> None:
+        text = "Approved passage"
+        self.attachments = [Attachment(kind="text", text=text)]
+        allowed = {"a" * 64, "b" * 64}
+        digest = hashlib.sha256(text.encode()).hexdigest()
+        release = SourceRelease("a" * 64, (digest,), allowed.__contains__)
+        task = TaskSpec(
+            id="facts", skill_ids=("fixture.skill.research",), evidence=(0,)
+        )
+        graph = self._graph(release=release)
+        answer = await graph.run(task)
+        (call,) = self.agent.calls
+        self.assertIn(text, str(call.prompt))
+        self.assertEqual(call.deps.capability, "")
+        self.assertFalse(call.deps.web_enabled)
+        self.assertEqual(len(call.toolsets), 1)
+        self.assertFalse(
+            any(k.startswith("public_report:") for k in self.state)
+        )
+        self.assertEqual(await self._graph(release=release).run(task), answer)
+        with self.assertRaisesRegex(ValueError, "scope changed"):
+            await self._graph(
+                release=SourceRelease("b" * 64, (digest,), allowed.__contains__)
+            ).run(task)
+        with self.assertRaisesRegex(ValueError, "scope changed"):
+            await self._graph().run(task)
+        allowed.clear()
+        for engine in (graph, self._graph(release=release)):
+            with self.assertRaises(PermissionError):
+                await engine.run(task)
+        self.assertEqual(len(self.agent.calls), 1)
+
+    async def test_online_revocation_blocks_recovered_and_in_memory_reports(
+        self,
+    ) -> None:
+        text = "Scoped evidence"
+        self.attachments = [Attachment(kind="text", text=text)]
+        allowed = True
+
+        async def refresh() -> None:
+            if not allowed:
+                raise PermissionError
+
+        release = SourceRelease(
+            "a" * 64,
+            (hashlib.sha256(text.encode()).hexdigest(),),
+            lambda pin: True,
+            refresh,
+        )
+        graph = self._graph(release=release)
+        await graph.run(self.draft)
+        allowed = False
+        for engine in (graph, self._graph(release=release)):
+            with self.assertRaises(PermissionError):
+                await engine.run(self.draft)
+            self.assertNotIn(self.draft.id, engine.results)
+            with self.assertRaises(PermissionError):
+                await engine.run_many((self.draft,))
+        self.assertEqual(len(self.agent.calls), 1)
+
+    async def test_failed_release_does_not_restore_a_private_checkpoint(
+        self,
+    ) -> None:
+        text = "Scoped evidence"
+        self.attachments = [Attachment(kind="text", text=text)]
+        allowed = True
+
+        async def refresh() -> None:
+            if not allowed:
+                raise PermissionError
+
+        release = SourceRelease(
+            "a" * 64,
+            (hashlib.sha256(text.encode()).hexdigest(),),
+            lambda pin: True,
+            refresh,
+        )
+        await self._graph(release=release).run(self.draft)
+        restored = self._graph(release=release)
+        allowed = False
+        with self.assertRaises(PermissionError):
+            await restored.run(self.draft)
+        self.assertNotIn(self.draft.id, restored.results)
+
+    async def test_closed_research_rejects_unpinned_text_and_handles(
+        self,
+    ) -> None:
+        text = "Approved passage"
+        digest = hashlib.sha256(text.encode()).hexdigest()
+        release = SourceRelease("a" * 64, (digest,), lambda pin: True)
+        for attachment in (
+            Attachment(kind="text", text="Unexpected passage"),
+            Attachment(kind="text", text=text, file_id="a" * 32),
+            Attachment(kind="document", url="https://private.invalid/document"),
+        ):
+            self.attachments = [attachment]
+            with self.assertRaises(PermissionError):
+                await self._graph(release=release).run(self.draft)
+        self.assertFalse(self.agent.calls)
 
     async def test_only_released_data_and_no_ambient_authority(self) -> None:
         graph = self._graph()

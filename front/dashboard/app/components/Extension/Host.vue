@@ -12,6 +12,10 @@ const current = computed(() =>
       item === props.release && item.frontend.entries.includes(props.entry),
   ),
 );
+const profile = computed(
+  () =>
+    props.entry.kind === "settings" && props.entry.id === "document_profile",
+);
 const consent = computed(
   () =>
     props.entry.kind === "settings" &&
@@ -32,12 +36,26 @@ const refreshed = ref(0);
       }"
     />
     <ExtensionConsent
-      v-if="consent"
+      v-if="!profile && consent"
       :release="release"
       :entry="entry"
       @connected="refreshed++"
     />
-    <ExtensionDeclarative :key="refreshed" :release="release" :entry="entry" />
+    <template v-if="profile">
+      <ExtensionDocumentProfile
+        v-if="release.frontend.businessContext"
+        :context="release.frontend.businessContext"
+        :release="release"
+        :entry="entry"
+      />
+      <UiAlert v-else tone="danger">{{ $t("instances.unavailable") }}</UiAlert>
+    </template>
+    <ExtensionDeclarative
+      v-else
+      :key="refreshed"
+      :release="release"
+      :entry="entry"
+    />
     <ExtensionInstances
       v-if="entry.kind === 'page' && release.frontend.businessContext"
       :context="release.frontend.businessContext"

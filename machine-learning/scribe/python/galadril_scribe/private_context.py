@@ -83,12 +83,16 @@ class PrivateContextProcessor:
     __slots__ = ("model_dir", "runtime", "broker", "gate")
 
     def __init__(
-        self, model_dir: str, *, broker: ModelClient | None = None
+        self,
+        model_dir: str,
+        *,
+        broker: ModelClient | None = None,
+        workers: int = 1,
     ) -> None:
         self.broker = broker
-        self.gate = asyncio.Lock()
         self.model_dir = model_dir
-        self.runtime = RedactionRuntime()
+        self.runtime = RedactionRuntime(private_workers=workers)
+        self.gate = asyncio.BoundedSemaphore(workers)
 
     def available(self) -> bool:
         if self.broker is not None:

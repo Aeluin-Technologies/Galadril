@@ -15,6 +15,7 @@ from galadril_scribe.retrieval_contracts import (
     RecognizeFacts,
 )
 from galadril_scribe.retrieval_models import PdfParser
+from galadril_scribe.retrieval_ocr import LocalOcr
 from galadril_scribe.retrieval_runtime import DocumentRuntime
 from galadril_scribe.sandbox import Sandbox
 from retrieval_benchmark import CachedEmbedder, CachedReranker, load_benchmark
@@ -100,6 +101,10 @@ def factory(
         or settings.models["openai"].provider != "openai"
     ):
         raise ValueError("Invalid qualification provider")
+    if mode in ("lexical", "draft"):
+        # The isolated stack has no Registry OCR broker. Parse the actual
+        # originals with the same offline engine as the extraction snapshot.
+        runtime.documents.parser = PdfParser(ocr=LocalOcr())
     return runtime
 
 

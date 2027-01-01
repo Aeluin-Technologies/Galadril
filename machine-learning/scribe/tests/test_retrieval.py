@@ -798,6 +798,42 @@ def test_structural_chunks_preserve_exact_locations_and_reject_unbounded_input()
         structural_chunks("a" * 1048577)
 
 
+@pytest.mark.parametrize("separator", ["\n", "\r\n"])
+def test_record_rows_remain_complete_and_keep_source_offsets(
+    separator: str,
+) -> None:
+    for limit in (128, 256, 2048):
+        records = [
+            json.dumps(
+                {"key": n, "body": "é" * (limit * pct // 100)},
+                ensure_ascii=False,
+            )
+            for n, pct in enumerate(
+                (16, 68, 23, 12, 12, 72, 10, 22, 38, 48, 60)
+            )
+        ]
+        text = separator.join(records)
+        chunks = structural_chunks(
+            text, max_characters=limit, overlap=limit // 8
+        )
+        assert [row for c in chunks for row in c.text.splitlines()] == records
+        assert "".join(c.text for c in chunks) == text
+        for c in chunks:
+            assert text[c.start : c.end] == c.text
+            assert len(c.text) <= limit
+
+
+def test_record_rows_around_an_oversized_value_stay_whole() -> None:
+    rows = [json.dumps({"key": "x" * n}) for n in (110, 110, 800, 140, 180)]
+    source = "\n".join(rows)
+    chunks = structural_chunks(source, max_characters=256, overlap=32)
+    assert all(
+        c.text == source[c.start : c.end] and len(c.text) <= 256 for c in chunks
+    )
+    assert all(sum(row in c.text for c in chunks) == 1 for row in rows[3:])
+    assert any("x" * 256 in c.text for c in chunks)
+
+
 def test_rank_fusion_is_deterministic_without_comparing_incompatible_scores() -> (
     None
 ):
@@ -1238,6 +1274,72 @@ async def test_embedding_api_accepts_bounded_visual_payloads_larger_than_text_bu
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("slots", [1, 2])
+async def test_private_projection_slots_are_bounded_and_cancel_safe(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, slots: int
+) -> None:
+    import asyncio
+
+    from galadril_scribe.private_context import PrivateContextProcessor
+    from galadril_scribe.redaction import (
+        PRIVATE_MODEL_ASSETS,
+        RedactionCapacity,
+        RedactionRuntime,
+    )
+
+    for asset in PRIVATE_MODEL_ASSETS:
+        (tmp_path / asset).touch()
+    for bad in (0, 3):
+        with pytest.raises(ValueError):
+            PrivateContextProcessor(str(tmp_path), workers=bad)
+    processor = (
+        PrivateContextProcessor(str(tmp_path))
+        if slots == 1
+        else PrivateContextProcessor(str(tmp_path), workers=slots)
+    )
+    entered: asyncio.Queue[bytes] = asyncio.Queue()
+    release = asyncio.Event()
+    calls = {json.dumps([["text", str(i)]]).encode(): str(i) for i in range(5)}
+
+    async def isolated(
+        self: RedactionRuntime,
+        payload: bytes,
+        module: str,
+        timeout: int,
+        *,
+        cwd: Path | None = None,
+    ) -> bytes:
+        assert cwd == tmp_path and module.endswith(".private_worker")
+        assert timeout == 120
+        entered.put_nowait(payload)
+        await release.wait()
+        return json.dumps(["projected-" + calls[payload]]).encode()
+
+    monkeypatch.setattr(RedactionRuntime, "_worker", isolated)
+
+    async def run(index: int) -> str:
+        return await processor.project_document(
+            "text/plain", str(index).encode(), ""
+        )
+
+    async with asyncio.timeout(5), asyncio.TaskGroup() as group:
+        tasks = [group.create_task(run(i)) for i in range(4)]
+        for i in range(slots):
+            assert calls[await entered.get()] == str(i)
+        assert entered.empty() and processor.runtime.private_waiters == 4
+        with pytest.raises(RedactionCapacity):
+            await run(4)
+        tasks[-1].cancel()
+        tasks[0].cancel()
+        assert calls[await entered.get()] == str(slots)
+        release.set()
+    assert tasks[0].cancelled() and tasks[-1].cancelled()
+    assert [t.result() for t in tasks[1:3]] == ["projected-1", "projected-2"]
+    assert processor.runtime.private_waiters == 0
+    assert await run(4) == "projected-4"
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize("mime", ["text/plain", "application/pdf"])
 async def test_private_parse_indexes_only_projected_text(
     monkeypatch: pytest.MonkeyPatch,
@@ -1430,6 +1532,113 @@ def test_private_worker_reads_admitted_pdf_text_within_the_batch_budget() -> (
         )
 
 
+@pytest.mark.parametrize("size", [0, 1, 383, 384, 385, 925, 1260, 3333])
+def test_private_page_keeps_exact_windows_and_masks(size: int) -> None:
+    from galadril_scribe.private_names import pseudonymize
+    from galadril_scribe.private_worker import project_page
+
+    source = (
+        "Une réponse de Camille Dupont le 8 août. contact@example.test " * 60
+    )[:size]
+    expected: list[str] = []
+    calls: list[list[str]] = []
+
+    def detect(text: str) -> list[tuple[int, int]]:
+        expected.append(text)
+        start = text.find("Camille Dupont")
+        return [] if start < 0 else [(start, start + len("Camille Dupont"))]
+
+    reference = pseudonymize(source, detect)
+
+    class Detector:
+        def eval(self) -> object:
+            return self
+
+        def predict_entities(
+            self, text: str, labels: list[str], *, threshold: float
+        ) -> object:
+            assert labels == ["person"] and threshold == 0.7
+            calls.append([text])
+            return self.predictions(text)
+
+        def predictions(self, text: str) -> list[dict[str, object]]:
+            start = text.find("Camille Dupont")
+            if start == -1:
+                return []
+            return [
+                dict(
+                    start=start,
+                    end=start + 14,
+                    label="person",
+                    text="Camille Dupont",
+                )
+            ]
+
+        def inference(
+            self,
+            texts: list[str],
+            labels: list[str],
+            *,
+            threshold: float,
+            batch_size: int,
+        ) -> object:
+            assert labels == ["person"] and threshold == 0.7
+            assert 2 <= batch_size == len(texts) <= 4
+            calls.append(texts)
+            return [self.predictions(text) for text in texts]
+
+    assert project_page(Detector(), source) == reference
+    assert [t for batch in calls for t in batch] == expected
+    assert len(calls) == (len(expected) + 3) // 4
+
+
+@pytest.mark.parametrize(
+    "mode", ["short", "extra", "stale", "label", "offset", "mutated"]
+)
+def test_private_page_rejects_mismatched_detector_rows(mode: str) -> None:
+    from galadril_scribe.private_worker import project_page
+
+    class Detector:
+        def eval(self) -> object:
+            return self
+
+        def predict_entities(
+            self, text: str, labels: list[str], *, threshold: float
+        ) -> object:
+            raise AssertionError("Do not release or retry a malformed batch")
+
+        def inference(
+            self,
+            texts: list[str],
+            labels: list[str],
+            *,
+            threshold: float,
+            batch_size: int,
+        ) -> object:
+            assert len(texts) == 2
+            empty: list[dict[str, object]] = []
+            if mode == "short":
+                return [empty]
+            if mode == "extra":
+                return [empty, empty, empty]
+            if mode == "mutated":
+                texts[1] = "XX" + texts[1][2:]
+            return [
+                [],
+                [
+                    dict(
+                        start=False if mode == "offset" else 0,
+                        end=2,
+                        label="place" if mode == "label" else "person",
+                        text="XX" if mode == "stale" else texts[1][:2],
+                    )
+                ],
+            ]
+
+    with pytest.raises(ValueError):
+        project_page(Detector(), "Le greffe a répondu. " * 22)
+
+
 def test_private_projection_masks_contact_and_abbreviated_names() -> None:
     from galadril_scribe.private_names import pseudonymize
 
@@ -1444,6 +1653,29 @@ def test_private_projection_masks_contact_and_abbreviated_names() -> None:
         pseudonymize(source, detect)
         == "R. T. et D. R. écrivent à [REDACTED] ou au [REDACTED]."
     )
+
+
+def test_private_projection_isolates_a_masked_record_from_its_neighbors() -> (
+    None
+):
+    from galadril_scribe.context_budget import passage_receipts
+    from galadril_scribe.private_names import pseudonymize
+
+    secret = "17 avenue du Port"
+    stamps = ["entry" + digit * 32 for digit in "abcd"]
+    rows = [
+        json.dumps({"receipt": stamp, "text": secret if i == 1 else "x" * 115})
+        for i, stamp in enumerate(stamps)
+    ]
+    text = pseudonymize("\n".join(rows), lambda _: [])
+    assert secret not in text and "[REDACTED]" in text
+    chunks = structural_chunks(text, max_characters=256, overlap=32)
+    assert "".join(c.text for c in chunks) == text
+    assert {key for c in chunks for key in passage_receipts(c.text)} == {
+        hashlib.sha256(stamp.encode()).hexdigest()
+        for i, stamp in enumerate(stamps)
+        if i != 1
+    }
 
 
 def test_private_model_directory_refuses_symlinked_assets(

@@ -9,9 +9,11 @@ from time import perf_counter
 from uuid import uuid4
 
 from assertions import eventually, require_mapping, require_sequence
-from business_documents import private_batches
+from business_documents import private_batches, projection_batches
 from business_retrieval import (
     MailIndex,
+    TrialScope,
+    attachment_parents,
     complete_index,
     followup_mail,
     original_text,
@@ -19,6 +21,15 @@ from business_retrieval import (
 )
 from clients import GatewayClient, GraphQLOperationError
 from evidence_budget import EvidenceBudget
+from galadril_plugins.contentieux_administratif.litigation.inquiry import (
+    PassageKey,
+    attachment_leads,
+    complementary_passages,
+    passage_key,
+)
+from galadril_plugins.contentieux_administratif.litigation.reads import (
+    ordered_map,
+)
 from galadril_plugins.contentieux_administratif.litigation.research_graph import (
     ReadingPort,
     WorkingRecord,
@@ -46,6 +57,17 @@ class Library:
     writing_project: str = ""
     initial: tuple[str, ...] = ()
     all_titles: dict[str, str] = field(default_factory=dict, repr=False)
+
+    trial: TrialScope | None = field(default=None, repr=False)
+    private_files: frozenset[str] = field(default_factory=frozenset, repr=False)
+
+    page_receipts: dict[str, tuple[str, int]] = field(
+        default_factory=dict, repr=False
+    )
+
+    projected_spans: frozenset[PassageKey] = field(
+        default_factory=frozenset, repr=False
+    )
 
     def delivered(self, observed: set[str]) -> set[str]:
         """Recover aliases only from the random markers minted for this project."""
@@ -84,12 +106,29 @@ async def ingest(
     previous: Library | None = None,
 ) -> Library:
     """Publish original bytes unchanged and charge every mail projection before upload."""
+    trial = index.trial_scope(
+        scenario.tenant_id, project, legal_project, documents
+    )
     if previous is not None and (
-        previous.project != project
+        previous.trial != trial
+        or previous.project != project
         or previous.writing_project != legal_project
+        or not previous.private_files
         or not supplemental
     ):
         raise ValueError("Changed search scope or missing follow-up")
+    if previous:
+        for scope, identifiers, private in (
+            (project, set(previous.mail) | set(previous.files.values()), False),
+            (legal_project, set(previous.private_files), True),
+        ):
+            await indexed(
+                scenario.gateway,
+                scenario.uploader_token,
+                scope,
+                identifiers,
+                private=private,
+            )
     budget = previous.budget if previous else EvidenceBudget()
     prior = tuple(previous.mail.values()) if previous else ()
     files = previous.files.copy() if previous else {}
@@ -109,7 +148,11 @@ async def ingest(
             },
             "",
             supplemental=supplemental,
+            select_followup=lambda queues: attachment_leads(
+                queues, frozenset(files)
+            ),
         )
+        # A document hit is a lead. Charge the parent before any disclosure.
         owners: dict[str, str] = {}
         for key, row in index.messages.items():
             for digest in row.digests:
@@ -117,10 +160,10 @@ async def ingest(
                     owners.setdefault(digest, key)
         questions = [
             key
-            for question in supplemental
-            for key in index.rank(
-                question, attachments=True, threads=True, limit=6
+            for ranked in index.rank_many(
+                supplemental, attachments=True, threads=True, limit=6
             )
+            for key in ranked
         ]
         admitted = prior + tuple(
             key
@@ -138,31 +181,49 @@ async def ingest(
     async def put(
         name: str, data: bytes, mime: str, *, scope: str = project
     ) -> str:
+        integrity = (scope, mime) not in probes
+        probes.add((scope, mime))
         record = await upload_pengolo_file(
             scenario.gateway,
             content=data,
             name=name,
             mime=mime,
             project=scope,
-            probe_integrity=(scope, mime) not in probes,
+            probe_integrity=integrity,
         )
-        probes.add((scope, mime))
         if record.get("projectId") != scope:
             raise ValueError("File did not remain in the project")
         return string(record, "id")
 
+    pending: dict[str, tuple[str, bytes, str]] = {}
+
+    async def flush(*, initial: bool) -> None:
+        async def original(digest: str) -> str:
+            return await put(*pending[digest])
+
+        keys = tuple(pending)
+        published = await ordered_map(keys, original)
+        for digest, identifier in zip(keys, published, strict=True):
+            files[digest] = identifier
+            titles[digest] = _title(pending[digest][0])
+            if initial:
+                inputs.append(identifier)
+        pending.clear()
+
     for name, data in documents.items():
         digest = hashlib.sha256(data).hexdigest()
-        if digest in files:
-            continue
-        file = await put(
-            name,
-            data,
-            "image/png" if name.lower().endswith(".png") else "application/pdf",
-        )
-        files[digest] = file
-        titles[digest] = _title(name)
-        inputs.append(file)
+        if digest not in files and digest not in pending:
+            pending[digest] = (
+                name,
+                data,
+                "image/png"
+                if name.lower().endswith(".png")
+                else "application/pdf",
+            )
+        if len(pending) == 4:
+            await flush(initial=True)
+    await flush(initial=True)
+    messages: list[tuple[str, bytes]] = []
     for key in admitted[len(prior) :]:
         evidence = index.messages[key]
         message = evidence.message
@@ -170,9 +231,10 @@ async def ingest(
             data, descriptor = attachment_bytes(part)
             sha = descriptor.sha256
             permitted.setdefault(sha, set()).add(key)
-            if sha not in files:
-                files[sha] = await put(descriptor.name, data, descriptor.mime)
-                titles[sha] = _title(descriptor.name)
+            if sha not in files and sha not in pending:
+                pending[sha] = (descriptor.name, data, descriptor.mime)
+                if len(pending) == 4:
+                    await flush(initial=False)
         payload = json.dumps(
             {
                 "id": key,
@@ -189,10 +251,17 @@ async def ingest(
             },
             ensure_ascii=False,
         ).encode()
-        file = await put(key + ".txt", payload, "text/plain")
-        mail[file] = key
+        messages.append((key, payload))
+    await flush(initial=False)
+
+    async def send_message(item: tuple[str, bytes]) -> tuple[str, str]:
+        key, payload = item
+        return await put(key + ".txt", payload, "text/plain"), key
+
+    mail.update(await ordered_map(tuple(messages), send_message))
     if not mail:
         raise ValueError("No matching mail")
+    existing = previous.projected_spans if previous else frozenset[PassageKey]()
     selected = select_passages(
         {
             key: [unit.text for unit in index.documents.units[key]]
@@ -200,6 +269,11 @@ async def ingest(
         },
         "" if previous else mission,
         supplemental=supplemental,
+        select_followup=(
+            (lambda queues: complementary_passages(queues, existing))
+            if previous
+            else None
+        ),
     )
     receipts = previous.receipts.copy() if previous else {}
     if previous:
@@ -210,8 +284,10 @@ async def ingest(
         if len(selected) > 120:
             raise ValueError("Too many distinct passages for this trial")
 
+    page_receipts = previous.page_receipts.copy() if previous else {}
+
     def marker(alias: str) -> str:
-        value = "trace" + uuid4().hex
+        value = "entry" + uuid4().hex
         receipts[hashlib.sha256(value.encode()).hexdigest()] = alias
         return value
 
@@ -259,28 +335,66 @@ async def ingest(
                         ensure_ascii=False,
                     ).encode()
                 )
+    spans_indexed: set[PassageKey] = (
+        set(previous.projected_spans) if previous else set()
+    )
     for key, spans in selected.items():
+        # A later search can select an attachment after its parent was indexed.
+        # Link from the new passage without rewriting the earlier mail or its receipt.
+        parents = attachment_parents(admitted, permitted, key)
         for text in spans:
+            spans_indexed.add(passage_key(key, text))
+            page_matches = {
+                part.page
+                for part in index.documents.units[key]
+                if text in part.text
+            }
+            page = next(iter(page_matches)) if len(page_matches) == 1 else None
+            receipt = marker(aliases[key])
+            if page is not None:
+                page_receipts[hashlib.sha256(receipt.encode()).hexdigest()] = (
+                    key,
+                    page,
+                )
             projections.append(
                 json.dumps(
                     {
                         "digest": aliases[key],
+                        **({"attached_to": parents} if parents else {}),
                         "batch": "complément" if previous else "initial",
-                        "receipt": marker(aliases[key]),
+                        "receipt": receipt,
+                        "page": page,
                         "text": text,
                     },
                     ensure_ascii=False,
                 ).encode()
             )
-    for batch in private_batches(
-        projections, target=24576 if previous else 16384
-    ):
+
+    async def upload_batch(batch: bytes) -> str:
         name = hashlib.sha256(batch).hexdigest() + ".txt"
-        projected.add(await put(name, batch, "text/plain", scope=legal_project))
+        return await put(name, batch, "text/plain", scope=legal_project)
+
+    batches = projection_batches(projections, followup=previous is not None)
+    # Finish indexing the originals before publishing any derived batch.
+    # This also lets the two index slots admit adjacent private batches together.
+    # Recheck both scopes below in case access changes during projection.
+    await indexed(
+        scenario.gateway,
+        scenario.uploader_token,
+        project,
+        set(mail) | set(files.values()),
+    )
+    projected.update(await ordered_map(batches, upload_batch))
+    if len(projected) != len(batches):
+        raise ValueError("Duplicate private batch receipt")
     print(
         f"E2E stage: {len(mail)} mail, {len(files)} originals, {len(projected)} private batches",
         flush=True,
     )
+    if previous:
+        if not projected.isdisjoint(previous.private_files):
+            raise ValueError("Replaced a prior private batch receipt")
+        projected.update(previous.private_files)
     async with asyncio.TaskGroup() as tasks:
         for scope, identifiers, private in (
             (project, set(mail) | set(files.values()), False),
@@ -306,13 +420,32 @@ async def ingest(
         permitted,
         tuple(inputs),
         tuple(selected),
-        len(projected) + (previous.projection_count if previous else 0),
+        len(projected),
         {key: titles[key] for key in selected},
         receipts,
         legal_project,
         previous.initial if previous else admitted,
         titles,
+        trial,
+        frozenset(projected),
+        page_receipts,
+        frozenset(spans_indexed),
     )
+
+
+async def working_rows(graph: WorkingRecord, store: ReadingPort) -> list[bytes]:
+    """Project one authenticated set of questions without retaining access decisions."""
+    findings = await graph.recall_many(
+        store, tuple(q.key for q in graph.questions)
+    )
+    return [
+        json.dumps(
+            {"kind": "instruction préparatoire", "finding": finding},
+            ensure_ascii=False,
+            separators=(",", ":"),
+        ).encode()
+        for finding in findings
+    ]
 
 
 async def index_working_note(
@@ -323,16 +456,9 @@ async def index_working_note(
 ) -> None:
     """Keep authorized questions independently searchable after private indexing."""
     identifiers: set[str] = set()
-    rows: list[bytes] = []
-    for question in graph.questions:
-        finding = await graph.recall(store, question.key)
-        data = json.dumps(
-            {"kind": "instruction préparatoire", "finding": finding},
-            ensure_ascii=False,
-            separators=(",", ":"),
-        ).encode()
-        rows.append(data)
-    for data in private_batches(rows, target=32768):
+    rows = await working_rows(graph, store)
+
+    async def upload(data: bytes) -> str:
         record = await upload_pengolo_file(
             scenario.gateway,
             content=data,
@@ -342,7 +468,12 @@ async def index_working_note(
         )
         if record.get("projectId") != project:
             raise ValueError("Changed writing scope")
-        identifiers.add(string(record, "id"))
+        return string(record, "id")
+
+    batches = tuple(private_batches(rows, target=32768))
+    identifiers.update(await ordered_map(batches, upload))
+    if len(identifiers) != len(batches):
+        raise ValueError("Duplicate research batch receipt")
     await indexed(
         scenario.gateway,
         scenario.uploader_token,
@@ -397,8 +528,8 @@ async def indexed(
                     remaining.remove(identifier)
             if not remaining or page.get("after") is None:
                 complete = len(expected) - len(remaining)
-                if not remaining or complete // 10 != previous:
-                    previous = complete // 10
+                if complete != previous:
+                    previous = complete
                     elapsed = round(perf_counter() - started)
                     print(
                         f"E2E stage: {scope} index {complete}/{len(expected)} in {elapsed}s",
@@ -485,10 +616,13 @@ async def verify_isolation(
         try:
             leaked = await probe(actor)
         except GraphQLOperationError as error:
-            require_rejection(error, "documentSearch")
+            error.require_search_rejection()
         else:
             if leaked:
                 raise AssertionError("Secondary index crossed tenant boundary")
+    assert await probe(foreign), (
+        "Secondary owner lost access during negative probes"
+    )
 
 
 async def compare(
@@ -554,7 +688,7 @@ async def compare(
     try:
         denied = await search(foreign)
     except GraphQLOperationError as error:
-        require_rejection(error, "documentSearch")
+        error.require_search_rejection()
     else:
         if require_sequence(denied.get("hits"), "foreign results"):
             raise AssertionError("Cross-tenant search returned content")

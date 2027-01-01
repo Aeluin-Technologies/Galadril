@@ -6,6 +6,37 @@ Only the authenticated assistant may supply events, grounds, citations and
 pleading text. There is no answer import, retry with corrected labels or model
 fallback. A malformed, partial or unsupported generation fails the trial.
 
+## Input identity
+
+This revision uses the supplied Valdorne v2 scenario. Historical PR #204
+receipts belong to a different corpus. Never pool them or reuse that
+extraction snapshot. Resolve fixtures from [the host pins](../../build/modules/compatibility.MODULE.bazel).
+The wheel version alone cannot identify a rehearsal. Record each source
+revision and verify each SHA-256, including the shared contracts archive
+and Utils. Keep the original pins for each recorded trial.
+
+For a closed research stage, the host binds a `SourceRelease` to an approved
+ordered packet of plain text, with an independent grant check and a fresh
+online authorization callback for live records. It must include the principal,
+tenant, proceeding, cutoff, purpose and admitted source versions in the pin.
+Use a dedicated task graph and private checkpoint store. Validate primary
+skill text against the cutoff and pass only approved extracts. The executor
+limits access to the selected passages and explicit task inputs. This mode
+does not discover new authorities or qualify the historical availability of
+a source. The host must approve all legal sources before admission.
+
+| Input | SHA-256 |
+| --- | --- |
+| Valdorne_v2_Corpus.zip | `2dafbb8f71e4f55d0d412d318339189828193613e647784c1d670fb042eb34e0` |
+| Valdorne_v2_Oracle.zip | `c18e5992be2b08206c3d46427c757712ac99336b6e0be8fa76fc5330402fb81d` |
+| Valdorne_v2_Generateur.zip | `cb7e109a926f17af38029a980ae0fe9911e82344e893fbee97d72979acb47092` |
+| SHA256SUMS (335 entries) | `2d7f24db2f56507e11ff2c1ab7076a02e6fbc444ea2049774e8a9ba77f71fd96` |
+| mission_agent.md | `5b5c0e52df776846a6dd42a26fdfbd7c96e8a03dc1859c268a810f6559518c05` |
+
+Verify the archives on the operator host before staging. Keep the generator
+and oracle on the evaluator side. The judge rejects a different oracle,
+cutoffs or corpus. Keep all mail identities and outputs in private storage.
+
 ## Presubmit
 
 Run on BuildBuddy with the repository's CI configuration.
@@ -72,8 +103,14 @@ the drafting model and credential flags. The extraction cache is optional.
     --test_env=GALADRIL_TRIAL_NUMBER=1
 
 The preflight loads the real privacy worker with an empty Scribe model catalog.
+Both lexical and drafting modes install the test-only local CPU OCR engine
+in the Scribe image for image files and scanned PDF pages. Preparing a
+snapshot does not configure the server. The Registry path keeps its broker.
 It checks both tenants, imports messages and Library originals, verifies every
-index receipt and runs the lexical owner and denial probes. It stops before
+index receipt and runs the lexical owner and denial probes. The same
+principal needs a separate GOL ingestion publication in the second tenant
+before uploading its random marker. Both research and drafting specialist
+sets must be discoverable before leaving the preflight. It stops before
 generation and records preflight.json with complete set to false. It cannot
 be graded. Its success cannot establish recall or writing quality.
 
@@ -121,17 +158,36 @@ Exclude previews, seed scripts and expected results.
 ```sh
 bazel test --config=ci --config=release --config=ci-test \
   --strategy=TestRunner=local --noremote_upload_local_results \
+  --bes_backend= --nocache_test_results --flaky_test_attempts=1 \
   --test_env=GALADRIL_PUBLIC_CORPUS --test_env=GALADRIL_DRAFT_MODEL \
   --test_env=GALADRIL_LOCAL_REDACTION --test_env=GALADRIL_OPENAI_KEY_FILE \
   --test_env=GALADRIL_TRIAL_NUMBER=1 --test_timeout=1800 \
   //tests/e2e:valdorne_test
 ```
 
+Keep remote execution enabled on the isolated BuildBuddy runner. Disable
+the inner journey's build event stream as shown above. Disabling result
+caching alone can still publish test logs and undeclared outputs. Verify
+the output path with a disposable probe first. Before the runner is
+destroyed, encrypt the trial directory and log to the evaluator's public
+key. Export only ciphertext, byte length, digest and bounded counters.
+
 If the runner hosting Docker lacks native sandbox support, use a disposable
 BuildBuddy Linux checkout with a separate Firecracker compiler. Prefix the
 Bazel command with `bash tests/e2e/law_document/with_renderer.sh` and add
 `--test_env=GALADRIL_RENDER_DIR`. The wrapper handles one explicit trial.
-Use only with approved synthetic inputs. Bazel sends the public projection
+The forwarded spool enables a background build of the compiler target while
+the client is working. The checkout must initially contain no render input.
+Pass the pinned artifacts as an absolute `--distdir=/path/to/dist` argument.
+No other client flags are forwarded. The test only runs after a projection
+arrives, with its own single-use receipt. A preparation failure fails the
+wrapper even if the client returns success. Lexical-only preflights omit
+the spool flag and skip preparation. Include the overlapping work in the
+journey clock and measure request-to-receipt latency separately.
+The synthetic projection test can also submit a companion motion through a
+separate, single-use directory with its own receipt. A retry cannot use the
+first job's directory, PDF or hashes. Use only with approved synthetic inputs.
+Bazel sends the public projection
 and retrieves the rendered PDF through its action store. The dedicated test
 has networking disabled and receives no provider secrets or model answers
 apart from the rendered public fields. The caller checks both hashes and
@@ -150,16 +206,15 @@ caches. No live mailbox, SMTP dispatch or judicial submission is used.
 ## Time and disclosure budgets
 
 The user-facing stopwatch starts when the deployment is ready. Track runner
-queueing, image transfer and deployment separately. The ten-minute cutoff
-covers one business journey including negative checks and PDF rendering.
-A late trial fails and cannot produce a grading seal. A bounded diagnostic
-window (900 seconds from readiness) allows an in-progress generation and
-rendering to finish. No drafting starts after the cutoff. The legal recall
-check does not start if rendering is already late. The encrypted mail.json
+queueing, image transfer and deployment separately. Elapsed time is recorded as a
+positive integer in milliseconds. The initial qualification ceiling is 600,000 ms per trial, including rendering and revocation. A longer run can retain its evidence as a diagnostic.
+Require the complete evidence chain, PDF checks and access revocation
+regardless of duration. Infrastructure watchdogs still terminate stalled
+jobs. The encrypted mail.json
 records source instants and message identities before drafting. Unknown
 time zones stay undated. This is a mail chronology, distinct from facts
 inferred from documents and linked to the filing. Scribe has up to
-12 model requests, 64 tool calls, USD 1.00 and 240 seconds per generation. The metered drafting
+12 model requests, 64 tool calls, USD 1.00 and a 480-second drafting watchdog per generation. The metered drafting
 overlay reserves 250,000 tokens for analysis and another 250,000 for writing
 and verification, including repeated instructions and tool responses. All
 workers compete for reservations within their current generation. Unused
@@ -169,8 +224,9 @@ turn, then checks provider usage after each response. Estimates can differ
 from billed usage. Do not waive a provider-side overshoot. Neither ceiling changes the number
 of messages or document excerpts exposed to the writer. The test records
 the original mission digest separately from the format and tool protocol.
-A separate, isolated title lookup has a 60-second polling limit. The attempt
-after revocation must fail before inference. Usage and cost come from
+A separate, isolated title lookup has a 210-second polling limit including
+repeated live GOL authorization checks. The attempt after revocation
+must fail before inference. Usage and cost come from
 Scribe's cumulative activity records. Unknown charges remain null.
 
 Only the live fixture exports numeric context samples. Each `ctx budget`
@@ -234,6 +290,17 @@ Two distinct expansion terms must match before a mail receives indirect
 credit. Its score includes half the indirect score and at most half the
 best original score of another message in its thread. This is a single
 pass, so repeated replies cannot recursively amplify one another.
+The related-mail v1 Utils fixture adds a separate, one-hop contribution when
+thread ranking is enabled. Up to eight directly matching conversations supply
+terms from subjects and unquoted bodies and addresses from From, To and Cc.
+A distinct conversation can qualify through shared distinctive vocabulary,
+selective participants or both. Library hits, attachment-only matches and
+newly discovered conversations cannot seed further expansion. The host builds
+the signals from the authorized primary account for each query. The direct
+BM25 inputs, Library weighting, admission limits and scoring rules are unchanged.
+Historical runs retain their original wheel and rankings. The synthetic
+cross-thread regression does not establish recall on Valdorne.
+
 The budget counts all admitted messages, including those never returned
 to the model. Freeze the first 50 results for scoring. Later questions can
 search all authorized messages and original attachments. Meter at most 120
@@ -292,8 +359,11 @@ The test signer is a late-bound fixture in the isolated renderer.
 
 The harness selects the installed writing and case-law specialists. Scribe
 applies their permitted instructions to the final structured response. Sealed
-instructions remain private to the reviewer. Dated, sourced events form the
-facts section. Admissibility and at least one supported branch of the merits
+instructions remain private to the reviewer. Dated events are private assessments with original provenance.
+The author supplies a separate narrative with a page citation in each paragraph.
+A search receipt only binds a page when its excerpt is unambiguous in the
+original. This checks transport of the marked passage. It does not show
+that a reader saw the entire page or correctly interpreted its contents. Admissibility and at least one supported branch of the merits
 are required for this annulment trial. The renderer omits unused branches.
 Each supported ground has its own heading and reasoning. The conclusions
 are an ordered list of requests, numbered by the class. These constraints do not determine
@@ -301,7 +371,7 @@ which arguments succeed or whether any legal proposition is correct.
 
 The host binds referenced documents to their authorized Library originals.
 The structured answer must supply one descriptive caption per cited original.
-A caption cannot add a source or change its position. Raw file names stay
+An explicit production decision and reason accompany every caption. Only filed originals are numbered. A caption cannot add a source or change its position. Raw file names stay
 in the receipt and never act as fallback titles. Reject missing, duplicate,
 unbound or technical captions. Number exhibits by first citation across
 events and grounds. The writer cannot change the party and court fields.
@@ -313,9 +383,21 @@ retain their original links independently from the document inventory.
 
 Only timeline entries and exhibits related to the selected filing enter the
 private projection. The trusted compiler fills `pieces.tex` with escaped text.
-The class prints a callout for the first filed original linked to each event.
+The class prints the explicit page callouts in the authored paragraphs.
+Filing.body stores the canonical law.prose/1 representation with typed
+references. Reopen it with the same page pins to compare rendered variables.
+Keep reasons for exhibit decisions in private Positions outside this filing.
+The trial uploads up to four independent messages at a time and binds aliases
+in admission order after the group completes. A failed upload stops the group.
+A fresh trial never inherits a previous ranking, receipt, chat or GOL graph.
 The test reads the PDF back and checks the order of its main sections,
 the requested discussion headings, evidence callouts and continuous pagination.
+For numbered pleadings it also compares every item between the relief formula
+and the signature against the ordered public GOL projection. An item repeated
+in the discussion cannot compensate for a missing request. Keep the mandate
+check upstream, since a PDF can faithfully reproduce an incomplete draft.
+Check pagination on the original pages before excluding a matching running
+footer from the prose comparison. Preserve numbers, deadlines and conditions.
 It renders before the isolated title lookup so a late failure leaves a
 diagnostic PDF. Only a complete sealed journey is eligible for grading.
 
@@ -331,6 +413,11 @@ The compiler uses a synthetic late-binding authority for signature and
 address fields. The native worker and TeX isolation are real.
 
 ## Knowledge and delegation
+
+Both phases use the REP and procedure specialists. Research additionally
+selects facts, statutes, case law and objections. Drafting selects writing.
+A selected specialist does not prove that a worker ran. The sealed defense
+and independent review require their own execution evidence.
 
 Run a fresh isolated stack for each architecture with
 `--test_env=GALADRIL_RESEARCH_ARCHITECTURE=single` (default) or
@@ -370,7 +457,7 @@ retain their link. Every alias still requires a delivery receipt.
 
 The temporary title lookup polls less frequently because each read
 rebuilds the authorized projection. Its 210-second observation limit
-remains inside the overall journey deadline.
+is independent of the total journey time.
 
 ## Separate evaluation
 
@@ -382,7 +469,7 @@ writes the Studio and Pengolo screenshots under results. A missing journey.json
 marks an incomplete trial. Hashes detect unintended mutation within a trusted
 run. They are not signatures or proof against a malicious producer.
 
-Choose the two integer cutoffs from the evaluation protocol before grading.
+Set RELEVANT_GRADE=1 and CRITICAL_GRADE=2 for the v2 protocol.
 Keep the reference ZIP outside the trial tree. On the evaluator only, run
 
 ```sh
@@ -392,8 +479,13 @@ bash tests/e2e/score_business.sh "$RUNS" "$REFERENCE_ZIP" \
 ```
 
 The read-only, network-disabled judge accepts three distinct chat receipts
-for one mission. It returns aggregate metrics only. Exit 0 requires at least
-85% recall in every trial. The target is 90%. Precision, F1, average precision,
+for one mission and one architecture. It requires the same packaged
+skill fingerprint, phase assignments, schemas, model, effort policy
+and limits across all three. Fingerprints identify installed inputs.
+Actual instructions, model cache reads and delegation require separate
+observations. Shorter or mixed runs can only be reported as diagnostics.
+The judge returns aggregate metrics only. Exit 0 requires at least
+85% recall and a complete initial journey within 600 seconds in every trial. The target is 90%. Precision, F1, average precision,
 binary nDCG@50 and critical recall use the full relevant pool. The two lexical
 service probes return up to 20 hits each. Their metrics describe restricted
 search results and cannot replace the final ranking. Compare the original
@@ -416,3 +508,51 @@ page render and both screenshots before accepting legal or visual quality.
 CPU and memory are Docker samples after generation. They do not measure peak usage.
 Report both generation usage receipts. Infrastructure cost remains unknown
 without billing data.
+
+## Review and adversarial qualification
+
+The public mission determines an ordered list of owner objectives. The
+model cannot replace this list. Each decision retains a numbered request
+or records a motivated dismissal or deferral. Surface all unresolved
+objectives to the owner. The judge independently pins the list, replays
+the binding, and checks the ordered disposition against the GOL projection.
+No automated check decides whether a legal justification is persuasive.
+
+Fact status, reason, date, service and timeline kind come from distinct
+validated fields. Evidence assertions name the supported field. Internal
+positions carry issue, objection, gaps and assessment. Their authority
+edges follow the explicit paragraph and the writer's verified citations.
+The single position of the filing indexes the printed sources for the
+renderer. It does not assert that every source supports every request.
+The current fixture uses law.core 0.10.0. Preserve earlier installations under
+their own pins. Do not copy a linked filing or a receipt across installations.
+
+On restart, pass the ordered private assessment IDs from the authorized
+delivery journal to Cabinet.restore_history with the original party scope
+and an aware observation time. Feed its result to Incoming.history. Pass
+only the selected relevant prior assessment IDs in Incoming.previous.
+For judgments, include the separate receipts of the submissions for review.
+Each receipt is bound to the exact filing, request and decision roles.
+The monitor reauthorizes the series and reconstructs its calendar before
+returning. It rejects a missing intermediate event even if no deadline
+changed. The caller must pin the latest known tail. An earlier valid prefix
+cannot prove that a later act never occurred. Reviews predating history
+digests remain readable and require independent verification for resumption.
+
+The synthetic pleading_projection_test exercises this restart on actual
+records with scripted specialist responses. The private position, its
+history digest and proposed actions stay outside the court packet.
+
+The private v3 schedule is never mounted in a worker. Advance the court
+at each notice and submission, export only the authenticated side's packet
+and keep an append-only history. The operator verifies every pin. Future
+notices, private analysis, and independent grading stay outside the packet.
+Use the separate 3.1 schedule to distinguish limited production and general
+reopening. A simulation yields mutation plans. Live persistence requires
+a separately authorized session and a successful revision readback.
+
+The deterministic targets are business_review_test, valdorne_court_test,
+valdorne_exchange_test, valdorne_history_test, valdorne_incidents_test and
+valdorne_incident_history_test. Keep v2 historical results in their original
+scope. A three-by-three experiment additionally requires identical opposition,
+three distinct trials per arm, and independent legal review.

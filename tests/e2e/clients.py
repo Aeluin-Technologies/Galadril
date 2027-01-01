@@ -157,14 +157,32 @@ class RelationshipSpec:
 class GraphQLOperationError(AssertionError):
     """Preserves public GraphQL facts without coupling assertions to wording."""
 
-    __slots__ = ("errors", "status_code")
+    __slots__ = ("errors", "partial_data", "status_code")
 
-    def __init__(self, errors: Sequence[object], status_code: int) -> None:
+    def __init__(
+        self,
+        errors: Sequence[object],
+        status_code: int,
+        *,
+        partial_data: bool = False,
+    ) -> None:
+        self.partial_data = partial_data
         self.errors = tuple(
             require_mapping(error, "GraphQL error") for error in errors
         )
         self.status_code = status_code
         super().__init__(f"GraphQL operation failed: {list(self.errors)}")
+
+    def require_search_rejection(self) -> None:
+        """Check the public scope refusal only alongside a successful owner probe."""
+        assert self.status_code == 200 and not self.partial_data
+        assert len(self.errors) == 1
+        (denial,) = self.errors
+        assert denial.get("path") == ["documentSearch"]
+        code = require_mapping(denial.get("extensions"), "extensions").get(
+            "code"
+        )
+        assert code in ("REQUEST_FAILED", "DESTINATION_UNAVAILABLE")
 
     def require_forbidden(self, path: Sequence[str]) -> None:
         """Rejects outages and unrelated failures as evidence of authorization."""
@@ -230,7 +248,10 @@ class GatewayClient:
         errors = body.get("errors")
         if errors:
             raise GraphQLOperationError(
-                require_sequence(errors, "GraphQL errors"), response.status_code
+                require_sequence(errors, "GraphQL errors"),
+                response.status_code,
+                partial_data=body.get("data")
+                not in (None, {"documentSearch": None}),
             )
         response.raise_for_status()
         return require_mapping(body.get("data"), "GraphQL response data")
@@ -407,8 +428,12 @@ class SpiceDBProbe:
         )
 
     async def delete(self, spec: RelationshipSpec) -> None:
+        """Remove one fixture grant without exposing its write revision."""
+        await self.delete_fenced(spec)
+
+    async def delete_fenced(self, spec: RelationshipSpec) -> str:
         """Removes one fixture grant before least-privilege assertions."""
-        await self._client.WriteRelationships(
+        receipt = await self._client.WriteRelationships(
             WriteRelationshipsRequest(
                 updates=[
                     RelationshipUpdate(
@@ -420,6 +445,9 @@ class SpiceDBProbe:
                 ]
             )
         )
+        if not receipt.written_at.token.strip():
+            raise AssertionError("Missing revocation fence")
+        return receipt.written_at.token
 
     async def allowed(
         self,
@@ -430,7 +458,33 @@ class SpiceDBProbe:
         user_id: str,
         canonical_resource: bool = False,
     ) -> bool:
-        """Checks one permission against fully consistent graph state."""
+        """Check the latest fully consistent graph for ordinary fixture assertions."""
+        return await self.allowed_since(
+            resource_type=resource_type,
+            resource_id=resource_id,
+            permission=permission,
+            user_id=user_id,
+            canonical_resource=canonical_resource,
+            minimum_revision=None,
+        )
+
+    async def allowed_since(
+        self,
+        *,
+        resource_type: str,
+        resource_id: str,
+        permission: str,
+        user_id: str,
+        canonical_resource: bool = False,
+        minimum_revision: str | None,
+    ) -> bool:
+        """Check the latest graph or require the opaque revision of a completed write."""
+        consistency = Consistency(fully_consistent=True)
+        if minimum_revision is not None:
+            if not minimum_revision.strip():
+                raise ValueError("Missing revision")
+            consistency = Consistency()
+            consistency.at_least_as_fresh.token = minimum_revision
         object_id = (
             resource_id
             if canonical_resource
@@ -438,7 +492,7 @@ class SpiceDBProbe:
         )
         response = await self._client.CheckPermission(
             CheckPermissionRequest(
-                consistency=Consistency(fully_consistent=True),
+                consistency=consistency,
                 resource=ObjectReference(
                     object_type=resource_type,
                     object_id=object_id,
