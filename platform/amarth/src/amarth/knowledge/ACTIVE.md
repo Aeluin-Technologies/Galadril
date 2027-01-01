@@ -196,3 +196,40 @@ as one source. Invalidate the pair on a revised prefix or loss of access.
 [The paired industrial replay](../../../../../benchmarks/science/causrca_eval/CLOCK_RESULTS.md)
 recovered one joint diagnosis with the graph and also exposed two
 first-lead regressions without it. Keep this policy offline.
+
+## Randomized follow-up streams
+
+[Monitor and allocator](sequential.py) are test-only. Their
+[design](../../../../../benchmarks/science/causal_memory/WIND.md) assumes
+one complete row per paid read and one fair randomized bit per row. The
+question is whether the intervention changes any measured response.
+Neither mechanism weights nor the number of agreeing sensors are a
+likelihood of causation. A mechanistic prior changes capital shares only.
+The procedures never issue adjustment certificates.
+
+For each local path let τ be the first threshold crossing, infinite if
+there is none. Let b be the block size. All streams must admit a full block.
+The fixed decision is 1{τ ≤ b}. Each recycler first pays min(b, τ).
+Residual budget equals the sum of nonnegative savings b − min(b, τ).
+Each subsequent successful read consumes one residual unit. Exhaustion
+removes one eligible stream without spending. A crossing is absorbing.
+Thus work terminates, spending stays within the common cap, and all
+fixed rejections survive pathwise for that same mask and time convention.
+This preservation includes false rejections. It cannot establish better
+accuracy or protect against a changed prior.
+
+Per-bin KT wealth after a zeros and b ones equals
+`(2a)! (2b)! / (2^(a+b) a! b! (a+b)!)`. The product across the four
+disjoint bins of a sensor equals its sequential wealth. The
+[independent reader](../../../../../benchmarks/science/causal_memory/wind_oracle.py)
+recounts midranks from prior values and compares scaled integer sums for
+all three masks. A forced first-passage mismatch must fail grading.
+These are mathematical arguments and executable checks, not a machine
+proof of the Python implementation.
+
+Use only a fixed, authorized roster. Each paid read changes the opportunity
+set of every stream. A withdrawn observation or revised protocol invalidates
+the entire comparison. The iterator contract assumes immutable local order,
+no lookahead and no hidden acquisition charge for exhaustion. There is no
+live capability, identity feedback, cross-tenant cache or grant in this
+experiment.

@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 from amarth.knowledge.sequential import Monitor, Policy, allocate
 from science.causal_memory.wind_input import Experiment
-from science.causal_memory.wind_replay import ceiling, reveal, study
+from science.causal_memory.wind_replay import Plan, ceiling, reveal, study
 
 
 class ReplayTest(unittest.TestCase):
@@ -60,6 +60,19 @@ class ReplayTest(unittest.TestCase):
         self.assertFalse(any(step.rejected for step in offers))
         self.assertEqual([step.priority for step in offers[:50]], [0.0] * 50)
         self.assertGreater(offers[-1].priority, 0.0)
+
+    def test_separate_descriptive_budget(self) -> None:
+        rows = tuple((i % 2, (1.0,) * 11) for i in range(49))
+        subject = Experiment("load_out", rows)
+        result = study((subject,) * 28, ((1, 3),) * 28, True, Plan.DESCRIPTIVE)
+        self.assertEqual(len(result.lanes), 9)
+        for lane in result.lanes:
+            self.assertFalse(any(entry.rejected for entry in lane.spend))
+            self.assertEqual(sum(entry.cost for entry in lane.spend), 1372)
+        self.assertEqual(ceiling((10, 89), Plan.DESCRIPTIVE), (1, 1))
+        self.assertEqual(ceiling((10, 89)), (2, 2))
+        with self.assertRaises(ValueError):
+            study((subject,) * 28, ((1, 3),) * 28, True)
 
     def test_upper_bounds(self) -> None:
         self.assertEqual(ceiling((None, 90, 10)), (2, 2))

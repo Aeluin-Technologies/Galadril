@@ -3,7 +3,12 @@
 import unittest
 from hashlib import sha256
 
-from science.causal_memory.wind_input import Design, decode, load
+from science.causal_memory.wind_input import (
+    Design,
+    decode,
+    load,
+    observed_design,
+)
 from science.causal_memory.wind_prior import SENSORS
 
 _DESIGN = Design("hatch", "mic", 0, 2, 0, 45)
@@ -34,6 +39,25 @@ class WindInputTest(unittest.TestCase):
         self.assertEqual(
             Design("pot_1", "", 0, 200, 0, 255).stem, "validate_pot_1"
         )
+
+    def test_mixed_nominal_and_binary32_levels_are_descriptive_only(
+        self,
+    ) -> None:
+        design = Design("v_1", "", 0, 2, 1.1, 5)
+        # Put the v_1 field in the second position by exchanging header names.
+        header = _HEADER.replace("v_1", "hatch").replace(
+            "flag,hatch", "flag,v_1"
+        )
+        rows = f"{header}\n0,1.1,{_EXTRA}a,{_ROW}\n0,1.100000023841858,{_EXTRA}b,{_ROW}\n"
+        with self.assertRaises(ValueError):
+            decode(rows.encode(), design)
+        self.assertEqual(
+            len(decode(rows.encode(), observed_design(design)).rows), 2
+        )
+        with self.assertRaises(ValueError):
+            decode(
+                rows.replace("858,", "859,").encode(), observed_design(design)
+            )
 
     def test_fail_closed_without_resampling(self) -> None:
         for invalid in (

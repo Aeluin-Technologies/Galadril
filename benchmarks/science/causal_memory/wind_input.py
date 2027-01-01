@@ -4,7 +4,7 @@ import csv
 import math
 from array import array
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal, InvalidOperation
 from hashlib import sha256
 from io import BytesIO, StringIO
@@ -36,6 +36,7 @@ class Design:
     count: int
     low: float
     high: float
+    readback: bool = False
 
     @property
     def stem(self) -> str:
@@ -106,6 +107,20 @@ def _assignment(fields: dict[str, str], design: Design) -> tuple[int, float]:
     return int(flag), assigned
 
 
+def _single(level: str, intended: float) -> bool:
+    value = _number(level)
+    if Decimal(level) == Decimal(str(intended)):
+        return False
+    rounded = array("f", [intended])
+    if (
+        rounded.itemsize != 4
+        or value != rounded[0]
+        or Decimal(level) != Decimal(str(rounded[0]))
+    ):
+        raise ValueError("Unsupported actuator encoding")
+    return True
+
+
 def inspect_levels(raw: bytes, design: Design) -> tuple[int, int]:
     """Count rows and exact single-precision encodings without reading outcomes.
 
@@ -122,17 +137,7 @@ def inspect_levels(raw: bytes, design: Design) -> tuple[int, int]:
     for row in reader:
         fields = dict(zip(header, row, strict=True))
         _, intended = _assignment(fields, design)
-        level = fields[design.source]
-        value = _number(level)
-        if Decimal(level) != Decimal(str(intended)):
-            rounded = array("f", [intended])
-            if (
-                rounded.itemsize != 4
-                or value != rounded[0]
-                or Decimal(level) != Decimal(str(rounded[0]))
-            ):
-                raise ValueError("Unsupported actuator encoding")
-            encoded += 1
+        encoded += int(_single(fields[design.source], intended))
         count += 1
     return count, encoded
 
@@ -140,7 +145,9 @@ def inspect_levels(raw: bytes, design: Design) -> tuple[int, int]:
 def _row(fields: dict[str, str], design: Design) -> Row:
     flag, assigned = _assignment(fields, design)
     level = fields[design.source]
-    if _number(level) != assigned or Decimal(level) != Decimal(str(assigned)):
+    if design.readback:
+        _ = _single(level, assigned)
+    elif _number(level) != assigned or Decimal(level) != Decimal(str(assigned)):
         raise ValueError("Assignment mismatch")
     return int(flag), tuple(_number(fields[name]) for name in SENSORS)
 
@@ -197,3 +204,24 @@ def load(archive: bytes) -> dict[str, Experiment]:
     return {
         design.key: decode(raw, design) for design, raw in inventory(archive)
     }
+
+
+def observed_design(design: Design) -> Design:
+    """Represent the readback levels and the only known gap for WIND-49."""
+    count = 49 if design.stem == "validate_load_out" else design.count
+    return replace(design, readback=True, count=count)
+
+
+def load_observed(archive: bytes) -> dict[str, Experiment]:
+    """Require the exact documented release, including its known deviations."""
+    observations: dict[str, Experiment] = {}
+    total = encoded = affected = 0
+    for design, raw in inventory(archive):
+        count, single = inspect_levels(raw, design)
+        total += count
+        encoded += single
+        affected += int(single > 0)
+        observations[design.key] = decode(raw, observed_design(design))
+    if (total, encoded, affected) != (23449, 2343, 12):
+        raise ValueError("Source differs from WIND-49")
+    return observations

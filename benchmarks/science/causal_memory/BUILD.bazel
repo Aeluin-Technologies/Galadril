@@ -375,10 +375,11 @@ py_test(
 
 py_test(
     name = "wind_integrity",
-    size = "medium",
+    size = "large",
     srcs = ["wind_integrity.py"],
     data = [":wind_release"],
     exec_properties = {
+        "test.EstimatedMemory": "6GB",
         "test.container-image": LINUX_IMAGE,
         "test.network": "off",
         "test.workload-isolation-type": "firecracker",
@@ -386,4 +387,20 @@ py_test(
     legacy_create_init = False,
     tags = ["manual", "benchmark"],
     deps = [":wind_input"],
+)
+
+py_test(
+    name = "wind_descriptive",
+    size = "large",
+    srcs = ["wind_descriptive.py"],
+    data = [":wind_release"],
+    exec_properties = {
+        "test.EstimatedMemory": "6GB",
+        "test.container-image": LINUX_IMAGE,
+        "test.network": "off",
+        "test.workload-isolation-type": "firecracker",
+    },
+    legacy_create_init = False,
+    tags = ["manual", "benchmark"],
+    deps = [":wind_replay"],
 )
