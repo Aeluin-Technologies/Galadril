@@ -427,7 +427,11 @@ class SpiceDBProbe:
             )
         )
 
-    async def delete(self, spec: RelationshipSpec) -> str:
+    async def delete(self, spec: RelationshipSpec) -> None:
+        """Remove one fixture grant without exposing its write revision."""
+        await self.delete_fenced(spec)
+
+    async def delete_fenced(self, spec: RelationshipSpec) -> str:
         """Removes one fixture grant before least-privilege assertions."""
         receipt = await self._client.WriteRelationships(
             WriteRelationshipsRequest(
@@ -453,7 +457,26 @@ class SpiceDBProbe:
         permission: str,
         user_id: str,
         canonical_resource: bool = False,
-        minimum_revision: str | None = None,
+    ) -> bool:
+        """Check the latest fully consistent graph for ordinary fixture assertions."""
+        return await self.allowed_since(
+            resource_type=resource_type,
+            resource_id=resource_id,
+            permission=permission,
+            user_id=user_id,
+            canonical_resource=canonical_resource,
+            minimum_revision=None,
+        )
+
+    async def allowed_since(
+        self,
+        *,
+        resource_type: str,
+        resource_id: str,
+        permission: str,
+        user_id: str,
+        canonical_resource: bool = False,
+        minimum_revision: str | None,
     ) -> bool:
         """Check the latest graph or require the opaque revision of a completed write."""
         consistency = Consistency(fully_consistent=True)

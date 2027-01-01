@@ -1198,8 +1198,8 @@ async def _linked_proceedings(
             flush=True,
         )
         grant = app.grant(original, "readers")
-        revision = await app.scenario.spicedb.delete(grant)
-        assert not await app.scenario.spicedb.allowed(
+        revision = await app.scenario.spicedb.delete_fenced(grant)
+        assert not await app.scenario.spicedb.allowed_since(
             resource_type="gol_resource",
             resource_id=grant.resource_id,
             permission="transfer",
@@ -1217,9 +1217,9 @@ async def _linked_proceedings(
     )
     for endpoint in (original, await app.store.get(b)):
         grant = replace(app.grant(endpoint, "readers"), relation="writers")
-        revision = await app.scenario.spicedb.delete(grant)
+        revision = await app.scenario.spicedb.delete_fenced(grant)
         try:
-            assert not await app.scenario.spicedb.allowed(
+            assert not await app.scenario.spicedb.allowed_since(
                 resource_type="gol_resource",
                 resource_id=grant.resource_id,
                 permission="read",
