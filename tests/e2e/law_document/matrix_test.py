@@ -275,6 +275,29 @@ def trials() -> tuple[Trial, ...]:
                 ),
             )
         ),
+        Trial(
+            "mediation",
+            slot="sender",
+            fields={
+                **_MEMOIR,
+                "nature": "reponse-mediation",
+                "subject": "Précisions sur le coût et la durée",
+                "brief": "",
+                "brief_number": "",
+                "facts": "",
+                "body": "Vous avez proposé aux parties une médiation.",
+                "relief": "Je sollicite une précision sur les frais envisagés.",
+                "exhibits": "",
+                "coparties": "",
+                "opponents": "Organisation fictive",
+            },
+            markers=(
+                "Réponse à la proposition de médiation",
+                "Madame, Monsieur,",
+                "frais envisagés",
+                "considération respectueuse",
+            ),
+        ),
         Trial("memoir"),
         Trial("petition", source=r"\input{requete}"),
         Trial(
@@ -359,7 +382,10 @@ def _check_text(trial: Trial, pages: list[str]) -> None:
         ):
             raise ValueError(f"Unexpected synthetic purpose {subject[:110]!r}")
         if trial.slot == "sender":
-            if trial.name == "renewal" and "bordereau des pièces" in text:
+            if (
+                trial.name in ("renewal", "mediation")
+                and "bordereau des pièces" in text
+            ):
                 raise ValueError("Unexpected new inventory")
             return
         if trial.name == "rep" and not re.search(

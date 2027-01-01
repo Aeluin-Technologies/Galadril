@@ -250,6 +250,7 @@ def _check_sections(main: str, variables: dict[str, str]) -> None:
     _check_public_text(main)
     if variables["nature"] in {
         "note-delibere",
+        "reponse-mediation",
         "demande-instruction",
         "renouvellement-instruction",
     }:

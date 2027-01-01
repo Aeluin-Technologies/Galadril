@@ -67,6 +67,7 @@ def has_inventory(fields: dict[str, str]) -> bool:
     if exhibits != "" or fields.get("nature") not in {
         "memoire",
         "note-delibere",
+        "reponse-mediation",
         "demande-instruction",
         "renouvellement-instruction",
     }:

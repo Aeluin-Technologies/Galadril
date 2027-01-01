@@ -205,6 +205,7 @@ class ExchangeTests(unittest.TestCase):
     def test_letters_never_transport_private_instruction_plans(self) -> None:
         for nature in (
             "note-delibere",
+            "reponse-mediation",
             "demande-instruction",
             "renouvellement-instruction",
         ):
