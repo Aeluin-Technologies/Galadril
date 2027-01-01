@@ -61,7 +61,7 @@ class ApplicationVolume(unittest.TestCase):
                 self.assertEqual((parsed.id, parsed.version), (name, "0.5.0"))
                 for item in parsed.ontologies:
                     version = (
-                        "1.3.0" if item.id == "law.correspondence" else "0.9.0"
+                        "1.4.0" if item.id == "law.correspondence" else "0.10.0"
                     )
                     self.assertEqual(item.version, version)
                     for path in item.files:
@@ -85,7 +85,7 @@ class ApplicationVolume(unittest.TestCase):
             self.assertEqual(packages[name].requires["law"], law.version)
         specialist = packages["contentieux_administratif"]
         pin = specialist.ontology_dependencies["law.core"]
-        self.assertEqual((pin.plugin_id, pin.version), (law.id, "0.9.0"))
+        self.assertEqual((pin.plugin_id, pin.version), (law.id, "0.10.0"))
         self.assertEqual(
             [item.id for item in specialist.ontologies], ["law.administratif"]
         )

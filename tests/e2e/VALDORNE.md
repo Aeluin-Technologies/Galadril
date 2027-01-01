@@ -499,7 +499,7 @@ positions carry issue, objection, gaps and assessment. Their authority
 edges follow the explicit paragraph and the writer's verified citations.
 The single position of the filing indexes the printed sources for the
 renderer. It does not assert that every source supports every request.
-The current fixture uses law.core 0.9.0. Preserve earlier installations under
+The current fixture uses law.core 0.10.0. Preserve earlier installations under
 their own pins. Do not copy a linked filing or a receipt across installations.
 
 On restart, pass the ordered private assessment IDs from the authorized

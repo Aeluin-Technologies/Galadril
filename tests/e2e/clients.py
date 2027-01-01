@@ -427,9 +427,9 @@ class SpiceDBProbe:
             )
         )
 
-    async def delete(self, spec: RelationshipSpec) -> None:
+    async def delete(self, spec: RelationshipSpec) -> str:
         """Removes one fixture grant before least-privilege assertions."""
-        await self._client.WriteRelationships(
+        receipt = await self._client.WriteRelationships(
             WriteRelationshipsRequest(
                 updates=[
                     RelationshipUpdate(
@@ -441,6 +441,9 @@ class SpiceDBProbe:
                 ]
             )
         )
+        if not receipt.written_at.token.strip():
+            raise AssertionError("Missing revocation fence")
+        return receipt.written_at.token
 
     async def allowed(
         self,
@@ -450,8 +453,15 @@ class SpiceDBProbe:
         permission: str,
         user_id: str,
         canonical_resource: bool = False,
+        minimum_revision: str | None = None,
     ) -> bool:
-        """Checks one permission against fully consistent graph state."""
+        """Check the latest graph or require the opaque revision of a completed write."""
+        consistency = Consistency(fully_consistent=True)
+        if minimum_revision is not None:
+            if not minimum_revision.strip():
+                raise ValueError("Missing revision")
+            consistency = Consistency()
+            consistency.at_least_as_fresh.token = minimum_revision
         object_id = (
             resource_id
             if canonical_resource
@@ -459,7 +469,7 @@ class SpiceDBProbe:
         )
         response = await self._client.CheckPermission(
             CheckPermissionRequest(
-                consistency=Consistency(fully_consistent=True),
+                consistency=consistency,
                 resource=ObjectReference(
                     object_type=resource_type,
                     object_id=object_id,

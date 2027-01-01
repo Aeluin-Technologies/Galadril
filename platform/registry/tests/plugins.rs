@@ -267,7 +267,7 @@ async fn a_package_cannot_shadow_another_modules_approved_owner() -> Result<()>
     use galadril_registry::gol_service::SaveGolOntology;
 
     let registry = registry_with_deployment_approval()?;
-    let workspace=registry.save_gol_ontology(SaveGolOntology {tenant_id:"tenant_a",ontology_id:"workspace.shadow",display_name:"Shadow",files:vec![GolFile {path:"shadow.gol".into(),text:"ontology workspace.shadow version \"1.0.0\" {} ontology law.core version \"0.9.0\" {}".into()}],author:"alice",expected_revision:None,origin:None}).await?;
+    let workspace=registry.save_gol_ontology(SaveGolOntology {tenant_id:"tenant_a",ontology_id:"workspace.shadow",display_name:"Shadow",files:vec![GolFile {path:"shadow.gol".into(),text:"ontology workspace.shadow version \"1.0.0\" {} ontology law.core version \"0.10.0\" {}".into()}],author:"alice",expected_revision:None,origin:None}).await?;
     let preview = registry
         .preview_gol_dependencies(
             "tenant_a",
@@ -445,9 +445,9 @@ fn legal_packages_compile_in_publication_order_with_exact_pins() -> Result<()>
             .get(&ontology)
             .context("missing legal module")?;
         let version = if name == "law.correspondence" {
-            galadril_ontology::Version::new(1, 3, 0)
+            galadril_ontology::Version::new(1, 4, 0)
         } else {
-            galadril_ontology::Version::new(0, 9, 0)
+            galadril_ontology::Version::new(0, 10, 0)
         };
         ensure!(
             module.module().version() == &version,
@@ -534,6 +534,8 @@ fn plugin_sources_are_semantically_and_security_valid_under_real_deployment_cont
                 "CaseExhibits",
                 "CaseFilings",
                 "EvidenceCandidate",
+                "ProceedingLink",
+                "ExhibitReference",
             ],
         ),
         (
@@ -600,7 +602,7 @@ fn plugin_sources_are_semantically_and_security_valid_under_real_deployment_cont
 fn common_law_extension_compiles_without_french_plugins() -> Result<()> {
     let source = r#"
         ontology example.precedent version "1.0.0" {
-            import law.core version "0.9.0" as LegalBase;
+            import law.core version "0.10.0" as LegalBase;
             security label Record {
                 classification: Restricted;
                 compartments: [Legal];

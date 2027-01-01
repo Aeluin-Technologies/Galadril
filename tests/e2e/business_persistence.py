@@ -321,7 +321,7 @@ async def _positions(
 ) -> tuple[str, ...]:
     """Associate each internal argument with exactly its writer-anchored authorities.
 
-    law.core 0.9.0 requires a relief on each Position. Keep the unfiled
+    law.core 0.10.0 requires a relief on each Position. Keep the unfiled
     deliberations outside the rendering scope. The one filing-level position
     carries the ordered requests and an index for the compiler across the whole
     brief. Only the issue-level relations express proposition-specific support.

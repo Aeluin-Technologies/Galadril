@@ -25,6 +25,8 @@ from clients import (
     gateway_tls_context,
 )
 from evidence_budget import EvidenceBudget
+from galadril_plugin_runtime.instances import InstanceRejected
+from galadril_plugin_sdk.instances import InstanceBody, InstanceSearch
 from galadril_plugin_sdk.scribe import Question, TaskResult, TaskSpec
 from galadril_plugins.contentieux_administratif.litigation.calendar import (
     Act,
@@ -56,6 +58,9 @@ from galadril_plugins.contentieux_administratif.litigation.research_graph import
     record_inquiry,
 )
 from galadril_plugins.contentieux_administratif.litigation.tools import tools
+from galadril_plugins.contentieux_administratif.litigation.workspace import (
+    Workspace,
+)
 from galadril_plugins.contentieux_administratif.pleadings import (
     Dossier,
     Selection,
@@ -63,13 +68,27 @@ from galadril_plugins.contentieux_administratif.pleadings import (
     prepare_pleading,
     record_draft,
 )
+from galadril_plugins.contentieux_administratif.pleadings.details import (
+    inventory,
+)
+from galadril_plugins.contentieux_administratif.pleadings.graph import Evidence
+from galadril_plugins.contentieux_administratif.pleadings.linked import (
+    LinkReview,
+    linked_exhibits,
+)
+from galadril_plugins.law.links import CrossReference, ProceedingLink
+from galadril_plugins.law.proceedings import JoinderReview, WorkDocument
 from galadril_plugins.law.strategy import Assessment, SelectionReview
 from galadril_plugins.law.writing import Ground, Passage
 from gateway_scenario import GatewayScenario, gateway_scenario
 from gateway_scenario import require_nonempty_string_field as string
 from official_applications import ApplicationSession, install, official_catalog
 from pengolo import GenerationFailure, completed_pengolo_generation
-from pengolo_library import execute_pengolo_object_mutation, upload_pengolo_file
+from pengolo_library import (
+    execute_pengolo_mutation,
+    execute_pengolo_object_mutation,
+    upload_pengolo_file,
+)
 
 from tests.e2e.law_document.pdf_test import compile_pleading, court_copy_text
 
@@ -331,6 +350,15 @@ async def _recall(app: ApplicationSession, saved: Saved) -> None:
     with pytest.raises(GraphQLOperationError) as revoked:
         await send()
     require_rejection(revoked.value, "sendPengolo")
+    with pytest.raises(GraphQLOperationError) as stale:
+        await completed_pengolo_generation(
+            session.gateway, identifier, temporary=True
+        )
+    require_rejection(stale.value, "pengoloEvents")
+    print(
+        "E2E stage: cached Scribe replay denied after transfer revocation",
+        flush=True,
+    )
     assert await app.store.get(root.instance_id) == root
     print("E2E stage: model transfer revoked", flush=True)
 
@@ -676,7 +704,7 @@ async def _procedural_acts(
         )
         receipt = await admit(app.store, writer, scope, item, now)
         saved = await app.store.get(receipt.act.event)
-        assert saved.definition.module_version == "0.9.0"
+        assert saved.definition.module_version == "0.10.0"
         assert all(
             saved.body.fields[key] == value
             for key, value in timeline_fields(entry).items()
@@ -817,6 +845,462 @@ async def _procedural_acts(
     assert (await app.store.get(judgment.instance_id)).body.fields[
         "disposition"
     ] == "Article 1er. Rejet."
+
+
+async def _linked_proceedings(
+    app: ApplicationSession, library: Library
+) -> None:
+    """Exercise direct reference permissions and separate service using disposable records."""
+    api = Workspace(app, UPLOADER_ID)
+    now = datetime.now(UTC)
+
+    async def entity(symbol: str, **fields: str) -> str:
+        row = await app.create(symbol, InstanceBody(fields={**fields}))
+        return row.instance_id
+
+    async def edge(symbol: str, **roles: str) -> None:
+        await app.create(
+            symbol, InstanceBody(roles={k: (v,) for k, v in roles.items()})
+        )
+
+    case = await entity("Case", title="Ajournement L2 Droit-Économie")
+    other = await entity("Case", title="Refus de communication A/B")
+    a = await entity("Proceeding", number="260001", procedure="Annulation")
+    b = await entity("Proceeding", number="260002", procedure="Communication")
+    university = await entity("Party", name="Université témoin")
+    court = await entity(
+        "Court", name="TA témoin", postal_address="Adresse témoin"
+    )
+    for docket, owner in ((a, case), (b, other)):
+        await edge("CaseProceedings", source=owner, target=docket)
+        await edge("ProceedingCourt", source=docket, target=court)
+        await edge("ProceedingDefendants", source=docket, target=university)
+    ground = await entity("Position", grounds="E", relief="Annulation")
+    await edge(
+        "CasePositions",
+        source=case,
+        proceeding=a,
+        party=university,
+        target=ground,
+    )
+    disposable = await upload_pengolo_file(
+        app.scenario.gateway,
+        content=_DECISION,
+        name="isolated-original.txt",
+        mime="text/plain",
+        project=library.project,
+    )
+    document = string(disposable, "id")
+    digest = hashlib.sha256(_DECISION).hexdigest()
+    assert document not in library.files.values()
+    original = await app.create(
+        "Exhibit",
+        InstanceBody(
+            documents=(document,),
+            fields={
+                "number": "B7",
+                "title": "Original témoin",
+                "fingerprint": digest,
+                "author": "Service témoin",
+                "document_date": "2026-03-04",
+                "page_count": "1",
+                "source_communication": "communicated",
+                "restrictions": "project",
+            },
+        ),
+    )
+    await edge(
+        "CaseExhibits", source=other, proceeding=b, target=original.instance_id
+    )
+    (candidate,) = await api.discover(
+        a,
+        now,
+        (
+            CrossReference(
+                number="260002",
+                court="TA témoin",
+                kind="evidentiary_dependency",
+                position=ground,
+            ),
+        ),
+    )
+    link = await api.record(candidate)
+    await api.review(link.instance_id, 1, "confirmed", now)
+    assert await api.consult(link.instance_id, original.instance_id) == original
+
+    async def lookup(root: str) -> set[str]:
+        return await app.app.evidence(
+            app.scenario, app.installation, app.selector, root, "Decision"
+        )
+
+    student = await entity("Party", name="Etudiant témoin")
+    counsel: dict[str, str] = {}
+    for docket, name in ((a, "Premier conseil"), (b, "Second conseil")):
+        representative = await entity("Party", name=name)
+        counsel[docket] = representative
+        capacity = await entity("Participation", quality="requérant")
+        await edge(
+            "Appearance",
+            proceeding=docket,
+            participant=student,
+            capacity=capacity,
+            representative=representative,
+        )
+    proposal = await api.consider(
+        JoinderReview(
+            source=a,
+            target=b,
+            link=link.instance_id,
+            actor=UPLOADER_ID,
+            recorded_at=now,
+            rationale="Objets distincts et risque de retard",
+            common_issues=True,
+        )
+    )
+    with pytest.raises(ValueError):
+        await api.decide(
+            proposal.instance_id, 1, "recommended", now, "Dépendance seule"
+        )
+    # Record another participant's existing written request independently of our advice.
+    statement = "Je sollicite la jonction des instances 260001 et 260002."
+    application = await upload_pengolo_file(
+        app.scenario.gateway,
+        content=statement.encode(),
+        name="demande.txt",
+        mime="text/plain",
+        project=library.project,
+    )
+    filing = await app.create(
+        "Filing",
+        InstanceBody(
+            documents=(string(application, "id"),),
+            fields={
+                "title": "Demande de jonction",
+                "kind": "memoire",
+                "revision_number": "1",
+                "body": statement,
+                "joinder_requested": True,
+            },
+        ),
+    )
+    await edge(
+        "CaseFilings", source=case, proceeding=a, target=filing.instance_id
+    )
+    request = await api.decide(
+        proposal.instance_id,
+        1,
+        "requested",
+        now,
+        "Demande observée",
+        filing=filing.instance_id,
+    )
+    assert request.body.fields["status"] == "requested"
+    assert "order_decision" not in request.body.fields
+    print("E2E stage: documented request distinct from joinder", flush=True)
+    for formal, passage in (
+        (False, "Motifs communs."),
+        (True, "Il y a lieu de joindre ces requêtes."),
+    ):
+        judgment = await app.create(
+            "JudicialDecision",
+            InstanceBody(
+                fields={
+                    "number": "260001, 260002",
+                    "reasons": passage,
+                    "formal_joinder": formal,
+                }
+            ),
+        )
+        for docket in (a, b):
+            await edge(
+                "ProceedingDecisions",
+                source=docket,
+                target=judgment.instance_id,
+            )
+        if not formal:
+            with pytest.raises(ValueError):
+                await api.decide(
+                    proposal.instance_id,
+                    request.revision,
+                    "effective",
+                    now,
+                    "Acte commun",
+                    decision=judgment.instance_id,
+                    finding="reasons",
+                    locator=passage,
+                )
+            continue
+        decided = await api.decide(
+            proposal.instance_id,
+            request.revision,
+            "effective",
+            now,
+            "Motif vérifié",
+            decision=judgment.instance_id,
+            finding="reasons",
+            locator=passage,
+        )
+        assert decided.body.fields["status"] == "effective"
+    mandates = LinkReview(app.store)
+    assert counsel[a] != counsel[b]
+    for docket in (a, b):
+        (current,) = await mandates.targets(
+            docket, "Appearance", "Party", "proceeding", "representative"
+        )
+        assert current.instance_id == counsel[docket]
+    await mandates.recheck()
+    print(
+        "E2E stage: separate appearances and judicial finding in reasons",
+        flush=True,
+    )
+    work = await api.register(
+        WorkDocument(
+            proceeding=a,
+            party=university,
+            position=ground,
+            link=link.instance_id,
+            source_proceeding=b,
+            source_exhibit=original.instance_id,
+            source_revision=str(original.revision),
+            document_id=document,
+            fingerprint=digest,
+            title="Note de travail",
+            purpose="adverse",
+            registered_by=UPLOADER_ID,
+            registered_at=now,
+        )
+    )
+    assert "number" not in work.body.fields
+    key = work.instance_id
+    await api.advance(key, 1, "consulted", now)
+    excluded = await api.advance(key, 2, "excluded", now, "Doute sur la portée")
+    assert await api.working(a) == (excluded,)
+    assert not await api.inventory(a)
+    assert await lookup(key) == {document}
+    print(
+        "E2E stage: excluded working document searchable without number",
+        flush=True,
+    )
+    await api.advance(key, 3, "consulted", now)
+    await api.advance(key, 4, "selected", now, "Nouvelle objection")
+    draft = await api.advance(key, 5, "draft", now)
+    assert draft.body.fields["number"] == "1"
+    assert await api.next_label(a, student) == "1"
+    record = await upload_pengolo_file(
+        app.scenario.gateway,
+        content=_DECISION,
+        name="exemplaire.txt",
+        mime="text/plain",
+        project=library.project,
+    )
+    local_id = string(record, "id")
+    assert local_id != document
+    command = await app.command("Exhibit", InstanceBody())
+    filed = WorkDocument.from_body(draft.body).produce(
+        UPLOADER_ID,
+        now,
+        "test-copy",
+        command.instance_id,
+        local_id,
+        "Acte témoin",
+    )
+    copy = await app.store.commit(
+        command.model_copy(update={"body": filed.copy_body()})
+    )
+    await api.match_production(
+        key, 6, copy.instance_id, now, "test-copy", "Acte témoin"
+    )
+    assert await lookup(copy.instance_id) == {local_id}
+    print("E2E stage: independent local copy numbered per producer", flush=True)
+    selected = await api.select(
+        link.instance_id, original.instance_id, 1, 1, now
+    )
+    assert not await api.inventory(a)
+    produced = await api.produce(
+        selected.instance_id, 1, "8", "test-record-only", now
+    )
+    assert produced.body.fields["stage"] == "produced"
+    with pytest.raises(ValueError):
+        await api.communicate(
+            selected.instance_id, 2, (counsel[b],), "invalid-service", now
+        )
+    await api.communicate(
+        selected.instance_id, 2, (university,), "test-service-only", now
+    )
+    (item,) = await api.inventory(a)
+    assert (item.stage, item.target_number, item.document_id) == (
+        "communicated",
+        "8",
+        document,
+    )
+    assert await app.store.get(original.instance_id) == original
+    review = Evidence(app.store)
+    display = await linked_exhibits(
+        review, a, (selected.instance_id,), (), frozenset()
+    )
+    assert (
+        inventory(display, initial=False, signed_on=now.date())
+        == f"8|{now.date()}. Original témoin"
+    )
+    await review.refresh()
+    assert {
+        original.instance_id,
+        selected.instance_id,
+        link.instance_id,
+        b,
+        a,
+        ground,
+    } <= {p.instance_id for p in review.sources()}
+    print("E2E stage: separate production and service records", flush=True)
+    # B–C cannot turn a read of A–B into a traversal of C.
+    c = await entity("Proceeding", number="260003")
+    neighbour = ProceedingLink(
+        source=b,
+        target=c,
+        kind="connected_to",
+        origin="manual",
+        author=UPLOADER_ID,
+        reason="manual_review",
+        certainty="medium",
+        recorded_at=now,
+    )
+    bc = await api.record(neighbour)
+    await api.review(bc.instance_id, 1, "confirmed", now)
+    view = await app.store.context(selected.instance_id)
+    members = {r.instance_id: r for r in view.instances}
+    assert {a, b, original.instance_id, link.instance_id} <= members.keys()
+    assert c not in members and bc.instance_id not in members
+    # Position is an endpoint of the link and also needs its own transfer grant.
+    members[ground] = await app.store.get(ground)
+    grants = tuple(app.grant(row, "readers") for row in members.values())
+
+    async def search() -> set[str]:
+        return await app.app.evidence(
+            app.scenario,
+            app.installation,
+            app.selector,
+            selected.instance_id,
+            "Decision",
+        )
+
+    assert await search() == {document}
+    with pytest.raises(InstanceRejected):
+        await app.store.model_context(selected.instance_id)
+    await app.scenario.spicedb.touch(*grants)
+    try:
+        model = await app.store.model_context(selected.instance_id)
+        assert all(
+            not x.body.documents and not x.body.fields and x.instance_id != c
+            for x in model.instances
+        )
+        print(
+            "E2E stage: authorized model projection contains no private payload",
+            flush=True,
+        )
+        grant = app.grant(original, "readers")
+        revision = await app.scenario.spicedb.delete(grant)
+        assert not await app.scenario.spicedb.allowed(
+            resource_type="gol_resource",
+            resource_id=grant.resource_id,
+            permission="transfer",
+            user_id=UPLOADER_ID,
+            minimum_revision=revision,
+        )
+        with pytest.raises(InstanceRejected):
+            await app.store.model_context(selected.instance_id)
+        assert await search() == {document}
+    finally:
+        for reader in grants:
+            await app.scenario.spicedb.delete(reader)
+    print(
+        "E2E stage: transfer revoked independently of human access", flush=True
+    )
+    for endpoint in (original, await app.store.get(b)):
+        grant = replace(app.grant(endpoint, "readers"), relation="writers")
+        revision = await app.scenario.spicedb.delete(grant)
+        try:
+            assert not await app.scenario.spicedb.allowed(
+                resource_type="gol_resource",
+                resource_id=grant.resource_id,
+                permission="read",
+                user_id=UPLOADER_ID,
+                minimum_revision=revision,
+            )
+            with pytest.raises(InstanceRejected):
+                await app.store.get(key)
+            with pytest.raises(GraphQLOperationError) as denied:
+                await lookup(key)
+            require_rejection(denied.value, "documentSearch")
+            assert not await api.working(a)
+            retained = await api.retained(a, university, copy.instance_id)
+            assert retained.body.documents == (local_id,)
+            assert await lookup(copy.instance_id) == {local_id}
+            if endpoint == original:
+                await api.serve_copy(
+                    a,
+                    university,
+                    copy.instance_id,
+                    1,
+                    now,
+                    "copy-service",
+                    (student,),
+                )
+            else:
+                assert (
+                    retained.body.fields["source_communication"]
+                    == "communicated"
+                )
+            print(
+                "E2E stage: source denied independent copy authorized",
+                flush=True,
+            )
+            with pytest.raises(GraphQLOperationError) as rejected:
+                await search()
+            require_rejection(rejected.value, "documentSearch")
+            with pytest.raises(InstanceRejected):
+                await app.store.context(selected.instance_id)
+            with pytest.raises(InstanceRejected):
+                await app.store.get(selected.instance_id)
+            with pytest.raises(InstanceRejected):
+                await linked_exhibits(
+                    Evidence(app.store),
+                    a,
+                    (selected.instance_id,),
+                    (),
+                    frozenset(),
+                )
+            assert not await app.store.search(
+                InstanceSearch(
+                    symbol="ExhibitReference",
+                    fields={"source": a},
+                    limit=8,
+                )
+            )
+        finally:
+            await app.scenario.spicedb.touch(grant)
+    assert await app.store.get(original.instance_id) == original
+    # Remove only the test-created original, retaining every GOL grant and the filed copy.
+    assert (
+        await execute_pengolo_mutation(
+            app.scenario.gateway, "deletePengoloFile", {"id": document}
+        )
+        is True
+    )
+    for target in (key, selected.instance_id, original.instance_id):
+        with pytest.raises(InstanceRejected):
+            await app.store.get(target)
+        with pytest.raises(GraphQLOperationError) as lost:
+            await lookup(target)
+        require_rejection(lost.value, "documentSearch")
+    assert await lookup(copy.instance_id) == {local_id}
+    print(
+        "E2E stage: archived source absent after indexing local copy retained",
+        flush=True,
+    )
+    print(
+        "E2E stage: linked record denied after each independent revocation",
+        flush=True,
+    )
 
 
 async def _exercise() -> None:
@@ -1114,6 +1598,7 @@ async def _exercise() -> None:
             app, opened, library.project, output / "requete.pdf"
         )
         await _motion(app, opened, output / "motion")
+        await _linked_proceedings(app, library)
 
 
 def test_independent_project_projection() -> None:

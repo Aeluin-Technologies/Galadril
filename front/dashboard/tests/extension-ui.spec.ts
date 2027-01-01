@@ -1,6 +1,6 @@
 import { expect } from "@playwright/test";
 import { test } from "../../testing/browser-test.ts";
-import { parseObject } from "../shared/records.ts";
+import { parseObject, record } from "../shared/records.ts";
 import {
   configurationPath,
   expectExtensionOperation,
@@ -1398,4 +1398,209 @@ test("document profile keeps identity and layout in the selected record vault", 
   );
   await page.getByLabel("Workspace ID").fill("");
   await expect(owner).toHaveCount(0);
+});
+
+test("linked proceedings require separate review and erase revoked results", async ({
+  page,
+}) => {
+  await installExtensionShell(page, weatherRoutes);
+  const path = "/extensions/weather/measurements";
+  const installation = "66e1fe70-cdef-4574-98de-99fadd46641d";
+  const a = "be3272bf-c9c3-462b-a2f4-893c89b800a2";
+  const b = "f7522106-eb73-4e16-bd50-9812ff071cce";
+  const link = "ca3272bf-c9c3-462b-a2f4-893c89b800a2";
+  const release = {
+    ...weatherExtension,
+    installationId: installation,
+    installationVersion: "0.1",
+    frontend: {
+      version: 1,
+      permission: "view",
+      actions: [],
+      entries: [
+        { id: "proceeding", kind: "page", title: "Proceedings", route: path },
+      ],
+      business_context: {
+        version: 1,
+        ontology_id: "law.core",
+        roots: [
+          "Proceeding",
+          "ProceedingLink",
+          "ExhibitReference",
+          "WorkDocument",
+          "JoinderReview",
+          "Court",
+          "Party",
+          "Position",
+          "Exhibit",
+        ],
+        relations: ["ProceedingCourt", "CaseExhibits", "CasePositions"],
+        documents: true,
+        max_nodes: 12,
+      },
+    },
+  };
+  const definition = (symbol: string) => ({
+    ontology_id: "law.core",
+    module_version: "0.10.0",
+    generation: "a".repeat(32),
+    sha256: "f".repeat(64),
+    source_revision: "r1",
+    symbol,
+    kind: release.frontend.business_context.relations.includes(symbol)
+      ? "relation"
+      : "entity",
+  });
+  const row = (
+    id: string,
+    symbol: string,
+    fields: Record<string, unknown>,
+    revision = 1,
+  ) => ({
+    tenant_id: "lab",
+    actor_id: "reader",
+    installation_id: installation,
+    workspace_id: installation,
+    definition: definition(symbol),
+    instance_id: id,
+    revision,
+    state: "active",
+    body: { fields, roles: {}, documents: [], assertions: [] },
+  });
+  const first = row(a, "Proceeding", { number: "260001" });
+  const second = row(b, "Proceeding", { number: "260002", status: "pending" });
+  let saved = row(link, "ProceedingLink", {
+    source: a,
+    target: b,
+    kind: "connected_to",
+    reason: "shared_document",
+    origin: "automatic",
+    author: "reader",
+    status: "proposed",
+    certainty: "medium",
+    recorded_at: "2026-01-01T00:00:00.000000000Z",
+  });
+  const work = row("d13272bf-c9c3-462b-a2f4-893c89b800a2", "WorkDocument", {
+    proceeding: a,
+    title: "Private chronology",
+    stage: "excluded",
+    purpose: "chronology",
+  });
+  const review = row("a13272bf-c9c3-462b-a2f4-893c89b800a2", "JoinderReview", {
+    source: a,
+    target: b,
+    link,
+    status: "requested",
+  });
+  let allowed = true;
+  const writes: unknown[] = [];
+  await page.route("**/auth/session", (route) =>
+    route.fulfill({ json: extensionSession("lab", "reader") }),
+  );
+  await page.route("**/graphql", (route) => {
+    const input = graphQL(route.request().postDataJSON());
+    const catalog =
+      extensionQuery(route, input, [release]) ??
+      extensionMarketplace(route, input, [release]);
+    if (catalog) return catalog;
+    const write = input.query.includes("commitPluginInstance");
+    if (!write && !input.query.includes("pluginContext"))
+      return route.fulfill({ json: { data: {} } });
+    const request = parseObject(input.variables.request);
+    const symbol = String(request.symbol);
+    const names =
+      symbol === "Proceeding"
+        ? ["number", "status"]
+        : symbol === "WorkDocument"
+          ? Object.keys(work.body.fields)
+          : symbol === "JoinderReview"
+            ? Object.keys(review.body.fields)
+            : [...Object.keys(saved.body.fields), "reviewed_by", "reviewed_at"];
+    const result =
+      request.operation === "describe"
+        ? {
+            definition: definition(symbol),
+            schema: {
+              name: symbol,
+              kind: definition(symbol).kind,
+              properties: [...new Set(names)].map((name) => ({
+                name,
+                type_name: "String",
+              })),
+              roles: [],
+            },
+          }
+        : request.operation === "get"
+          ? [first, second, saved].find(
+              (x) => x.instance_id === request.instance_id,
+            )
+          : allowed && symbol === "WorkDocument"
+            ? [work]
+            : allowed && symbol === "JoinderReview" && saved.revision === 2
+              ? [review]
+              : symbol === "ProceedingLink"
+                ? allowed
+                  ? [saved]
+                  : []
+                : symbol === "Proceeding"
+                  ? [first]
+                  : [];
+    if (write) {
+      writes.push(request);
+      saved = row(
+        link,
+        "ProceedingLink",
+        {
+          ...saved.body.fields,
+          status: "confirmed",
+          reviewed_by: "reader",
+          reviewed_at: record(record(request.body).fields).reviewed_at,
+        },
+        2,
+      );
+    }
+    return route.fulfill({
+      json: {
+        data: {
+          [write ? "commitPluginInstance" : "pluginContext"]: JSON.stringify(
+            write ? saved : result,
+          ),
+        },
+      },
+    });
+  });
+  await page.goto(path);
+  const click = async (name: string) =>
+    page.getByRole("button", { name, exact: true }).click();
+  await click("Load records");
+  await click("Edit");
+  const area = page.getByRole("region", { name: "Linked proceedings" });
+  await expect(area).toContainText("260002");
+  await expect(area).toContainText("Private chronology");
+  await expect(area).toContainText("Excluded from filing");
+  expect(writes).toHaveLength(0);
+  await click("Confirm link");
+  await expect(area).toContainText("Confirmed");
+  await expect(area).toContainText("Requested");
+  await expect(area).not.toContainText("Ordered");
+  expect(writes).toMatchObject([
+    {
+      expected_revision: 1,
+      instance_id: link,
+      body: {
+        fields: {
+          source: a,
+          target: b,
+          status: "confirmed",
+          reviewed_by: "reader",
+        },
+        documents: [],
+      },
+    },
+  ]);
+  allowed = false;
+  await click("Refresh links");
+  await expect(area).not.toContainText("260002");
+  await expect(area).not.toContainText("Private chronology");
+  expect(writes).toHaveLength(1);
 });
