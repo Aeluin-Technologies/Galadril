@@ -579,7 +579,9 @@ py_test(
         ":e2e_clients",
         ":e2e_environment",
         ":embedding_fixture",
+        ":pipeline_causal",
         ":pipeline_ingestion",
+        ":pipeline_measurements",
         ":vision_cpu_fixture",
         "//platform/pipeline/src/galadril_pipeline",
         "@pip//pydantic",
@@ -873,9 +875,17 @@ py_test(
     main = "test_pipeline_fixture.py",
     deps = [
         ":pipeline_definition",
+        ":pipeline_measurements",
         "//platform/pipeline/src/galadril_pipeline",
         "@pip//pytest",
     ],
+)
+
+py_library(
+    name = "pipeline_measurements",
+    testonly = True,
+    srcs = ["pipeline_measurements.py"],
+    imports = ["."],
 )
 
 py_library(
@@ -938,6 +948,7 @@ py_library(
     srcs = ["pipeline_ingestion.py"],
     imports = ["."],
     deps = [
+        ":pipeline_measurements",
         ":e2e_assertions",
         ":e2e_clients",
         ":e2e_environment",
@@ -960,7 +971,7 @@ py_library(
     testonly = True,
     srcs = ["pipeline_causal.py"],
     imports = ["."],
-    deps = [":e2e_assertions", ":e2e_clients", ":gateway_scenario"],
+    deps = [":e2e_assertions", ":e2e_clients", ":gateway_scenario", ":pipeline_measurements"],
 )
 
 py_library(
@@ -1191,25 +1202,34 @@ _PENGOLO_BROWSER_DATA = [
     "dashboard/package.json",
 ]
 
-pipeline_e2e_test(
-    name = "pipeline_assistant_test",
-    src = "test_pipeline_assistant.py",
-    data = _PENGOLO_BROWSER_DATA,
-    intake = True,
-    scribe = True,
-    vision = True,
-    tags = ["periodic"],
-    deps = [
-        "//tests/compatibility:contentieux_administratif",
-        ":chatbot_support",
-        ":empirical_scenario_support",
-        ":gateway_scenario",
-        ":pengolo_support",
-        ":pipeline_causal",
-        ":pipeline_ingestion",
-        ":pipeline_publication",
-    ],
-)
+[
+    pipeline_e2e_test(
+        name = target,
+        src = "test_pipeline_assistant.py",
+        data = _PENGOLO_BROWSER_DATA,
+        intake = True,
+        scribe = True,
+        vision = True,
+        environment = {"GALADRIL_E2E_ASSISTANT_CLOCK": clock},
+        tags = [schedule],
+        deps = [
+            "//tests/compatibility:contentieux_administratif",
+            ":chatbot_support",
+            ":e2e_clients",
+            ":empirical_scenario_support",
+            ":gateway_scenario",
+            ":pengolo_support",
+            ":pipeline_causal",
+            ":pipeline_definition",
+            ":pipeline_ingestion",
+            ":pipeline_publication",
+        ],
+    )
+    for target, clock, schedule in [
+        ("pipeline_assistant_test", "notification", "periodic"),
+        ("pipeline_measured_assistant_test", "source", "manual"),
+    ]
+]
 
 pipeline_e2e_test(
     name = "pipeline_lifecycle_benchmark",

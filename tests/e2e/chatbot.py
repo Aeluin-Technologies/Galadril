@@ -293,10 +293,14 @@ def require_denied_replay(
 
 
 async def exercise_chatbot(
-    gateway: GatewayClient, spicedb: SpiceDBProbe, state: DerivedPipelineState
+    gateway: GatewayClient,
+    spicedb: SpiceDBProbe,
+    state: DerivedPipelineState,
+    *,
+    measured: bool = False,
 ) -> None:
     """Compares retrieval to persisted evidence and tests ReBAC, ABAC and replay."""
-    causal_entity = await read_causal_cohort()
+    causal_entity = await read_causal_cohort(measured=measured)
     assert causal_entity is not None
     oracle = await read_causal_state(causal_entity)
     assert oracle is not None
