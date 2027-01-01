@@ -9,10 +9,16 @@ from uuid import UUID, uuid4
 import httpx
 import pytest
 from assertions import eventually
-from business_library import require_rejection
+from authentication import login_user
+from business_library import require_rejection, verify_isolation
 from business_persistence import Writer
 from business_projection import verify_field_projection
-from clients import UPLOADER_ID, GraphQLOperationError, gateway_tls_context
+from clients import (
+    UPLOADER_ID,
+    GraphQLOperationError,
+    RelationshipSpec,
+    gateway_tls_context,
+)
 from galadril_plugin_runtime.instances import InstanceRejected
 from galadril_plugin_sdk.instances import Instance, InstanceBody, InstanceSearch
 from galadril_plugins.contentieux_administratif.litigation.inquiry import (
@@ -28,7 +34,7 @@ from galadril_plugins.contentieux_administratif.research.temporal import (
     Basis,
     TemporalReceipt,
 )
-from gateway_scenario import gateway_scenario
+from gateway_scenario import gateway_scenario, provision_document_contract
 from gateway_scenario import require_nonempty_string_field as string
 from historical_replay import (
     Admission,
@@ -439,6 +445,57 @@ async def _exercise(
     return fact.instance_id, document, case, docket, link, scope
 
 
+async def _tenant_boundary(
+    app: ApplicationSession, http: httpx.AsyncClient, fact: str, marker: str
+) -> None:
+    """Verify both directions with the same actor identifier and a warm private index."""
+    tenant = "isolated_e2e_tenant"
+    session = app.scenario
+    foreign = await login_user(UPLOADER_ID, tenant)
+    member = RelationshipSpec("tenant", tenant, "member", "user", UPLOADER_ID)
+    bootstrap = replace(member, relation="administrator")
+    await session.spicedb.touch(member, bootstrap)
+    try:
+        await provision_document_contract(
+            session.gateway, session.spicedb, foreign, tenant
+        )
+    finally:
+        await session.spicedb.delete_fenced(bootstrap)
+    assert not await session.gateway.gol_authoring_ready(foreign)
+    await verify_isolation(session, tenant, foreign)
+    print(
+        "E2E stage: secondary owner retained independent index access",
+        flush=True,
+    )
+    other = replace(session, tenant_id=tenant, uploader_token=foreign)
+    isolated = app.app.client(
+        http,
+        foreign,
+        app.installation,
+        app.workspace,
+        tenant_id=tenant,
+        workspace_kind="project",
+    )
+    for identifier in (fact, str(uuid4())):
+        with pytest.raises(InstanceRejected):
+            await isolated.get(identifier)
+        with pytest.raises(InstanceRejected):
+            await isolated.model_context(identifier)
+        with pytest.raises(GraphQLOperationError) as denied:
+            await app.app.evidence(
+                other, app.installation, app.selector, identifier, marker
+            )
+        denied.value.require_search_rejection()
+    assert await app.store.get(fact)
+    assert await app.app.evidence(
+        session, app.installation, app.selector, fact, marker
+    )
+    print(
+        "E2E stage: second tenant denied historical reads, projection and indexed search",
+        flush=True,
+    )
+
+
 async def _run() -> None:
     async with (
         gateway_scenario(
@@ -520,6 +577,7 @@ async def _run() -> None:
                 InstanceSearch(symbol="FactAssessment")
             )
             assert row.instance_id == local
+        await _tenant_boundary(original, http, first, "Tramontane")
         await _research(original, case, docket, link, scope, "Tramontane")
         await _research(
             enriched,
