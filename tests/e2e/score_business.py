@@ -141,6 +141,56 @@ class Judgments:
 
 
 @dataclass(frozen=True)
+class MailCoverage:
+    """Distinct messages at one stage, irrespective of attached documents."""
+
+    total: int
+    relevant: int
+    critical: int
+
+
+def mail_handoff(
+    generation: dict[str, object],
+    admitted: tuple[str, ...],
+    reference: Judgments,
+) -> dict[str, MailCoverage] | None:
+    """Count sealed delivery and use separately from the initial ranking.
+
+    Admission order assigns aliases. Never treat a document receipt as evidence
+    of receiving its parent email. Older runs without a trace remain unknown.
+    """
+    if "evidence" not in generation:
+        return None
+    trace = _record(generation["evidence"])
+    messages = {f"M{n:02}": key for n, key in enumerate(admitted, 1)}
+    result: dict[str, MailCoverage] = {}
+    previous: set[str] | None = None
+    for stage in ("retrieved", "transmitted", "exploited"):
+        raw = trace.get(stage)
+        if not _array(raw):
+            raise ValueError("Missing evidence stage")
+        aliases = {_text(item) for item in raw}
+        if len(aliases) != len(raw) or any(
+            key not in messages and not re.fullmatch(r"D[0-9]{2,}", key)
+            for key in aliases
+        ):
+            raise ValueError("Invalid evidence alias")
+        if previous is None:
+            if not messages.keys() <= aliases:
+                raise ValueError("Incomplete admission trace")
+        elif not aliases <= previous:
+            raise ValueError("Unverified evidence handoff")
+        previous = aliases
+        ids = {messages[alias] for alias in aliases if alias in messages}
+        result[stage] = MailCoverage(
+            len(ids),
+            len(ids & reference.relevant),
+            len(ids & reference.critical),
+        )
+    return result
+
+
+@dataclass(frozen=True)
 class Report:
     scores: Scores
     dated_sources: int
@@ -157,6 +207,7 @@ class Report:
     generation_ms: object
     ingestion_ms: object
     extraction: object
+    mail_stages: dict[str, MailCoverage] | None
 
 
 def _read(path: Path) -> bytes:
@@ -484,7 +535,8 @@ def evaluate_trial(folder: Path, reference: Judgments) -> Report:
     """Measure dated evidence matches separately from the meaning of an event."""
     data = sealed(folder)
     search = _record(data["search.json"])
-    admitted = set(_keys(search["admitted"]))
+    ordered = _keys(search["admitted"])
+    admitted = set(ordered)
     if len(admitted) > 120 or len(admitted) != search["consulted"]:
         raise ValueError("Unmetered retrieval")
     submission = _record(data["submission.json"])
@@ -549,6 +601,7 @@ def evaluate_trial(folder: Path, reference: Judgments) -> Report:
         generation.get("elapsed_ms"),
         search.get("ingestion_ms"),
         search.get("extraction"),
+        mail_handoff(generation, ordered, reference),
     )
 
 

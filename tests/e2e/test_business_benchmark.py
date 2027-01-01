@@ -1425,6 +1425,33 @@ class BenchmarkContracts(unittest.IsolatedAsyncioTestCase):
                 [{**r, "manifest_sha256": "0" * 64} for r in cohort]
             )
 
+    def test_mail_handoff_is_measured_independently_of_selection(self) -> None:
+        from score_business import Judgments, mail_handoff
+
+        keys = ("a" * 64, "b" * 64, "c" * 64)
+        labels = Judgments(set(keys[:2]), {keys[1]}, {})
+        self.assertIsNone(mail_handoff({}, keys, labels))
+        trace = {
+            "retrieved": ["D01", "M01", "M02", "M03"],
+            "transmitted": ["M01", "D01", "M03"],
+            "exploited": ["M01", "D01"],
+        }
+        stages = mail_handoff({"evidence": trace}, keys, labels)
+        if stages is None:
+            self.fail("Missing receipt counts")
+        self.assertEqual(stages["retrieved"].critical, 1)
+        self.assertEqual(stages["transmitted"].critical, 0)
+        self.assertEqual(stages["transmitted"].total, 2)
+        self.assertEqual(stages["exploited"].relevant, 1)
+        for override in (
+            {"retrieved": ["M01"]},
+            {"transmitted": ["M04"]},
+            {"transmitted": ["M01", "M01", "D01"]},
+            {"exploited": ["M02"]},
+        ):
+            with self.assertRaises(ValueError):
+                mail_handoff({"evidence": trace | override}, keys, labels)
+
     def test_judge_selects_only_the_designated_qrels(self) -> None:
         import hashlib
         import zipfile
