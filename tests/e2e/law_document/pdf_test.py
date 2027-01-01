@@ -174,8 +174,13 @@ def _check_sections(main: str, variables: dict[str, str]) -> None:
         raise ValueError("Missing or unordered pleading sections")
     intro = normalized(variables.get("address_intro", ""))
     author = main[:facts].partition("contre")[0]
-    if intro and author.count(intro) != 1:
-        raise ValueError("Missing address introduction")
+    if variables.get("nature") == "requete":
+        if intro and author.count(intro) != 1:
+            raise ValueError("Missing address introduction")
+    elif intro and intro in author:
+        raise ValueError("Unexpected address introduction on follow-up")
+    if "note interne — confidentiel" in main:
+        raise ValueError("Private review in public document")
     if (
         "sans avocat" in variables.get("quality", "")
         and "sans avocat" not in author

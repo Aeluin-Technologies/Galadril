@@ -72,7 +72,7 @@ def has_inventory(fields: dict[str, str]) -> bool:
         not body.strip()
         or any(
             marker in field
-            for marker in ("||P|", "||C|", "[piece:")
+            for marker in ("||P|", "||C|", "||I|", "[piece:")
             for field in (body, facts)
         )
         or any(row and not row.startswith("0|") for row in facts.split("\n\n"))
@@ -157,3 +157,11 @@ def check_callouts(source: str, rendered: str) -> None:
     required.update(re.findall(r"\|\|P\|(\d+)\|(\d+)\|\|", source))
     if required - Counter(_CALLOUT.findall(rendered)):
         raise ValueError("Missing or altered exhibit page")
+    named = Counter(re.findall(r"\|\|I\|(\d+)\|(\d+)\|\|", source))
+    printed = re.findall(
+        r"pièce\s+n\s*[o°º]\s*(\d+)\s*:\s*(?:(?!pièce\s+n).){1,600}?\(p\.\s*(\d+)\)",
+        rendered,
+        re.IGNORECASE | re.DOTALL,
+    )
+    if named - Counter(printed):
+        raise ValueError("Missing or altered named exhibit page")

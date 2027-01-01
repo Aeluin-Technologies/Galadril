@@ -125,12 +125,19 @@ def _original_suffix(key: str, data: bytes) -> str:
 class Exchange:
     """Export a new allowlisted packet from the controller's current view."""
 
-    def __init__(self, mandates: Mapping[Side, Bundle]) -> None:
+    def __init__(
+        self,
+        mandates: Mapping[Side, Bundle],
+        *,
+        historical: frozenset[str] = frozenset(),
+    ) -> None:
+        """Only the controller can pin pre-existing, previously communicated packets."""
         if (
             set(mandates) != set(Side)
             or len({item.digest() for item in mandates.values()}) != 2
         ):
             raise ValueError("Missing or shared mandates")
+        self._approved = set(historical)
         self._own = dict(mandates)
         self._received: dict[str, Bundle] = {}
 
@@ -175,7 +182,9 @@ class Exchange:
                 raise ValueError("Unverified or duplicate exhibit")
             seen.add(digest)
             selected[f"E{number:02}.{suffix}"] = original
-        return Bundle.freeze(selected)
+        packet = Bundle.freeze(selected)
+        self._approved.add(packet.digest())
+        return packet
 
     def deposit(self, name: str, publications: Bundle) -> str:
         """Register public bytes once. Service remains a distinct court act."""
@@ -184,6 +193,7 @@ class Exchange:
             or name in {"own", "court"}
             or name in self._received
             or publications in self._own.values()
+            or publications.digest() not in self._approved
         ):
             raise ValueError("Invalid or repeated publication")
         self._received[name] = publications

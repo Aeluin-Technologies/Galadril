@@ -26,7 +26,16 @@ def _status(view: View) -> IncidentStatus:
 
 def _exchange() -> Exchange:
     return Exchange(
-        {s: Bundle.freeze({"private": s.value.encode()}) for s in Side}
+        {s: Bundle.freeze({"private": s.value.encode()}) for s in Side},
+        historical=frozenset(
+            Bundle.freeze(packet).digest()
+            for packet in (
+                {"annex.pdf": b"original"},
+                {"response.pdf": b"response"},
+                {"annex.pdf": b"original", "simulation.txt": b"test only"},
+                {"other.pdf": b"unserved"},
+            )
+        ),
     )
 
 

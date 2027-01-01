@@ -74,6 +74,27 @@ class PublicationTest(unittest.TestCase):
             {"response/" + name: value for name, value in result.entries},
         )
 
+    def test_internal_review_cannot_be_substituted_for_a_frozen_publication(
+        self,
+    ) -> None:
+        public = self.exchange.publication(Side.CITY, self.pdf, [])
+        for name in ("notes.json", "private/memo.txt", "E01.pdf", "brief.pdf"):
+            hidden = Bundle.freeze(
+                {**dict(public.entries), name: b"%PDF-1.7 private review"}
+            )
+            with self.assertRaises(ValueError):
+                self.exchange.deposit("altered", hidden)
+            with self.assertRaises(ValueError):
+                self.exchange.issue(
+                    Side.CLAIMANT,
+                    view(Side.CLAIMANT, {"altered": hidden.digest()}),
+                )
+        self.exchange.deposit("public", public)
+        served = self.exchange.issue(
+            Side.CLAIMANT, view(Side.CLAIMANT, {"public": public.digest()})
+        )
+        self.assertNotIn(b"private review", b"".join(served.values()))
+
     def test_follow_up_numbering_and_no_attachments(self) -> None:
         brief = self.exchange.publication(Side.CLAIMANT, self.pdf, [])
         self.assertEqual(brief.entries, (("brief.pdf", self.pdf),))
@@ -138,7 +159,8 @@ class ExchangeTest(unittest.TestCase):
         self.claimant = Bundle.freeze({"mail.txt": b"client-only"})
         self.petition = Bundle.freeze({"submission.pdf": b"initial"})
         self.exchange = Exchange(
-            {Side.CLAIMANT: self.claimant, Side.CITY: self.city}
+            {Side.CLAIMANT: self.claimant, Side.CITY: self.city},
+            historical=frozenset({self.petition.digest()}),
         )
         self.exchange.deposit("petition", self.petition)
 

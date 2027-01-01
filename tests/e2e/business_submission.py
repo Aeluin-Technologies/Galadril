@@ -213,6 +213,17 @@ class Draft(_Submission[Assessment], Owner):
     discussion: str = Field(min_length=100, max_length=18000)
     relief: str = Field(min_length=1, max_length=1500)
 
+    def confidential_review(self) -> dict[str, object]:
+        """Retain every assessment, including dismissed points, outside the court packet."""
+        return {
+            "audience": "owner_only",
+            "assessments": [
+                item.model_dump(mode="json") for item in self.events
+            ],
+            "risks": [item.model_dump(mode="json") for item in self.grounds],
+            "review_note": self.review_note,
+        }
+
 
 def model_output(
     text: str,

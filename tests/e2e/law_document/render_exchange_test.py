@@ -30,8 +30,30 @@ class ExchangeTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 check_callouts(source, missing)
 
+    def test_named_citation_must_retain_its_page(self) -> None:
+        from tests.e2e.law_document.render_exchange import check_callouts
+
+        source = "Le courrier (||I|4|9||) confirme."
+        copy = "Le courrier (Pièce n° 4 : Lettre (extrait) (p. 9)) confirme."
+        check_callouts(source, copy)
+        for missing in ("pièce n° 4, p. 9", copy.replace("9", "8"), ""):
+            with self.assertRaises(ValueError):
+                check_callouts(source, missing)
+        with self.assertRaises(ValueError):
+            check_callouts(source + source, copy)
+
     def test_refuse_nonpublic_fields(self) -> None:
-        for extra in ("tenant_id", "actorId", "vault_name", "credential"):
+        for extra in (
+            "tenant_id",
+            "actorId",
+            "vault_name",
+            "credential",
+            "confidential_note",
+            "risks",
+            "opening",
+            "against",
+            "proof_reviews",
+        ):
             with self.subTest(extra=extra), self.assertRaises(ValueError):
                 public_fields(
                     json.dumps(
@@ -52,6 +74,7 @@ class ExchangeTests(unittest.TestCase):
             {"nature": "requete"},
             {"exhibits": "  "},
             {"body": "Renvoi||P|1|1"},
+            {"body": "Renvoi (||I|1|2||)."},
             {"facts": "1|Production."},
             {"facts": "0|Justificatif (||P|1|1||)."},
             {"facts": "0|[piece:3]"},

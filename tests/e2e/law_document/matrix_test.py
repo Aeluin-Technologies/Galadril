@@ -47,6 +47,7 @@ _REQUEST = {
 _MEMOIR = {
     **_REQUEST,
     "nature": "memoire",
+    "subject": "Production du croquis SUJET523",
     "number": "2677123",
     "brief": "complementaire",
     "brief_number": "4",
@@ -123,7 +124,16 @@ def trials() -> tuple[Trial, ...]:
     """Exercise literal GOL data separately from user-authored draft fragments."""
     return (
         Trial("letter", "none"),
-        Trial("rep", fields=_REQUEST),
+        Trial(
+            "rep",
+            fields={
+                **_REQUEST,
+                "body": _REQUEST["body"].replace(
+                    "Texte de contrôle.",
+                    "Texte de contrôle (||I|1|2||) puis la suite.",
+                ),
+            },
+        ),
         *(
             Trial(
                 procedure,
@@ -165,6 +175,7 @@ def trials() -> tuple[Trial, ...]:
             fields={
                 **_MEMOIR,
                 "brief": "replique",
+                "subject": "Observations sur les nouvelles pièces SUJET523",
                 "brief_number": "",
                 "facts": "0|La défense a été communiquée.",
                 "exhibits": "",
@@ -193,6 +204,7 @@ def trials() -> tuple[Trial, ...]:
                     "opponents": "ORGANISME167. ORGANISME168",
                     "quality": "défenderesse",
                     "brief": kind,
+                    "subject": "Réponse au grief de procédure SUJET523",
                     "brief_number": "",
                     "relief": "de rejeter la requête.",
                 },
@@ -208,6 +220,7 @@ def trials() -> tuple[Trial, ...]:
             fields={
                 **_MEMOIR,
                 "nature": "note-delibere",
+                "subject": "Précisions demandées à l’audience SUJET523",
                 "relief": "",
                 "brief": "",
                 "brief_number": "",
@@ -287,6 +300,39 @@ def _check_text(trial: Trial, pages: list[str]) -> None:
     ):
         raise ValueError("Incomplete or unresolved fixture")
     if trial.fields:
+        opening = trial.fields["nature"] == "requete"
+        if ("quai827" in text) != opening:
+            raise ValueError("Unexpected party address visibility")
+        subject = text.partition("faits et procédure")[0].partition("objet")[2]
+        purpose = normalized(trial.fields["subject"])
+        if (
+            not subject.lstrip(" :").startswith(purpose)
+            or text.count(purpose) != 1
+        ):
+            raise ValueError(f"Unexpected synthetic purpose {subject[:110]!r}")
+        if trial.name == "rep" and not re.search(
+            r"texte de contrôle \(pièce n\s*[oº°]\s*1\s*:\s*décision initiale \(p\.\s*2\)\) puis la suite",
+            text,
+        ):
+            raise ValueError(
+                f"Missing inline reference {text.partition('texte de contrôle')[2][:100]!r}"
+            )
+        prose = text.partition("faits et procédure")[2].partition(
+            "par ces motifs"
+        )[0]
+        numbering = re.findall(
+            r"\b([1-9]\d*)\.\s*(?:acte de test|notification|la défense a été communiquée|texte de contrôle|texte littéral)",
+            prose,
+        )
+        expected = (
+            ["1", "2", "3"]
+            if trial.name == "reply_without_new_evidence"
+            else ["1", "2", "3", "4"]
+        )
+        if numbering != expected:
+            raise ValueError(
+                f"Discontinuous paragraphs {numbering!r} in {prose[:225]!r}"
+            )
         for index, _ in enumerate(
             trial.fields["relief"].split("\n\n")
             if trial.fields["relief"]

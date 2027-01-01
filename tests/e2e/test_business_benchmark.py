@@ -339,7 +339,11 @@ class BenchmarkContracts(unittest.IsolatedAsyncioTestCase):
         bound = evidence_locators("Le rapport [p2:3].", {"D02": "Rapport"})
         self.assertEqual(bound, "Le rapport [piece:1:3].")
         verify_pages(bound, [{3}])
-        for bad in ("[p1:3]", "[p2:0]", "[piece:1:3]", "[p2:erreur]"):
+        named = evidence_locators("Le rapport [p2:3!].", {"D02": "Rapport"})
+        self.assertEqual(named, bound)
+        with self.assertRaises(ValueError):
+            verify_pages(named, [{2}])
+        for bad in ("[p2!]", "[p1:3]", "[p2:0]", "[piece:1:3]", "[p2:erreur]"):
             with self.assertRaises(ValueError):
                 evidence_locators(bad, {"D02": "Rapport"})
         with self.assertRaises(ValueError):
@@ -865,6 +869,8 @@ class BenchmarkContracts(unittest.IsolatedAsyncioTestCase):
             )
         for invalid_subject in (
             "Requête introductive d’instance",
+            "Permettre un nouvel examen avant la rentrée",
+            "Mémoire en défense – annulation du refus",
             "",
             None,
             "Annulation",

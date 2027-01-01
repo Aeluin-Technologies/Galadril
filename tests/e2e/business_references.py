@@ -568,12 +568,14 @@ def evidence_locators(
 
     def place(match: re.Match[str]) -> str:
         alias = f"D{int(match.group(1)):02}"
+        if match[3] and not match[2]:
+            raise ValueError("Missing page for named exhibit")
         if alias not in numbers:
             raise ValueError("Unfiled citation")
         return f"[piece:{numbers[alias]}{match.group(2) or ''}]"
 
     projected = re.sub(
-        r"\[p([1-9][0-9]{0,2})(:[1-9][0-9]{0,3})?\]", place, body
+        r"\[p([1-9][0-9]{0,2})(:[1-9][0-9]{0,3})?(!?)\]", place, body
     )
     if re.search(r"\[p(?![a-z])", projected):
         raise ValueError("Invalid exhibit locator")
@@ -605,7 +607,14 @@ def _filing_subject(value: object, act: str, relief: str) -> str:
         "annulation " + act.casefold(),
         *(line.strip(" ;.").casefold() for line in relief.splitlines()),
     }
-    if not normalized or normalized in excluded or len(title.splitlines()) != 1:
+    if (
+        not normalized
+        or normalized in excluded
+        or len(title.splitlines()) != 1
+        or not re.match(
+            r"^(?:(?:demande|recours) (?:d['’]|en ))?annulation\b", normalized
+        )
+    ):
         raise ValueError("Missing distinct filing purpose")
     return title
 
@@ -790,7 +799,7 @@ def authored_parts(proposal: dict[str, object]) -> AuthoredParts:
     """Preserve logical paragraphs before expanding display labels or renumbering exhibits."""
     narrative = _prose(proposal.get("narrative"), inline=True)
     if any(
-        not re.search(r"\[p[1-9]\d{0,2}:[1-9]\d{0,3}\]", line)
+        not re.search(r"\[p[1-9]\d{0,2}:[1-9]\d{0,3}!?\]", line)
         for line in narrative.splitlines()
         if line.strip()
     ):
