@@ -74,6 +74,7 @@ class MCPUnavailable(RuntimeError):
         super().__init__(message)
         self.kind = kind
         self.status = status
+        self.stage = "unconfirmed"
 
 
 def _http_cause(status: int) -> _Cause:
@@ -284,16 +285,39 @@ async def _provider(
         timeout=40,
         trust_env=False,
     ) as transport:
-        async with Client(
-            streamable_http_client(
-                endpoint,
-                http_client=transport,
-                terminate_on_close=False,
-                max_sse_event_size=_MAX_PROVIDER_RESPONSE_BYTES,
-            ),
-            read_timeout_seconds=40,
-        ) as client:
-            yield client
+        # MCP can collapse an HTTP denial into a protocol error during initialization.
+        # Keep only the last status in this single, short-lived delegated session.
+        denied: int | None = None
+
+        async def observe(response: httpx2.Response) -> None:
+            nonlocal denied
+            denied = (
+                response.status_code if response.status_code >= 400 else None
+            )
+
+        transport.event_hooks["response"].append(observe)
+        try:
+            async with Client(
+                streamable_http_client(
+                    endpoint,
+                    http_client=transport,
+                    terminate_on_close=False,
+                    max_sse_event_size=_MAX_PROVIDER_RESPONSE_BYTES,
+                ),
+                read_timeout_seconds=40,
+            ) as client:
+                yield client
+        except (MCPError, ExceptionGroup) as error:
+            if (
+                denied is not None
+                and _failure_info(error)[0] == _Cause.PROTOCOL
+            ):
+                raise MCPUnavailable(
+                    "MCP request rejected",
+                    kind=_http_cause(denied),
+                    status=denied,
+                ) from None
+            raise
 
 
 async def _call_provider(
@@ -612,6 +636,7 @@ async def _delegated_request[
             if (
                 isinstance(error, MCPUnavailable)
                 and reason == "provider_transport"
+                and error.status is None
             ):
                 reason = "provider_result"
             kind, status = _failure_info(error)
@@ -621,7 +646,10 @@ async def _delegated_request[
                 span.set_attribute("mcp.failure.http_status", status)
             span.set_status(trace.StatusCode.ERROR)
             if isinstance(error, MCPUnavailable):
+                error.stage = reason
                 raise
-            raise MCPUnavailable(
+            failure = MCPUnavailable(
                 "MCP transport unavailable", kind=kind, status=status
-            ) from None
+            )
+            failure.stage = reason
+            raise failure from None

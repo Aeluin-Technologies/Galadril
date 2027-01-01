@@ -281,12 +281,15 @@ class _Petition(_Review):
         if role != "redaction":
             if role == "synthese":
                 assert "Constat de procedure" in prompt
-                assert "Constat de jurisprudence" in prompt
+                assert "Constat de question" in prompt
             return json.dumps(
                 dict(
                     checked=["client", "autorite"]
                     if role == "procedure"
                     else ["refus"],
+                    questions={"power": "Pouvoir ?", "ground": "Légalité ?"}
+                    if role == "procedure"
+                    else {},
                     findings="Constat de " + role,
                     references=[],
                     gaps=["Pouvoir à vérifier"] if role == "procedure" else [],
@@ -312,12 +315,14 @@ class _Petition(_Review):
                     assessments=[
                         dict(
                             key="power",
+                            strength="insufficient",
                             change="initial",
                             use="internal",
                             reason="Justificatif absent",
                         ),
                         dict(
                             key="ground",
+                            strength="established",
                             change="initial",
                             use="support",
                             reason="Essai de projection",
@@ -335,7 +340,17 @@ class _Petition(_Review):
                 ),
                 advice=dict(
                     subject="Contrôle",
-                    paragraphs=[dict(points=["power"], text=_PRIVATE)],
+                    paragraphs=[
+                        dict(points=["power"], text=_PRIVATE, topic=topic)
+                        for topic in (
+                            "admissibility",
+                            "merits",
+                            "risks",
+                            "proof",
+                            "strategy",
+                            "actions",
+                        )
+                    ],
                     recommendation="Faire vérifier le pouvoir.",
                 ),
             )
@@ -436,13 +451,21 @@ async def _application(
     assert reviewer.roles == [
         "procedure",
         "faits",
-        "normes",
-        "jurisprudence",
+        "question",
+        "question",
         "objections",
         "synthese",
         "redaction",
     ]
-    assert result.unresolved == ("procedure", "jurisprudence")
+    assert result.unresolved == (
+        "procedure",
+        "discovery.power",
+        "jurisprudence.power",
+        "normes.power",
+        "discovery.ground",
+        "jurisprudence.ground",
+        "normes.ground",
+    )
     assert len(result.trace) == 7 and graph.spent.requests == 7
     assert not any(key.startswith("public_report:") for key in session.state)
     replay = session.resume(reviewer, release)
@@ -464,8 +487,27 @@ async def _application(
         events=(event,),
         exhibits=(exhibit,),
         unresolved=packet.unresolved,
+        challenged_acts=packet.acts,
+        research_questions=frozenset(dict(result.questions)),
         approved_support=frozenset({"ground"}),
     )
+    with pytest.raises(ValueError, match="Missing or repeated challenged act"):
+        await record_draft(
+            writer,
+            result.submission,
+            replace(dossier, challenged_acts=()),
+            served={},
+        )
+    with pytest.raises(ValueError, match="Unresolved research disposition"):
+        await record_draft(
+            writer,
+            result.submission,
+            replace(
+                dossier,
+                research_questions=dossier.research_questions | {"lost"},
+            ),
+            served={},
+        )
     with pytest.raises(ValueError, match="Unconsulted"):
         await record_draft(writer, result.submission, dossier, served={})
     confirmed = replace(dossier, consulted_pages=frozenset({page}))

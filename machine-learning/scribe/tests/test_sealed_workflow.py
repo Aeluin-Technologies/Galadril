@@ -194,6 +194,10 @@ class SealedWorkflowTest(unittest.IsolatedAsyncioTestCase):
             web_enabled=True,
             web_budget=WebSearchBudget(8),
         )
+
+        class Workflow(WorkflowToolset):
+            library_tasks = frozenset({"question"})
+
         executor = WorkflowExecutor(
             parent=parent,
             release=release,
@@ -222,7 +226,7 @@ class SealedWorkflowTest(unittest.IsolatedAsyncioTestCase):
                 web_search=web_search,
                 attachments=self.attachments,
             ),
-            workflow=WorkflowToolset(
+            workflow=Workflow(
                 instructions="PRIVATE_DIRECTORY",
                 skill_ids=tuple(item.capability.id for item in self.skills),
                 research_factory=lambda: MediatedToolset(tools=[parent_only]),
@@ -242,6 +246,21 @@ class SealedWorkflowTest(unittest.IsolatedAsyncioTestCase):
         return TaskGraph(
             executor, self._store, RunUsage(), UsageLimits(request_limit=64)
         )
+
+    async def test_question_library_is_opt_in_and_never_implicit(self) -> None:
+        for index, (enabled, role) in enumerate(
+            ((False, "question"), (True, "other"), (True, "question"))
+        ):
+            await self._graph(library_enabled=enabled).run(
+                TaskSpec(
+                    id=f"task{index}",
+                    role=role,
+                    skill_ids=("fixture.skill.research",),
+                )
+            )
+        base, other, owner = self.agent.calls
+        self.assertEqual(len(base.toolsets), len(other.toolsets))
+        self.assertEqual(len(owner.toolsets), len(base.toolsets) + 1)
 
     async def test_closed_research_rechecks_every_artifact_before_reuse(
         self,

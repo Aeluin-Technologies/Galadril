@@ -129,6 +129,53 @@ class FailureTraces(unittest.IsolatedAsyncioTestCase):
             ),
         )
 
+    async def test_http_denial_survives_mcp_session_initialization(
+        self,
+    ) -> None:
+        def grant(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                200, json={"token": "a" * 64, "expires_in": 60}
+            )
+
+        def denied(request: httpx2.Request) -> httpx2.Response:
+            return httpx2.Response(401, text="PRIVATE body")
+
+        constructor = httpx2.AsyncClient
+
+        def local(
+            *, headers: dict[str, str], timeout: float, trust_env: bool
+        ) -> httpx2.AsyncClient:
+            return constructor(
+                transport=httpx2.MockTransport(denied),
+                headers=headers,
+                timeout=timeout,
+                trust_env=trust_env,
+            )
+
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(grant)
+        ) as http:
+            with (
+                patch(
+                    "galadril_mcp_core.client.httpx2.AsyncClient",
+                    side_effect=local,
+                ),
+                self.assertRaises(MCPUnavailable) as failure,
+            ):
+                await delegated_call(
+                    http,
+                    "http://gateway/PRIVATE",
+                    "PRIVATE parent",
+                    capability_id="example.mcp.read",
+                    resource="https://mcp.example/PRIVATE",
+                    endpoint="http://provider/PRIVATE",
+                    tool="search",
+                    arguments={"query": "PRIVATE facts"},
+                )
+            self.assertEqual(failure.exception.status, 401)
+            self.assertEqual(failure.exception.kind, "authentication")
+            self.assertNotIn("PRIVATE", str(failure.exception))
+
     async def test_result_rejection_has_no_invented_http_status(self) -> None:
         await self.check_failure(
             "provider_result", "unconfirmed", failure=MCPUnavailable("PRIVATE")

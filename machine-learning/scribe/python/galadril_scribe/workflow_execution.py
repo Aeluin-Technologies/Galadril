@@ -360,6 +360,15 @@ class TaskScope:
             inputs
         )
 
+    def _allows_library(self, spec: TaskSpec) -> bool:
+        """Require request-level library access and explicit registration for this task kind."""
+        roles = (
+            self.workflow.library_workers
+            if spec.question is not None
+            else self.workflow.library_tasks
+        )
+        return self.request.library_enabled and spec.role in roles
+
     def checkpoint_scope(
         self, spec: TaskSpec, inputs: tuple[TaskResult, ...]
     ) -> str:
@@ -387,6 +396,14 @@ class TaskScope:
             request.execution_context,
             request.tool_ids,
             request.library_enabled,
+            *(
+                (
+                    self._allows_library(spec),
+                    spec.role in self.workflow.research_workers,
+                )
+                if spec.question is not None or self._allows_library(spec)
+                else ()
+            ),
             request.web_search,
             mission,
             tuple(
@@ -517,11 +534,7 @@ class WorkflowExecutor(TaskScope):
         tools.append(self.base_tools)
         if spec.question is None or spec.role in self.workflow.research_workers:
             tools.append(self.workflow.research_factory())
-        if (
-            spec.question
-            and self.library_tools
-            and spec.role in self.workflow.library_workers
-        ):
+        if self.library_tools is not None and self._allows_library(spec):
             tools.append(self.library_tools)
         return tools
 
