@@ -252,6 +252,27 @@ class BenchmarkContracts(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ValueError):
                 verify_timeline(mutation, search, [event])
 
+    def test_attachment_discovery_uses_the_question_window(self) -> None:
+        from business_retrieval import select_passages
+        from galadril_plugins.contentieux_administratif.litigation.inquiry import (
+            attachment_leads,
+        )
+
+        questions = tuple(f"topic{i}" for i in range(12))
+        known = {f"prior-{q}-{n}": [q] for q in questions for n in range(2)}
+        files = {**known, "new": ["topic0 observations"]}
+        initial = select_passages(files, "", supplemental=questions)
+        self.assertEqual(set(initial), set(known))
+        leads = select_passages(
+            files,
+            "",
+            supplemental=questions,
+            select_followup=lambda queues: attachment_leads(
+                queues, frozenset(known)
+            ),
+        )
+        self.assertEqual(leads, {"new": ["topic0 observations"]})
+
     def test_followup_selection_spends_slots_on_new_spans(self) -> None:
         from functools import partial
 

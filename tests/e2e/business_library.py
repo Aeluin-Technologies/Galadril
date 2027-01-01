@@ -24,6 +24,7 @@ from evidence_budget import EvidenceBudget
 from galadril_plugin_sdk.instances import Instance
 from galadril_plugins.contentieux_administratif.litigation.inquiry import (
     PassageKey,
+    attachment_leads,
     complementary_passages,
     passage_key,
 )
@@ -148,8 +149,11 @@ async def ingest(
             },
             "",
             supplemental=supplemental,
+            select_followup=lambda queues: attachment_leads(
+                queues, frozenset(files)
+            ),
         )
-        # Reusing a projection must never expand the set of parent messages.
+        # A document hit is a lead. Charge the parent before any disclosure.
         owners: dict[str, str] = {}
         for key, row in index.messages.items():
             for digest in row.digests:
