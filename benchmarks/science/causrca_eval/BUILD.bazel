@@ -541,6 +541,7 @@ py_test(
         "//benchmarks/science/pilot:triage_expert",
     ],
     exec_properties = {
+        "test.EstimatedMemory": "6GB",
         "test.container-image": LINUX_IMAGE,
         "test.network": "off",
         "test.workload-isolation-type": "firecracker",
