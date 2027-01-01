@@ -19,6 +19,39 @@ def sample(uid: int) -> bytes:
 
 
 class BenchmarkContracts(unittest.IsolatedAsyncioTestCase):
+    def test_persistence_failure_preserves_only_private_citation_checks(
+        self,
+    ) -> None:
+        import json
+
+        from business_submission import preserve_citation_checks
+
+        with TemporaryDirectory() as location:
+            output = Path(location)
+            path = output / "incomplete-citations.json"
+            review: dict[str, object] = {
+                "grounds": "private",
+                "authority_follow_up": {"q1": ["not_proposed"]},
+                "drafting_consultations": [],
+                "available_to_writer": ["LEGIARTI000000000001"],
+                "used_in_discussion": [],
+            }
+            with preserve_citation_checks(output, review):
+                pass
+            self.assertFalse(path.exists())
+            with self.assertRaisesRegex(ValueError, "unit failure"):
+                with preserve_citation_checks(output, review):
+                    raise ValueError("unit failure")
+            self.assertEqual(list(output.iterdir()), [path])
+            expected = {
+                "complete": False,
+                "stage": "persistence",
+                **{k: v for k, v in review.items() if k != "grounds"},
+            }
+            self.assertEqual(
+                path.read_text(), json.dumps(expected, indent=2) + "\n"
+            )
+
     def test_late_versions_do_not_extend_the_writing_directory(self) -> None:
         from business_references import consultation_delta
 

@@ -2,6 +2,8 @@
 
 import json
 import re
+from collections.abc import Generator, Mapping
+from contextlib import contextmanager
 from datetime import date
 from pathlib import Path
 from typing import Annotated, Literal, Self
@@ -306,3 +308,31 @@ def write_artifact(path: Path, payload: object) -> None:
     with path.open("x", encoding="utf-8") as file:
         json.dump(payload, file, ensure_ascii=False, indent=2)
         file.write("\n")
+
+
+@contextmanager
+def preserve_citation_checks(
+    output: Path, review: Mapping[str, object]
+) -> Generator[None]:
+    """Keep the private citation trace on a failed write without creating a completion receipt."""
+    try:
+        yield
+    except Exception as failure:
+        checks = {
+            key: review[key]
+            for key in (
+                "authority_follow_up",
+                "drafting_consultations",
+                "available_to_writer",
+                "used_in_discussion",
+            )
+            if key in review
+        }
+        try:
+            write_artifact(
+                output / "incomplete-citations.json",
+                {"complete": False, "stage": "persistence", **checks},
+            )
+        except (OSError, ValueError, TypeError):
+            failure.add_note("Incomplete citation checks could not be saved")
+        raise

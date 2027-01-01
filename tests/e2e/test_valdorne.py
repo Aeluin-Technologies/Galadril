@@ -51,6 +51,7 @@ from business_submission import (
     Owner,
     close_trial,
     model_output,
+    preserve_citation_checks,
     trial_numbers,
     write_artifact,
 )
@@ -921,7 +922,7 @@ async def exercise(
     receipt["owner_review_sha256"] = hashlib.sha256(
         (output / "confidential-review.json").read_bytes()
     ).hexdigest()
-    receipt["review"] = {
+    citation_review: dict[str, object] = {
         **review,
         "consulted_versions": sorted(row.identifier for row in catalog),
         "drafting_consultations": late,
@@ -951,6 +952,7 @@ async def exercise(
         ],
         "human_review_required": True,
     }
+    receipt["review"] = citation_review
     mark("submission validated")
     results = await compare(
         session.gateway,
@@ -960,29 +962,30 @@ async def exercise(
         inputs.mission,
     )
     mark("lexical baseline complete")
-    saved = await persist(
-        law,
-        answer,
-        library,
-        day,
-        research=prepared,
-        review=review,
-        proposal=proposal,
-        page_counts={
-            item.digest: max(
-                (
-                    part.page
-                    for part in documents.units[item.digest]
-                    if part.page is not None
-                ),
-                default=0,
-            )
-            for item in answer.exhibits
-        },
-        observed=observed | final_observed,
-        opened=opened,
-        signature_city="Valdorne",
-    )
+    with preserve_citation_checks(output, citation_review):
+        saved = await persist(
+            law,
+            answer,
+            library,
+            day,
+            research=prepared,
+            review=review,
+            proposal=proposal,
+            page_counts={
+                item.digest: max(
+                    (
+                        part.page
+                        for part in documents.units[item.digest]
+                        if part.page is not None
+                    ),
+                    default=0,
+                )
+                for item in answer.exhibits
+            },
+            observed=observed | final_observed,
+            opened=opened,
+            signature_city="Valdorne",
+        )
     receipt["ground_positions"] = list(saved.position_ids)
     write_artifact(
         output / "instances.json",
