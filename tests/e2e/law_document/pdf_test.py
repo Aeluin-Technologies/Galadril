@@ -29,6 +29,7 @@ def render(
     *,
     pleading: dict[str, str] | None = None,
     profile: bool = False,
+    library_copy: bool = False,
     source: str | None = None,
 ) -> bytes:
     """Stage only public assets and drop to the dedicated production UID."""
@@ -48,6 +49,10 @@ def render(
     elif os.getuid() != 1000:
         raise RuntimeError("The native compiler requires UID 1000")
     key = "dossier.json" if pleading is None else "pleadings.json"
+    if library_copy:
+        if profile or pleading is None:
+            raise ValueError("A library copy requires a structured pleading")
+        key = "pleadings_copy.json"
     if profile:
         key = "recoursadmin.json"
         if pleading is not None:
@@ -73,6 +78,18 @@ def render(
     if result.returncode or not result.stdout.startswith(b"%PDF-"):
         raise RuntimeError("The isolated document compilation failed")
     return result.stdout
+
+
+def court_copy_text(content: bytes) -> str:
+    """Extract the public text of the locally compiled synthetic filing in page order."""
+    document = pdfium.PdfDocument(content)
+    try:
+        return " ".join(
+            " ".join(document[index].get_textpage().get_text_range().split())
+            for index in range(len(document))
+        )
+    finally:
+        document.close()
 
 
 def verify(content: bytes) -> None:
@@ -119,6 +136,7 @@ def compile_pleading(
             Path(directory),
             *(Path(path).resolve() for path in resources),
             pleading=variables,
+            library_copy=True,
         )
     inspect_pleading(content, output, variables)
 

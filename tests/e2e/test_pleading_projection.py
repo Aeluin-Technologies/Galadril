@@ -13,7 +13,7 @@ from uuid import UUID, uuid4
 import httpx
 import pytest
 from assertions import eventually, require_json_object, require_mapping
-from authentication import login_user
+from authentication import authenticated_token, login_user
 from business_library import Library, require_rejection, working_rows
 from business_persistence import OpenCase, Saved, Writer, open_case, persist
 from business_references import MandateItem, review_decisions
@@ -27,6 +27,8 @@ from clients import (
 from evidence_budget import EvidenceBudget
 from galadril_plugin_sdk.scribe import Question, TaskResult, TaskSpec
 from galadril_plugins.contentieux_administratif.litigation.calendar import (
+    Act,
+    JudgmentSections,
     Kind,
     Notice,
 )
@@ -36,6 +38,7 @@ from galadril_plugins.contentieux_administratif.litigation.incidents import (
     Decision,
     Finding,
     InstructionPlan,
+    JudgmentReview,
     Revision,
 )
 from galadril_plugins.contentieux_administratif.litigation.inquiry import (
@@ -67,7 +70,7 @@ from official_applications import ApplicationSession, install, official_catalog
 from pengolo import GenerationFailure, completed_pengolo_generation
 from pengolo_library import execute_pengolo_object_mutation, upload_pengolo_file
 
-from tests.e2e.law_document.pdf_test import compile_pleading
+from tests.e2e.law_document.pdf_test import compile_pleading, court_copy_text
 
 
 async def _sources(session: GatewayScenario) -> Library:
@@ -394,12 +397,35 @@ class _ReviewControl:
     """Supply fixed private assessments to exercise the real GOL transport only."""
 
     def __init__(self) -> None:
+        self.lodged = ""
         self.roles: list[str] = []
         self.results: dict[str, TaskResult] = {}
         self.waiting: dict[str, float] = {}
 
     async def run(self, spec: TaskSpec) -> TaskResult:
         self.roles.append(spec.role)
+        audit = None
+        if self.lodged:
+            if spec.role == "suivi-instance":
+                assert (
+                    '"déposé":['
+                    + json.dumps(self.lodged, ensure_ascii=False)
+                    + "]"
+                    in spec.prompt
+                )
+                assert '"revue_provisoire_obligatoire":false' in spec.prompt
+                assert "Contrôle humain" not in spec.prompt
+            audit = JudgmentReview(
+                visas="Requête visée",
+                reasons="Motifs à examiner",
+                operative_part="Rejet",
+                relief="Vérifier toutes les demandes",
+                operative_grounds="Vérifier chaque moyen",
+                branches_and_arguments="Distinguer arguments et branches",
+                procedural_objections="Vérifier les communications",
+                merits="À apprécier",
+                response_to_appeal="Préserver les droits",
+            )
         response = {
             "suivi-instance": Finding(
                 status="potential",
@@ -410,13 +436,18 @@ class _ReviewControl:
                 benefit="Réponse possible",
                 risk="Omission",
                 action="Vérifier la pièce",
+                judgment=audit,
             ),
             "coordination": Decision(
                 strategy="Relecture",
                 alerts=(
-                    Alert(role="procedure", message="Examiner le registre"),
+                    Alert(
+                        role="appel" if audit else "procedure",
+                        message="Examiner le registre",
+                    ),
                 ),
             ),
+            "appel": Acknowledgment(impact="Vérifier les voies de recours"),
             "procedure": Acknowledgment(impact="Contrôler la production"),
         }[spec.role]
         result = TaskResult(id=spec.id, content=response.model_dump_json())
@@ -438,7 +469,9 @@ class _ReviewControl:
         raise AssertionError("Unexpected delegation")
 
 
-async def _procedural_acts(app: ApplicationSession, opened: OpenCase) -> None:
+async def _procedural_acts(
+    app: ApplicationSession, opened: OpenCase, project: str, pdf: Path
+) -> None:
     """Round-trip the procedural facts and distinguish the opinion from the judgment."""
     scope = CabinetScope(
         case=opened.case.instance_id,
@@ -460,6 +493,55 @@ async def _procedural_acts(app: ApplicationSession, opened: OpenCase) -> None:
     await writer.link(
         "ProceedingDecisions", source=opened.proceeding, target=judgment
     )
+    content = await asyncio.to_thread(pdf.read_bytes)
+    lodged = await asyncio.to_thread(court_copy_text, content)
+    assert "Refus du 4 mars 2026" in lodged
+    record = await upload_pengolo_file(
+        app.scenario.gateway,
+        content=content,
+        name="requete.pdf",
+        mime="application/pdf",
+        project=project,
+    )
+    assert record.get("projectId") == project
+    identifier = string(record, "id")
+    download = await execute_pengolo_object_mutation(
+        app.scenario.gateway, "pengoloDownload", {"id": identifier}
+    )
+    path = string(download, "url")
+    assert path == f"/pengolo/files/{identifier}"
+    async with httpx.AsyncClient(
+        base_url="https://127.0.0.1:18080",
+        verify=gateway_tls_context(),
+        timeout=30,
+        trust_env=False,
+    ) as client:
+        loaded = await client.get(
+            path,
+            headers={
+                "authorization": "Bearer " + authenticated_token(UPLOADER_ID)
+            },
+        )
+        assert loaded.status_code == 200 and loaded.content == content
+    print("E2E stage: exact passive PDF recovered from library", flush=True)
+    copy = await writer.entity(
+        "Filing",
+        title="Copie témoin",
+        kind="requete",
+        revision_number="1",
+        documents=(identifier,),
+    )
+    await writer.link(
+        "CaseFilings",
+        source=opened.case,
+        proceeding=opened.proceeding,
+        target=copy,
+    )
+    sections = JudgmentSections(
+        visas="Vu la requête.",
+        reasons="Motif du jugement témoin.",
+        disposition="Article 1er. Rejet.",
+    )
     entries = (
         Notice(
             kind=Kind.INQUIRY,
@@ -468,6 +550,12 @@ async def _procedural_acts(app: ApplicationSession, opened: OpenCase) -> None:
             due=listed,
             measures=("production",),
             items=("Registre",),
+        ),
+        Notice(
+            kind=Kind.FILING,
+            at=base,
+            available=base,
+            court_copy=copy.instance_id,
         ),
         Notice(kind=Kind.SUMMONS, at=base, available=base, hearing=listed),
         Notice(
@@ -497,11 +585,29 @@ async def _procedural_acts(app: ApplicationSession, opened: OpenCase) -> None:
             at=now,
             available=now,
             decision=judgment.instance_id,
+            judgment_sections=sections,
         ),
     )
+    graph = _ReviewControl()
+    cabinet = tools()
+    identifiers: tuple[str, ...] = ()
+    submitted: tuple[str, ...] = ()
+    history: tuple[Act, ...] = ()
     for entry in entries:
+        projection = "Acte vérifié"
+        if entry.kind == Kind.FILING:
+            projection = lodged
+        if entry.kind == Kind.JUDGMENT:
+            projection = (
+                "Vu la requête. Motif du jugement témoin. Article 1er. Rejet."
+            )
+            graph.lodged = lodged
         item = Incoming(
-            reference=entry.kind.value, notice=entry, projection="Acte vérifié"
+            reference=entry.kind.value,
+            notice=entry,
+            projection=projection,
+            history=history,
+            submitted=submitted if entry.kind == Kind.JUDGMENT else (),
         )
         receipt = await admit(app.store, writer, scope, item, now)
         saved = await app.store.get(receipt.act.event)
@@ -517,8 +623,8 @@ async def _procedural_acts(app: ApplicationSession, opened: OpenCase) -> None:
                 projection="Le registre a été produit.",
                 notice=Notice(
                     kind=Kind.RESPONSE,
-                    at=listed,
-                    available=listed,
+                    at=base,
+                    available=base,
                     measures=("production",),
                     items=("Registre",),
                     request=receipt.act.event,
@@ -529,8 +635,6 @@ async def _procedural_acts(app: ApplicationSession, opened: OpenCase) -> None:
             reply = await admit(app.store, writer, scope, response, now)
             assert await admit(app.store, writer, scope, response, now) == reply
             assert await admit(app.store, writer, scope, item, now) == receipt
-            graph = _ReviewControl()
-            cabinet = tools()
             order = await cabinet.accept(
                 graph, app.store, writer, scope, item, now
             )
@@ -567,8 +671,42 @@ async def _procedural_acts(app: ApplicationSession, opened: OpenCase) -> None:
                 "E2E stage: private calendar resumed and truncated prefix rejected",
                 flush=True,
             )
+            history = (receipt.act, reply.act)
             print("E2E stage: request and response reread", flush=True)
+        else:
+            if entry.kind == Kind.JUDGMENT:
+                before = graph.roles.copy()
+                with pytest.raises(ValueError, match="submitted record"):
+                    await cabinet.accept(
+                        graph,
+                        app.store,
+                        writer,
+                        scope,
+                        replace(item, submitted=()),
+                        now,
+                    )
+                assert graph.roles == before
+            review = await cabinet.accept(
+                graph, app.store, writer, scope, item, now
+            )
+            if entry.kind == Kind.FILING:
+                submitted = (review.instance_id,)
+            identifiers += (review.instance_id,)
+            history += (receipt.act,)
         print(f"E2E stage: reread {entry.kind.value}", flush=True)
+    restored = await cabinet.restore_history(app.store, scope, identifiers, now)
+    assert restored == history
+    assert restored[-1].decision_revision == judgment.revision
+    assert restored[-1].judgment_sections == sections
+    assert graph.roles == [
+        "suivi-instance",
+        "coordination",
+        "procedure",
+    ] * 8 + ["suivi-instance", "coordination", "appel"]
+    print(
+        "E2E stage: court PDF and decision reviewed across nine receipts",
+        flush=True,
+    )
     assert (await app.store.get(judgment.instance_id)).body.fields[
         "disposition"
     ] == "Article 1er. Rejet."
@@ -828,7 +966,9 @@ async def _exercise() -> None:
         assert (output / "requete.pdf").is_file()
         assert len(list(output.glob("page-*.png"))) >= 2
         assert not (output / "journey.json").exists()
-        await _procedural_acts(app, opened)
+        await _procedural_acts(
+            app, opened, library.project, output / "requete.pdf"
+        )
         await _motion(app, opened, output / "motion")
 
 
