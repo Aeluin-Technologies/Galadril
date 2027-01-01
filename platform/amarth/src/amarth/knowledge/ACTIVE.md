@@ -147,3 +147,15 @@ the realized number of seats in a subset of that same admitted roster.
 uses this distribution to isolate subsystem mix from individual review
 value. All outcome-informed bounds stay in the private benchmark grader.
 Neither subsystem labels nor observed gains enter the host decision.
+
+## Last-state support audit
+
+For an unfiltered recency ranking, [chronology](chronology.py) checks
+whether later publications mask a strict predecessor in the same admitted
+event history. A masked channel justifies checking candidate completeness.
+It does not establish a fault, an onset time or a positive expected
+value of reranking. Preserve the initial ranking and treat both readings
+as one source. Invalidate the pair on a revised prefix or loss of access.
+[The paired industrial replay](../../../../../benchmarks/science/causrca_eval/CLOCK_RESULTS.md)
+recovered one joint diagnosis with the graph and also exposed two
+first-lead regressions without it. Keep this policy offline.
