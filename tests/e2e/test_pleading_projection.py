@@ -726,7 +726,29 @@ async def _procedural_acts(
                         replace(item, submitted=()),
                         now,
                     )
+                for revision in (None, copy.revision + 1):
+                    stale = tuple(
+                        event.model_copy(
+                            update={"court_copy_revision": revision}
+                        )
+                        if event.court_copy
+                        else event
+                        for event in history
+                    )
+                    with pytest.raises(ValueError, match="court copy"):
+                        await cabinet.on_receipt(
+                            graph,
+                            app.store,
+                            writer,
+                            scope,
+                            replace(receipt, history=stale),
+                            now,
+                        )
                 assert graph.roles == before
+                print(
+                    "E2E stage: unpinned and mismatched filing revisions rejected",
+                    flush=True,
+                )
             review = await cabinet.accept(
                 graph, app.store, writer, scope, item, now
             )
@@ -737,6 +759,11 @@ async def _procedural_acts(
         print(f"E2E stage: reread {entry.kind.value}", flush=True)
     restored = await cabinet.restore_history(app.store, scope, identifiers, now)
     assert restored == history
+    assert [
+        (act.court_copy, act.court_copy_revision)
+        for act in restored
+        if act.court_copy
+    ] == [(copy.instance_id, copy.revision)]
     assert restored[-1].decision_revision == judgment.revision
     assert restored[-1].judgment_sections == sections
     assert graph.roles == [
