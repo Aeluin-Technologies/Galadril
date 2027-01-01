@@ -252,6 +252,42 @@ class BenchmarkContracts(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ValueError):
                 verify_timeline(mutation, search, [event])
 
+    def test_followup_selection_spends_slots_on_new_spans(self) -> None:
+        from functools import partial
+
+        from business_retrieval import select_passages
+        from galadril_plugins.contentieux_administratif.litigation.inquiry import (
+            complementary_passages,
+            passage_key,
+        )
+
+        files = {f"file{i}": ["notice"] for i in range(24)}
+        files["file0"].append("notice signed supplement")
+        files["new"] = ["notice sent and received"]
+        prior = frozenset(passage_key(k, "notice") for k in files if k != "new")
+        select = partial(complementary_passages, projected=prior)
+        followup = select_passages(
+            files, "", supplemental=("notice",), select_followup=select
+        )
+        self.assertEqual(
+            followup,
+            {
+                "file0": ["notice signed supplement"],
+                "new": ["notice sent and received"],
+            },
+        )
+        first = select_passages(files, "notice")
+        self.assertEqual(len(first), 12)
+        with self.assertRaises(ValueError):
+            select_passages(
+                files,
+                "notice",
+                supplemental=("notice",),
+                select_followup=select,
+            )
+        with self.assertRaises(ValueError):
+            select_passages(files, "", select_followup=select)
+
     def test_supplementary_queries_preserve_primary_and_find_distinct_records(
         self,
     ) -> None:
@@ -1182,6 +1218,21 @@ class BenchmarkContracts(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(result.passed)
         with self.assertRaises(ValueError):
             score(("m", "m"), {"m"}, set())
+
+    def test_followup_balances_workers_and_preserves_large_batch_limits(
+        self,
+    ) -> None:
+        from business_documents import projection_batches
+
+        # A greedy 24 KiB split leaves the second worker just the tail.
+        rows = [bytes([letter]) * 3000 for letter in range(65, 75)]
+        batches = projection_batches(rows, followup=True)
+        self.assertEqual(batches, (b"\n".join(rows[:5]), b"\n".join(rows[5:])))
+        larger = rows * 2
+        batches = projection_batches(larger, followup=True)
+        self.assertEqual(len(batches), 3)
+        self.assertEqual(b"\n".join(batches), b"\n".join(larger))
+        self.assertTrue(all(len(item) <= 24576 for item in batches))
 
     def test_parallel_batches_balance_whole_records_without_losing_receipts(
         self,

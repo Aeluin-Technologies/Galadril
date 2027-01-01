@@ -22,6 +22,11 @@ from business_retrieval import (
 from clients import GatewayClient, GraphQLOperationError
 from evidence_budget import EvidenceBudget
 from galadril_plugin_sdk.instances import Instance
+from galadril_plugins.contentieux_administratif.litigation.inquiry import (
+    PassageKey,
+    complementary_passages,
+    passage_key,
+)
 from galadril_plugins.contentieux_administratif.litigation.reads import (
     ordered_map,
 )
@@ -58,6 +63,10 @@ class Library:
 
     page_receipts: dict[str, tuple[str, int]] = field(
         default_factory=dict, repr=False
+    )
+
+    projected_spans: frozenset[PassageKey] = field(
+        default_factory=frozenset, repr=False
     )
 
     def delivered(self, observed: set[str]) -> set[str]:
@@ -104,6 +113,7 @@ async def ingest(
         previous.trial != trial
         or previous.project != project
         or previous.writing_project != legal_project
+        or not previous.private_files
         or not supplemental
     ):
         raise ValueError("Changed search scope or missing follow-up")
@@ -139,6 +149,7 @@ async def ingest(
             "",
             supplemental=supplemental,
         )
+        # Reusing a projection must never expand the set of parent messages.
         owners: dict[str, str] = {}
         for key, row in index.messages.items():
             for digest in row.digests:
@@ -247,6 +258,7 @@ async def ingest(
     mail.update(await ordered_map(tuple(messages), send_message))
     if not mail:
         raise ValueError("No matching mail")
+    existing = previous.projected_spans if previous else frozenset[PassageKey]()
     selected = select_passages(
         {
             key: [unit.text for unit in index.documents.units[key]]
@@ -254,6 +266,11 @@ async def ingest(
         },
         "" if previous else mission,
         supplemental=supplemental,
+        select_followup=(
+            (lambda queues: complementary_passages(queues, existing))
+            if previous
+            else None
+        ),
     )
     receipts = previous.receipts.copy() if previous else {}
     if previous:
@@ -315,11 +332,15 @@ async def ingest(
                         ensure_ascii=False,
                     ).encode()
                 )
+    spans_indexed: set[PassageKey] = (
+        set(previous.projected_spans) if previous else set()
+    )
     for key, spans in selected.items():
         # A later search can select an attachment after its parent was indexed.
         # Link from the new passage without rewriting the earlier mail or its receipt.
         parents = attachment_parents(admitted, permitted, key)
         for text in spans:
+            spans_indexed.add(passage_key(key, text))
             page_matches = {
                 part.page
                 for part in index.documents.units[key]
@@ -350,11 +371,7 @@ async def ingest(
         name = hashlib.sha256(batch).hexdigest() + ".txt"
         return await put(name, batch, "text/plain", scope=legal_project)
 
-    batches = (
-        tuple(private_batches(projections, target=24576))
-        if previous
-        else projection_batches(projections)
-    )
+    batches = projection_batches(projections, followup=previous is not None)
     # Finish indexing the originals before publishing any derived batch.
     # This also lets the two index slots admit adjacent private batches together.
     # Recheck both scopes below in case access changes during projection.
@@ -371,6 +388,10 @@ async def ingest(
         f"E2E stage: {len(mail)} mail, {len(files)} originals, {len(projected)} private batches",
         flush=True,
     )
+    if previous:
+        if not projected.isdisjoint(previous.private_files):
+            raise ValueError("Replaced a prior private batch receipt")
+        projected.update(previous.private_files)
     async with asyncio.TaskGroup() as tasks:
         for scope, identifiers, private in (
             (project, set(mail) | set(files.values()), False),
@@ -396,15 +417,16 @@ async def ingest(
         permitted,
         tuple(inputs),
         tuple(selected),
-        len(projected) + (previous.projection_count if previous else 0),
+        len(projected),
         {key: titles[key] for key in selected},
         receipts,
         legal_project,
         previous.initial if previous else admitted,
         titles,
         trial,
-        frozenset(projected).union(previous.private_files if previous else ()),
+        frozenset(projected),
         page_receipts,
+        frozenset(spans_indexed),
     )
 
 

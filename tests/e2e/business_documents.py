@@ -36,15 +36,19 @@ def private_batches(
         yield bytes(pending)
 
 
-def projection_batches(rows: list[bytes]) -> tuple[bytes, ...]:
+def projection_batches(
+    rows: list[bytes], *, followup: bool = False
+) -> tuple[bytes, ...]:
     """Balance two isolated workers at a record boundary, preserving receipt order.
 
     Fall back to the original streaming layout when a pair would exceed the
-    existing 24 KiB projection target or the input already fits one batch.
+    existing 24 KiB projection target or the input fits in 16 KiB. Preserve
+    the original streaming limit for the initial and supplemental passes.
     """
+    fallback = 24576 if followup else 16384
     total = sum(map(len, rows)) + len(rows) - 1
     if len(rows) < 2 or not 16384 < total <= 2 * 24576 + 1:
-        return tuple(private_batches(rows))
+        return tuple(private_batches(rows, target=fallback))
 
     prefix = -1
     best = total
@@ -55,7 +59,7 @@ def projection_batches(rows: list[bytes]) -> tuple[bytes, ...]:
         if largest < best:
             best, split = largest, index
     if not split or best > 24576:
-        return tuple(private_batches(rows))
+        return tuple(private_batches(rows, target=fallback))
     return tuple(private_batches(rows[:split], target=best)) + tuple(
         private_batches(rows[split:], target=best)
     )

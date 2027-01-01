@@ -47,6 +47,7 @@ py_test(
         ":business_retrieval",
         ":retrieval_benchmark",
         "//machine-learning/scribe/python/galadril_scribe",
+        "//tests/compatibility:contentieux_administratif",
         "//tests/compatibility:utils",
         "//tests/compatibility:mail_fixture",
     ],

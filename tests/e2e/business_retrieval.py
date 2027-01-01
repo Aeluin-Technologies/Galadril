@@ -3,7 +3,7 @@
 import hashlib
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 
 from business_documents import DocumentIndex
@@ -132,8 +132,14 @@ def select_passages(
     query: str,
     *,
     supplemental: tuple[str, ...] = (),
+    select_followup: Callable[
+        [Sequence[Iterable[tuple[str, str]]]], dict[str, list[str]]
+    ]
+    | None = None,
 ) -> dict[str, list[str]]:
-    """Keep the leading twelve, then interleave independent questions within a second twelve."""
+    """Freeze initial ranking. Only a reauthorized follow-up skips existing passages."""
+    if select_followup is not None and (query or not supplemental):
+        raise ValueError("Expected supplemental questions only")
     candidates: dict[str, tuple[str, str]] = {}
     for digest, parts in units.items():
         for text in parts:
@@ -156,6 +162,10 @@ def select_passages(
     queues = [
         bm25_rank(texts, lexical_query(question)) for question in supplemental
     ]
+    if select_followup is not None:
+        return select_followup(
+            [map(candidates.__getitem__, queue) for queue in queues]
+        )
     for depth in range(max(map(len, queues), default=0)):
         for queue in queues:
             if depth >= len(queue):
