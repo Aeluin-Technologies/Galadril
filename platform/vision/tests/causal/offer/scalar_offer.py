@@ -1,21 +1,29 @@
-"""Private Vision scalar selection witness for one fresh adjusted study.
+"""Private Vision scalar selection witness for an adjusted study.
 
 The caller owns the admitted window. Its scalar roster is the source here,
-not an upstream object or a signed ledger. The archive is the exact Vision
-report, not a provider replay archive. No receipt, role or admission follows.
+not an upstream object or a signed ledger. A replay repeats the current native
+providers and retains the original Vision bytes. No receipt, role, admission
+or independent causal corroboration follows.
 """
 
 import json
 import struct
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import timedelta
+from fractions import Fraction
 from hashlib import sha256
-from math import fsum
+from math import fsum, isclose
 from threading import Lock
 
 from amarth.dossier import source_digest
 from amarth.observations import ObservationWindow
-from amarth.study import Investigation, Report, investigate
+from amarth.study import (
+    Investigation,
+    Report,
+    investigate,
+    method_identity,
+    verify_selection,
+)
 from galadril_vision.causal.study_evidence import study_summary
 
 _LIMIT = 1_048_576
@@ -226,3 +234,127 @@ def produce(plan: Investigation, window: ObservationWindow) -> Offer:
             expected.roster,
         )
     )
+
+
+def _read_prior(document: object) -> tuple[Report, bytes]:
+    """Accept only the bounded, exact serialization issued by Vision."""
+    if type(document) is not str or not document or len(document) > _LIMIT:
+        raise ValueError("Invalid study archive")
+    try:
+        archive = document.encode()
+        if len(archive) > _LIMIT:
+            raise ValueError("Oversized study archive")
+        report = Report.model_validate_json(archive, strict=True)
+    except ValueError:
+        raise ValueError("Invalid study archive") from None
+    if report.model_dump_json(warnings="error") != document:
+        raise ValueError("Noncanonical study archive")
+    return report, archive
+
+
+def _centered(window: ObservationWindow, field: str) -> tuple[Fraction, ...]:
+    values = tuple(
+        Fraction(row.scalar_values[field]) for row in window.observations
+    )
+    mean = sum(values, Fraction(0)) / len(values)
+    return tuple(value - mean for value in values)
+
+
+def _dot(left: tuple[Fraction, ...], right: tuple[Fraction, ...]) -> Fraction:
+    return sum((x * y for x, y in zip(left, right, strict=True)), Fraction(0))
+
+
+def _residual(
+    values: tuple[Fraction, ...], adjustment: tuple[Fraction, ...]
+) -> tuple[Fraction, ...]:
+    scale = _dot(adjustment, adjustment)
+    if not scale:
+        raise ValueError("Singular adjusted contrast")
+    slope = _dot(values, adjustment) / scale
+    return tuple(
+        value - slope * z for value, z in zip(values, adjustment, strict=True)
+    )
+
+
+def _adjusted(plan: Investigation, window: ObservationWindow) -> float:
+    """Check the Frisch-Waugh-Lovell contrast on exact binary inputs.
+
+    This graph has one measured confounder z and no mediator. After removing
+    the intercept and z, the residual slope times the declared treatment
+    change equals the fitted additive total. This checks only that point.
+    """
+    z = _centered(window, "z")
+    x = _residual(_centered(window, "x"), z)
+    y = _residual(_centered(window, "y"), z)
+    support = _dot(x, x)
+    if not support:
+        raise ValueError("Singular adjusted contrast")
+    delta = Fraction(plan.intervention) - Fraction(plan.control)
+    try:
+        return float(delta * _dot(x, y) / support)
+    except OverflowError:
+        raise ValueError("Unrepresentable adjusted contrast") from None
+
+
+def _verify_point(report: Report, window: ObservationWindow) -> None:
+    """Check the structural total and the DoWhy diagnostic against one point."""
+    (proposal,) = report.dossier.proposals
+    (verdict,) = proposal.verdicts
+    if verdict.estimation != "estimated":
+        raise ValueError("No estimated adjusted contrast")
+    expected = _adjusted(report.plan, window)
+    for kind in ("total", "robustness"):
+        claims = [
+            report.records[i]
+            for i in verdict.records
+            if report.records[i].kind == kind
+        ]
+        if len(claims) != 1:
+            raise ValueError("Missing or repeated adjusted contrast")
+        (claim,) = claims
+        if (
+            (claim.source, claim.target) != ("x", "y")
+            or claim.value is None
+            or not isclose(claim.value, expected, rel_tol=1e-12, abs_tol=1e-10)
+        ):
+            raise ValueError("Inconsistent adjusted contrast")
+
+
+def replay(
+    plan: Investigation, window: ObservationWindow, document: str
+) -> Selection:
+    """Reproduce a prior Vision study from independently admitted inputs.
+
+    The caller must authorize the original document, plan and window together.
+    Use the current single-scale scalar profile and native providers only.
+    Demand byte equality for the entire report, including exploratory records
+    and diagnostics. Numerical tolerance applies solely to the additional
+    rational projection check. Different runtime or serialization versions
+    may therefore cause a refusal. Repetition supplies no new causal evidence.
+
+    Args:
+        plan: Independently resolved original investigation.
+        window: Admitted ordered observations including the original schedule.
+        document: Exact original investigation JSON string.
+
+    Returns:
+        The validated selection retaining the original UTF-8 archive.
+
+    Raises:
+        ValueError: Invalid profile, unsupported estimate, changed selection,
+            noncanonical archive or disagreement with either calculation.
+        GolDenied: Vision rejects the recomputed report or its provenance.
+        CausalJobError: The recomputed report exceeds the evidence budget.
+    """
+    design = _design(plan, window)
+    prior, archive = _read_prior(document)
+    if prior.plan.model_dump_json(
+        warnings="error"
+    ).encode() != design or prior.methods != method_identity(plan):
+        raise ValueError("Historical study protocol mismatch")
+    verify_selection(prior, window)
+    result = produce(plan, window).take()
+    if result.archive != archive:
+        raise ValueError("Full provider replay differs from archive")
+    _verify_point(prior, window)
+    return replace(result, archive=archive)
