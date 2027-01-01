@@ -56,3 +56,30 @@ py_test(
         "@pip//pydantic",
     ],
 )
+
+py_test(
+    name = "direction_test",
+    size = "small",
+    srcs = ["direction.py", "direction_test.py"],
+    main = "direction_test.py",
+    imports = ["../.."],
+    legacy_create_init = False,
+    deps = [":delivery", "//platform/amarth/src/amarth/knowledge"],
+)
+
+py_test(
+    name = "direction_table",
+    size = "medium",
+    srcs = ["direction.py", "direction_table.py"],
+    data = ["classes.tsv"],
+    imports = ["../.."],
+    legacy_create_init = False,
+    main = "direction_table.py",
+    tags = ["manual"],
+    deps = [
+        ":delivery",
+        "//benchmarks/science:evidence",
+        "//platform/amarth/src/amarth/knowledge",
+        "@pip//pydantic",
+    ],
+)

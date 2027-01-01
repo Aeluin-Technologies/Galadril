@@ -128,3 +128,28 @@ py_test(
         "//benchmarks/science/river_eval",
     ],
 )
+
+py_test(
+    name = "network_test",
+    size = "small",
+    srcs = ["network.py", "network_test.py"],
+    main = "network_test.py",
+    imports = ["../.."],
+    legacy_create_init = False,
+    deps = ["//benchmarks/science/rivers"],
+)
+
+py_test(
+    name = "bavaria_topology",
+    size = "medium",
+    srcs = ["bavaria_topology.py", "network.py"],
+    data = [":fetch_rivers"],
+    imports = ["../.."],
+    legacy_create_init = False,
+    main = "bavaria_topology.py",
+    tags = ["manual"],
+    deps = [
+        "//benchmarks/science:evidence",
+        "//benchmarks/science/rivers",
+    ],
+)
