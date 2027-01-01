@@ -612,3 +612,85 @@ py_library(
         "//benchmarks/science:evidence",
     ],
 )
+
+py_test(
+    name = "clock_view_test",
+    size = "small",
+    srcs = ["clock_view_test.py"],
+    legacy_create_init = False,
+    deps = [":clock_view"],
+)
+
+py_library(
+    name = "clock_view",
+    testonly = True,
+    srcs = ["clock_oracle.py", "clock_view.py"],
+    deps = [
+        ":causrca_eval",
+        ":triage_plan",
+        "//benchmarks/science:files",
+        "//benchmarks/science/causrca",
+        "//platform/amarth/src/amarth/knowledge",
+    ],
+)
+
+py_binary(
+    name = "run_clock_view",
+    testonly = True,
+    srcs = ["clock_view.py"],
+    main = "clock_view.py",
+    legacy_create_init = False,
+    visibility = ["//benchmarks/science/pilot:__pkg__"],
+    deps = [":clock_view"],
+)
+
+py_test(
+    name = "clock_score_test",
+    size = "small",
+    srcs = ["clock_score_test.py"],
+    legacy_create_init = False,
+    deps = [":clock_score", ":clock_view", "//platform/amarth/src/amarth/knowledge"],
+)
+
+py_library(
+    name = "clock_score",
+    testonly = True,
+    srcs = ["clock_score.py"],
+    deps = [":clock_view", ":triage_replay_lib", ":triage_score"],
+)
+
+py_test(
+    name = "clock_replay",
+    size = "medium",
+    srcs = ["clock_replay.py"],
+    data = [
+        ":plan_advice",
+        ":train_advice",
+        "//benchmarks/science/pilot:clock_panels",
+        "//benchmarks/science/pilot:diagnosis_archive",
+        "//benchmarks/science/pilot:triage_training",
+        "//benchmarks/science/pilot:triage_autonomous",
+        "//benchmarks/science/pilot:triage_expert",
+    ],
+    exec_properties = {
+        "test.EstimatedMemory": "6GB",
+        "test.container-image": LINUX_IMAGE,
+        "test.network": "off",
+        "test.workload-isolation-type": "firecracker",
+    },
+    legacy_create_init = False,
+    tags = ["manual", "benchmark"],
+    deps = [
+        ":advice_graph",
+        ":causrca_eval",
+        ":clock_score",
+        ":clock_view",
+        ":investigation",
+        ":triage_plan",
+        ":triage_replay_lib",
+        ":triage_score",
+        ":triage_train",
+        "//benchmarks/science:evidence",
+        "//benchmarks/science/causal_memory:delivery",
+    ],
+)

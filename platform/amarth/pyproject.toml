@@ -37,6 +37,8 @@ exclude = [
     "/src/amarth/knowledge/conditional.py",
     "/src/amarth/knowledge/conditional_test.py",
     "/src/amarth/knowledge/diagnosis.py",
+    "/src/amarth/knowledge/chronology.py",
+    "/src/amarth/knowledge/chronology_test.py",
     "/src/amarth/knowledge/triage.py",
     "/src/amarth/knowledge/triage_test.py",
     "/src/amarth/knowledge/pair.py",

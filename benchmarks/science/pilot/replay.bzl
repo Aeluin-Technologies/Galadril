@@ -163,6 +163,31 @@ def frozen_pilot():
         tags = ["manual", "benchmark"],
     )
 
+def _clock_batch(tool, index, inputs):
+    """Allow a second autonomous view without any expert or archive access."""
+    views = [path.replace("/batches/", "/clock/") for path in inputs[:-1]]
+    response = "replay/clock/%s.out" % index
+    _stage(
+        "prepare_clock_%s" % index,
+        inputs,
+        views,
+        tool,
+        "@tool @root %s" % index,
+    )
+    _stage(
+        "predict_clock_%s" % index,
+        views,
+        [response],
+        ":official_worker",
+        """test ! -e @root/machine.zip
+        test ! -e @root/upstream/published.csv
+        test ! -e @root/upstream/official.py
+        test ! -e @root/batches
+        @tool @root/clock/%s > $@
+        """ % index,
+    )
+    return views + [response]
+
 def upstream_controls():
     """Give each official comparator only one anonymous partition and prior."""
     upstream = "//benchmarks/science/causrca_eval:"
@@ -202,6 +227,7 @@ def upstream_controls():
     expert_panels = []
     training = []
     planning = []
+    clock = []
     evaluation = []
     counts = [13, 6, 6, 33, 5, 3, 26, 3, 5]
     for i, count in enumerate(counts + counts):
@@ -216,6 +242,7 @@ def upstream_controls():
             training.extend(cases + [response])
         elif i < len(counts):
             planning.extend(cases + [response])
+            clock.extend(_clock_batch(upstream + "run_clock_view", i, cases + [response]))
         else:
             evaluation.extend(cases + [response])
         if i % 3 == 2:
@@ -242,10 +269,18 @@ def upstream_controls():
         upstream + "project",
         _IN_REPLAY,
     )
+    _stage(
+        "bind_clock",
+        planning + clock,
+        ["replay/clock.sha256"],
+        upstream + "run_clock_view",
+        "@tool @root > $@",
+    )
     # Keep the blinded replay and the custodian's archive in separate actions.
     for label, inputs in [
         ("triage_training", training),
         ("triage_autonomous", planning),
+        ("clock_panels", clock + [":bind_clock"]),
         ("triage_expert", evaluation),
         ("diagnosis_rankings", anonymous_test),
         ("diagnosis_panels", expert_panels),

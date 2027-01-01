@@ -90,3 +90,11 @@ py_test(
     legacy_create_init = False,
     deps = [":knowledge"],
 )
+
+py_test(
+    name = "chronology_test",
+    size = "small",
+    srcs = ["chronology_test.py"],
+    legacy_create_init = False,
+    deps = [":knowledge"],
+)
