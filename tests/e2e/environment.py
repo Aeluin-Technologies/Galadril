@@ -31,6 +31,7 @@ from time import monotonic
 from typing import Literal, NotRequired, TypedDict
 from uuid import UUID, uuid4
 
+import orjson
 from assertions import (
     eventually,
     is_json_object,
@@ -232,6 +233,25 @@ _PIPELINE_EXECUTION_PROGRESS = """
 
 class CommandFailure(RuntimeError):
     """Reports a failed environment command with its bounded output."""
+
+
+class ReviewDenied(CommandFailure):
+    """Preserve an effect refusal and its independently correlated phase."""
+
+    def __init__(self, diagnosis: str) -> None:
+        super().__init__(f"{diagnosis} — GOL worker effect returned 403")
+        owner, _, detail = diagnosis.partition(" ")
+        phase = detail.partition(" ")[0]
+        self.phase: str | None = (
+            phase
+            if owner == "gateway" and phase in _GATEWAY_EFFECT_PHASES
+            else None
+        )
+
+    def require_phase(self, expected: str) -> None:
+        """Reject ambiguous denials, including expired or unknown admissions."""
+        if self.phase != expected:
+            raise AssertionError("Inconclusive Gateway refusal phase") from self
 
 
 class PipelineFailureEvent(TypedDict):
@@ -2055,8 +2075,62 @@ class ComposeEnvironment:
         )
         return require_mapping(_JSON.validate_json(output), "identity response")
 
-    async def worker_request(
+    async def review_request(
         self, phase: str, body: Mapping[str, object]
+    ) -> Mapping[str, object]:
+        """Send a review under the same numeric representation as Vision.
+
+        Gateway authenticates the complete proposal. With arbitrary precision
+        numbers, an equivalent exponent spelling can invalidate its receipt.
+        Keep even the non-projected fields in the worker's wire format.
+        """
+        encoded = orjson.dumps(dict(body))
+        if len(encoded) > 160 * 1024:
+            raise ValueError("Oversized review request")
+        return await self._send_worker_request(
+            phase, encoded, inspect_denial=True
+        )
+
+    async def _review_stage(self, occurrence: str) -> str:
+        """Observe one bounded export. Missing telemetry never implies permission."""
+
+        def inspect(path: Path) -> str:
+            with path.open("rb") as stream:
+                raw = stream.read(4 * 1024 * 1024 + 1)
+            if len(raw) > 4 * 1024 * 1024 or not raw.endswith(b"\n"):
+                return "unknown"
+            return (
+                _gateway_occurrence(io.StringIO(raw.decode()), occurrence)
+                or "unknown"
+            )
+
+        try:
+            async with asyncio.timeout(15):
+                await asyncio.sleep(6.0)
+                with TemporaryDirectory() as temporary:
+                    path = Path(temporary) / "otlp.jsonl"
+                    if await self._copy_collector_log(path, checked=True):
+                        return await asyncio.to_thread(inspect, path)
+        except (CommandFailure, OSError, ValueError, RecursionError):
+            return "unknown"
+        return "unknown"
+
+    async def worker_request(
+        self,
+        phase: str,
+        body: Mapping[str, object],
+    ) -> Mapping[str, object]:
+        """Preserve the existing dispatch and settlement wire format."""
+        return await self._send_worker_request(
+            phase, json.dumps(body).encode(), inspect_denial=False
+        )
+
+    async def _send_worker_request(
+        self,
+        phase: str,
+        encoded: bytes,
+        *,
+        inspect_denial: bool,
     ) -> Mapping[str, object]:
         """Dispatch on-demand work through Vision's private GOL transport.
 
@@ -2079,6 +2153,11 @@ client.request("POST", "/internal/gol/" + sys.argv[1], sys.stdin.buffer.read(), 
     "x-galadril-gol-worker-key": key.hex(),
 })
 response = client.getresponse()
+if response.status == 403 and sys.argv[1:] == ["effect", "review"]:
+    occurrence = response.getheader("x-galadril-error-occurrence-id") or ""
+    if re.fullmatch("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", occurrence):
+        sys.stdout.write("denied/" + occurrence)
+        sys.exit(0)
 if response.status != 200:
     sys.exit(f"GOL worker {sys.argv[1]} returned {response.status}")
 sys.stdout.buffer.write(response.read(100_000))
@@ -2094,10 +2173,20 @@ sys.stdout.buffer.write(response.read(100_000))
                 "-c",
                 script,
                 phase,
+                *(("review",) if inspect_denial else ()),
             ),
             environment=self._environment,
-            input_bytes=json.dumps(body).encode(),
+            input_bytes=encoded,
         )
+        if (
+            inspect_denial
+            and phase == "effect"
+            and output.startswith("denied/")
+        ):
+            stage = await self._review_stage(
+                output.strip().removeprefix("denied/")
+            )
+            raise ReviewDenied(stage)
         return require_mapping(_JSON.validate_json(output), "worker response")
 
     async def authentication_ready(self) -> bool | None:

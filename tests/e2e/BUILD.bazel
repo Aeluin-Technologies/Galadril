@@ -354,6 +354,7 @@ py_library(
         ":vision_cpu_fixture",
         "//infrastructure/envoy:testing",
         "//platform/pipeline/src/galadril_pipeline",
+        "@pip//orjson",
         "@pip//pydantic",
     ],
 )
@@ -584,6 +585,7 @@ py_test(
         ":pipeline_measurements",
         ":vision_cpu_fixture",
         "//platform/pipeline/src/galadril_pipeline",
+        "@pip//orjson",
         "@pip//pydantic",
         "@pip//pytest",
     ],
@@ -1675,19 +1677,61 @@ py_library(
     ],
 )
 
+py_library(
+    name = "study_release",
+    testonly = True,
+    srcs = ["study_release.py"],
+    imports = ["."],
+    visibility = ["//visibility:private"],
+    deps = [
+        ":e2e_clients",
+        ":e2e_environment",
+        ":gateway_scenario",
+        ":study_trial",
+        "//platform/vision/science/live:checkpoint",
+        "@pip//psycopg",
+    ],
+)
+
+py_library(
+    name = "study_review",
+    testonly = True,
+    srcs = ["study_review.py"],
+    imports = ["."],
+    visibility = ["//visibility:private"],
+    deps = [
+        ":e2e_assertions",
+        ":e2e_clients",
+        ":e2e_environment",
+        ":study_manifest",
+        ":study_permit",
+        ":study_trial",
+        "//platform/amarth/src/amarth",
+        "//platform/vision/science/live:checkpoint",
+        "//platform/vision/tests/causal/offer:scalar_offer",
+        "@pip//psycopg",
+    ],
+)
+
 pipeline_e2e_test(
     name = "study_recovery_authority_test",
     src = "//platform/vision/science/live:study_recovery_authority.py",
     intake = True,
     vision = True,
     tags = ["manual"],
+    data = ["//platform/knowledge/receipts:check_vision"],
+    environment = {
+        "MKL_NUM_THREADS": "1",
+        "OMP_NUM_THREADS": "1",
+        "OPENBLAS_NUM_THREADS": "1",
+    },
     deps = [
         ":e2e_assertions",
         ":e2e_clients",
         ":gateway_scenario",
+        ":study_release",
+        ":study_review",
         ":study_trial",
-        "//platform/vision/science/live:checkpoint",
-        "@pip//psycopg",
     ],
 )
 
@@ -1745,5 +1789,104 @@ py_test(
         "@pip//httpx",
         "@pip//psycopg",
         "@pip//pytest",
+    ],
+)
+
+py_library(
+    name = "study_permit",
+    testonly = True,
+    srcs = ["study_permit.py"],
+    imports = ["."],
+    visibility = ["//visibility:private"],
+    deps = ["//platform/vision/science/live:checkpoint"],
+)
+
+py_test(
+    name = "study_permit_test",
+    size = "small",
+    srcs = ["test_study_permit.py"],
+    main = "test_study_permit.py",
+    legacy_create_init = False,
+    deps = [":study_permit", "//platform/vision/science/live:checkpoint"],
+)
+
+py_library(
+    name = "study_manifest",
+    testonly = True,
+    srcs = ["study_manifest.py"],
+    imports = ["."],
+    visibility = ["//visibility:private"],
+    deps = [
+        "//platform/amarth/src/amarth",
+        "//platform/ontology/src/galadril_ontology",
+        "@pip//pydantic",
+    ],
+)
+
+py_test(
+    name = "study_manifest_test",
+    size = "medium",
+    srcs = ["test_study_manifest.py"],
+    data = ["//platform/knowledge/receipts:check_vision"],
+    env = {
+        "MKL_NUM_THREADS": "1",
+        "OMP_NUM_THREADS": "1",
+        "OPENBLAS_NUM_THREADS": "1",
+    },
+    main = "test_study_manifest.py",
+    legacy_create_init = False,
+    deps = [
+        ":study_manifest",
+        ":study_review",
+        ":study_trial",
+        "//platform/amarth/src/amarth",
+        "//platform/vision/tests/causal/offer:scalar_offer",
+    ],
+)
+
+py_library(
+    name = "dependency_roster",
+    testonly = True,
+    srcs = ["dependency_roster.py"],
+    imports = ["."],
+    deps = [":e2e_clients"],
+)
+
+py_test(
+    name = "dependency_roster_test",
+    size = "small",
+    srcs = ["test_dependency_roster.py"],
+    main = "test_dependency_roster.py",
+    legacy_create_init = False,
+    deps = [":dependency_roster", ":e2e_clients", "@pip//pytest"],
+)
+
+pipeline_e2e_test(
+    name = "study_dependency_test",
+    src = "test_study_dependency.py",
+    intake = True,
+    vision = True,
+    tags = ["manual"],
+    environment = {
+        "MKL_NUM_THREADS": "1",
+        "OMP_NUM_THREADS": "1",
+        "OPENBLAS_NUM_THREADS": "1",
+    },
+    deps = [
+        ":dependency_roster",
+        ":e2e_assertions",
+        ":e2e_authentication",
+        ":e2e_clients",
+        ":empirical_scenario_support",
+        ":gateway_scenario",
+        ":study_evidence",
+        ":study_reader_contract",
+        ":study_manifest",
+        ":study_permit",
+        ":study_release",
+        ":study_review",
+        ":study_trial",
+        "//platform/vision/science/live:checkpoint",
+        "@pip//psycopg",
     ],
 )
