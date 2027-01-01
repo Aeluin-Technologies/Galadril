@@ -140,3 +140,10 @@ guarantee realized benefit, identify a physical cause or validate a repair.
 A revoked input invalidates the batch because every seat can affect another
 case. Never reuse shares over a changed roster or spend by drawing each
 case independently.
+
+For the single uniform boundary lottery only, `review_counts` integrates
+the realized number of seats in a subset of that same admitted roster.
+[The conditional audit](../../../../../benchmarks/science/causrca_eval/OPPORTUNITY_RESULTS.md)
+uses this distribution to isolate subsystem mix from individual review
+value. All outcome-informed bounds stay in the private benchmark grader.
+Neither subsystem labels nor observed gains enter the host decision.
