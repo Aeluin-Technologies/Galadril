@@ -237,3 +237,94 @@ py_test(
         "//benchmarks/science/causrca",
     ],
 )
+
+py_library(
+    name = "active",
+    testonly = True,
+    srcs = ["active.py"],
+    imports = ["../.."],
+    deps = [
+        ":investigation",
+        ":open_cases",
+        "//platform/amarth/src/amarth/knowledge",
+        "@pip//pydantic",
+    ],
+)
+
+py_library(
+    name = "active_grade",
+    testonly = True,
+    srcs = ["active_grade.py"],
+    deps = [":active"],
+)
+
+py_test(
+    name = "active_test",
+    size = "small",
+    srcs = ["active_test.py"],
+    deps = [":active", ":active_grade"],
+)
+
+py_binary(
+    name = "blind_active",
+    testonly = True,
+    srcs = ["active.py"],
+    main = "active.py",
+    imports = ["../.."],
+    deps = [
+        ":investigation",
+        ":open_cases",
+        "//platform/amarth/src/amarth/knowledge",
+        "@pip//pydantic",
+    ],
+)
+
+genrule(
+    name = "freeze_active",
+    testonly = True,
+    srcs = [":freeze_open_cases"],
+    outs = ["active.jsonl"],
+    cmd = """
+        set -eu
+        tool="$$PWD/$(location :blind_active)"
+        output="$$PWD/$@"
+        cd "$(RULEDIR)"
+        "$$tool" > "$$output"
+    """,
+    exec_properties = {
+        "container-image": LINUX_IMAGE,
+        "network": "off",
+        "workload-isolation-type": "firecracker",
+    },
+    tags = ["manual", "benchmark"],
+    tools = [":blind_active"],
+)
+
+py_test(
+    name = "active_replay",
+    size = "medium",
+    srcs = ["active_replay.py", "open_replay.py"],
+    main = "active_replay.py",
+    data = [
+        ":freeze_active",
+        ":freeze_open_cases",
+        "//benchmarks/science/pilot:diagnosis_archive",
+    ],
+    exec_properties = {
+        "test.container-image": LINUX_IMAGE,
+        "test.network": "off",
+        "test.workload-isolation-type": "firecracker",
+    },
+    tags = ["manual", "benchmark"],
+    deps = [
+        ":active",
+        ":active_grade",
+        ":causrca_eval",
+        ":check_grades",
+        ":investigation",
+        ":open_cases",
+        ":open_inspection",
+        "//benchmarks/science:evidence",
+        "//benchmarks/science/causrca",
+    ],
+)

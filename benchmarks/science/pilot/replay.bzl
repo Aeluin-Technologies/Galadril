@@ -273,3 +273,48 @@ def upstream_controls():
         },
         tags = ["manual", "benchmark"],
     )
+
+def path_replay():
+    """Expose only blinded histories to the proposer and grade topology separately."""
+    py_binary(
+        name = "path_project",
+        testonly = True,
+        srcs = ["network.py", "path_project.py"],
+        main = "path_project.py",
+        imports = ["../.."],
+        legacy_create_init = False,
+        deps = ["//benchmarks/science/rivers"],
+    )
+    _stage(
+        "project_path_windows",
+        [":fetch_rivers"],
+        ["replay/path-windows.jsonl"],
+        ":path_project",
+        "@tool $(location :fetch_rivers) > $@",
+    )
+    native.filegroup(
+        name = "path_inputs",
+        testonly = True,
+        srcs = [":project_path_windows"],
+        tags = ["manual"],
+        visibility = ["//benchmarks/science/causal_memory:__pkg__"],
+    )
+    py_test(
+        name = "path_reference",
+        size = "medium",
+        srcs = ["network.py", "path_reference.py"],
+        data = [":fetch_rivers"],
+        main = "path_reference.py",
+        imports = ["../.."],
+        legacy_create_init = False,
+        exec_properties = {
+            "test.container-image": LINUX_IMAGE,
+            "test.network": "off",
+            "test.workload-isolation-type": "firecracker",
+        },
+        tags = ["manual", "benchmark"],
+        deps = [
+            "//benchmarks/science:evidence",
+            "//benchmarks/science/rivers",
+        ],
+    )

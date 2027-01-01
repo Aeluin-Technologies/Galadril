@@ -1,6 +1,6 @@
 # gazelle:ignore
 load("@rules_python//python:defs.bzl", "py_binary", "py_library", "py_test")
-load(":replay.bzl", "frozen_pilot", "upstream_controls")
+load(":replay.bzl", "frozen_pilot", "path_replay", "upstream_controls")
 
 py_library(
     name = "release",
@@ -153,3 +153,15 @@ py_test(
         "//benchmarks/science/rivers",
     ],
 )
+
+py_test(
+    name = "path_project_test",
+    size = "small",
+    srcs = ["network.py", "path_project.py", "path_project_test.py"],
+    main = "path_project_test.py",
+    imports = ["../.."],
+    legacy_create_init = False,
+    deps = ["//benchmarks/science/rivers"],
+)
+
+path_replay()

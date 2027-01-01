@@ -3,9 +3,13 @@
 from collections import Counter
 from dataclasses import dataclass
 from graphlib import CycleError, TopologicalSorter
+from hashlib import file_digest, sha256
 from itertools import permutations
+from pathlib import Path
+from zipfile import BadZipFile
 
 from science.rivers.graph import Graph, Nodes, groups
+from science.rivers.graph import graph as read_graph
 
 type Arcs = set[tuple[int, int]]
 
@@ -131,3 +135,77 @@ def project(graph: Graph, n: int) -> Report:
         histogram,
         motifs,
     )
+
+
+def _panel_key(nodes: Nodes) -> tuple[bytes, Nodes]:
+    payload = ",".join(map(str, nodes)).encode("ascii")
+    return sha256(b"panel-v1:" + payload).digest(), nodes
+
+
+def _alias_key(node: int) -> tuple[bytes, int]:
+    return sha256(f"alias-v1:{node}".encode("ascii")).digest(), node
+
+
+def panels(graph: Graph, *, expected: int | None = None) -> tuple[Nodes, ...]:
+    """Pack disjoint weakly connected fours before looking at measurements.
+
+    Reciprocal arcs contribute a single adjacency during selection. Independent
+    digest domains order the candidate sets and the four local aliases.
+
+    Raises:
+        ValueError: Invalid adjacency or unexpected number of candidate sets.
+    """
+    for node, successors in graph.items():
+        neighbors = set(successors)
+        if (
+            node in neighbors
+            or len(neighbors) != len(successors)
+            or not neighbors.issubset(graph)
+        ):
+            raise ValueError("Invalid river adjacency")
+    candidates = _connected(graph, 4)
+    if expected is not None and len(candidates) != expected:
+        raise ValueError("Invalid candidate count")
+    chosen: list[Nodes] = []
+    used: set[int] = set()
+    for nodes in sorted(candidates, key=_panel_key):
+        if used.isdisjoint(nodes):
+            chosen.append(tuple(sorted(nodes, key=_alias_key)))
+            used.update(nodes)
+    return tuple(chosen)
+
+
+def pinned_panels(source: Path) -> tuple[Graph, tuple[Nodes, ...]]:
+    """Check release bytes, pinned adjacency and roster in each private action.
+
+    Raises:
+        ValueError: The archive or its connected roster is not the fixed release.
+    """
+    try:
+        with source.open("rb") as stream:
+            digest = file_digest(stream, "sha256").hexdigest()
+        if (
+            digest
+            != "4f779fa9222653af092046eacba39a955cc65638bfb70fb7e31a32d9d8373b55"
+        ):
+            raise ValueError("Invalid release")
+        edges = read_graph(source, "bav")
+        if (len(edges), sum(map(len, edges.values()))) != (494, 490):
+            raise ValueError("Invalid topology")
+        return edges, panels(edges, expected=2493)
+    except (OSError, KeyError, ValueError, BadZipFile):
+        raise ValueError("Invalid river release") from None
+
+
+def topology(graph: Graph, roster: tuple[Nodes, ...]) -> bytes:
+    """Encode only ordinal and directed induced mask in private grading order."""
+    lines: list[str] = []
+    for index, nodes in enumerate(roster):
+        mask = sum(
+            1 << (4 * i + j)
+            for i, source in enumerate(nodes)
+            for j, target in enumerate(nodes)
+            if target in graph[source]
+        )
+        lines.append(f"{index}\t{mask}\n")
+    return "".join(lines).encode("ascii")
