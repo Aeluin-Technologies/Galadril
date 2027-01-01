@@ -9,7 +9,8 @@ use galadril_ontology::instance::{Instance, InstanceBody, Validated};
 use serde_json::{Value, json};
 
 use super::service::{
-    Installation, InstanceService, Query, Session, canonical_id, page_size,
+    Installation, InstanceService, PROJECTION_BATCH, Query, Session,
+    canonical_id, page_size,
 };
 use crate::application::ports::instances::{InstanceCommit, InstanceQuery};
 use crate::application::ports::relations_store::{
@@ -21,10 +22,6 @@ use crate::application::usecases::gol::instances::{
 use crate::application::usecases::pengolo::{
     Principal, UnavailableAttachment,
 };
-
-// Limit live authority and storage fan-out per traversal, including endpoint
-// checks.
-const PROJECTION_BATCH: usize = 4;
 
 /// Only immutable context pins and admitted Library references leave
 /// traversal.

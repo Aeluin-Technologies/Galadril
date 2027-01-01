@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use anyhow::{Context, Result, ensure};
+use futures::future::join_all;
 use galadril_ontology::archive::remote::Generation;
 use galadril_ontology::instance::{
     DefinitionPin, Instance, InstanceBody, Validated,
@@ -9,6 +10,7 @@ use galadril_ontology::instance::{
 use galadril_registry::domain::frontend::BusinessContext;
 use serde::Deserialize;
 use serde_json::Value;
+use tokio::sync::Semaphore;
 use uuid::Uuid;
 
 use super::access::{Authority, LiveAuthority};
@@ -88,6 +90,9 @@ pub(crate) struct InstanceService {
     pub(super) embeddings: Option<super::graph_search::GraphRuntime>,
 }
 
+/// A single traversal shares its document capacity across relation endpoints.
+pub(super) const PROJECTION_BATCH: usize = 4;
+
 pub(super) struct Session<'a> {
     pub(super) service: &'a InstanceService,
     pub(super) actor: &'a Principal<'a>,
@@ -96,6 +101,7 @@ pub(super) struct Session<'a> {
     ontology_generation: Option<Generation>,
     pub(super) scope: InstanceScope,
     workspace: Workspace,
+    document_permits: Semaphore,
 }
 
 pub(super) fn canonical_id(value: &str) -> Result<Uuid> {
@@ -157,6 +163,7 @@ impl InstanceService {
             ontology_generation,
             scope,
             workspace,
+            document_permits: Semaphore::new(PROJECTION_BATCH),
         })
     }
 }
@@ -229,6 +236,7 @@ impl Session<'_> {
     }
 
     pub(super) async fn document(&self, id: &str) -> Result<()> {
+        let _permit = self.document_permits.acquire().await?;
         self.document_checksum(id).await.map(|_| ())
     }
 
@@ -281,8 +289,16 @@ impl Session<'_> {
         operation: InstanceOperation,
     ) -> Result<Validated> {
         let validated = self.admit_record(row, operation).await?;
-        for document in &row.body.documents {
-            self.document(document).await?;
+        // Every pass obtains fresh decisions. Preserve source order when
+        // reporting errors, even if a later document returns first.
+        for batch in row.body.documents.chunks(PROJECTION_BATCH) {
+            let mut checks = Vec::with_capacity(batch.len());
+            for id in batch {
+                checks.push(self.document(id));
+            }
+            for result in join_all(checks).await {
+                result?;
+            }
         }
         Ok(validated)
     }

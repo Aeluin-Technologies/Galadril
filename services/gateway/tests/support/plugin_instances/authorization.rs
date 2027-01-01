@@ -639,3 +639,59 @@ async fn knowledge_rechecks_the_head_before_releasing_any_answer() -> Result<()>
     ensure!(api.query(&user, &installation, query()?).await.is_err());
     Ok(())
 }
+
+#[tokio::test]
+async fn document_admission_is_bounded_and_repeated_before_release()
+-> Result<()> {
+    let installation = install();
+    let mut root = item(&installation);
+    root.body.documents = (1..=9).map(|id| format!("{id:032x}")).collect();
+    let context = QueryContext::default();
+    let user = actor(&context);
+    let (api, store) = service(vec![root.clone()], 1, None);
+    let view = api
+        .model_context(&user, &installation, &root.instance_id)
+        .await?;
+    assert_eq!(store.document_reads.load(Ordering::SeqCst), 18);
+    assert_eq!(store.document_peak.load(Ordering::SeqCst), 4);
+    for id in &root.body.documents {
+        ensure!(!view.to_string().contains(id));
+    }
+    // A grant can disappear between the two passes on a single request.
+    store.deny_document_at.store(28, Ordering::SeqCst);
+    ensure!(
+        api.model_context(&user, &installation, &root.instance_id)
+            .await
+            .is_err()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn endpoint_batches_share_the_document_limit() -> Result<()> {
+    let installation = install();
+    let root = item(&installation);
+    let mut edge = item(&installation);
+    edge.definition.kind = "relation".into();
+    edge.definition.symbol = "Link".into();
+    let mut rows = vec![root.clone()];
+    for _ in 0..6 {
+        let mut target = item(&installation);
+        target.body.documents =
+            (1..=5).map(|id| format!("{id:032x}")).collect();
+        rows.push(target);
+    }
+    edge.body.roles.insert(
+        "participants".into(),
+        rows.iter().map(|row| row.instance_id.clone()).collect(),
+    );
+    rows.push(edge);
+    let (api, store) = service(rows, 16, None);
+    let context = QueryContext::default();
+    let user = actor(&context);
+    api.model_context(&user, &installation, &root.instance_id)
+        .await?;
+    assert_eq!(store.document_reads.load(Ordering::SeqCst), 60);
+    assert_eq!(store.document_peak.load(Ordering::SeqCst), 4);
+    Ok(())
+}
