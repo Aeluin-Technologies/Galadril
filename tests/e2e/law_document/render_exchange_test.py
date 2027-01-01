@@ -8,12 +8,88 @@ from unittest.mock import patch
 
 from tests.e2e.law_document.render_exchange import (
     Receipt,
+    check_relief,
     exchange,
     public_fields,
+    without_running_footer,
 )
 
 
 class ExchangeTests(unittest.TestCase):
+    def test_numbered_relief_is_compared_to_the_complete_approved_text(
+        self,
+    ) -> None:
+        source = (
+            "d’annuler l’acte n° 12-45 ;\n\nde réexaminer sous quinze jours."
+        )
+        printed = "1 o ) d’annuler l’acte no 12-45; 2°) de réexa- miner sous quinze jours."
+        check_relief(source, printed)
+        check_relief("de maintenir A-12.", "1º) de maintenir A- 12.")
+        check_relief(
+            "de viser le 1°) du texte.", "1o) de viser le 1°) du texte."
+        )
+        for invalid in (
+            printed.partition("2°)")[0],
+            printed.replace("quinze", "trente"),
+            printed.replace("réexa- miner", "rejeter"),
+            printed.replace("12-45", "1245"),
+            printed.replace("2°)", "1°)"),
+            printed.replace("2°)", ""),
+            printed + " 3°) de condamner aux frais.",
+            "1°) de réexaminer sous quinze jours. 2°) d’annuler l’acte no 12-45;",
+            "",
+        ):
+            with self.subTest(rendered=invalid), self.assertRaises(ValueError):
+                check_relief(source, invalid)
+        with self.assertRaises(ValueError):
+            check_relief("de verser 1000 euros.", "1°) de verser 10- 00 euros.")
+        with self.assertRaises(ValueError):
+            check_relief("", "")
+
+    def test_relief_can_span_pages_without_hiding_an_extra_item(self) -> None:
+        source = "d’annuler.\n\nde réexaminer."
+        court = "Tribunal de test"
+        footer = "Mémoire en réplique – Tribunal de test 2/4"
+        page = "1o) d’annuler.\r\n" + footer
+        first = "En-tête.\n" + footer.replace("2/4", "1/4")
+        rest = " 2o) de réexaminer."
+        check_relief(
+            source, without_running_footer(page, court, 2, 4, first) + rest
+        )
+        for invalid in (
+            page + "\nDemande supplémentaire.",
+            page.replace("2/4", "3/4"),
+            page.replace("de test", "étranger"),
+            page.replace(footer, "3o) réclamer des frais.\n" + footer),
+            page.replace(footer, "3o) réclamer des frais. " + footer),
+        ):
+            with self.subTest(page=invalid), self.assertRaises(ValueError):
+                check_relief(
+                    source,
+                    without_running_footer(invalid, court, 2, 4, first) + rest,
+                )
+
+    def test_every_requested_item_is_required_even_after_renumbering(
+        self,
+    ) -> None:
+        def printed(rows: list[str]) -> str:
+            return " ".join(
+                f"{i}o) {item}" for i, item in enumerate(rows, start=1)
+            )
+
+        for size in range(1, 17):
+            items = [f"Annuler la décision n° {n}." for n in range(size)]
+            source = "\n\n".join(items)
+            check_relief(source, printed(items))
+            for missing in range(size):
+                with (
+                    self.subTest(size=size, missing=missing),
+                    self.assertRaises(ValueError),
+                ):
+                    check_relief(
+                        source, printed(items[:missing] + items[missing + 1 :])
+                    )
+
     def test_caption_names_are_literal_and_preferences_are_server_bound(
         self,
     ) -> None:

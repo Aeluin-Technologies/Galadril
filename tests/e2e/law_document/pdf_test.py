@@ -15,8 +15,10 @@ from galadril_plugin_runtime import PluginRegistry
 
 from tests.e2e.law_document.render_exchange import (
     check_callouts,
+    check_relief,
     exchange,
     has_inventory,
+    without_running_footer,
 )
 
 
@@ -162,10 +164,25 @@ def inspect_pleading(
             raise ValueError("Missing pleading or detached inventory")
         inventories: list[int] = []
         pages: list[str] = []
+        first_page = ""
         for index in range(len(document)):
             page = document[index]
-            text = normalized(page.get_textpage().get_text_range())
-            pages.append(text)
+            raw = page.get_textpage().get_text_range()
+            if index == 0:
+                first_page = raw
+            text = normalized(raw)
+            _check_public_text(text)
+            pages.append(
+                normalized(
+                    without_running_footer(
+                        raw,
+                        variables["court"],
+                        index + 1,
+                        len(document),
+                        first_page,
+                    )
+                )
+            )
             if "bordereau des pièces" in text:
                 inventories.append(index)
             if f"{index + 1}/{len(document)}" not in "".join(text.split()):
@@ -219,7 +236,7 @@ def _check_letter(main: str, variables: dict[str, str]) -> None:
             cursor = index + len(target)
 
 
-def _check_sections(main: str, variables: dict[str, str]) -> None:
+def _check_public_text(main: str) -> None:
     if re.search(
         r"sources citées|(?:cetatext|legiarti|juritext)\d|\|\||\[piece:|\[[ap]\d",
         main,
@@ -227,6 +244,10 @@ def _check_sections(main: str, variables: dict[str, str]) -> None:
         raise ValueError("Technical reference leaked into pleading")
     if "note interne — confidentiel" in main:
         raise ValueError("Private review in public document")
+
+
+def _check_sections(main: str, variables: dict[str, str]) -> None:
+    _check_public_text(main)
     if variables["nature"] in {
         "note-delibere",
         "demande-instruction",
@@ -314,6 +335,10 @@ def _closing(main: str, variables: dict[str, str]) -> int:
     elif variables["court"].startswith("Tribunal administratif"):
         if "il est demandé au tribunal administratif" not in closing:
             raise ValueError("Missing address to the court")
+    _, separator, requests = closing.partition(":")
+    if not separator:
+        raise ValueError("Missing relief introduction")
+    check_relief(variables["relief"], requests)
     return relief
 
 

@@ -4,6 +4,7 @@ import hashlib
 import json
 import re
 import time
+import unicodedata
 from collections import Counter
 from pathlib import Path
 
@@ -144,6 +145,66 @@ def exchange(directory: Path, variables: dict[str, str]) -> bytes:
     ):
         raise ValueError("Mismatched compiler receipt")
     return content
+
+
+def _relief_text(value: str) -> str:
+    """Fold typographical differences introduced by Babel and PDF extraction."""
+    text = " ".join(unicodedata.normalize("NFKC", value).casefold().split())
+    text = text.replace("'", "’").replace("\u00ad", "")
+    text = re.sub(r"\b(\d+)\s*[o°]\s*\)", r"\1°)", text)
+    text = re.sub(r"\bn\s*[o°]\s*(s?)\s*(?=\d)", r"n°\1 ", text)
+    return re.sub(r"\s+([;:!?])", r"\1", text)
+
+
+def without_running_footer(
+    page: str, court: str, number: int, total: int, first_page: str
+) -> str:
+    """Remove only a final line matching the first page's court and page series."""
+    first = first_page.rstrip().rpartition("\n")[2]
+    suffix = f" – {court} 1/{total}"
+    title = first.removesuffix(suffix)
+    if (
+        total < 2
+        or not court.strip()
+        or title == first
+        or not title.startswith(
+            ("Requête", "Mémoire", "Pourvoi", "Note", "Correspondance")
+        )
+    ):
+        return page
+    body, separator, last = page.rstrip().rpartition("\n")
+    if separator and last == f"{title} – {court} {number}/{total}":
+        return body
+    return page
+
+
+def check_relief(source: str, rendered: str) -> None:
+    """Require the complete ordered list, excluding the formula and signature.
+
+    Follow the approved text when resolving line-end hyphens. A hyphen
+    inside an identifier must never disappear just because a line wrapped.
+    """
+    items = source.split("\n\n")
+    if not all(item.strip() for item in items):
+        raise ValueError("Missing approved relief")
+    expected = _relief_text(
+        " ".join(f"{i}°) {item}" for i, item in enumerate(items, start=1))
+    )
+    actual = _relief_text(rendered)
+    cursor = 0
+    for part in re.split(r"(?<=\w)- (?=\w)", actual):
+        if cursor:
+            if expected.startswith("- ", cursor):
+                cursor += 2
+            elif expected.startswith("-", cursor):
+                cursor += 1
+            elif not (expected[cursor - 1].isalpha() and part[0].isalpha()):
+                raise ValueError("Unexpected hyphen in relief identifier")
+        if not expected.startswith(part, cursor):
+            raise ValueError("Unexpected or altered relief")
+        cursor += len(part)
+    if cursor != len(expected):
+        raise ValueError("Incomplete rendered relief")
 
 
 _CALLOUT = re.compile(

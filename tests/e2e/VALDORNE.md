@@ -373,6 +373,12 @@ in admission order after the group completes. A failed upload stops the group.
 A fresh trial never inherits a previous ranking, receipt, chat or GOL graph.
 The test reads the PDF back and checks the order of its main sections,
 the requested discussion headings, evidence callouts and continuous pagination.
+For numbered pleadings it also compares every item between the relief formula
+and the signature against the ordered public GOL projection. An item repeated
+in the discussion cannot compensate for a missing request. Keep the mandate
+check upstream, since a PDF can faithfully reproduce an incomplete draft.
+Check pagination on the original pages before excluding a matching running
+footer from the prose comparison. Preserve numbers, deadlines and conditions.
 It renders before the isolated title lookup so a late failure leaves a
 diagnostic PDF. Only a complete sealed journey is eligible for grading.
 
