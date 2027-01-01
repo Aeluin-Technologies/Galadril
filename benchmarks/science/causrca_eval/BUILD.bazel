@@ -302,7 +302,7 @@ genrule(
 
 py_test(
     name = "active_replay",
-    size = "medium",
+    size = "large",
     srcs = ["active_replay.py", "open_replay.py"],
     main = "active_replay.py",
     data = [
@@ -311,6 +311,7 @@ py_test(
         "//benchmarks/science/pilot:diagnosis_archive",
     ],
     exec_properties = {
+        "test.EstimatedMemory": "6GB",
         "test.container-image": LINUX_IMAGE,
         "test.network": "off",
         "test.workload-isolation-type": "firecracker",
