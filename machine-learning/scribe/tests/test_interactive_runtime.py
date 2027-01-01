@@ -516,5 +516,21 @@ def test_personal_and_project_instructions_are_bounded_and_separate_from_evidenc
             )
 
 
+def test_private_evidence_limits_are_not_treated_as_source_assertions() -> None:
+    from galadril_scribe.instructions import generation_instructions
+
+    request = RunRequest(prompt="Review", capability=SecretStr("a" * 64))
+    assert generation_instructions(request) is None
+    for mission in (None, "Research", "Draft"):
+        note = generation_instructions(request, mission, pseudonymized=True)
+        assert note is not None
+        assert note.count("initials") == 1
+        assert "same or different people" in note
+        assert "original" in note
+        assert "initials" not in (
+            generation_instructions(request, mission) or ""
+        )
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__]))

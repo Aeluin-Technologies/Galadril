@@ -133,6 +133,7 @@ from galadril_scribe.extensions import (
 )
 from galadril_scribe.instructions import (
     DOCUMENT_GENERATION_INSTRUCTIONS,
+    PRIVATE_EVIDENCE_NOTICE,
     generation_instructions,
 )
 from galadril_scribe.interactions import InteractionBroker
@@ -1818,6 +1819,7 @@ class Runtime:
             raise ValueError(
                 "The last tool execution needs review before recovery"
             )
+        pseudonymized = self.requires_private_context(request)
         remaining_web_budget = self.settings.max_tool_calls
         if resumed is not None and resumed.web_remaining is not None:
             remaining_web_budget = min(
@@ -2199,6 +2201,11 @@ class Runtime:
                                         prompt=sealed_prompt,
                                         mission=self.teams.sealed_instructions(
                                             member
+                                        )
+                                        + (
+                                            "\n\n" + PRIVATE_EVIDENCE_NOTICE
+                                            if pseudonymized
+                                            else ""
                                         ),
                                         deps=Dependencies(
                                             self.client,
@@ -2233,7 +2240,9 @@ class Runtime:
                                             else shared_prompt
                                         ),
                                         mission=generation_instructions(
-                                            request, member.mission
+                                            request,
+                                            member.mission,
+                                            pseudonymized=pseudonymized,
                                         )
                                         or member.mission,
                                         deps=deps,
@@ -2534,7 +2543,9 @@ class Runtime:
                         if request.execution_mode == "research"
                         else orchestrator_tools,
                         instructions=generation_instructions(
-                            request, writing_mission
+                            request,
+                            writing_mission,
+                            pseudonymized=pseudonymized,
                         ),
                         model_settings=model_settings,
                         usage_limits=limits,
