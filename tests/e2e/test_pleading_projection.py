@@ -400,12 +400,17 @@ class _ReviewControl:
 
     def __init__(self) -> None:
         self.lodged = ""
+        self.hearing_conflicts: list[bool] = []
         self.roles: list[str] = []
         self.results: dict[str, TaskResult] = {}
         self.waiting: dict[str, float] = {}
 
     async def run(self, spec: TaskSpec) -> TaskResult:
         self.roles.append(spec.role)
+        if spec.role == "suivi-instance":
+            self.hearing_conflicts.append(
+                "verify_hearing_target" in spec.prompt
+            )
         audit = None
         if self.lodged:
             if spec.role == "suivi-instance":
@@ -574,7 +579,19 @@ async def _procedural_acts(
             available=base,
             court_copy=copy.instance_id,
         ),
-        Notice(kind=Kind.SUMMONS, at=base, available=base, hearing=listed),
+        Notice(
+            kind=Kind.SUMMONS,
+            at=base,
+            available=base,
+            hearing=listed,
+            ordinary_notice=True,
+        ),
+        Notice(
+            kind=Kind.CANCEL_HEARING,
+            at=base,
+            available=base,
+            previous_hearing=listed - timedelta(days=1),
+        ),
         Notice(
             kind=Kind.POSTPONE,
             at=base,
@@ -719,9 +736,12 @@ async def _procedural_acts(
         "suivi-instance",
         "coordination",
         "procedure",
-    ] * 8 + ["suivi-instance", "coordination", "appel"]
+    ] * 9 + ["suivi-instance", "coordination", "appel"]
+    assert graph.hearing_conflicts == [
+        item.kind == Kind.CANCEL_HEARING for item in restored
+    ]
     print(
-        "E2E stage: court PDF and decision reviewed across nine receipts",
+        "E2E stage: court PDF and decision reviewed across ten receipts",
         flush=True,
     )
     assert (await app.store.get(judgment.instance_id)).body.fields[
