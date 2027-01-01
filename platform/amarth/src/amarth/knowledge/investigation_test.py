@@ -5,7 +5,15 @@ from dataclasses import replace
 from fractions import Fraction
 
 from amarth.knowledge.acquisition import Offer, Problem
-from amarth.knowledge.investigation import Answer, Baseline, Menu, investigate
+from amarth.knowledge.diagnosis import Interval
+from amarth.knowledge.investigation import (
+    Answer,
+    Baseline,
+    Calibration,
+    Diagnostic,
+    Menu,
+    investigate,
+)
 from amarth.reassessment.authority import Action, Evidence, Scope
 
 _SCOPE = Scope("tenant", "study", "path", 1, "a" * 64)
@@ -59,6 +67,274 @@ class _Host:
             )
         )
         return Answer(offer, method == "eskg", evidence)
+
+
+_GOAL = Diagnostic(_SCOPE, _BASE.digest, Fraction())
+
+
+class _Instruments(_Host):
+    def __init__(self) -> None:
+        super().__init__()
+        self.prior = (_HALF, _HALF)
+        self.initial_reading = False
+        self.follow_up = True
+        self.missing: set[str] = set()
+        self.offers = {
+            "eskg": replace(
+                _FIRST, positive=(Fraction(1, 20), Fraction(18, 25))
+            ),
+            "vision": _SECOND,
+        }
+        self.ranges = {
+            key: Interval(offer.key, offer.positive, offer.positive)
+            for key, offer in self.offers.items()
+        }
+        self.records = {
+            "eskg": Evidence(
+                _SCOPE, "eskg", "2" * 64, frozenset({"3" * 64}), frozenset()
+            ),
+            "vision": Evidence(
+                _SCOPE, "vision", "4" * 64, frozenset({"5" * 64}), frozenset()
+            ),
+        }
+
+    def initial(self, scope: Scope) -> Baseline:
+        value = super().initial(scope)
+        return replace(value, model=replace(value.model, prior=self.prior))
+
+    def describe(self, scope: Scope, method: str) -> Menu:
+        self.seen.append(method)
+        record = (
+            None
+            if method in self.missing
+            else Calibration(
+                _BASE.digest, self.records[method], (self.ranges[method],)
+            )
+        )
+        return Menu(scope, method, (self.offers[method],), record)
+
+    def observe(self, scope: Scope, method: str, offer: Offer) -> Answer:
+        result = super().observe(scope, method, offer)
+        return replace(
+            result,
+            value=self.initial_reading if method == "eskg" else self.follow_up,
+        )
+
+
+class GuardedTest(unittest.TestCase):
+    def test_past_noise_is_conditioned_and_never_reset(self) -> None:
+        host = _Instruments()
+        methods = ("vision", "eskg")
+        trace = investigate(_SCOPE, methods, host, host, diagnostic=_GOAL)
+        self.assertEqual(host.calls, ["eskg", "vision"])
+        self.assertEqual(trace.final.spent, Fraction(3, 100))
+        self.assertEqual(trace.steps[0].after, trace.steps[1].before)
+        self.assertEqual(
+            trace.steps[0].after.probabilities[1], Fraction(28, 123)
+        )
+        self.assertEqual(trace.final.probabilities[1], Fraction(112, 207))
+        self.assertGreater(trace.checks[1].quotes[0].decision, 0)
+        host = _Instruments()
+        host.initial_reading = True
+        investigate(_SCOPE, methods, host, host, diagnostic=_GOAL)
+        self.assertEqual(host.calls, ["eskg"])
+        host = _Instruments()
+        host.ranges["eskg"] = replace(
+            host.ranges["eskg"], upper=(Fraction(1, 20), Fraction(17, 20))
+        )
+        trace = investigate(_SCOPE, methods, host, host, diagnostic=_GOAL)
+        self.assertEqual(host.calls, ["eskg"])
+        self.assertEqual(trace.final.spent, Fraction(1, 100))
+        self.assertEqual(trace.final.probabilities[1], Fraction(28, 123))
+        self.assertEqual(trace.checks[1].quotes[0].decision, Fraction(-7, 110))
+        self.assertIsNone(trace.final.next_key)
+
+    def test_condition_original_prior_and_stop_exactly_at_equality(
+        self,
+    ) -> None:
+        # After "no" the least possible weight on target one is
+        # 28(1-e)/(95(1+e)+28(1-e)). An 80% follow-up changes the
+        # verdict only on yes, so its decision gain is this weight minus 1/5.
+        for e in (Fraction(1, 25), Fraction(17, 207), Fraction(1, 10)):
+            with self.subTest(e=e):
+                host = _Instruments()
+                trace = investigate(
+                    _SCOPE,
+                    ("eskg", "vision"),
+                    host,
+                    host,
+                    diagnostic=replace(_GOAL, contamination=e),
+                )
+                adverse = 28 * (1 - e) / (95 * (1 + e) + 28 * (1 - e))
+                (follow,) = trace.checks[1].quotes
+                self.assertEqual(follow.decision, adverse - Fraction(1, 5))
+                self.assertGreater(follow.brier_net, 0)
+                if e < Fraction(17, 207):
+                    self.assertEqual(host.calls, ["eskg", "vision"])
+                    self.assertEqual(trace.final.spent, Fraction(3, 100))
+                    self.assertEqual(
+                        trace.final.probabilities[1], Fraction(112, 207)
+                    )
+                else:
+                    self.assertEqual(host.calls, ["eskg"])
+                    self.assertEqual(trace.final.spent, Fraction(1, 100))
+                    self.assertEqual(
+                        trace.final.probabilities[1], Fraction(28, 123)
+                    )
+
+    def test_all_terminal_forecasts_under_positive_contamination(self) -> None:
+        for first, second, target, spent in (
+            (True, False, Fraction(72, 77), Fraction(1, 100)),
+            (False, False, Fraction(7, 102), Fraction(3, 100)),
+            (False, True, Fraction(112, 207), Fraction(3, 100)),
+        ):
+            host = _Instruments()
+            host.initial_reading = first
+            host.follow_up = second
+            result = investigate(
+                _SCOPE,
+                ("vision", "eskg"),
+                host,
+                host,
+                diagnostic=replace(_GOAL, contamination=Fraction(1, 25)),
+            )
+            self.assertEqual(result.final.probabilities[1], target)
+            self.assertEqual(result.final.spent, spent)
+            self.assertEqual(len(result.checks), len(host.calls) + 1)
+            self.assertIsNone(result.final.next_key)
+
+    def test_possible_null_history_keeps_the_scored_forecast(self) -> None:
+        for response in (False, True):
+            host = _Instruments()
+            host.initial_reading = response
+            rates = (Fraction(), Fraction(1))
+            host.offers["eskg"] = replace(_FIRST, positive=rates)
+            host.ranges["eskg"] = Interval("lab", rates, rates)
+            trace = investigate(
+                _SCOPE,
+                ("vision", "eskg"),
+                host,
+                host,
+                diagnostic=replace(_GOAL, contamination=Fraction(1)),
+            )
+            self.assertEqual(host.calls, ["eskg"])
+            self.assertFalse(trace.checks[-1].supported)
+            self.assertIsNone(trace.final.next_key)
+            self.assertEqual(trace.final.probabilities[int(response)], 1)
+            self.assertEqual(trace.final.spent, Fraction(1, 100))
+            self.assertEqual(
+                trace.checks[0].quotes[1].brier_net, Fraction(49, 100)
+            )
+            self.assertEqual(trace.checks[0].quotes[1].decision, _HALF)
+
+    def test_limits_apply_before_inspecting_calibration(self) -> None:
+        class Oversized(_Instruments):
+            def describe(self, scope: Scope, method: str) -> Menu:
+                menu = super().describe(scope, method)
+                return replace(menu, offers=menu.offers * 65)
+
+        host = Oversized()
+        with self.assertRaisesRegex(ValueError, "resource limits"):
+            investigate(
+                _SCOPE, ("eskg", "vision"), host, host, diagnostic=_GOAL
+            )
+        self.assertFalse(host.calls)
+
+    def test_positive_brier_can_harm_the_diagnosis(self) -> None:
+        host = _Instruments()
+        host.prior = (Fraction(1, 4), Fraction(3, 4))
+        rates = (Fraction(9, 20), Fraction(17, 20))
+        host.offers["eskg"] = replace(_FIRST, positive=rates)
+        host.ranges["eskg"] = Interval(
+            "lab", (rates[0], Fraction(49, 60)), (Fraction(11, 20), rates[1])
+        )
+        trace = investigate(_SCOPE, ("eskg",), host, host, diagnostic=_GOAL)
+        (quote,) = trace.checks[0].quotes
+        self.assertEqual(quote.brier_net, Fraction(1, 100))
+        self.assertEqual(quote.decision, Fraction(-1, 40))
+        self.assertEqual(trace.initial, trace.final)
+        self.assertFalse(host.calls)
+        investigate(_SCOPE, ("eskg",), host, host)
+        self.assertEqual(host.calls, ["eskg"])
+
+    def test_select_a_safer_instrument_and_withhold_unrated_offers(
+        self,
+    ) -> None:
+        host = _Instruments()
+        methods = ("eskg", "vision")
+        host.ranges["eskg"] = Interval(
+            "lab", (Fraction(), Fraction()), (Fraction(1), Fraction(1))
+        )
+        investigate(_SCOPE, methods, host, host, diagnostic=_GOAL)
+        self.assertEqual(host.calls, ["vision"])
+        host = _Instruments()
+        host.missing.add("eskg")
+        host.deny.add("vision")
+        trace = investigate(_SCOPE, methods, host, host, diagnostic=_GOAL)
+        self.assertEqual(trace.initial, trace.final)
+        self.assertEqual(host.seen, ["amarth", "eskg"])
+        self.assertFalse(host.calls)
+
+    def test_stale_objective_and_invalid_interval_prevent_acquisition(
+        self,
+    ) -> None:
+        host = _Instruments()
+        for goal in (
+            replace(_GOAL, scope=replace(_SCOPE, revision=2)),
+            replace(_GOAL, baseline_digest="9" * 64),
+            replace(_GOAL, contamination=Fraction(2)),
+            replace(_GOAL, outside=2),
+        ):
+            with self.assertRaises(ValueError):
+                investigate(_SCOPE, ("eskg",), host, host, diagnostic=goal)
+        self.assertNotIn("eskg", host.seen)
+        interval = host.ranges["eskg"]
+        for bad in (
+            replace(interval, key="other"),
+            replace(interval, lower=()),
+            replace(interval, upper=(Fraction(), Fraction(1))),
+        ):
+            host.ranges["eskg"] = bad
+            with self.assertRaises(ValueError):
+                investigate(_SCOPE, ("eskg",), host, host, diagnostic=_GOAL)
+        self.assertFalse(host.calls)
+
+    def test_omitted_mechanism_can_mimic_the_named_candidate(self) -> None:
+        host = _Instruments()
+        rates = (Fraction(4, 5), _HALF)
+        host.offers["eskg"] = replace(_FIRST, positive=rates)
+        host.ranges["eskg"] = Interval(
+            "lab", (rates[0], Fraction(1, 5)), (rates[0], Fraction(4, 5))
+        )
+        result = investigate(
+            _SCOPE, ("eskg",), host, host, diagnostic=replace(_GOAL, outside=1)
+        )
+        (quote,) = result.checks[0].quotes
+        self.assertLess(quote.brier_net, 0)
+        self.assertEqual(quote.decision, 0)
+        self.assertEqual(result.initial, result.final)
+        self.assertFalse(host.calls)
+
+    def test_contract_overlap_scope_and_revocation(self) -> None:
+        host = _Instruments()
+        record = host.records["eskg"]
+        for bad in (
+            replace(record, scope=replace(_SCOPE, tenant="other")),
+            replace(record, roots=_BASE.roots),
+            replace(record, ancestors=frozenset({_BASE.digest})),
+        ):
+            host.records["eskg"] = bad
+            with self.assertRaises(ValueError):
+                investigate(_SCOPE, ("eskg",), host, host, diagnostic=_GOAL)
+        self.assertFalse(host.calls)
+        host = _Instruments()
+        host.first = replace(host.first, roots=record.roots)
+        with self.assertRaises(ValueError):
+            investigate(_SCOPE, ("eskg",), host, host, diagnostic=_GOAL)
+        host = _Instruments()
+        host.revoke = True
+        with self.assertRaises(PermissionError):
+            investigate(_SCOPE, ("eskg",), host, host, diagnostic=_GOAL)
 
 
 class InvestigationTest(unittest.TestCase):

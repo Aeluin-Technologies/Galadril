@@ -7,6 +7,7 @@ This module cannot authenticate attestations, transact or issue live requests.
 """
 
 from dataclasses import dataclass, replace
+from fractions import Fraction
 from typing import Protocol
 
 from amarth.knowledge.acquisition import (
@@ -15,13 +16,17 @@ from amarth.knowledge.acquisition import (
     Problem,
     Review,
     evaluate,
+    validate_menu,
+    validate_rates,
 )
+from amarth.knowledge.diagnosis import Assessment, Interval, diagnose
 from amarth.reassessment.authority import (
     Action,
     Authority,
     Evidence,
     Scope,
     authorize,
+    require_digest,
     require_identifier,
     validate_evidence,
 )
@@ -36,12 +41,41 @@ class Baseline:
 
 
 @dataclass(frozen=True, slots=True, repr=False)
+class Diagnostic:
+    """Optional precommitted loss contract bound to the autonomous result.
+
+    The host must authenticate the entire objective, including contamination,
+    omitted target and world order, before admitting this release.
+    """
+
+    scope: Scope
+    baseline_digest: str
+    contamination: Fraction
+    outside: int | None = None
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class Calibration:
+    """A jointly attested instrument menu with a complete lineage.
+
+    The host binds the evidence digest to every offer, bound and baseline
+    digest, with the same authority as the provider. Calibration is a model
+    assumption, never a new independent observation.
+    """
+
+    baseline_digest: str
+    evidence: Evidence
+    intervals: tuple[Interval, ...]
+
+
+@dataclass(frozen=True, slots=True, repr=False)
 class Menu:
     """Authorized pre-answer contract bound to the exact problem release."""
 
     scope: Scope
     method: str
     offers: tuple[Offer, ...]
+    calibration: Calibration | None = None
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -92,6 +126,8 @@ class Trace:
     menus: tuple[Menu, ...]
     steps: tuple[Step, ...]
     final: Review
+    diagnostic: Diagnostic | None = None
+    checks: tuple[Assessment, ...] = ()
 
 
 def _check(
@@ -123,6 +159,7 @@ def _menus(
             type(menu) is not Menu
             or type(menu.scope) is not Scope
             or menu.scope != scope
+            or type(menu.method) is not str
             or menu.method != method
             or type(menu.offers) is not tuple
             or len(menu.offers) > 128
@@ -132,8 +169,47 @@ def _menus(
     return tuple(result)
 
 
+def _calibrations(
+    scope: Scope, baseline: Evidence, menus: tuple[Menu, ...]
+) -> tuple[tuple[Interval, ...], tuple[Evidence, ...]]:
+    evidence = (baseline,)
+    intervals: list[Interval] = []
+    for menu in menus:
+        calibration = menu.calibration
+        if calibration is None:
+            continue
+        if (
+            type(calibration) is not Calibration
+            or type(calibration.intervals) is not tuple
+        ):
+            raise ValueError("Malformed calibration")
+        require_digest(calibration.baseline_digest)
+        if calibration.baseline_digest != baseline.digest or len(
+            calibration.intervals
+        ) != len(menu.offers):
+            raise ValueError("Stale or incomplete calibration")
+        if not validate_evidence(
+            scope, menu.method, calibration.evidence, evidence
+        ):
+            raise ValueError("Calibration shares previous inputs")
+        for interval, offer in zip(
+            calibration.intervals, menu.offers, strict=True
+        ):
+            if type(interval) is not Interval or type(offer) is not Offer:
+                raise ValueError("Invalid attested offer")
+            interval.validate(offer)
+            intervals.append(interval)
+        evidence += (calibration.evidence,)
+    return tuple(intervals), evidence
+
+
 def investigate(
-    scope: Scope, methods: tuple[str, ...], authority: Authority, host: Host
+    scope: Scope,
+    methods: tuple[str, ...],
+    authority: Authority,
+    host: Host,
+    *,
+    diagnostic: Diagnostic | None = None,
 ) -> Trace:
     """Replan after each optional reading without pooling repeated evidence.
 
@@ -142,6 +218,10 @@ def investigate(
         methods: Public registered provider names, not confidential metadata.
         authority: Caller-bound decisions, refreshed at transfer and release.
         host: Source of admitted contracts and full authenticated provenance.
+        diagnostic: Optional decision-first contract. Missing instrument
+            bounds exclude a question from this profile only. Any supplied
+            calibration becomes a dependency in either mode, even on a
+            rejected offer. Its withdrawal invalidates the entire trace.
 
     Returns:
         The prior and every revision. Unavailable capabilities add no evidence.
@@ -161,16 +241,51 @@ def investigate(
         raise ValueError("Expected autonomous baseline")
     validate_evidence(scope, "amarth", base.evidence, ())
     initial = evaluate(base.model)
+    if diagnostic is not None:
+        if (
+            type(diagnostic) is not Diagnostic
+            or type(diagnostic.scope) is not Scope
+        ):
+            raise ValueError("Invalid diagnostic contract")
+        validate_rates((diagnostic.contamination,), 1)
+        if diagnostic.outside is not None and (
+            type(diagnostic.outside) is not int
+            or diagnostic.outside not in base.model.targets
+        ):
+            raise ValueError("Invalid diagnostic target")
+        require_digest(diagnostic.baseline_digest)
+        if (
+            diagnostic.scope != scope
+            or diagnostic.baseline_digest != base.evidence.digest
+        ):
+            raise ValueError("Unbound diagnostic contract")
     menus = _menus(scope, methods, authority, host)
     admitted = tuple(m.method for m in menus)
     _check(scope, admitted, authority)
     model = replace(
         base.model, offers=tuple(o for m in menus for o in m.offers)
     )
-    before = evaluate(model)
+    # Provider-local caps do not bound the combined world by offer matrix.
+    validate_menu(model)
+    intervals, evidence = _calibrations(scope, base.evidence, menus)
+    checks: list[Assessment] = []
+
+    def plan(prefix: History) -> Review:
+        if diagnostic is None:
+            return evaluate(model, prefix)
+        assessment = diagnose(
+            model,
+            prefix,
+            intervals,
+            diagnostic.contamination,
+            diagnostic.outside,
+        )
+        checks.append(assessment)
+        return assessment.review
+
+    before = plan(())
     options = {o.key: (m.method, o) for m in menus for o in m.offers}
     steps: list[Step] = []
-    evidence = (base.evidence,)
     history: History = ()
     while before.next_key is not None:
         method, offer = options[before.next_key]
@@ -190,8 +305,16 @@ def investigate(
             )
         evidence += (answer.evidence,)
         history += ((offer.key, answer.value),)
-        after = evaluate(model, history)
+        after = plan(history)
         steps.append(Step(before, replace(answer, offer=offer), after))
         before = after
     _check(scope, admitted, authority)
-    return Trace(base.evidence, initial, menus, tuple(steps), before)
+    return Trace(
+        base.evidence,
+        initial,
+        menus,
+        tuple(steps),
+        before,
+        diagnostic,
+        tuple(checks),
+    )

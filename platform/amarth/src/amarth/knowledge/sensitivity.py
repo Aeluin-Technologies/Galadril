@@ -78,16 +78,43 @@ class Sensitivity:
         return Purpose.DECISION
 
 
-def _brier(p: Distribution) -> Distribution:
+def brier_losses(p: Distribution) -> Distribution:
+    """Summed Brier risk against each target treated as the truth."""
     offset = 1 + sum((x * x for x in p), _ZERO)
     return tuple(offset - 2 * x for x in p)
 
 
-def _decision(p: Distribution, outside: int | None) -> Distribution:
+def diagnostic_losses(p: Distribution, outside: int | None) -> Distribution:
+    """Charge half a unit for abstention, never issue the omitted class."""
     best = max(range(len(p)), key=p.__getitem__)
     if best == outside or p[best] <= _HALF:
         return (_HALF,) * len(p)
     return tuple(Fraction(int(i != best)) for i in range(len(p)))
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class Losses:
+    """Per-target stopping and reply losses for either objective."""
+
+    before: Distribution
+    no: Distribution
+    yes: Distribution
+    fee: Fraction
+
+    def change(self, target: int, rate: Fraction) -> Fraction:
+        """Expected loss reduction in a world with this yes probability."""
+        return (
+            self.before[target]
+            - self.no[target]
+            - self.fee
+            + rate * (self.no[target] - self.yes[target])
+        )
+
+    def worst(self, target: int, lower: Fraction, upper: Fraction) -> Fraction:
+        """The slope sign determines the exact minimizing endpoint."""
+        return self.change(
+            target, lower if self.no[target] >= self.yes[target] else upper
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -96,27 +123,16 @@ class _Experiment:
     lower: Distribution
     upper: Distribution
 
-    def bounds(
-        self,
-        before: Distribution,
-        no: Distribution,
-        yes: Distribution,
-        fee: Fraction,
-    ) -> Gain:
+    def bounds(self, loss: Losses) -> Gain:
         """Take each coordinate's worst endpoint, then mix world weights."""
         rates = self.model.offers[0].positive
         nominal = minimum = maximum = _ZERO
         worst: Fraction | None = None
         for i, t in enumerate(self.model.targets):
-            # Conditional gain equals intercept + P(yes|world) * slope.
-            intercept = before[t] - no[t] - fee
-            slope = no[t] - yes[t]
-            a, b = (
-                intercept + rate * slope
-                for rate in (self.lower[i], self.upper[i])
-            )
+            a = loss.change(t, self.lower[i])
+            b = loss.change(t, self.upper[i])
             mass = self.model.prior[i]
-            nominal += mass * (intercept + rates[i] * slope)
+            nominal += mass * loss.change(t, rates[i])
             minimum += mass * min(a, b)
             maximum += mass * max(a, b)
             worst = min(a, b) if worst is None else min(worst, a, b)
@@ -178,14 +194,21 @@ def assess(
     yes = evaluate(model, ((offer.key, True),)).probabilities
     trial = _Experiment(model, lower, upper)
     brier = trial.bounds(
-        _brier(prior.probabilities), _brier(no), _brier(yes), offer.cost
+        Losses(
+            brier_losses(prior.probabilities),
+            brier_losses(no),
+            brier_losses(yes),
+            offer.cost,
+        )
     )
     if brier.nominal != prior.net:
         raise ArithmeticError("Forecast gain differs from the original quote")
     decision = trial.bounds(
-        _decision(prior.probabilities, outside),
-        _decision(no, outside),
-        _decision(yes, outside),
-        _ZERO,
+        Losses(
+            diagnostic_losses(prior.probabilities, outside),
+            diagnostic_losses(no, outside),
+            diagnostic_losses(yes, outside),
+            _ZERO,
+        ),
     )
     return Sensitivity(offer.key, brier, decision)

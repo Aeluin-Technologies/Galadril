@@ -85,6 +85,15 @@ def validate_rates(values: Distribution, n: int) -> None:
             raise ValueError("Excessive common denominator")
 
 
+def validate_prior(prior: Distribution) -> None:
+    """Require the bounded, normalized world support of an initial release."""
+    if type(prior) is not tuple or not 1 <= len(prior) <= 4096:
+        raise ValueError("Invalid world count")
+    validate_rates(prior, len(prior))
+    if sum(prior) != 1 or _ZERO in prior:
+        raise ValueError("Expected positive normalized prior")
+
+
 def _lineage(values: tuple[str, ...]) -> set[str]:
     if (
         type(values) is not tuple
@@ -96,7 +105,13 @@ def _lineage(values: tuple[str, ...]) -> set[str]:
     return set(values)
 
 
-def _menu(problem: Problem) -> dict[str, Offer]:
+def validate_menu(problem: Problem) -> dict[str, Offer]:
+    """Bound the aggregate and validate all offers before calibration lookup.
+
+    Raises:
+        ValueError: Invalid world partition, price, budget, likelihood,
+            lineage, uniqueness or capacity.
+    """
     if (
         type(problem) is not Problem
         or type(problem.prior) is not tuple
@@ -109,9 +124,7 @@ def _menu(problem: Problem) -> dict[str, Offer]:
     ):
         raise ValueError("Invalid model or resource limits")
     n = len(problem.prior)
-    validate_rates(problem.prior, n)
-    if sum(problem.prior) != 1 or _ZERO in problem.prior:
-        raise ValueError("Expected positive normalized prior")
+    validate_prior(problem.prior)
     targets = problem.targets
     if (
         type(targets) is not tuple
@@ -159,7 +172,10 @@ def _group(targets: tuple[int, ...], weights: Distribution) -> Distribution:
 
 
 def _gain(
-    problem: Problem, weights: Distribution, current: Distribution, offer: Offer
+    problem: Problem,
+    weights: Distribution,
+    current: Distribution,
+    offer: Offer,
 ) -> Fraction:
     # E ||P(T|A)-P(T)||² = sum_t Cov(1[T=t],A)² / Var(A) for binary A.
     joint = _group(
@@ -194,6 +210,54 @@ def _consume(
     return offer
 
 
+@dataclass(frozen=True, slots=True, repr=False)
+class Position:
+    """Nominal state shared by both policies after the same admitted prefix."""
+
+    weights: Distribution
+    current: Distribution
+    spent: Fraction
+    available: tuple[Offer, ...]
+
+    def net(self, problem: Problem, offer: Offer) -> Fraction:
+        """Price the same nominal one-step contrast for both policies."""
+        return _gain(problem, self.weights, self.current, offer) - offer.cost
+
+    def reply(
+        self, targets: tuple[int, ...], offer: Offer, value: bool
+    ) -> Distribution:
+        """Compute the target forecast for a possible next answer."""
+        return _group(targets, _condition(self.weights, offer, value))
+
+
+def position(problem: Problem, history: History) -> Position:
+    """Replay a validated prefix, retaining only independent affordable offers.
+
+    Raises:
+        ValueError: Malformed model, reused evidence, impossible answer
+            or exceeded resource limit. No partial result is returned.
+    """
+    menu = validate_menu(problem)
+    if type(history) is not tuple or len(history) > 16:
+        raise ValueError("Invalid history")
+    spent = _ZERO
+    used: set[str] = set()
+    weights = problem.prior
+    for item in history:
+        offer = _consume(item, menu, used, problem.budget - spent)
+        weights = _condition(weights, offer, item[1])
+        spent += offer.cost
+    current = _group(problem.targets, weights)
+    available = tuple(
+        menu[key]
+        for key in sorted(menu)
+        if len(history) < 16
+        and spent + menu[key].cost <= problem.budget
+        and used.isdisjoint(menu[key].lineage)
+    )
+    return Position(weights, current, spent, available)
+
+
 def evaluate(problem: Problem, history: History = ()) -> Review:
     """Replay admitted readings and reprice every remaining independent offer.
 
@@ -210,25 +274,10 @@ def evaluate(problem: Problem, history: History = ()) -> Review:
         ValueError: Invalid inputs, exceeded limits, reused evidence or a
             zero-likelihood answer. Never silently discard a contradiction.
     """
-    menu = _menu(problem)
-    if type(history) is not tuple or len(history) > 16:
-        raise ValueError("Invalid history")
-    spent = _ZERO
-    used: set[str] = set()
-    weights = problem.prior
-    for item in history:
-        offer = _consume(item, menu, used, problem.budget - spent)
-        weights = _condition(weights, offer, item[1])
-        spent += offer.cost
-    current = _group(problem.targets, weights)
-    best = Review(current, None, _ZERO, spent)
-    if len(history) < 16:
-        for key in sorted(menu):
-            offer = menu[key]
-            if spent + offer.cost <= problem.budget and used.isdisjoint(
-                offer.lineage
-            ):
-                net = _gain(problem, weights, current, offer) - offer.cost
-                if net > best.net:
-                    best = Review(current, key, net, spent)
+    state = position(problem, history)
+    best = Review(state.current, None, _ZERO, state.spent)
+    for offer in state.available:
+        net = state.net(problem, offer)
+        if net > best.net:
+            best = Review(state.current, offer.key, net, state.spent)
     return best

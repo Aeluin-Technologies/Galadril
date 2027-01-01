@@ -66,3 +66,11 @@ py_test(
     legacy_create_init = False,
     deps = [":knowledge"],
 )
+
+py_test(
+    name = "conditional_test",
+    size = "small",
+    srcs = ["conditional_test.py"],
+    legacy_create_init = False,
+    deps = [":knowledge"],
+)
