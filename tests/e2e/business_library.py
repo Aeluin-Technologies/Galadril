@@ -9,7 +9,7 @@ from time import perf_counter
 from uuid import uuid4
 
 from assertions import eventually, require_mapping, require_sequence
-from business_documents import private_batches
+from business_documents import private_batches, projection_batches
 from business_retrieval import (
     MailIndex,
     TrialScope,
@@ -350,8 +350,19 @@ async def ingest(
         name = hashlib.sha256(batch).hexdigest() + ".txt"
         return await put(name, batch, "text/plain", scope=legal_project)
 
-    batches = tuple(
-        private_batches(projections, target=24576 if previous else 16384)
+    batches = (
+        tuple(private_batches(projections, target=24576))
+        if previous
+        else projection_batches(projections)
+    )
+    # Finish indexing the originals before publishing any derived batch.
+    # This also lets the two index slots admit adjacent private batches together.
+    # Recheck both scopes below in case access changes during projection.
+    await indexed(
+        scenario.gateway,
+        scenario.uploader_token,
+        project,
+        set(mail) | set(files.values()),
     )
     projected.update(await ordered_map(batches, upload_batch))
     if len(projected) != len(batches):

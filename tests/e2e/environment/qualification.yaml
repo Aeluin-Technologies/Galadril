@@ -30,6 +30,7 @@ services:
     environment:
       LAW_MCP_URL: http://127.0.0.1:8097/law/mcp
       SCRIBE_PRIVATE_MODEL_DIR: /run/galadril-private-model
+      SCRIBE_PRIVATE_PROJECTION_WORKERS: "2"
       HF_HUB_OFFLINE: "1"
       HF_HUB_DISABLE_TELEMETRY: "1"
       SCRIBE_MODELS: "{}"

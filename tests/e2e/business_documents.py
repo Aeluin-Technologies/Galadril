@@ -36,6 +36,31 @@ def private_batches(
         yield bytes(pending)
 
 
+def projection_batches(rows: list[bytes]) -> tuple[bytes, ...]:
+    """Balance two isolated workers at a record boundary, preserving receipt order.
+
+    Fall back to the original streaming layout when a pair would exceed the
+    existing 24 KiB projection target or the input already fits one batch.
+    """
+    total = sum(map(len, rows)) + len(rows) - 1
+    if len(rows) < 2 or not 16384 < total <= 2 * 24576 + 1:
+        return tuple(private_batches(rows))
+
+    prefix = -1
+    best = total
+    split = 0
+    for index, row in enumerate(rows[:-1], 1):
+        prefix += len(row) + 1
+        largest = max(prefix, total - prefix - 1)
+        if largest < best:
+            best, split = largest, index
+    if not split or best > 24576:
+        return tuple(private_batches(rows))
+    return tuple(private_batches(rows[:split], target=best)) + tuple(
+        private_batches(rows[split:], target=best)
+    )
+
+
 def _profile() -> str:
     """Bind the extraction to Scribe's code and native parser releases."""
     source = files("galadril_scribe")

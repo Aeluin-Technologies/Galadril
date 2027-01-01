@@ -1183,6 +1183,36 @@ class BenchmarkContracts(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             score(("m", "m"), {"m"}, set())
 
+    def test_parallel_batches_balance_whole_records_without_losing_receipts(
+        self,
+    ) -> None:
+        from business_documents import projection_batches
+
+        # The nearest legal split comes after the second full row, including UTF-8 bytes.
+        parts = [b"a" * 9000, "é".encode() * 4500, b"c" * 6000, b"d" * 12000]
+        self.assertEqual(
+            projection_batches(parts),
+            (b"\n".join(parts[:2]), b"\n".join(parts[2:])),
+        )
+        for rows in (
+            [],
+            [b"x"],
+            [b"a" * 19000],
+            parts,
+            parts * 3,
+            [b"x" * 18000] * 3,
+        ):
+            groups = projection_batches(rows)
+            self.assertEqual(b"\n".join(groups), b"\n".join(rows))
+            self.assertTrue(all(len(item) <= 24576 for item in groups))
+        for bad in (
+            [b"bad\nline", b"x" * 18000],
+            [b"", b"x" * 17000],
+            [b"x" * 65537],
+        ):
+            with self.assertRaises(ValueError):
+                projection_batches(bad)
+
     def test_private_batches_preserve_message_boundaries_and_byte_limits(
         self,
     ) -> None:
