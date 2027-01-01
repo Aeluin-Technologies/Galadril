@@ -16,6 +16,14 @@ py_library(
 )
 
 py_test(
+    name = "identification_test",
+    size = "medium",
+    srcs = ["identification_test.py"],
+    legacy_create_init = False,
+    deps = [":knowledge"],
+)
+
+py_test(
     name = "reuse_test",
     size = "medium",
     srcs = ["reuse_test.py"],

@@ -17,6 +17,33 @@ py_test(
 )
 
 py_test(
+    name = "identification_census",
+    size = "medium",
+    srcs = ["identification_census.py", "identification_study.py"],
+    imports = ["../.."],
+    legacy_create_init = False,
+    main = "identification_census.py",
+    tags = ["manual"],
+    deps = [
+        "//benchmarks/science:evidence",
+        "//platform/amarth/src/amarth/knowledge",
+    ],
+)
+
+py_test(
+    name = "advice_test",
+    size = "medium",
+    srcs = ["advice_test.py", "cases.py"],
+    imports = ["../.."],
+    legacy_create_init = False,
+    main = "advice_test.py",
+    deps = [
+        ":delivery",
+        "//platform/amarth/src/amarth/knowledge",
+    ],
+)
+
+py_test(
     name = "comparison_test",
     size = "medium",
     srcs = ["cases.py", "comparison_test.py"],
