@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Context, Result, ensure};
-use futures::future::try_join_all;
+use futures::future::{join_all, try_join_all};
 use galadril_ontology::instance::{Instance, InstanceBody, Validated};
 use serde_json::{Value, json};
 
@@ -248,7 +248,14 @@ impl Session<'_> {
         staged: &[InstanceCommit],
     ) -> Result<Vec<Instance>> {
         let checked = self
-            .checked_endpoints(row, validated, operation, staged, &[], 1)
+            .checked_endpoints(
+                row,
+                validated,
+                operation,
+                staged,
+                &[],
+                PROJECTION_BATCH,
+            )
             .await?;
         Ok(checked.into_iter().map(|(item, _)| item).collect())
     }
@@ -324,7 +331,12 @@ impl Session<'_> {
                     Ok::<_, anyhow::Error>((target, validated))
                 });
             }
-            targets.extend(try_join_all(checks).await?);
+            // Search filters a denied row but propagates a store failure.
+            // Classify failures in canonical endpoint order even if a later
+            // lookup finishes first. Never start the next batch on failure.
+            for result in join_all(checks).await {
+                targets.push(result?);
+            }
         }
         Ok(targets)
     }
@@ -341,6 +353,19 @@ impl Session<'_> {
         );
         let validated = self.admit(item, operation).await?;
         self.checked_endpoints(item, &validated, operation, &[], members, 1)
+            .await?;
+        Ok(())
+    }
+
+    /// The caller already runs a batch of pinned document sources. Keep
+    /// endpoint reads serial inside each branch of that same budget.
+    pub(super) async fn check_document_member(
+        &self,
+        row: &Instance,
+    ) -> Result<()> {
+        let operation = InstanceOperation::Read;
+        let validated = self.admit(row, operation).await?;
+        self.checked_endpoints(row, &validated, operation, &[], &[], 1)
             .await?;
         Ok(())
     }

@@ -797,3 +797,116 @@ async fn shared_endpoints_retain_each_edge_and_reject_a_changed_head()
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn relation_search_bounds_live_endpoint_and_document_checks()
+-> Result<()> {
+    let installation = install();
+    let context = QueryContext::default();
+    let user = actor(&context);
+    let mut targets = (0..13).map(|_| item(&installation)).collect::<Vec<_>>();
+    for target in &mut targets {
+        target.body.documents = vec!["a".repeat(32), "b".repeat(32)];
+    }
+    let mut edge = item(&installation);
+    edge.definition.kind = "relation".into();
+    edge.definition.symbol = "Link".into();
+    edge.body.roles.insert(
+        "participants".into(),
+        targets.iter().map(|row| row.instance_id.clone()).collect(),
+    );
+    let query = || {
+        serde_json::from_value(json!({
+            "operation": "search", "symbol": "Link", "instance_id": edge.instance_id
+        }))
+    };
+    let denied = targets
+        .last()
+        .context("Missing participant")?
+        .instance_id
+        .clone();
+    targets.push(edge.clone());
+    let (api, store) = service(targets, 32, None);
+    assert_eq!(
+        api.query(&user, &installation, query()?).await?,
+        json!([edge])
+    );
+    assert_eq!(store.admissions.load(Ordering::SeqCst), 14);
+    assert_eq!(store.document_reads.load(Ordering::SeqCst), 26);
+    assert!(store.document_peak.load(Ordering::SeqCst) <= 4);
+    let peak = store.concurrent_reads.load(Ordering::SeqCst);
+    assert!(
+        (2..=4).contains(&peak),
+        "Unexpected endpoint concurrency {peak}"
+    );
+
+    store.deny_document_at.store(27, Ordering::SeqCst);
+    assert_eq!(api.query(&user, &installation, query()?).await?, json!([]));
+    ensure!(store.revoked_read.set(denied).is_ok());
+    ensure!(api.query(&user, &installation, query()?).await.is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn document_pin_batches_do_not_multiply_endpoint_concurrency()
+-> Result<()> {
+    let selection = install();
+    let installation_id = Uuid::parse_str(&selection.revision)?;
+    let root = item(&selection);
+    let mut rows = vec![root.clone()];
+    let mut pins = Vec::new();
+    for _ in 0..7 {
+        let mut edge = item(&selection);
+        edge.definition.kind = "relation".into();
+        edge.definition.symbol = "Link".into();
+        let endpoints = (0..5).map(|_| item(&selection)).collect::<Vec<_>>();
+        edge.body.roles.insert(
+            "participants".into(),
+            endpoints
+                .iter()
+                .map(|row| row.instance_id.clone())
+                .collect(),
+        );
+        pins.push((edge.instance_id.clone(), edge.revision));
+        rows.extend(endpoints);
+        rows.push(edge);
+    }
+    let origin =
+        DocumentOrigin::parse(&root.instance_id, root.revision, pins)?;
+    let context = QueryContext::default();
+    let user = actor(&context);
+    let (api, store) = service(rows, 64, None);
+    api.document_sources(&user, &selection, &origin, installation_id)
+        .await?;
+    assert_eq!(store.admissions.load(Ordering::SeqCst), 43);
+    assert!(store.concurrent_reads.load(Ordering::SeqCst) <= 4);
+    Ok(())
+}
+
+#[tokio::test]
+async fn search_classifies_endpoint_failures_in_canonical_order() -> Result<()>
+{
+    let installation = install();
+    let context = QueryContext::default();
+    let user = actor(&context);
+    let mut edge = item(&installation);
+    edge.definition.kind = "relation".into();
+    edge.definition.symbol = "Link".into();
+    let mut first = item(&installation);
+    let mut last = item(&installation);
+    if first.instance_id > last.instance_id {
+        std::mem::swap(&mut first, &mut last);
+    }
+    // A missing second reference fails immediately. The first is a slower
+    // document denial which must filter out this row just as in a serial scan.
+    first.body.documents.push("d".repeat(32));
+    edge.body.roles.insert(
+        "participants".into(),
+        vec![last.instance_id, first.instance_id.clone()],
+    );
+    let (api, _) = service(vec![first, edge], 4, None);
+    let query =
+        serde_json::from_value(json!({"operation":"search","symbol":"Link"}))?;
+    assert_eq!(api.query(&user, &installation, query).await?, json!([]));
+    Ok(())
+}

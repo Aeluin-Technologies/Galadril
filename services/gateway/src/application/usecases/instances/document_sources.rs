@@ -8,8 +8,9 @@ use futures::future::try_join_all;
 use galadril_registry::domain::frontend::BusinessContext;
 use uuid::Uuid;
 
-use super::service::{Installation, InstanceService, Session, canonical_id};
-use crate::application::usecases::gol::instances::InstanceOperation;
+use super::service::{
+    Installation, InstanceService, PROJECTION_BATCH, Session, canonical_id,
+};
 use crate::application::usecases::pengolo::Principal;
 
 const MAX_DOCUMENT_SOURCES: usize = 64;
@@ -80,7 +81,7 @@ impl InstanceService {
                     installation_id.to_string(),
             "Document origin unavailable"
         );
-        for batch in origin.pins.chunks(4) {
+        for batch in origin.pins.chunks(PROJECTION_BATCH) {
             let mut checks = Vec::with_capacity(batch.len());
             for &(id, revision) in batch {
                 checks.push(session.document_source(
@@ -110,7 +111,6 @@ impl Session<'_> {
                 (!root || row.definition.kind == "entity"),
             "Unavailable document source"
         );
-        self.read_checked(&row, InstanceOperation::Read).await?;
-        Ok(())
+        self.check_document_member(&row).await
     }
 }
