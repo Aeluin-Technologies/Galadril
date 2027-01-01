@@ -1,14 +1,23 @@
 """Persist only authenticated Pengolo proposals, using host-selected identities."""
 
+from collections.abc import Callable, Coroutine
 from dataclasses import dataclass, field
 from datetime import date
 from typing import Literal
 
 from business_library import Library
 from business_references import authored_parts
-from business_submission import Draft, Ground, Owner, bind_placements
+from business_submission import (
+    Assessment,
+    Draft,
+    Exhibit,
+    Ground,
+    Owner,
+    bind_placements,
+)
 from galadril_plugin_sdk.instances import Assertion, Instance, InstanceBody
 from galadril_plugins.contentieux_administratif.litigation.reads import (
+    ordered_map,
     revisions_match,
 )
 from galadril_plugins.contentieux_administratif.litigation.research_graph import (
@@ -84,6 +93,27 @@ class Writer:
     app: ApplicationSession
     saved: list[Instance]
 
+    def branch(self) -> "Writer":
+        """Keep independent receipts scoped to this authenticated application."""
+        return Writer(self.app, [])
+
+    async def ordered[K, T](
+        self,
+        items: tuple[K, ...],
+        operation: Callable[["Writer", K], Coroutine[object, object, T]],
+    ) -> tuple[T, ...]:
+        """Join independent writes in input order and retain partial commit receipts."""
+        branches = tuple(self.branch() for _ in items)
+
+        async def submit(index: int) -> T:
+            return await operation(branches[index], items[index])
+
+        try:
+            return await ordered_map(tuple(range(len(items))), submit)
+        finally:
+            for branch in branches:
+                self.saved.extend(branch.saved)
+
     async def entity(
         self,
         symbol: str,
@@ -137,21 +167,27 @@ class Writer:
             )
         ):
             raise ValueError("Missing or duplicate exhibit decision")
-        for index, (document, reason) in enumerate(decisions):
-            decision = await self.attributed(
+
+        async def save(
+            branch: Writer, item: tuple[int, tuple[str, str]]
+        ) -> None:
+            index, (document, reason) = item
+            decision = await branch.attributed(
                 "Position",
                 (Assertion(field="argument", document=document),),
                 relief="Choix de production",
                 grounds="retenue" if index < len(retained) else "écartée",
                 argument=reason,
             )
-            await self.link(
+            await branch.link(
                 "CasePositions",
                 source=case,
                 proceeding=proceeding,
                 party=author,
                 target=decision,
             )
+
+        await self.ordered(tuple(enumerate(decisions)), save)
 
     async def link(
         self, symbol: str, **roles: Instance | tuple[Instance, ...]
@@ -291,9 +327,9 @@ async def _positions(
     brief. Only the issue-level relations express proposition-specific support.
     """
     scope = {"source": initial.case, "proceeding": initial.proceeding}
-    positions: list[Instance] = []
-    for ground in answer.grounds:
-        position = await writer.attributed(
+
+    async def save_ground(branch: Writer, ground: Ground) -> Instance:
+        position = await branch.attributed(
             "Position",
             tuple(
                 Assertion(
@@ -309,9 +345,8 @@ async def _positions(
             argument=_assessment(ground),
             counterargument=ground.objection,
         )
-        positions.append(position)
         if ground.point:
-            await writer.link(
+            await branch.link(
                 "CaseResearch",
                 **scope,
                 position=position,
@@ -319,6 +354,9 @@ async def _positions(
                     research.notes[key] for key in bindings[ground.point]
                 ),
             )
+        return position
+
+    positions = await writer.ordered(tuple(answer.grounds), save_ground)
     await writer.link(
         "CasePositions",
         **scope,
@@ -515,53 +553,57 @@ async def persist(
         date=answer.decision_date.isoformat(),
     )
     await link("ProceedingContestedActs", source=proceeding, target=act)
-    exhibits: list[Instance] = []
-    for number, item in enumerate(answer.exhibits, 1):
-        exhibits.append(
-            await entity(
-                "Exhibit",
-                title=item.title,
-                number=str(number),
-                fingerprint=item.digest,
-                documents=(library.files[item.digest],),
-            )
+
+    async def save_exhibit(
+        branch: Writer, pair: tuple[int, Exhibit]
+    ) -> Instance:
+        number, item = pair
+        return await branch.entity(
+            "Exhibit",
+            title=item.title,
+            number=str(number),
+            fingerprint=item.digest,
+            documents=(library.files[item.digest],),
         )
-    facts: list[Instance] = []
-    entries: list[Instance] = []
-    for event in answer.events:
+
+    async def save_event(
+        branch: Writer, event: Assessment
+    ) -> tuple[Instance, Instance]:
         sources = tuple(by_key[key] for key in event.sources)
-        facts.append(
-            await writer.attributed(
-                "FactAssessment",
-                tuple(
-                    Assertion(field="statement", document=doc)
-                    for doc in sources
-                ),
-                statement=event.statement,
-                status=event.status,
-                rationale=event.rationale,
-            )
+        fact = await branch.attributed(
+            "FactAssessment",
+            tuple(
+                Assertion(field="statement", document=doc) for doc in sources
+            ),
+            statement=event.statement,
+            status=event.status,
+            rationale=event.rationale,
         )
-        entries.append(
-            await writer.attributed(
-                "TimelineEntry",
-                tuple(
-                    Assertion(field="description", document=doc)
-                    for doc in sources
-                ),
-                occurred_on=event.date,
-                description=event.statement,
-                kind=event.kind,
-                **{
-                    key: value
-                    for key, value in (
-                        ("channel", event.channel),
-                        ("receipt_on", event.receipt_on),
-                    )
-                    if value
-                },
-            )
+        entry = await branch.attributed(
+            "TimelineEntry",
+            tuple(
+                Assertion(field="description", document=doc) for doc in sources
+            ),
+            occurred_on=event.date,
+            description=event.statement,
+            kind=event.kind,
+            **{
+                key: value
+                for key, value in (
+                    ("channel", event.channel),
+                    ("receipt_on", event.receipt_on),
+                )
+                if value
+            },
         )
+        return fact, entry
+
+    exhibits = list(
+        await writer.ordered(tuple(enumerate(answer.exhibits, 1)), save_exhibit)
+    )
+    assessments = await writer.ordered(tuple(answer.events), save_event)
+    facts = [fact for fact, _ in assessments]
+    entries = [entry for _, entry in assessments]
     literal_body, pins, pages = await _compose(
         writer,
         initial,

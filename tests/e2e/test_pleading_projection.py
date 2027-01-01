@@ -148,6 +148,7 @@ async def _instruct(
             ],
         }
     )
+    started = perf_counter()
     prepared = await record_inquiry(
         Writer(app, []),
         case=opened.case,
@@ -159,6 +160,20 @@ async def _instruct(
         consulted={inquiry.versions[0].fingerprint(): "b" * 64},
         day=date(2026, 3, 6),
     )
+    print(
+        f"E2E stage: inquiry rows={len(prepared.records)} ms={round((perf_counter() - started) * 1000)}",
+        flush=True,
+    )
+    assert len(prepared.notes) == 1
+    assert [q.topic for q in prepared.questions] == [
+        i.topic for i in inquiry.issues
+    ]
+    for q in prepared.questions:
+        assert [
+            r.body.fields["grounds"]
+            for r in q.participants
+            if r.definition.symbol == "Position"
+        ] == [q.topic]
     await prepared.recheck(app.store)
     await _verify_reuse(app, prepared)
     return prepared
@@ -631,6 +646,7 @@ async def _exercise() -> None:
             titles={library.selected_documents[0]: "scan_09"},
         )
         close_trial(library.budget, draft, documents=library.selected_documents)
+        persistence_start = perf_counter()
         saved = await persist(
             app,
             draft,
@@ -646,6 +662,10 @@ async def _exercise() -> None:
                 mandate,
                 prepared.labels,
             ),
+        )
+        print(
+            f"E2E stage: dossier rows={len(saved.records)} ms={round((perf_counter() - persistence_start) * 1000)}",
+            flush=True,
         )
         first, second, withdrawn = saved.position_ids
         assert set(saved.document_review) == {"admissibility:1", "internal:1"}

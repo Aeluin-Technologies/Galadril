@@ -21,6 +21,9 @@ from business_retrieval import (
 from clients import GatewayClient, GraphQLOperationError
 from evidence_budget import EvidenceBudget
 from galadril_plugin_sdk.instances import Instance
+from galadril_plugins.contentieux_administratif.litigation.reads import (
+    ordered_map,
+)
 from galadril_plugins.contentieux_administratif.litigation.research_graph import (
     ReadingPort,
     WorkingRecord,
@@ -177,18 +180,34 @@ async def ingest(
             raise ValueError("File did not remain in the project")
         return string(record, "id")
 
+    pending: dict[str, tuple[str, bytes, str]] = {}
+
+    async def flush(*, initial: bool) -> None:
+        async def original(digest: str) -> str:
+            return await put(*pending[digest])
+
+        keys = tuple(pending)
+        published = await ordered_map(keys, original)
+        for digest, identifier in zip(keys, published, strict=True):
+            files[digest] = identifier
+            titles[digest] = _title(pending[digest][0])
+            if initial:
+                inputs.append(identifier)
+        pending.clear()
+
     for name, data in documents.items():
         digest = hashlib.sha256(data).hexdigest()
-        if digest in files:
-            continue
-        file = await put(
-            name,
-            data,
-            "image/png" if name.lower().endswith(".png") else "application/pdf",
-        )
-        files[digest] = file
-        titles[digest] = _title(name)
-        inputs.append(file)
+        if digest not in files and digest not in pending:
+            pending[digest] = (
+                name,
+                data,
+                "image/png"
+                if name.lower().endswith(".png")
+                else "application/pdf",
+            )
+        if len(pending) == 4:
+            await flush(initial=True)
+    await flush(initial=True)
     messages: list[tuple[str, bytes]] = []
     for key in admitted[len(prior) :]:
         evidence = index.messages[key]
@@ -197,9 +216,10 @@ async def ingest(
             data, descriptor = attachment_bytes(part)
             sha = descriptor.sha256
             permitted.setdefault(sha, set()).add(key)
-            if sha not in files:
-                files[sha] = await put(descriptor.name, data, descriptor.mime)
-                titles[sha] = _title(descriptor.name)
+            if sha not in files and sha not in pending:
+                pending[sha] = (descriptor.name, data, descriptor.mime)
+                if len(pending) == 4:
+                    await flush(initial=False)
         payload = json.dumps(
             {
                 "id": key,
@@ -217,19 +237,13 @@ async def ingest(
             ensure_ascii=False,
         ).encode()
         messages.append((key, payload))
-    # Preserve the admitted order independently of completion time. Each
-    # group is supervised and has its own live authorization checks.
-    for offset in range(0, len(messages), 4):
-        async with asyncio.TaskGroup() as group:
-            uploads = [
-                (
-                    key,
-                    group.create_task(put(key + ".txt", payload, "text/plain")),
-                )
-                for key, payload in messages[offset : offset + 4]
-            ]
-        for key, upload in uploads:
-            mail[upload.result()] = key
+    await flush(initial=False)
+
+    async def send_message(item: tuple[str, bytes]) -> tuple[str, str]:
+        key, payload = item
+        return await put(key + ".txt", payload, "text/plain"), key
+
+    mail.update(await ordered_map(tuple(messages), send_message))
     if not mail:
         raise ValueError("No matching mail")
     selected = select_passages(
@@ -326,11 +340,17 @@ async def ingest(
                     ensure_ascii=False,
                 ).encode()
             )
-    for batch in private_batches(
-        projections, target=24576 if previous else 16384
-    ):
+
+    async def upload_batch(batch: bytes) -> str:
         name = hashlib.sha256(batch).hexdigest() + ".txt"
-        projected.add(await put(name, batch, "text/plain", scope=legal_project))
+        return await put(name, batch, "text/plain", scope=legal_project)
+
+    batches = tuple(
+        private_batches(projections, target=24576 if previous else 16384)
+    )
+    projected.update(await ordered_map(batches, upload_batch))
+    if len(projected) != len(batches):
+        raise ValueError("Duplicate private batch receipt")
     print(
         f"E2E stage: {len(mail)} mail, {len(files)} originals, {len(projected)} private batches",
         flush=True,
@@ -430,7 +450,8 @@ async def index_working_note(
     """Keep authorized questions independently searchable after private indexing."""
     identifiers: set[str] = set()
     rows = await working_rows(graph, store)
-    for data in private_batches(rows, target=32768):
+
+    async def upload(data: bytes) -> str:
         record = await upload_pengolo_file(
             scenario.gateway,
             content=data,
@@ -440,7 +461,12 @@ async def index_working_note(
         )
         if record.get("projectId") != project:
             raise ValueError("Changed writing scope")
-        identifiers.add(string(record, "id"))
+        return string(record, "id")
+
+    batches = tuple(private_batches(rows, target=32768))
+    identifiers.update(await ordered_map(batches, upload))
+    if len(identifiers) != len(batches):
+        raise ValueError("Duplicate research batch receipt")
     await indexed(
         scenario.gateway,
         scenario.uploader_token,
