@@ -318,3 +318,30 @@ def path_replay():
             "//benchmarks/science/rivers",
         ],
     )
+
+def transfer_replay():
+    """Only explicit role requests can open a historical transfer cut."""
+    py_binary(
+        name = "transfer_input",
+        testonly = True,
+        srcs = ["transfer_input.py"],
+        legacy_create_init = False,
+        deps = [":transfer_cut"],
+    )
+    for region in ("bav", "east"):
+        for role in ("current", "history", "reference"):
+            stem = "transfer_%s_%s" % (region, role)
+            _stage(
+                "project_" + stem,
+                [":fetch_rivers"],
+                ["replay/" + stem],
+                ":transfer_input",
+                "@tool $(location :fetch_rivers) %s %s > $@" % (region, role),
+            )
+            native.filegroup(
+                name = stem,
+                testonly = True,
+                srcs = [":project_" + stem],
+                tags = ["manual"],
+                visibility = ["//benchmarks/science/causal_memory:__pkg__"],
+            )

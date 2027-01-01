@@ -156,3 +156,81 @@ py_test(
         "@pip//pydantic",
     ],
 )
+
+py_library(
+    name = "transfer_record",
+    testonly = True,
+    srcs = ["transfer_record.py"],
+    imports = ["../.."],
+    deps = [":delivery", "//platform/amarth/src/amarth/knowledge"],
+)
+
+py_test(
+    name = "transfer_record_test",
+    size = "medium",
+    srcs = ["transfer_record_test.py"],
+    legacy_create_init = False,
+    deps = [":delivery", ":transfer_record"],
+)
+
+py_library(
+    name = "transfer",
+    testonly = True,
+    srcs = ["transfer.py"],
+    imports = ["../.."],
+    deps = ["//platform/amarth/src/amarth/knowledge"],
+)
+
+py_test(
+    name = "transfer_test",
+    size = "small",
+    srcs = ["transfer_test.py"],
+    legacy_create_init = False,
+    deps = [":transfer"],
+)
+
+[
+    py_test(
+        name = "transfer_" + job,
+        size = "large",
+        srcs = ["transfer_replay.py"],
+        main = "transfer_replay.py",
+        data = ["//benchmarks/science/pilot:transfer_" + role for role in roles],
+        env = {
+            "OMP_NUM_THREADS": "1",
+            "OPENBLAS_NUM_THREADS": "1",
+            "TRANSFER_JOB": job,
+        },
+        exec_properties = {
+            "test.EstimatedMemory": "6GB",
+            "test.container-image": LINUX_IMAGE,
+            "test.network": "off",
+            "test.workload-isolation-type": "firecracker",
+        },
+        legacy_create_init = False,
+        tags = ["manual", "benchmark"],
+        deps = [
+            ":transfer",
+            ":transfer_record",
+            "//benchmarks/science:contracts",
+            "//benchmarks/science/engine",
+            "//benchmarks/science:evidence",
+            "@pip//pydantic",
+        ],
+    )
+    for job, roles in {
+        "train": ["bav_current", "bav_history", "bav_reference"],
+        "current": ["east_current"],
+        "history": ["east_history"],
+        "reference": ["east_reference"],
+    }.items()
+]
+
+py_test(
+    name = "transfer_score_test",
+    size = "small",
+    srcs = ["transfer_score.py", "transfer_score_test.py"],
+    main = "transfer_score_test.py",
+    imports = ["../.."],
+    legacy_create_init = False,
+)

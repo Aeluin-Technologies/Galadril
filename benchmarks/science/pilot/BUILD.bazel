@@ -1,6 +1,6 @@
 # gazelle:ignore
 load("@rules_python//python:defs.bzl", "py_binary", "py_library", "py_test")
-load(":replay.bzl", "frozen_pilot", "path_replay", "upstream_controls")
+load(":replay.bzl", "frozen_pilot", "path_replay", "transfer_replay", "upstream_controls")
 
 py_library(
     name = "release",
@@ -165,3 +165,21 @@ py_test(
 )
 
 path_replay()
+
+py_library(
+    name = "transfer_cut",
+    testonly = True,
+    srcs = ["transfer_cut.py"],
+    imports = ["../.."],
+    deps = ["//benchmarks/science/rivers"],
+)
+
+py_test(
+    name = "transfer_cut_test",
+    size = "small",
+    srcs = ["transfer_cut_test.py"],
+    legacy_create_init = False,
+    deps = [":transfer_cut", "//benchmarks/science/rivers"],
+)
+
+transfer_replay()
