@@ -2,6 +2,8 @@
 
 import csv
 import math
+from array import array
+from collections.abc import Iterator
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from hashlib import sha256
@@ -96,11 +98,47 @@ _FIELDS = frozenset(
 ) | {design.source for design in _DESIGNS}
 
 
-def _row(fields: dict[str, str], design: Design) -> Row:
+def _assignment(fields: dict[str, str], design: Design) -> tuple[int, float]:
     flag = _number(fields["flag"])
     if flag not in (0.0, 1.0) or Decimal(fields["flag"]) != int(flag):
         raise ValueError("Invalid assignment")
     assigned = design.low if flag == 0 else design.high
+    return int(flag), assigned
+
+
+def inspect_levels(raw: bytes, design: Design) -> tuple[int, int]:
+    """Count rows and exact single-precision encodings without reading outcomes.
+
+    This audit does not release rows to a policy or waive the design count.
+    Accept canonical numeric readback only. Never infer an actuator tolerance.
+    """
+    reader = csv.reader(StringIO(raw.decode("utf-8"), newline=""), strict=True)
+    header = next(reader, list[str]())
+    if len(header) != len(set(header)) or not {"flag", design.source}.issubset(
+        header
+    ):
+        raise ValueError("Invalid assignment header")
+    count = encoded = 0
+    for row in reader:
+        fields = dict(zip(header, row, strict=True))
+        _, intended = _assignment(fields, design)
+        level = fields[design.source]
+        value = _number(level)
+        if Decimal(level) != Decimal(str(intended)):
+            rounded = array("f", [intended])
+            if (
+                rounded.itemsize != 4
+                or value != rounded[0]
+                or Decimal(level) != Decimal(str(rounded[0]))
+            ):
+                raise ValueError("Unsupported actuator encoding")
+            encoded += 1
+        count += 1
+    return count, encoded
+
+
+def _row(fields: dict[str, str], design: Design) -> Row:
+    flag, assigned = _assignment(fields, design)
     level = fields[design.source]
     if _number(level) != assigned or Decimal(level) != Decimal(str(assigned)):
         raise ValueError("Assignment mismatch")
@@ -131,7 +169,7 @@ def decode(raw: bytes, design: Design) -> Experiment:
     return Experiment(design.source, rows)
 
 
-def load(archive: bytes) -> dict[str, Experiment]:
+def inventory(archive: bytes) -> Iterator[tuple[Design, bytes]]:
     """Verify identity, member inventory and expanded size before projection.
 
     Raises:
@@ -150,7 +188,12 @@ def load(archive: bytes) -> dict[str, Experiment]:
             or sum(info.file_size for info in infos) != 6_672_524
         ):
             raise ValueError("Invalid wind inventory")
-        return {
-            design.key: decode(bundle.read(name), design)
-            for name, design in members.items()
-        }
+        for name, design in members.items():
+            yield design, bundle.read(name)
+
+
+def load(archive: bytes) -> dict[str, Experiment]:
+    """Admit only the exact original design, including every required row."""
+    return {
+        design.key: decode(raw, design) for design, raw in inventory(archive)
+    }

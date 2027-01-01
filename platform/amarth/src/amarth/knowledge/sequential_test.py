@@ -36,6 +36,10 @@ class EvidenceTest(unittest.TestCase):
             monitor.priority(10),
             (q * log(2 * q) + (1 - q) * log(2 * (1 - q))) / log(80 / 11),
         )
+        self.assertAlmostEqual(
+            monitor.priority(2),
+            (q * log(2 * q) + (1 - q) * log(2 * (1 - q))) / log(16 / 11),
+        )
         with self.assertRaises(ValueError):
             monitor.priority(1)
 
@@ -48,6 +52,9 @@ class EvidenceTest(unittest.TestCase):
         self.assertGreater(neutral.wealth, bad.wealth)
 
     def test_invalid_rows_are_atomic(self) -> None:
+        for width in (0, 65):
+            with self.assertRaises(ValueError):
+                Monitor(width, ())
         monitor = Monitor(1, ())
         for label, row in ((2, (1.0,)), (1, ()), (0, (float("nan"),))):
             with self.assertRaises(ValueError):

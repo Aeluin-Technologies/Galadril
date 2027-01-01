@@ -43,6 +43,7 @@ class WindInputTest(unittest.TestCase):
             _VALID.replace("1,45,", "1,45.00000000000000001,"),
             _VALID.replace("1,45,", "1.00000000000000001,45,"),
             _VALID.replace("1,45,", "1,nan,"),
+            _VALID.replace("1,45,", "1, 45,"),
             _VALID.replace("secret,10,", "secret,nan,"),
             _VALID.replace("secret,10,", "secret,inf,"),
             _VALID.replace("secret,10,", "secret,,"),

@@ -54,6 +54,13 @@ class ReplayTest(unittest.TestCase):
                 1400 if lane.policy == Policy.FIXED else 420,
             )
 
+    def test_pending_forecast_never_changes_a_decision(self) -> None:
+        rows = tuple((i % 2, (1.0,) * 11) for i in range(51))
+        offers = tuple(reveal(rows, (), False, Policy.FORECAST))
+        self.assertFalse(any(step.rejected for step in offers))
+        self.assertEqual([step.priority for step in offers[:50]], [0.0] * 50)
+        self.assertGreater(offers[-1].priority, 0.0)
+
     def test_upper_bounds(self) -> None:
         self.assertEqual(ceiling((None, 90, 10)), (2, 2))
         self.assertEqual(ceiling((None, 90, 11)), (2, 1))

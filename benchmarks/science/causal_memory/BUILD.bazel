@@ -364,3 +364,26 @@ py_test(
     tags = ["manual", "benchmark"],
     deps = [":wind_replay"],
 )
+
+py_test(
+    name = "wind_integrity_test",
+    size = "small",
+    srcs = ["wind_integrity_test.py"],
+    legacy_create_init = False,
+    deps = [":wind_input"],
+)
+
+py_test(
+    name = "wind_integrity",
+    size = "medium",
+    srcs = ["wind_integrity.py"],
+    data = [":wind_release"],
+    exec_properties = {
+        "test.container-image": LINUX_IMAGE,
+        "test.network": "off",
+        "test.workload-isolation-type": "firecracker",
+    },
+    legacy_create_init = False,
+    tags = ["manual", "benchmark"],
+    deps = [":wind_input"],
+)
