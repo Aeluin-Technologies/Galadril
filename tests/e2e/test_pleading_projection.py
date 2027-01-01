@@ -25,12 +25,18 @@ from clients import (
     gateway_tls_context,
 )
 from evidence_budget import EvidenceBudget
+from galadril_plugin_sdk.scribe import Question, TaskResult, TaskSpec
 from galadril_plugins.contentieux_administratif.litigation.calendar import (
     Kind,
     Notice,
 )
 from galadril_plugins.contentieux_administratif.litigation.incidents import (
+    Acknowledgment,
+    Alert,
+    Decision,
+    Finding,
     InstructionPlan,
+    Revision,
 )
 from galadril_plugins.contentieux_administratif.litigation.inquiry import (
     Inquiry,
@@ -45,6 +51,7 @@ from galadril_plugins.contentieux_administratif.litigation.research_graph import
     WorkingRecord,
     record_inquiry,
 )
+from galadril_plugins.contentieux_administratif.litigation.tools import tools
 from galadril_plugins.contentieux_administratif.pleadings import (
     Dossier,
     Selection,
@@ -383,6 +390,54 @@ async def _motion(
     print("E2E stage: motion reread and compiled", flush=True)
 
 
+class _ReviewControl:
+    """Supply fixed private assessments to exercise the real GOL transport only."""
+
+    def __init__(self) -> None:
+        self.roles: list[str] = []
+        self.results: dict[str, TaskResult] = {}
+        self.waiting: dict[str, float] = {}
+
+    async def run(self, spec: TaskSpec) -> TaskResult:
+        self.roles.append(spec.role)
+        response = {
+            "suivi-instance": Finding(
+                status="potential",
+                rule="À vérifier",
+                conditions="Contrôle humain",
+                facts="Acte reçu",
+                uncertainty="Contenu à examiner",
+                benefit="Réponse possible",
+                risk="Omission",
+                action="Vérifier la pièce",
+            ),
+            "coordination": Decision(
+                strategy="Relecture",
+                alerts=(
+                    Alert(role="procedure", message="Examiner le registre"),
+                ),
+            ),
+            "procedure": Acknowledgment(impact="Contrôler la production"),
+        }[spec.role]
+        result = TaskResult(id=spec.id, content=response.model_dump_json())
+        self.results[spec.id] = result
+        return result
+
+    async def run_many(
+        self, specs: tuple[TaskSpec, ...]
+    ) -> tuple[TaskResult, ...]:
+        raise AssertionError("Unexpected group")
+
+    async def investigate(
+        self,
+        questions: tuple[Question, ...],
+        workers: dict[str, tuple[str, ...]],
+        *,
+        coordinator_calls: int = 0,
+    ) -> tuple[TaskResult, ...]:
+        raise AssertionError("Unexpected delegation")
+
+
 async def _procedural_acts(app: ApplicationSession, opened: OpenCase) -> None:
     """Round-trip the procedural facts and distinguish the opinion from the judgment."""
     scope = CabinetScope(
@@ -474,6 +529,44 @@ async def _procedural_acts(app: ApplicationSession, opened: OpenCase) -> None:
             reply = await admit(app.store, writer, scope, response, now)
             assert await admit(app.store, writer, scope, response, now) == reply
             assert await admit(app.store, writer, scope, item, now) == receipt
+            graph = _ReviewControl()
+            cabinet = tools()
+            order = await cabinet.accept(
+                graph, app.store, writer, scope, item, now
+            )
+            prefix = await cabinet.restore_history(
+                app.store, scope, (order.instance_id,), now
+            )
+            assert prefix == (receipt.act,)
+            confirmed = await cabinet.accept(
+                graph,
+                app.store,
+                writer,
+                scope,
+                replace(response, history=prefix),
+                now,
+            )
+            stored = await app.store.get(confirmed.instance_id)
+            revision = Revision.model_validate_json(
+                string(stored.body.fields, "argument")
+            )
+            assert not revision.calendar.deadlines
+            identifiers = (order.instance_id, confirmed.instance_id)
+            assert await cabinet.restore_history(
+                app.store, scope, identifiers, now
+            ) == (receipt.act, reply.act)
+            with pytest.raises(ValueError):
+                await cabinet.restore_history(
+                    app.store, scope, identifiers[1:], now
+                )
+            assert (
+                graph.roles
+                == ["suivi-instance", "coordination", "procedure"] * 2
+            )
+            print(
+                "E2E stage: private calendar resumed and truncated prefix rejected",
+                flush=True,
+            )
             print("E2E stage: request and response reread", flush=True)
         print(f"E2E stage: reread {entry.kind.value}", flush=True)
     assert (await app.store.get(judgment.instance_id)).body.fields[

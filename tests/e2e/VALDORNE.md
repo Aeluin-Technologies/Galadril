@@ -205,8 +205,9 @@ turn, then checks provider usage after each response. Estimates can differ
 from billed usage. Do not waive a provider-side overshoot. Neither ceiling changes the number
 of messages or document excerpts exposed to the writer. The test records
 the original mission digest separately from the format and tool protocol.
-A separate, isolated title lookup has a 60-second polling limit. The attempt
-after revocation must fail before inference. Usage and cost come from
+A separate, isolated title lookup has a 210-second polling limit including
+repeated live GOL authorization checks. The attempt after revocation
+must fail before inference. Usage and cost come from
 Scribe's cumulative activity records. Unknown charges remain null.
 
 Only the live fixture exports numeric context samples. Each `ctx budget`
@@ -498,7 +499,24 @@ positions carry issue, objection, gaps and assessment. Their authority
 edges follow the explicit paragraph and the writer's verified citations.
 The single position of the filing indexes the printed sources for the
 renderer. It does not assert that every source supports every request.
-The underlying legal ontology stays at its existing version.
+The current fixture uses law.core 0.9.0. Preserve earlier installations under
+their own pins. Do not copy a linked filing or a receipt across installations.
+
+On restart, pass the ordered private assessment IDs from the authorized
+delivery journal to Cabinet.restore_history with the original party scope
+and an aware observation time. Feed its result to Incoming.history. Pass
+only the selected relevant prior assessment IDs in Incoming.previous.
+For judgments, include the separate receipts of the submissions for review.
+Each receipt is bound to the exact filing, request and decision roles.
+The monitor reauthorizes the series and reconstructs its calendar before
+returning. It rejects a missing intermediate event even if no deadline
+changed. The caller must pin the latest known tail. An earlier valid prefix
+cannot prove that a later act never occurred. Reviews predating history
+digests remain readable and require independent verification for resumption.
+
+The synthetic pleading_projection_test exercises this restart on actual
+records with scripted specialist responses. The private position, its
+history digest and proposed actions stay outside the court packet.
 
 The private v3 schedule is never mounted in a worker. Advance the court
 at each notice and submission, export only the authenticated side's packet
