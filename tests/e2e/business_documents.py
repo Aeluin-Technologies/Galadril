@@ -153,6 +153,17 @@ class DocumentIndex:
     reused_files: int = 0
     profile: str = field(default="", repr=False)
 
+    def page_texts(
+        self, selected: frozenset[tuple[str, int]]
+    ) -> dict[tuple[str, int], str]:
+        """Read only attested pages of the current owner's immutable extraction."""
+        texts: dict[tuple[str, int], list[str]] = {}
+        for digest in sorted({key for key, _ in selected}):
+            for part in self.units.get(digest, ()):
+                if part.page is not None and (digest, part.page) in selected:
+                    texts.setdefault((digest, part.page), []).append(part.text)
+        return {key: "\n".join(parts) for key, parts in texts.items()}
+
     def verify_inputs(self, documents: dict[str, bytes]) -> None:
         """Rebind a follow-up to the original parser profile and Library bytes."""
         if self.profile != _profile():

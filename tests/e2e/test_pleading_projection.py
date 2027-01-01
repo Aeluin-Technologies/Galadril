@@ -72,6 +72,8 @@ from pengolo_library import execute_pengolo_object_mutation, upload_pengolo_file
 
 from tests.e2e.law_document.pdf_test import compile_pleading, court_copy_text
 
+_DECISION = b"Decision de test du 4 mars 2026"
+
 
 async def _sources(session: GatewayScenario) -> Library:
     """Create distinct authorized originals for the two citation namespaces."""
@@ -100,7 +102,7 @@ async def _sources(session: GatewayScenario) -> Library:
         assert record.get("projectId") == scope
         return string(record, "id")
 
-    decision = b"Decision de test du 4 mars 2026"
+    decision = _DECISION
     digest = hashlib.sha256(decision).hexdigest()
     exhibit = await put("acte.txt", decision)
     message = await put("temoin.txt", b"Reception du refus le 5 mars 2026")
@@ -843,7 +845,7 @@ async def _exercise() -> None:
                     }
                 ],
                 "admissibility": {
-                    "body": "La réception du refus est documentée [a1].",
+                    "body": "La réception du refus le 5 mars 2026 est documentée [a1] [p1:1].",
                     "basis": ["LEGIARTI000000000123"],
                 },
                 "external": [],
@@ -915,8 +917,14 @@ async def _exercise() -> None:
         )
         first, second, withdrawn = saved.position_ids
         assert set(saved.document_review) == {"admissibility:1", "internal:1"}
-        for row in saved.document_review.values():
-            assert row == {"outside_inventory": ["M01"], "elsewhere": ["D01"]}
+        assert saved.document_review["admissibility:1"] == {
+            "outside_inventory": ["M01"],
+            "elsewhere": [],
+        }
+        assert saved.document_review["internal:1"] == {
+            "outside_inventory": ["M01"],
+            "elsewhere": ["D01"],
+        }
         linked = {
             row.body.roles["position"][0]
             for row in saved.records
@@ -961,6 +969,24 @@ async def _exercise() -> None:
             )
             assert projection.literal_body == saved.literal_body
             assert "evidence.review_required" in projection.review_issues
+            # The decision is dated the fourth. Only the private message
+            # documents receipt on the fifth. The owner must resolve the gap.
+            (gap,) = projection.date_gaps(
+                {(hashlib.sha256(_DECISION).hexdigest(), 1): _DECISION.decode()}
+            )
+            assert (gap.ground, gap.ordinal, gap.day) == (
+                1,
+                1,
+                date(2026, 3, 5),
+            )
+            assert gap.reason == "not_located"
+            assert gap.other_documents == frozenset(library.mail)
+            assert all(
+                key not in field
+                for field in projection.variables.values()
+                for key in gap.other_documents
+            )
+            print("E2E stage: private date discrepancy verified", flush=True)
             assert [proof.ground for proof in projection.proofs] == [0, 1, 2]
             assert "law.prose/1" in projection.literal_body
             assert "||N|LEGIARTI000000000123|" in projection.variables["body"]

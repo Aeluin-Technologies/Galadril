@@ -985,6 +985,16 @@ async def exercise(
         ):
             raise ValueError("Unexpected persisted content")
         write_artifact(output / "pleading.json", draft.variables)
+        pins = {
+            item.exhibit: item.fingerprint
+            for item in draft.selection.exhibit_checks
+        }
+        reviewed_pages = frozenset(
+            (pins[page.exhibit], page.page)
+            for page in draft.selection.consulted_pages
+            if page.exhibit in pins
+        )
+        date_review = draft.date_gaps(documents.page_texts(reviewed_pages))
         for token in (session.outsider_token, foreign):
             with pytest.raises(GraphQLOperationError) as forbidden:
                 await session.gateway.execute(
@@ -1049,6 +1059,16 @@ async def exercise(
                 "counts": counts,
                 "review_issues": list(draft.review_issues),
                 "document_review": saved.document_review,
+                "date_review": [
+                    {
+                        "ground": gap.ground,
+                        "paragraph": gap.ordinal,
+                        "day": gap.day.isoformat(),
+                        "reason": gap.reason,
+                        "other_documents": sorted(gap.other_documents),
+                    }
+                    for gap in date_review
+                ],
                 "attachment_review": attachments.review(used, delivered, cited),
                 "originals": library.files,
                 "messages": library.mail,

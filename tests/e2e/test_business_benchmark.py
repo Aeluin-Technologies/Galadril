@@ -1219,6 +1219,37 @@ class BenchmarkContracts(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             score(("m", "m"), {"m"}, set())
 
+    def test_page_review_is_limited_to_the_attested_original_and_page(
+        self,
+    ) -> None:
+        from business_documents import DocumentIndex
+        from galadril_scribe.retrieval_contracts import TextUnit
+
+        def part(page: int, value: str) -> TextUnit:
+            return TextUnit(
+                ordinal=0, text=value, start=0, end=len(value), page=page
+            )
+
+        index = DocumentIndex(
+            {
+                "selected": (
+                    part(1, "wrong page"),
+                    part(2, "First"),
+                    part(2, "Second"),
+                ),
+                "other": (part(2, "not selected"),),
+            },
+            {},
+            {},
+            0,
+            0,
+        )
+        self.assertEqual(
+            index.page_texts(frozenset({("selected", 2), ("selected", 3)})),
+            {("selected", 2): "First\nSecond"},
+        )
+        self.assertFalse(index.page_texts(frozenset()))
+
     def test_followup_balances_workers_and_preserves_large_batch_limits(
         self,
     ) -> None:
