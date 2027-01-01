@@ -580,10 +580,16 @@ class WorkflowExecutor(TaskScope):
         content = self.policy.public_text(report)
         if self.release is not None:
             await self.authorize_sources()
-            return content
-        identifier = sha256((spec.id + "\0" + content).encode()).hexdigest()
-        await self.storage(
-            "public_report:" + identifier,
-            {"id": identifier, "agentId": spec.id, "content": content},
-        )
         return content
+
+    async def publish_report(self, result: TaskResult) -> None:
+        """Publish only after TaskGraph validates the response contract."""
+        if self.release is None:
+            await self.storage(
+                "public_report:" + result.report_id,
+                {
+                    "id": result.report_id,
+                    "agentId": result.id,
+                    "content": result.content,
+                },
+            )

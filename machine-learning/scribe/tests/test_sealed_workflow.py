@@ -67,6 +67,70 @@ class Recorder:
 
 
 class SealedWorkflowTest(unittest.IsolatedAsyncioTestCase):
+    async def test_long_private_response_reopens_without_rebilling(
+        self,
+    ) -> None:
+        secret = "PRIVATE" + "é" * 65536
+        self.agent.draft = secret
+        self.attachments = [Attachment(kind="text", text="controlled")]
+        grants = {"a" * 64}
+        release = SourceRelease(
+            "a" * 64,
+            (hashlib.sha256(b"controlled").hexdigest(),),
+            grants.__contains__,
+        )
+        for graph in (
+            self._graph(release=release),
+            self._graph(release=release),
+        ):
+            with self.assertRaisesRegex(ValueError, "private recovery"):
+                await graph.run(self.draft)
+            self.assertEqual(graph.consumption().requests, 1)
+            self.assertFalse(graph.results)
+            self.assertEqual(await graph.private_recovery(self.draft), secret)
+            with self.assertRaises(ValueError):
+                await graph.private_recovery(
+                    self.draft.model_copy(update={"prompt": "changed"})
+                )
+        self.assertEqual(len(self.agent.calls), 1)
+        self.assertFalse(
+            any(k.startswith("public_report:") for k in self.state)
+        )
+        grants.clear()
+        with self.assertRaises(PermissionError):
+            await graph.private_recovery(self.draft)
+
+    async def test_invalid_draft_is_never_public_or_silently_reissued(
+        self,
+    ) -> None:
+        self.agent.draft = "é" * 200000
+        for _ in range(2):
+            graph = self._graph()
+            with self.assertRaisesRegex(ValueError, "private recovery"):
+                await graph.run(self.draft)
+            self.assertIsNone(await graph.private_recovery(self.draft))
+            self.assertFalse(
+                any(k.startswith("public_report:") for k in self.state)
+            )
+        self.assertEqual(len(self.agent.calls), 1)
+
+    async def test_invalid_private_recovery_refuses_tampering(self) -> None:
+        self.agent.draft = "z" * 65537
+        with self.assertRaisesRegex(ValueError, "private recovery"):
+            await self._graph().run(self.draft)
+        key = "native:task:published"
+        raw = self.state[key]
+        if not isinstance(raw, str):
+            self.fail("Missing stored draft")
+        checkpoint = TaskCheckpoint.model_validate_json(raw)
+        self.assertEqual(checkpoint.rejection, "content_too_long")
+        self.assertFalse(checkpoint.discarded)
+        checkpoint.private_text = "replacement"
+        self.state[key] = checkpoint.model_dump_json()
+        with self.assertRaisesRegex(ValueError, "Invalid private recovery"):
+            await self._graph().private_recovery(self.draft)
+        self.assertEqual(len(self.agent.calls), 1)
+
     async def asyncSetUp(self) -> None:
         self.client = httpx.AsyncClient()
         self.addAsyncCleanup(self.client.aclose)
