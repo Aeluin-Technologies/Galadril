@@ -21,8 +21,8 @@ _fixture(
 _fixture(
     name = "application_law",
     dev_dependency = True,
-    urls = ["https://raw.githubusercontent.com/Aeluin-Technologies/plugins/b10ca42d35a7544ff99eb779715e278d79c4903b/qualification/instance/v58/galadril_plugin_law-0.5.0-py3-none-any.whl"],
-    sha256 = "6c68515d51fc196240023d6065403ba59f4287c85fa47d7a4244eb1540f0d948",
+    urls = ["https://raw.githubusercontent.com/Aeluin-Technologies/plugins/ef48b50f309a302888620a3f9ba290f1597e5dcd/qualification/instance/v60/galadril_plugin_law-0.5.0-py3-none-any.whl"],
+    sha256 = "594266ad930b6ea88177d45e5332df308acdfd06ff3c02ff471a52dae07c5690",
     type = "zip",
     build_file = "//tests/compatibility:wheel.BUILD.bazel",
 )
@@ -30,8 +30,8 @@ _fixture(
 _fixture(
     name = "application_contentieux_administratif",
     dev_dependency = True,
-    urls = ["https://raw.githubusercontent.com/Aeluin-Technologies/plugins/4370d53690a7b01e2658349ade2dab76b78d6e58/qualification/instance/v59/galadril_plugin_contentieux_administratif-0.5.0-py3-none-any.whl"],
-    sha256 = "b562ad22a21570383d353ee44c121c2bc071723fe9ebebb71513b5143f8a3698",
+    urls = ["https://raw.githubusercontent.com/Aeluin-Technologies/plugins/ef48b50f309a302888620a3f9ba290f1597e5dcd/qualification/instance/v60/galadril_plugin_contentieux_administratif-0.5.0-py3-none-any.whl"],
+    sha256 = "e20e7d754f3045d388e91c8276edfff621a3adbf7700a3788523551b45675d66",
     type = "zip",
     build_file = "//tests/compatibility:wheel.BUILD.bazel",
 )

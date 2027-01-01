@@ -232,6 +232,16 @@ def check_authorities(
     required: Counter[str] = Counter()
     for match in _LINK.finditer(source):
         kind, key = match.group(1), match.group(2)
+        if tribunal := re.fullmatch(
+            r"(TA[0-9]{2,3})-(DTA|ORTA)-([0-9]{7})-([0-9]{8})", key
+        ):
+            court, category, docket, day = tribunal.groups()
+            if kind != "A":
+                raise ValueError("Inconsistent legal reference")
+            required[
+                f"https://opendata.justice-administrative.fr/recherche/shareFile/{court}/{category}_{docket}_{day}"
+            ] += 1
+            continue
         if not re.fullmatch(r"(?:LEGIARTI|CETATEXT|JURITEXT)[0-9]{12}", key):
             raise ValueError("Malformed legal reference")
         expected, path = _FONDS[key[:8]]

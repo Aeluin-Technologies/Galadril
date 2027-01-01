@@ -42,6 +42,20 @@ class ExchangeTests(unittest.TestCase):
             with self.subTest(altered=altered), self.assertRaises(ValueError):
                 check_compiled_relief(source, altered)
 
+    def test_tribunal_authority_is_bound_to_the_exact_public_decision(
+        self,
+    ) -> None:
+        token = "||A|TA75-DTA-2300123-20230418|TA Paris||"
+        url = "https://opendata.justice-administrative.fr/recherche/shareFile/TA75/DTA_2300123_20230418"
+        check_authorities(token, [(1, url)], 1)
+        for altered in (
+            url + "?dossier",
+            url.replace("TA75", "TA76"),
+            url.replace("DTA", "ORTA"),
+        ):
+            with self.assertRaises(ValueError):
+                check_authorities(token, [(1, altered)], 1)
+
     def test_links_match_distinct_sources_and_repeated_occurrences(
         self,
     ) -> None:
