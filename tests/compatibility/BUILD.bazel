@@ -53,6 +53,7 @@ py_test(
             "@pip//mcp",
             "@pip//opentelemetry_api",
             "@pip//structlog",
+            "@pip//tzdata",
         ],
         "utils": [
             "//platform/plugin_clients:credentials",

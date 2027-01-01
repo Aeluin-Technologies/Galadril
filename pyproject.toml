@@ -9,6 +9,7 @@ dependencies = [
     "pydantic-ai-slim[openai,mcp]==2.62.0",
     "pydantic-monty==1.4.0",
     "fastapi>=0.115,<1",
+    "tzdata>=2026.5",
     "uvicorn>=0.34,<1",
     "uv==0.13.6",
     "accelerate>=1.13.0",

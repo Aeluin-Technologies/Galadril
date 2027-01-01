@@ -1,0 +1,418 @@
+"""Exercise authenticated deadline revisions and a proposed mediation without any external action."""
+
+import asyncio
+import os
+from dataclasses import replace
+from datetime import UTC, date, datetime
+from pathlib import Path
+from uuid import UUID, uuid4
+from zoneinfo import ZoneInfo
+
+import httpx
+import pytest
+from business_persistence import Writer, open_case
+from business_submission import Owner
+from clients import UPLOADER_ID, gateway_tls_context
+from galadril_plugin_runtime.instances import InstanceRejected
+from galadril_plugin_sdk.instances import InstanceSearch
+from galadril_plugin_sdk.scribe import Question, TaskResult, TaskSpec
+from galadril_plugins.contentieux_administratif.litigation.calendar import (
+    Kind,
+    Notice,
+    schedule,
+)
+from galadril_plugins.contentieux_administratif.litigation.computation import (
+    Regime,
+    TeleRecours,
+)
+from galadril_plugins.contentieux_administratif.litigation.incidents import (
+    Acknowledgment,
+    Alert,
+    Decision,
+    Finding,
+    Revision,
+)
+from galadril_plugins.contentieux_administratif.litigation.mediation import (
+    Advice,
+    Authorization,
+)
+from galadril_plugins.contentieux_administratif.litigation.monitor import (
+    CabinetScope,
+    Incoming,
+)
+from galadril_plugins.contentieux_administratif.litigation.reminders import (
+    Delivery,
+    Preferences,
+)
+from galadril_plugins.contentieux_administratif.litigation.tools import tools
+from galadril_plugins.contentieux_administratif.pleadings import (
+    Selection,
+    prepare_pleading,
+)
+from gateway_scenario import gateway_scenario
+from gateway_scenario import require_nonempty_string_field as string
+from official_applications import ApplicationSession, install, official_catalog
+from pengolo_library import execute_pengolo_object_mutation, upload_pengolo_file
+
+from tests.e2e.law_document.pdf_test import compile_pleading, court_copy_text
+
+_PROPOSAL = "Médiation proposée. Répondre sous quinze jours à compter de la notification."
+_PRIVATE = "RESERVE913"
+
+
+class _Review:
+    """Only the specialists are scripted. No model or procedural advice is being graded."""
+
+    def __init__(self) -> None:
+        self.results: dict[str, TaskResult] = {}
+        self.waiting: dict[str, float] = {}
+        self.roles: list[str] = []
+
+    async def run(self, spec: TaskSpec) -> TaskResult:
+        self.roles.append(spec.role)
+        advice = None
+        if spec.role == "suivi-instance":
+            if _PROPOSAL in spec.prompt:
+                assert (
+                    "2026-01-24" in spec.prompt and "2026-01-28" in spec.prompt
+                )
+            else:
+                assert "2026-02-10" in spec.prompt
+            advice = Advice(
+                merits="Discutés",
+                evidence=_PRIVATE,
+                objectives="Issue rapide",
+                judgment="Incertain",
+                concessions="À vérifier",
+                prospects="Ouvertes",
+                outcome="Calendrier",
+                constraints="Coût",
+                recommendation="clarify",
+                reason="Frais inconnus",
+            )
+        answer = {
+            "suivi-instance": Finding(
+                status="potential",
+                rule="À vérifier",
+                conditions="Date de notification",
+                facts="Acte reçu",
+                uncertainty="Coût",
+                benefit="Réponse",
+                risk="Retard",
+                action="Consulter le client",
+                mediation=advice,
+            ),
+            "coordination": Decision(
+                strategy="Relecture",
+                alerts=(
+                    Alert(role="procedure", message="Examiner les délais"),
+                ),
+            ),
+            "procedure": Acknowledgment(impact="Préparer la réponse"),
+        }[spec.role]
+        result = TaskResult(id=spec.id, content=answer.model_dump_json())
+        self.results[spec.id] = result
+        return result
+
+    async def run_many(
+        self, specs: tuple[TaskSpec, ...]
+    ) -> tuple[TaskResult, ...]:
+        raise AssertionError("Unexpected group")
+
+    async def investigate(
+        self,
+        questions: tuple[Question, ...],
+        workers: dict[str, tuple[str, ...]],
+        *,
+        coordinator_calls: int = 0,
+    ) -> tuple[TaskResult, ...]:
+        raise AssertionError("Unexpected delegation")
+
+
+async def _exercise(
+    app: ApplicationSession, http: httpx.AsyncClient, document: str
+) -> None:
+    opened = await open_case(
+        app,
+        Owner(
+            claimant="Association témoin",
+            respondent="Commune fictive",
+            court="Tribunal administratif de test",
+            court_address="1 rue du Test",
+            seat="2 rue du Test",
+            claimant_representative="sa présidente",
+            respondent_representative="son maire",
+        ),
+        "Demande de réexamen",
+        claimant_kind="legal_person",
+        respondent_kind="legal_person",
+    )
+    scope = CabinetScope(
+        case=opened.case.instance_id,
+        proceeding=opened.proceeding.instance_id,
+        party=opened.claimant.instance_id,
+        side="claimant",
+    )
+    posted = datetime(2026, 1, 9, 10, tzinfo=UTC)
+    now = posted.replace(day=16)
+    assert posted.astimezone(ZoneInfo("Europe/Paris")).hour == 11
+    item = Incoming(
+        "offer",
+        Notice(
+            kind=Kind.NOTIFICATION,
+            at=posted,
+            available=now,
+            court_zone="Europe/Paris",
+            mediation="proposal",
+            duty="recipient",
+            obligation="reply",
+            tele_recours=TeleRecours(
+                posted=posted,
+                unread_through=now,
+                statutory_month=False,
+                closed_days=(),
+            ),
+            regime=Regime(
+                rule="Délai fixé par acte fictif",
+                version="1",
+                unit="days",
+                count=15,
+            ),
+        ),
+        _PROPOSAL,
+        documents=(document,),
+    )
+    writer = Writer(app, [])
+    graph = _Review()
+    cabinet = tools()
+    first = await cabinet.accept(graph, app.store, writer, scope, item, now)
+    writes = len(writer.saved)
+    fresh = app.app.client(
+        http,
+        app.scenario.uploader_token,
+        app.installation,
+        app.workspace,
+        workspace_kind="project",
+    )
+    assert await cabinet.accept(graph, fresh, writer, scope, item, now) == first
+    assert len(writer.saved) == writes
+    assert graph.roles == ["suivi-instance", "coordination", "procedure"]
+    keys = (first.instance_id,)
+    history = await cabinet.restore_history(fresh, scope, keys, now)
+    (event,) = history
+    source = await fresh.get(event.event)
+    assert source.body.documents == (document,)
+    (deadline,) = schedule(history, now)
+    assert deadline.day == date(2026, 1, 24)
+    assert deadline.legal_day == date(2026, 1, 28)
+    assert deadline.legal_start == date(2026, 1, 13)
+    saved = Revision.model_validate_json(
+        string((await fresh.get(first.instance_id)).body.fields, "argument")
+    )
+    assert (
+        saved.finding.mediation and saved.finding.mediation.evidence == _PRIVATE
+    )
+    (link,) = await fresh.search(
+        InstanceSearch(symbol="CaseDeadlines", related_to=event.event, limit=2)
+    )
+    assert link.body.roles["proceeding"] == (scope.proceeding,)
+    (audit_id,) = link.body.roles["target"]
+    audit = await fresh.get(audit_id)
+    assert audit.body.fields["candidate_date"] == "2026-01-28"
+    assert _PRIVATE not in audit.model_dump_json()
+    print(
+        "E2E stage: private advice and two distinct deadline dates restored",
+        flush=True,
+    )
+    prefs = Preferences()
+    initial = await cabinet.reminders(fresh, scope, keys, now, prefs)
+    assert initial and initial == await cabinet.reminders(
+        fresh, scope, keys, now, prefs
+    )
+    delivered = Delivery(key=initial[0].key, state="delivered", at=now)
+    assert initial[1:] == await cabinet.reminders(
+        fresh, scope, keys, now, prefs, (delivered,)
+    )
+    approval = Authorization(
+        assessment=first.instance_id, revision=first.revision, choice="extend"
+    )
+    draft = await cabinet.draft_mediation(fresh, writer, scope, approval, now)
+    selection = Selection(
+        case_id=scope.case,
+        proceeding_id=scope.proceeding,
+        author_id=scope.party,
+        filing_id=draft.instance_id,
+        signed_on=now.date(),
+        mediation=approval,
+    )
+    letter = await prepare_pleading(fresh, selection)
+    assert not letter.review_issues
+    assert _PRIVATE not in str(letter.variables)
+    assert not letter.variables["exhibits"]
+    assert initial == await cabinet.reminders(fresh, scope, keys, now, prefs)
+    print(
+        "E2E stage: authorized extension draft leaves original reminders active",
+        flush=True,
+    )
+    output = Path(os.environ["TEST_UNDECLARED_OUTPUTS_DIR"]) / "mediation"
+    output.mkdir()
+    await asyncio.to_thread(compile_pleading, dict(letter.variables), output)
+    pdf = await asyncio.to_thread((output / "requete.pdf").read_bytes)
+    text = await asyncio.to_thread(court_copy_text, pdf)
+    assert _PRIVATE not in text and "prolongation" in text.lower()
+    print(
+        "E2E stage: public letter compiled without private advice", flush=True
+    )
+    later = now.replace(day=19)
+    update = Incoming(
+        "extension",
+        Notice(
+            kind=Kind.NOTIFICATION,
+            at=later,
+            available=later,
+            mediation="proposal",
+            duty="recipient",
+            obligation="reply",
+            court_zone="Europe/Paris",
+            replaces=event.event,
+        ),
+        "Délai prolongé au 10 février 2026 à 12 h 30.",
+        history=history,
+    )
+    second = await cabinet.accept(graph, fresh, writer, scope, update, later)
+    with pytest.raises(ValueError):
+        await cabinet.reminders(fresh, scope, keys, later, prefs)
+    revised = (*keys, second.instance_id)
+    updated = await cabinet.restore_history(fresh, scope, revised, later)
+    (current,) = schedule(updated, later)
+    assert current.legal_day == date(2026, 2, 10)
+    assert current.remaining_seconds == 22 * 86400 + 5400
+    assert await fresh.get(audit_id) == audit
+    revised_plan = await cabinet.reminders(fresh, scope, revised, later, prefs)
+    assert revised_plan and {a.key for a in initial}.isdisjoint(
+        a.key for a in revised_plan
+    )
+    print(
+        "E2E stage: extension replaces alerts and preserves original review",
+        flush=True,
+    )
+    with pytest.raises(ValueError):
+        await prepare_pleading(fresh, selection)
+    renewed = Authorization(
+        assessment=second.instance_id,
+        revision=second.revision,
+        choice="clarify",
+    )
+    reply = await cabinet.draft_mediation(fresh, writer, scope, renewed, later)
+    assert "9 janvier 2026" in string(reply.body.fields, "body")
+    amended = Selection(
+        case_id=scope.case,
+        proceeding_id=scope.proceeding,
+        author_id=scope.party,
+        filing_id=reply.instance_id,
+        signed_on=later.date(),
+        mediation=renewed,
+    )
+    assert not (await prepare_pleading(fresh, amended)).review_issues
+    print(
+        "E2E stage: fresh approval preserves original invitation date",
+        flush=True,
+    )
+    grant = replace(app.grant(source, "readers"), relation="writers")
+    token = await app.scenario.spicedb.delete_fenced(grant)
+    try:
+        assert not await app.scenario.spicedb.allowed_since(
+            resource_type="gol_resource",
+            resource_id=grant.resource_id,
+            permission="read",
+            user_id=UPLOADER_ID,
+            minimum_revision=token,
+        )
+        with pytest.raises(InstanceRejected):
+            await fresh.get(event.event)
+        with pytest.raises((InstanceRejected, ValueError)):
+            await cabinet.reminders(fresh, scope, revised, later, prefs)
+        with pytest.raises((InstanceRejected, ValueError)):
+            await prepare_pleading(fresh, amended)
+        assert len(graph.roles) == 6
+        print(
+            "E2E stage: revoked receipt blocks reminders and reprojection",
+            flush=True,
+        )
+    finally:
+        await app.scenario.spicedb.touch(grant)
+
+
+async def _run() -> None:
+    async with (
+        gateway_scenario(
+            models=True,
+            synthetic_legal=True,
+            scribe_plugins=("utils", "law", "contentieux_administratif"),
+            approved_catalog=official_catalog(),
+        ) as session,
+        httpx.AsyncClient(
+            verify=gateway_tls_context(), timeout=60, trust_env=False
+        ) as http,
+    ):
+        workspace = str(uuid4())
+        base = await install(
+            "law", "law.algorithm.open_case", session, http, workspace
+        )
+        admin = await install(
+            "contentieux_administratif",
+            "contentieux_administratif.algorithm.propose_evidence",
+            session,
+            http,
+            workspace,
+            foundation=base,
+        )
+        project = await execute_pengolo_object_mutation(
+            session.gateway,
+            "savePengoloProject",
+            {
+                "name": "Procédure témoin",
+                "icon": "folder",
+                "color": "#d97706",
+                "shared": False,
+                "roles": [],
+                "contextMode": "project",
+            },
+        )
+        key = string(project, "id")
+        file = await upload_pengolo_file(
+            session.gateway,
+            content=_PROPOSAL.encode(),
+            name="proposal.txt",
+            mime="text/plain",
+            project=key,
+        )
+        assert file.get("projectId") == key
+        scope = str(UUID(key))
+        app = replace(
+            admin,
+            project=True,
+            workspace=scope,
+            store=admin.app.client(
+                http,
+                session.uploader_token,
+                admin.installation,
+                scope,
+                workspace_kind="project",
+            ),
+        )
+        print("E2E stage: private project and original ready", flush=True)
+        await _exercise(app, http, string(file, "id"))
+
+
+def test_procedural_receipts() -> None:
+    """Check receipt-driven readiness against live authorization, persistence and compilation."""
+    asyncio.run(_run())
+
+
+if __name__ == "__main__":
+    raise SystemExit(
+        pytest.main(
+            [__file__, "--import-mode=importlib", "--capture=no", "--tb=short"]
+        )
+    )

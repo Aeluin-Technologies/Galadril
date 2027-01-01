@@ -1434,6 +1434,28 @@ pipeline_e2e_test(
 )
 
 pipeline_e2e_test(
+    name = "procedural_receipts_test",
+    src = "test_procedural_receipts.py",
+    scribe = True,
+    deps = [
+        ":business_journey",
+        ":e2e_assertions",
+        ":pengolo_support",
+        ":business_mail",
+        ":e2e_authentication",
+        ":e2e_clients",
+        ":gateway_scenario",
+        ":official_applications",
+        ":pengolo_library",
+        "//platform/plugin_sdk",
+        "//tests/compatibility:contentieux_administratif",
+        "//tests/compatibility:law",
+        "//tests/e2e/law_document:native_pleading",
+        "@pip//httpx",
+    ],
+)
+
+pipeline_e2e_test(
     name = "execution_upload_test",
     src = "test_execution_upload.py",
     data = ["environment/execution-recovery.yaml"],
