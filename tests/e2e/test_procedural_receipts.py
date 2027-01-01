@@ -33,6 +33,11 @@ from galadril_plugins.contentieux_administratif.litigation.computation import (
     Regime,
     TeleRecours,
 )
+from galadril_plugins.contentieux_administratif.litigation.identification import (
+    AppearanceCheck,
+    PartyRegister,
+    fingerprint,
+)
 from galadril_plugins.contentieux_administratif.litigation.incidents import (
     Acknowledgment,
     Alert,
@@ -68,6 +73,10 @@ from galadril_plugins.contentieux_administratif.pleadings import (
 )
 from galadril_plugins.contentieux_administratif.pleadings.prose import (
     ExhibitCheck,
+)
+from galadril_plugins.contentieux_administratif.research.identities import (
+    identify,
+    persist_reviewed,
 )
 from galadril_plugins.law.writing import Page
 from galadril_scribe.agents import NativeAgentBinding
@@ -342,7 +351,12 @@ class _Petition(_Review):
                 advice=dict(
                     subject="Contrôle",
                     paragraphs=[
-                        dict(points=["power"], text=_PRIVATE, topic=topic)
+                        dict(
+                            points=["power"],
+                            text=_PRIVATE,
+                            topic=topic,
+                            action="client" if topic == "actions" else None,
+                        )
                         for topic in (
                             "admissibility",
                             "merits",
@@ -363,6 +377,56 @@ async def _application(
 ) -> None:
     """Check a separate authorized opening with a controlled one-page original."""
     writer = Writer(app, [])
+    sample = await writer.entity(
+        "Party",
+        name="Association témoin",
+        party_kind="legal_person",
+        official_identifier="W111111111",
+    )
+
+    def directory(request: httpx.Request) -> httpx.Response:
+        assert request.url.host == "www.journal-officiel.gouv.fr"
+        assert "W111111111" in request.url.params["where"]
+        return httpx.Response(
+            200,
+            json={
+                "total_count": 1,
+                "results": [
+                    dict(
+                        id="111111111",
+                        numero_rna="W111111111",
+                        titre="Association témoin",
+                        adresse_actuelle="3 rue Témoin",
+                        codepostal_actuel="75001",
+                        commune_actuelle="Paris",
+                    )
+                ],
+            },
+        )
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(directory)
+    ) as fixtures:
+        blocked = await identify(fixtures, sample, allow_live=False)
+        assert blocked.status == "closed"
+        candidate = await identify(fixtures, sample, allow_live=True)
+    approved = sha256(candidate.model_dump_json().encode()).hexdigest()
+    updated = await persist_reviewed(
+        app.store, sample.instance_id, candidate, approved_digest=approved
+    )
+    assert (
+        updated.body.fields["public_postal_address"]
+        == "3 rue Témoin, 75001 Paris"
+    )
+    assert updated.body.fields["name"] == sample.body.fields["name"]
+    with pytest.raises(ValueError, match="stale"):
+        await persist_reviewed(
+            app.store, sample.instance_id, candidate, approved_digest=approved
+        )
+    print(
+        "E2E stage: synthetic directory receipt persisted and reloaded through Gateway",
+        flush=True,
+    )
     file = await upload_pengolo_file(
         app.scenario.gateway,
         content=_EXCERPT.encode(),
@@ -426,7 +490,38 @@ async def _application(
         ):
             raise PermissionError
 
+    register = PartyRegister(
+        scope=pin,
+        mandate_receipt=text_hash,
+        diagnostic_reason="Synthetic powers and missing applicant address",
+        members=(
+            AppearanceCheck(
+                party="client",
+                side="claimant",
+                nature="private",
+                representation_checked=False,
+                source="closed",
+                receipt=pin,
+                address_kind="unknown",
+                name_hash=fingerprint(opened.owner.claimant),
+            ),
+            AppearanceCheck(
+                party="autorite",
+                side="respondent",
+                nature="public",
+                representation_checked=True,
+                source="record",
+                receipt=pin,
+                address_kind="administrative",
+                available_at=datetime(2026, 1, 6, tzinfo=UTC),
+                confirmed=True,
+                name_hash=fingerprint(opened.owner.respondent),
+                address_hash=fingerprint(opened.owner.seat or ""),
+            ),
+        ),
+    )
     packet = Packet(
+        party_register=register,
         scope=pin,
         cutoff=datetime(2026, 1, 6, tzinfo=UTC),
         mandate=" ".join(_REQUESTS),
@@ -500,6 +595,9 @@ async def _application(
         "redaction",
     ]
     assert result.unresolved == (
+        "lookup.client",
+        "address.client",
+        "representation.client",
         "procedure",
         "discovery.power",
         "jurisprudence.power",
