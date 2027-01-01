@@ -805,6 +805,9 @@ async def exercise(
     write_artifact(
         output / "confidential-review.json", answer.confidential_review()
     )
+    receipt["owner_review_sha256"] = hashlib.sha256(
+        (output / "confidential-review.json").read_bytes()
+    ).hexdigest()
     receipt["review"] = {
         **review,
         "consulted_versions": sorted(row.identifier for row in catalog),

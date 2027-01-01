@@ -55,6 +55,10 @@ _AUDITED_FILES = _FILES | {
 }
 
 
+_PRIVATE_REVIEW = "confidential-review.json"
+_WITH_PRIVATE_REVIEW = _AUDITED_FILES | {_PRIVATE_REVIEW}
+
+
 def _mapping(value: object) -> TypeIs[dict[str, object]]:
     return isinstance(value, dict)
 
@@ -178,7 +182,8 @@ def sealed(folder: Path) -> dict[str, object]:
         raise ValueError("Missing or altered pleading")
     duration = seal.get("total_ms")
     if (
-        set(hashes) not in (_FILES, _AUDITED_FILES)
+        set(hashes) not in (_FILES, _AUDITED_FILES, _WITH_PRIVATE_REVIEW)
+        or (_PRIVATE_REVIEW in hashes) != (folder / _PRIVATE_REVIEW).exists()
         or type(duration) is not int
         or duration <= 0
         or seal["reopened"] is not True
@@ -192,6 +197,20 @@ def sealed(folder: Path) -> dict[str, object]:
             raise ValueError("Changed trial")
         data[name] = _load(raw)
     receipt = _record(data["generation.json"])
+    if "owner_review_sha256" in receipt and (
+        _PRIVATE_REVIEW not in hashes
+        or receipt["owner_review_sha256"] != hashes[_PRIVATE_REVIEW]
+    ):
+        raise ValueError("Missing or changed owner review")
+    if _PRIVATE_REVIEW in hashes:
+        submitted = _record(data["submission.json"])
+        if _record(data[_PRIVATE_REVIEW]) != {
+            "audience": "owner_only",
+            "assessments": _rows(submitted["events"]),
+            "risks": _rows(submitted["grounds"]),
+            "review_note": submitted.get("review_note"),
+        }:
+            raise ValueError("Unbound owner review")
     tokens = _record(receipt["usage"])["output_tokens"]
     if (
         type(tokens) not in (int, float)

@@ -24,6 +24,20 @@ _QUOTE = re.compile(
 )
 
 
+def attachment_parents(
+    admitted: tuple[str, ...], permitted: Mapping[str, set[str]], document: str
+) -> tuple[str, ...]:
+    """Recover session-local mail aliases for a selected attachment without minting receipts."""
+    if len(set(admitted)) != len(admitted):
+        raise ValueError("Ambiguous mail aliases")
+    parents = permitted.get(document)
+    if not parents:
+        return ()
+    return tuple(
+        f"M{i:02}" for i, key in enumerate(admitted, 1) if key in parents
+    )
+
+
 def evidence_delivery(
     markers: Mapping[str, str], initial: set[str], final: set[str]
 ) -> set[str]:

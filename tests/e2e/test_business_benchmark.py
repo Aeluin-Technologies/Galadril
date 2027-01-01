@@ -726,6 +726,33 @@ class BenchmarkContracts(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(selected[0], expected)
             self.assertEqual(len(selected), 2)
 
+    def test_supplemental_passages_link_only_admitted_parent_mail(self) -> None:
+        from business_retrieval import attachment_parents, evidence_delivery
+
+        mail = ("first", "second", "third")
+        allowed = {
+            "old": {"first"},
+            "new": {"third", "first", "foreign"},
+            "denied": {"foreign"},
+        }
+        self.assertEqual(
+            attachment_parents(mail, allowed, "new"), ("M01", "M03")
+        )
+        self.assertEqual(attachment_parents(mail, allowed, "denied"), ())
+        self.assertEqual(attachment_parents(mail, allowed, "unknown"), ())
+        self.assertEqual(attachment_parents(mail[:1], allowed, "new"), ("M01",))
+        self.assertEqual(attachment_parents(mail, allowed, "old"), ("M01",))
+        self.assertEqual(
+            evidence_delivery({"prior": "M01", "doc": "D02"}, {"prior"}, set()),
+            {"M01"},
+        )
+        self.assertEqual(
+            evidence_delivery({"prior": "M01", "doc": "D02"}, set(), {"doc"}),
+            {"D02"},
+        )
+        with self.assertRaises(ValueError):
+            attachment_parents(mail + mail, allowed, "new")
+
     def test_receipts_survive_log_rotation_without_trusting_unknown_markers(
         self,
     ) -> None:
@@ -1496,6 +1523,86 @@ class BenchmarkContracts(unittest.IsolatedAsyncioTestCase):
                     with self.assertRaises(ValueError):
                         evaluate_trial(folder, labels)
             self.assertEqual(evaluate_trial(folder, labels), report)
+            private = "confidential-review.json"
+            review: dict[str, object] = {
+                "audience": "owner_only",
+                "assessments": sample["events"],
+                "risks": sample["grounds"],
+                "review_note": None,
+            }
+
+            def persist_review(value: dict[str, object]) -> None:
+                encoded = json.dumps(value).encode()
+                (folder / private).write_bytes(encoded)
+                hashes[private] = hashlib.sha256(encoded).hexdigest()
+                (folder / "journey.json").write_text(
+                    json.dumps({**seal, "artifacts": hashes})
+                )
+
+            persist_review(review)
+            self.assertEqual(evaluate_trial(folder, labels), report)
+            changes: tuple[dict[str, object], ...] = (
+                {"audience": "public"},
+                {"assessments": []},
+                {"risks": [{}]},
+                {"review_note": "Unrelated"},
+                {"extra": True},
+            )
+            for change in changes:
+                with self.subTest(change=change), self.assertRaises(ValueError):
+                    persist_review({**review, **change})
+                    evaluate_trial(folder, labels)
+            persist_review(review)
+            generation = folder / "generation.json"
+            original = generation.read_bytes()
+
+            def bind_review(pin: str) -> None:
+                encoded = json.dumps(
+                    {
+                        "provider": "openai",
+                        "model": "gpt-test",
+                        "usage": {"output_tokens": 2},
+                        "answer_sha256": hashlib.sha256(
+                            raw.encode()
+                        ).hexdigest(),
+                        "chat": "f" * 32,
+                        "owner_review_sha256": pin,
+                    }
+                ).encode()
+                generation.write_bytes(encoded)
+                hashes["generation.json"] = hashlib.sha256(encoded).hexdigest()
+                (folder / "journey.json").write_text(
+                    json.dumps({**seal, "artifacts": hashes})
+                )
+
+            bind_review("0" * 64)
+            with self.assertRaises(ValueError):
+                evaluate_trial(folder, labels)
+            bind_review(hashes[private])
+            self.assertEqual(evaluate_trial(folder, labels), report)
+            (folder / "unexpected.json").write_bytes(
+                (folder / private).read_bytes()
+            )
+            hashes["unexpected.json"] = hashes[private]
+            persist_review(review)
+            with self.assertRaises(ValueError):
+                evaluate_trial(folder, labels)
+            (folder / "unexpected.json").unlink()
+            del hashes["unexpected.json"]
+            del hashes[private]
+            (folder / "journey.json").write_text(
+                json.dumps({**seal, "artifacts": hashes})
+            )
+            with self.assertRaises(ValueError):
+                evaluate_trial(folder, labels)
+            (folder / private).unlink()
+            with self.assertRaises(ValueError):
+                evaluate_trial(folder, labels)
+            generation.write_bytes(original)
+            hashes["generation.json"] = hashlib.sha256(original).hexdigest()
+            (folder / "journey.json").write_text(
+                json.dumps({**seal, "artifacts": hashes})
+            )
             for name in evidence:
                 (folder / name).write_bytes(b"[]")
                 with self.assertRaises(ValueError):

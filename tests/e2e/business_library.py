@@ -13,6 +13,7 @@ from business_documents import private_batches
 from business_retrieval import (
     MailIndex,
     TrialScope,
+    attachment_parents,
     complete_index,
     followup_mail,
     original_text,
@@ -315,6 +316,9 @@ async def ingest(
                     ).encode()
                 )
     for key, spans in selected.items():
+        # A later search can select an attachment after its parent was indexed.
+        # Link from the new passage without rewriting the earlier mail or its receipt.
+        parents = attachment_parents(admitted, permitted, key)
         for text in spans:
             page_matches = {
                 part.page
@@ -332,6 +336,7 @@ async def ingest(
                 json.dumps(
                     {
                         "digest": aliases[key],
+                        **({"attached_to": parents} if parents else {}),
                         "batch": "complément" if previous else "initial",
                         "receipt": receipt,
                         "page": page,
