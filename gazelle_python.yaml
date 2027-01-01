@@ -462,6 +462,7 @@ manifest:
     types_aiobotocore_s3: types_aiobotocore_s3
     typing_extensions: typing_extensions
     typing_inspection: typing_inspection
+    tzdata: tzdata
     urllib3: urllib3
     uv: uv
     uvicorn: uvicorn
@@ -476,4 +477,4 @@ manifest:
     yarl: yarl
   pip_repository:
     name: pip
-integrity: 8805de848575b1dc8e813cc3db30bb4721be714daba74e9addf66d12921b8a42
+integrity: ea712a869387255fcaf1a42117020b178e9983b4dcbe06e0dba324afc3b6ec8f

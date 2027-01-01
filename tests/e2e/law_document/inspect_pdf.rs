@@ -111,7 +111,7 @@ fn inspect(document: &Document, slot: &str, indexed: bool) -> Result<()> {
     Ok(())
 }
 
-/// Extract external destinations without resolving links or exposing the PDF text.
+/// List external destinations without dereferencing links.
 fn destinations(document: &Document, mut output: impl Write) -> Result<()> {
     for (index, page_id) in document.page_iter().enumerate() {
         let page = document.get_dictionary(page_id)?;
