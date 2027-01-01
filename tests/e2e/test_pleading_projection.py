@@ -12,15 +12,15 @@ from uuid import UUID, uuid4
 
 import httpx
 import pytest
-from assertions import eventually, require_json_object, require_mapping
+from assertions import require_json_object
 from authentication import authenticated_token, login_user
 from business_library import Library, require_rejection, working_rows
-from business_persistence import OpenCase, Saved, Writer, open_case, persist
+from business_persistence import OpenCase, Writer, open_case, persist
+from business_projection import verify_field_projection
 from business_references import MandateItem, review_decisions
 from business_submission import Owner, close_trial, model_output
 from clients import (
     UPLOADER_ID,
-    GatewayClient,
     GraphQLOperationError,
     gateway_tls_context,
 )
@@ -83,7 +83,6 @@ from galadril_plugins.law.writing import Ground, Passage
 from gateway_scenario import GatewayScenario, gateway_scenario
 from gateway_scenario import require_nonempty_string_field as string
 from official_applications import ApplicationSession, install, official_catalog
-from pengolo import GenerationFailure, completed_pengolo_generation
 from pengolo_library import (
     execute_pengolo_mutation,
     execute_pengolo_object_mutation,
@@ -272,121 +271,6 @@ async def _verify_reuse(app: ApplicationSession, graph: WorkingRecord) -> None:
     print(
         "E2E stage: shared research denial and restoration verified", flush=True
     )
-
-
-async def _recall(app: ApplicationSession, saved: Saved) -> None:
-    """Exercise Gateway field consent and revocation without a live provider."""
-    session = app.scenario
-    root = saved.case
-    view = await app.store.context(root.instance_id)
-    grants = tuple(app.grant(row, "readers") for row in view.instances)
-    consent = {
-        "selectedFields": ["title"],
-        "expectedRevision": root.revision,
-        "expectedDigest": root.definition.sha256,
-        "consent": True,
-    }
-    binding = {
-        "capabilityId": app.app.capability,
-        "version": app.app.version,
-        "revision": app.installation,
-        "workspaceId": app.selector,
-        "instanceId": root.instance_id,
-        "facts": consent,
-    }
-
-    async def send() -> dict[str, object]:
-        # Sending reauthorizes the entire graph and persists a temporary turn.
-        # Match the project API read budget without retrying this mutation.
-        gateway = GatewayClient(read_timeout=60.0)
-        try:
-            return await execute_pengolo_object_mutation(
-                gateway,
-                "sendPengolo",
-                {
-                    "prompt": json.dumps(
-                        dict(
-                            entity_id="unused",
-                            causal_entity_id="unused",
-                            question="Relire le champ autorisé",
-                            fact_receipt=True,
-                        )
-                    ),
-                    "modelAlias": "fixture",
-                    "temporary": True,
-                    "pluginContext": binding,
-                    "idempotencyKey": str(uuid4()),
-                },
-            )
-        finally:
-            await gateway.close()
-
-    await session.spicedb.touch(*grants)
-    try:
-        started = perf_counter()
-        await app.store.model_context(root.instance_id)
-        print(
-            f"E2E stage: authorized model projection nodes={len(view.instances)} ms={round((perf_counter() - started) * 1000)}",
-            flush=True,
-        )
-        sent = await send()
-        identifier = string(
-            require_mapping(sent.get("generation"), "generation"), "id"
-        )
-
-        # Every temporary read rebuilds the authorized neighborhood. Avoid
-        # competing with Scribe for the same checks during field delivery.
-        delay = 2
-
-        async def response() -> dict[str, object]:
-            nonlocal delay
-            await asyncio.sleep(delay)
-            delay = min(delay * 2, 12)
-            return await completed_pengolo_generation(
-                session.gateway, identifier, temporary=True
-            )
-
-        page = await eventually(
-            response,
-            timeout_seconds=210,
-            description="Temporary field projection",
-            abort_on=(GenerationFailure, GraphQLOperationError),
-        )
-        message = require_mapping(page.get("message"), "assistant")
-        payload = string(message, "text")
-        expected = json.dumps(
-            {
-                "revision": root.revision,
-                "sha256": root.definition.sha256,
-                "fields": {"title": root.body.fields["title"]},
-            },
-            ensure_ascii=False,
-            separators=(",", ":"),
-        )
-        assert require_json_object(payload, "field receipt") == {
-            "facts": hashlib.sha256(expected.encode()).hexdigest()
-        }
-        print(
-            f"E2E stage: selected field delivered ms={round((perf_counter() - started) * 1000)}",
-            flush=True,
-        )
-    finally:
-        for grant in grants:
-            await session.spicedb.delete(grant)
-    with pytest.raises(GraphQLOperationError) as revoked:
-        await send()
-    require_rejection(revoked.value, "sendPengolo")
-    with pytest.raises(GraphQLOperationError) as stale:
-        await completed_pengolo_generation(
-            session.gateway, identifier, temporary=True
-        )
-    require_rejection(stale.value, "pengoloEvents")
-    print(
-        "E2E stage: cached Scribe replay denied after transfer revocation",
-        flush=True,
-    )
-    assert await app.store.get(root.instance_id) == root
-    print("E2E stage: model transfer revoked", flush=True)
 
 
 async def _motion(
@@ -1611,7 +1495,7 @@ async def _exercise() -> None:
             )
             assert "scan_09" not in projection.variables["exhibits"]
             assert projection.variables["relief"] == draft.relief
-        await _recall(app, saved)
+        await verify_field_projection(app, saved.case, ("title",))
         output = Path(os.environ["TEST_UNDECLARED_OUTPUTS_DIR"]) / "control"
         output.mkdir(mode=0o700)
         await asyncio.to_thread(

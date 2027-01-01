@@ -8,9 +8,17 @@ load("//build:testing.bzl", "DOCKER_E2E_TEST_EXEC_PROPERTIES", "DOCKER_TEST_EXEC
 load("//platform/vision/plugin_launcher:launcher_coverage.bzl", "launcher_coverage_tools")
 load(":pipeline_test.bzl", "scientific_tests", "pipeline_e2e_test", "vision_cpu_e2e_tests", "vision_kafka_smoke_tests")
 
+py_library(
+    name = "historical_replay",
+    testonly = True,
+    srcs = ["historical_replay.py"],
+    imports = ["."],
+)
+
 py_test(
     name = "historical_replay_test",
-    srcs = ["test_historical_replay.py", "historical_replay.py"],
+    srcs = ["test_historical_replay.py"],
+    deps = [":historical_replay", "@pip//tzdata"],
     main = "test_historical_replay.py",
     imports = ["."],
 )
@@ -1418,11 +1426,67 @@ pipeline_e2e_test(
     ],
 )
 
+py_library(
+    name = "business_projection",
+    testonly = True,
+    srcs = ["business_projection.py"],
+    imports = ["."],
+    deps = [
+        ":business_journey",
+        ":e2e_assertions",
+        ":e2e_clients",
+        ":gateway_scenario",
+        ":official_applications",
+        ":pengolo_library",
+        ":pengolo_support",
+        "//platform/plugin_sdk",
+        "@pip//pytest",
+    ],
+)
+
+py_library(
+    name = "historical_stage",
+    testonly = True,
+    srcs = ["historical_stage.py"],
+    imports = ["."],
+    deps = [
+        ":e2e_clients",
+        ":gateway_scenario",
+        ":historical_replay",
+        ":official_applications",
+        ":pengolo_library",
+        "//platform/plugin_sdk",
+        "//tests/compatibility:contentieux_administratif",
+    ],
+)
+
+pipeline_e2e_test(
+    name = "historical_stage_test",
+    src = "test_historical_stage.py",
+    scribe = True,
+    deps = [
+        ":e2e_assertions",
+        ":business_journey",
+        ":business_projection",
+        ":e2e_clients",
+        ":gateway_scenario",
+        ":historical_replay",
+        ":historical_stage",
+        ":official_applications",
+        ":pengolo_library",
+        "//platform/plugin_runtime:instances",
+        "//platform/plugin_sdk",
+        "//tests/compatibility:contentieux_administratif",
+        "@pip//httpx",
+    ],
+)
+
 pipeline_e2e_test(
     name = "pleading_projection_test",
     src = "test_pleading_projection.py",
     scribe = True,
     deps = [
+        ":business_projection",
         ":business_journey",
         ":e2e_assertions",
         ":pengolo_support",

@@ -4,12 +4,14 @@ import hashlib
 import unittest
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 from historical_replay import (
     Admission,
     Findings,
     Material,
     Mode,
+    Packet,
     Scope,
     read_passage,
     score_findings,
@@ -40,6 +42,35 @@ def load(_: str) -> bytes:
 
 
 class ReplayTest(unittest.TestCase):
+    def test_instants_across_seasonal_clock_changes(self) -> None:
+        paris = ZoneInfo("Europe/Paris")
+        early = datetime(2025, 10, 26, 2, 45, tzinfo=paris, fold=0)
+        late = datetime(2025, 10, 26, 2, 15, tzinfo=paris, fold=1)
+        stage = replace(SCOPE, cutoff=early)
+        entry = replace(ENTRY, scope=stage, available=late)
+        self.assertFalse(entry.eligible(stage))
+        same_wall = replace(stage, cutoff=early.replace(fold=1))
+        self.assertFalse(entry.eligible(same_wall))
+        self.assertTrue(replace(entry, scope=same_wall).eligible(same_wall))
+        self.assertFalse(
+            replace(entry, scope=same_wall, applicable_until=late).eligible(
+                same_wall
+            )
+        )
+        self.assertTrue(
+            replace(entry, available=early, applicable_until=late).eligible(
+                stage
+            )
+        )
+        gap = datetime(2025, 3, 30, 2, 15, tzinfo=paris)
+        self.assertFalse(replace(ENTRY, available=gap).eligible(SCOPE))
+        self.assertFalse(replace(ENTRY, applicable_until=gap).eligible(SCOPE))
+        self.assertFalse(
+            replace(
+                ENTRY, scope=replace(SCOPE, cutoff=gap), available=gap
+            ).eligible(replace(SCOPE, cutoff=gap))
+        )
+
     def test_isolation_precedes_read(self) -> None:
         def forbidden(_: str) -> bytes:
             self.fail("unavailable data reached reader")
@@ -103,6 +134,43 @@ class ReplayTest(unittest.TestCase):
                 )
         with self.assertRaises(PermissionError):
             read_passage(SCOPE, ENTRY, granted, lambda _: b"changed")
+
+    def test_frozen_packet_cannot_be_relabelled_or_cross_stages(self) -> None:
+        packet = Packet(SCOPE, (ENTRY,))
+        pin = packet.digest()
+        for bad in (
+            Packet(SCOPE, (replace(ENTRY, key="redirect"),)),
+            Packet(SCOPE, (replace(ENTRY, digest="0" * 64),)),
+            Packet(SCOPE, (replace(ENTRY, access_proof="substitute"),)),
+            Packet(replace(SCOPE, stage="other"), (ENTRY,)),
+            Packet(SCOPE, (ENTRY, ENTRY)),
+            Packet(SCOPE, ()),
+        ):
+            with self.assertRaises(PermissionError):
+                bad.open(pin, granted, load)
+        with self.assertRaises(PermissionError):
+            Packet(SCOPE, (ENTRY, ENTRY)).digest()
+        for unsafe in ("", " ", "line\x00break", "a" * 2049):
+            raw = unsafe.encode()
+            changed = Packet(
+                SCOPE, (replace(ENTRY, digest=hashlib.sha256(raw).hexdigest()),)
+            )
+            with self.assertRaises(PermissionError):
+                changed.open(changed.digest(), granted, lambda _k, b=raw: b)
+        self.assertEqual(packet.open(pin, granted, load)[0].text, "Exhibit")
+
+    def test_whole_packet_rechecked_before_exposure(self) -> None:
+        second = replace(ENTRY, key="y")
+        packet = Packet(SCOPE, (ENTRY, second))
+        active = {"x", "y"}
+
+        def changed(key: str) -> bytes:
+            if key == "y":
+                active.discard("x")
+            return TEXT
+
+        with self.assertRaises(PermissionError):
+            packet.open(packet.digest(), lambda _s, key: key in active, changed)
 
     def test_denominators_and_hard_failures(self) -> None:
         baseline = Findings(
