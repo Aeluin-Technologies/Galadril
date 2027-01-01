@@ -352,11 +352,12 @@ py_test(
 
 py_test(
     name = "support_audit",
-    size = "medium",
+    size = "large",
     srcs = ["sensitivity.py"],
     main = "sensitivity.py",
     data = [":freeze_active"],
     exec_properties = {
+        "test.EstimatedMemory": "6GB",
         "test.container-image": LINUX_IMAGE,
         "test.network": "off",
         "test.workload-isolation-type": "firecracker",
