@@ -39,6 +39,7 @@ from galadril_plugins.contentieux_administratif.litigation.incidents import (
     Finding,
     InstructionPlan,
     JudgmentReview,
+    RemedyReply,
     Revision,
 )
 from galadril_plugins.contentieux_administratif.litigation.inquiry import (
@@ -444,6 +445,19 @@ class _ReviewControl:
                     assert field in spec.prompt
             else:
                 assert '"actes_reçus":' not in spec.prompt
+                if spec.role == "appel":
+                    packet = require_json_object(
+                        spec.prompt.splitlines()[-1], "remedy material"
+                    )
+                    assert packet == {
+                        "client": "claimant",
+                        "alerte": "Examiner le registre",
+                        "jugement": "Vu la requête. Motif du jugement témoin. Article 1er. Rejet.",
+                        "déposé": [self.lodged],
+                        "examen_provisoire": False,
+                    }
+                else:
+                    assert "Refus du 4 mars 2026" not in spec.prompt
             audit = JudgmentReview(
                 visas="Requête visée",
                 reasons="Motifs à examiner",
@@ -476,9 +490,19 @@ class _ReviewControl:
                     ),
                 ),
             ),
-            "appel": Acknowledgment(impact="Vérifier les voies de recours"),
+            "appel": (
+                RemedyReply(
+                    impact="Vérifier les voies de recours",
+                    objection="Contrôler la minute",
+                    judgment_excerpt="Article 1er. Rejet.",
+                    filing_excerpts=(self.lodged[:100].strip(),),
+                )
+                if self.lodged
+                else None
+            ),
             "procedure": Acknowledgment(impact="Contrôler la production"),
         }[spec.role]
+        assert response is not None
         result = TaskResult(id=spec.id, content=response.model_dump_json())
         self.results[spec.id] = result
         return result
@@ -752,6 +776,18 @@ async def _procedural_acts(
             review = await cabinet.accept(
                 graph, app.store, writer, scope, item, now
             )
+            if entry.kind == Kind.JUDGMENT:
+                saved_review = await app.store.get(review.instance_id)
+                final = Revision.model_validate_json(
+                    string(saved_review.body.fields, "argument")
+                )
+                (answer,) = final.acknowledgments
+                assert isinstance(answer, RemedyReply)
+                answer.verify(projection, (lodged,))
+                print(
+                    "E2E stage: remedy excerpts reread from private position",
+                    flush=True,
+                )
             if entry.kind == Kind.FILING:
                 submitted = (review.instance_id,)
             identifiers += (review.instance_id,)
