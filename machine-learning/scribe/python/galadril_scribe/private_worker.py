@@ -10,7 +10,7 @@ from typing import Annotated, Literal, Protocol, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
-from galadril_scribe.private_names import pseudonymize
+from galadril_scribe.private_names import project_windows
 from galadril_scribe.redaction_contracts import (
     MAX_DOCUMENT_BYTES,
     MAX_WIRE_BYTES,
@@ -41,6 +41,18 @@ class _EntityModel(Protocol):
     def eval(self) -> object: ...
     def predict_entities(
         self, text: str, labels: list[str], *, threshold: float
+    ) -> object: ...
+
+
+@runtime_checkable
+class _WindowModel(Protocol):
+    def inference(
+        self,
+        texts: list[str],
+        labels: list[str],
+        *,
+        threshold: float,
+        batch_size: int,
     ) -> object: ...
 
 
@@ -84,9 +96,13 @@ def _load_model(directory: Path) -> _EntityModel:
 
 def _detect(model: _EntityModel, window: str) -> list[tuple[int, int]]:
     """Accept only person predictions that identify a slice of this window."""
-    predictions = _PERSON_PREDICTIONS.validate_python(
-        model.predict_entities(window, ["person"], threshold=0.7), strict=True
+    return _spans(
+        window, model.predict_entities(window, ["person"], threshold=0.7)
     )
+
+
+def _spans(window: str, raw: object) -> list[tuple[int, int]]:
+    predictions = _PERSON_PREDICTIONS.validate_python(raw, strict=True)
     spans: list[tuple[int, int]] = []
     for prediction in predictions:
         start, end = prediction.start, prediction.end
@@ -96,6 +112,36 @@ def _detect(model: _EntityModel, window: str) -> list[tuple[int, int]]:
             raise ValueError("Private detector span is invalid")
         spans.append((start, end))
     return spans
+
+
+_WINDOW_ROWS = TypeAdapter(Annotated[list[object], Field(max_length=4)])
+
+
+def project_page(model: _EntityModel, page: str) -> str:
+    """Validate each batch against this page before any output leaves the worker.
+
+    Single-window adapters retain their original contract. A failed batched
+    detector never falls back to partially projected or unmasked text.
+    """
+
+    def detect(windows: list[str]) -> list[list[tuple[int, int]]]:
+        if len(windows) == 1 or not isinstance(model, _WindowModel):
+            return [_detect(model, window) for window in windows]
+        rows = _WINDOW_ROWS.validate_python(
+            model.inference(
+                list(windows),
+                ["person"],
+                threshold=0.7,
+                batch_size=len(windows),
+            ),
+            strict=True,
+        )
+        return [
+            _spans(window, row)
+            for window, row in zip(windows, rows, strict=True)
+        ]
+
+    return project_windows(page, detect)
 
 
 def _extract(value: str, remaining: int) -> str:
@@ -192,13 +238,10 @@ def main() -> None:
             sources = read_private_sources(batch)
             del batch
 
-            def detect(text: str) -> list[tuple[int, int]]:
-                return _detect(model, text)
-
             with torch.inference_mode():
                 result = tuple(
                     "\f".join(
-                        pseudonymize(page, detect) for page in text.split("\f")
+                        project_page(model, page) for page in text.split("\f")
                     )
                     for text in sources
                 )

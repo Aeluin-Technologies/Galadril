@@ -1532,6 +1532,113 @@ def test_private_worker_reads_admitted_pdf_text_within_the_batch_budget() -> (
         )
 
 
+@pytest.mark.parametrize("size", [0, 1, 383, 384, 385, 925, 1260, 3333])
+def test_private_page_keeps_exact_windows_and_masks(size: int) -> None:
+    from galadril_scribe.private_names import pseudonymize
+    from galadril_scribe.private_worker import project_page
+
+    source = (
+        "Une réponse de Camille Dupont le 8 août. contact@example.test " * 60
+    )[:size]
+    expected: list[str] = []
+    calls: list[list[str]] = []
+
+    def detect(text: str) -> list[tuple[int, int]]:
+        expected.append(text)
+        start = text.find("Camille Dupont")
+        return [] if start < 0 else [(start, start + len("Camille Dupont"))]
+
+    reference = pseudonymize(source, detect)
+
+    class Detector:
+        def eval(self) -> object:
+            return self
+
+        def predict_entities(
+            self, text: str, labels: list[str], *, threshold: float
+        ) -> object:
+            assert labels == ["person"] and threshold == 0.7
+            calls.append([text])
+            return self.predictions(text)
+
+        def predictions(self, text: str) -> list[dict[str, object]]:
+            start = text.find("Camille Dupont")
+            if start == -1:
+                return []
+            return [
+                dict(
+                    start=start,
+                    end=start + 14,
+                    label="person",
+                    text="Camille Dupont",
+                )
+            ]
+
+        def inference(
+            self,
+            texts: list[str],
+            labels: list[str],
+            *,
+            threshold: float,
+            batch_size: int,
+        ) -> object:
+            assert labels == ["person"] and threshold == 0.7
+            assert 2 <= batch_size == len(texts) <= 4
+            calls.append(texts)
+            return [self.predictions(text) for text in texts]
+
+    assert project_page(Detector(), source) == reference
+    assert [t for batch in calls for t in batch] == expected
+    assert len(calls) == (len(expected) + 3) // 4
+
+
+@pytest.mark.parametrize(
+    "mode", ["short", "extra", "stale", "label", "offset", "mutated"]
+)
+def test_private_page_rejects_mismatched_detector_rows(mode: str) -> None:
+    from galadril_scribe.private_worker import project_page
+
+    class Detector:
+        def eval(self) -> object:
+            return self
+
+        def predict_entities(
+            self, text: str, labels: list[str], *, threshold: float
+        ) -> object:
+            raise AssertionError("Do not release or retry a malformed batch")
+
+        def inference(
+            self,
+            texts: list[str],
+            labels: list[str],
+            *,
+            threshold: float,
+            batch_size: int,
+        ) -> object:
+            assert len(texts) == 2
+            empty: list[dict[str, object]] = []
+            if mode == "short":
+                return [empty]
+            if mode == "extra":
+                return [empty, empty, empty]
+            if mode == "mutated":
+                texts[1] = "XX" + texts[1][2:]
+            return [
+                [],
+                [
+                    dict(
+                        start=False if mode == "offset" else 0,
+                        end=2,
+                        label="place" if mode == "label" else "person",
+                        text="XX" if mode == "stale" else texts[1][:2],
+                    )
+                ],
+            ]
+
+    with pytest.raises(ValueError):
+        project_page(Detector(), "Le greffe a répondu. " * 22)
+
+
 def test_private_projection_masks_contact_and_abbreviated_names() -> None:
     from galadril_scribe.private_names import pseudonymize
 
