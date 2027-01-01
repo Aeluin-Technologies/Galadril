@@ -1,0 +1,81 @@
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
+
+py_library(
+    name = "verification",
+    testonly = True,
+    srcs = [
+        "decision.py",
+        "randomization.py",
+    ],
+    imports = [".."],
+    deps = [
+        "//platform/amarth/src/amarth/reassessment",
+        "@pip//numpy",
+        "@pip//scipy",
+    ],
+)
+
+py_test(
+    name = "decision_test",
+    size = "small",
+    srcs = ["decision_test.py"],
+    legacy_create_init = False,
+    deps = [
+        ":verification",
+        "//platform/amarth/src/amarth/reassessment",
+    ],
+)
+
+py_library(
+    name = "accounting",
+    testonly = True,
+    srcs = ["accounting.py"],
+    imports = [".."],
+    deps = [
+        ":verification",
+        "//platform/amarth/src/amarth/reassessment",
+    ],
+)
+
+py_test(
+    name = "accounting_test",
+    size = "small",
+    srcs = ["accounting_test.py"],
+    legacy_create_init = False,
+    deps = [
+        ":accounting",
+        "//platform/amarth/src/amarth/reassessment",
+    ],
+)
+
+py_test(
+    name = "verification_report",
+    size = "medium",
+    srcs = ["verification_report.py"],
+    data = glob(["oats.input", "wear.input", "wear.digest"], allow_empty = True),
+    legacy_create_init = False,
+    tags = ["manual"],
+    deps = [
+        ":accounting",
+        "//benchmarks/science:evidence",
+        "//platform/amarth/src/amarth/reassessment",
+        "//platform/amarth/src/amarth/trials",
+        "@pip//pydantic",
+    ],
+)
+
+py_test(
+    name = "report_test",
+    size = "small",
+    srcs = ["report_test.py", "verification_report.py"],
+    legacy_create_init = False,
+    deps = [
+        ":accounting",
+        ":verification",
+        "//benchmarks/science:evidence",
+        "//platform/amarth/src/amarth/reassessment",
+        "//platform/amarth/src/amarth/trials",
+        "@pip//numpy",
+        "@pip//pydantic",
+    ],
+)
