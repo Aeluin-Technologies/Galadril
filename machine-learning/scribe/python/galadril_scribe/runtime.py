@@ -1612,6 +1612,8 @@ class Runtime:
             isinstance(request, GenerationRequest)
             and request.plugin_root is not None
         ):
+            if request.plugin_fields_only:
+                return []
             from galadril_scribe.plugin_context_tool import plugin_toolset
 
             return [
@@ -2421,8 +2423,13 @@ class Runtime:
                     checkpoint_mission = writing_mission
                     if coordination:
                         writing_mission += "\n" + "\n".join(coordination)
-                    text_only = (
-                        self.settings.models[alias].provider == "registry"
+                    # A field-only turn receives its consented values below.
+                    # Keep the live pre-request check even without a toolset.
+                    text_only = self.settings.models[
+                        alias
+                    ].provider == "registry" or (
+                        isinstance(request, GenerationRequest)
+                        and request.plugin_fields_only
                     )
                     if not text_only:
                         orchestrator_tools.append(

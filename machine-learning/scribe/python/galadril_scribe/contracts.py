@@ -284,6 +284,7 @@ class FieldConsent(BaseModel):
 
 
 class GenerationRequest(RunRequest):
+    plugin_fields_only: bool = Field(default=False, strict=True)
     plugin_consent: FieldConsent | None = Field(default=None, repr=False)
     plugin_root: InstanceId | None = Field(default=None, repr=False)
     id: str = Field(pattern=r"^[a-f0-9]{32}$")
@@ -294,6 +295,8 @@ class GenerationRequest(RunRequest):
     @model_validator(mode="after")
     def isolated_plugin_context(self) -> "GenerationRequest":
         """Keep a model-authorized generation separate from replay and exports."""
+        if self.plugin_fields_only and self.plugin_consent is None:
+            raise ValueError("Field-only generation requires explicit consent")
         if self.plugin_consent is not None and self.plugin_root is None:
             raise ValueError("A field selection requires an isolated root")
         if self.plugin_root is not None and (
