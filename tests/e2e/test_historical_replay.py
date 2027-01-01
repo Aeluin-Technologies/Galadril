@@ -161,6 +161,35 @@ class ReplayTest(unittest.TestCase):
             ).eligible(SCOPE)
         )
 
+    def test_source_revocation_invalidates_an_earlier_batch(self) -> None:
+        second = replace(ENTRY, key="y")
+        packet = Packet(SCOPE, (ENTRY, second))
+        pin = packet.digest()
+        granted = {"x", "y"}
+
+        def authorize(who: Scope, key: str) -> bool:
+            return who == SCOPE and key in granted
+
+        cached = packet.open(pin, authorize, load)
+        self.assertEqual(len(cached), 2)
+        granted.remove("x")
+        with self.assertRaises(PermissionError):
+            packet.reauthorize(pin, authorize)
+        granted.add("x")
+        packet.reauthorize(pin, authorize)
+        with self.assertRaises(PermissionError):
+            Packet(SCOPE, (second, ENTRY)).reauthorize(pin, authorize)
+        public = replace(SCOPE, mode=Mode.PUBLIC)
+        self.assertFalse(ENTRY.eligible(public))
+        self.assertFalse(
+            replace(
+                ENTRY,
+                scope=public,
+                kind=Material.ATTRIBUTION,
+                attribution="author",
+            ).eligible(public)
+        )
+
     def test_isolation_precedes_read(self) -> None:
         def forbidden(_: str) -> bytes:
             self.fail("unavailable data reached reader")

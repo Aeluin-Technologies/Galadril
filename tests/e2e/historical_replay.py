@@ -29,6 +29,7 @@ def _instant(value: datetime | None) -> datetime | None:
 class Mode(Enum):
     ORIGINAL = auto()
     ENRICHED = auto()
+    PUBLIC = auto()
 
 
 class Material(Enum):
@@ -145,6 +146,7 @@ class Admission:
         if not all(token.strip() for token in required) or scope.mode not in (
             Mode.ORIGINAL,
             Mode.ENRICHED,
+            Mode.PUBLIC,
         ):
             return False
         available = _instant(self.available)
@@ -274,6 +276,15 @@ class Packet:
         ).encode()
         return hashlib.sha256(encoded).hexdigest()
 
+    def reauthorize(
+        self, expected: str, authorize: Callable[[Scope, str], bool]
+    ) -> None:
+        """Check the entire original release immediately before handoff or reuse."""
+        if self.digest() != expected or not all(
+            authorize(self.scope, item.key) for item in self.entries
+        ):
+            raise PermissionError
+
     def open(
         self,
         expected: str,
@@ -287,8 +298,7 @@ class Packet:
         for entry in self.entries:
             part = read_passage(self.scope, entry, authorize, read)
             items.append(part)
-        if not all(authorize(self.scope, entry.key) for entry in self.entries):
-            raise PermissionError
+        self.reauthorize(expected, authorize)
         return tuple(items)
 
 

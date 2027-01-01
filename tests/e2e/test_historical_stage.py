@@ -44,7 +44,7 @@ from historical_replay import (
     Packet,
     Scope,
 )
-from historical_stage import HistoricalLaw, stage_facts
+from historical_stage import HistoricalLaw, check_transfer, stage_facts
 from official_applications import ApplicationSession, install, official_catalog
 from pengolo_library import execute_pengolo_object_mutation
 
@@ -280,7 +280,7 @@ async def _research(
 async def _exercise(
     app: ApplicationSession, mode: Mode, marker: str, excluded: str
 ) -> tuple[str, str, Instance, Instance, Instance, Scope]:
-    """Exercise both arms with identical docket and account but different grants."""
+    """Exercise all arms with identical docket and account but different grants."""
     case = await app.create(
         "Case", InstanceBody(fields={"title": "Projet de contrôle"})
     )
@@ -319,16 +319,21 @@ async def _exercise(
         "independent review",
         attribution="Collectivité" if enriched else "",
     )
-    packet = Packet(scope, (item,))
+    other_text = "Second extrait autorisé au même stade.".encode()
+    companion = replace(
+        item, key="other", digest=hashlib.sha256(other_text).hexdigest()
+    )
+    packet = Packet(scope, (item, companion))
+    granted = {item.key, companion.key}
     pin = packet.digest()
     reads: list[str] = []
 
     def read(key: str) -> bytes:
         reads.append(key)
-        return text
+        return {item.key: text, companion.key: other_text}[key]
 
     def allowed(who: Scope, key: str) -> bool:
-        return who == scope and key == item.key
+        return who == scope and key in granted
 
     for altered in (
         replace(item, available=now + timedelta(seconds=1)),
@@ -364,13 +369,31 @@ async def _exercise(
                 app, link, other, other.digest(), source_only, read
             )
     assert not reads
-    assert not await app.store.search(InstanceSearch(symbol="FactAssessment"))
+    assert not await app.store.search(
+        InstanceSearch(symbol="FactAssessment", limit=4)
+    )
     print(
         "E2E stage: changed scope and future material denied before access",
         flush=True,
     )
-    (fact,) = await stage_facts(app, link, packet, pin, allowed, read)
-    assert reads == ["record"]
+    results = await stage_facts(app, link, packet, pin, allowed, read)
+    fact, companion_fact = results
+    assert reads == ["record", "other"]
+
+    async def refresh() -> None:
+        await check_transfer(app, link, packet, pin, allowed, results)
+
+    with pytest.raises(PermissionError):
+        await check_transfer(
+            app, link, packet, pin, allowed, (companion_fact, fact)
+        )
+
+    def revoke(revoked: bool) -> None:
+        if revoked:
+            granted.remove(companion.key)
+        else:
+            granted.add(companion.key)
+
     assert fact.body.fields["status"] == (
         "alleged" if enriched else "documented"
     )
@@ -411,7 +434,20 @@ async def _exercise(
         "E2E stage: reviewed passage searchable without formal production",
         flush=True,
     )
-    await verify_field_projection(app, fact, ("statement", "status"))
+    await verify_field_projection(
+        app,
+        fact,
+        ("statement", "status"),
+        refresh=refresh,
+        revoke_source=revoke,
+    )
+    await verify_field_projection(
+        app, companion_fact, ("statement", "status"), refresh=refresh
+    )
+    print(
+        "E2E stage: both approved passages delivered with exact digests",
+        flush=True,
+    )
     assert await lookup(marker) == {document}
     grant = replace(app.grant(fact, "readers"), relation="writers")
     revision = await app.scenario.spicedb.delete_fenced(grant)
@@ -430,9 +466,14 @@ async def _exercise(
         require_rejection(denied.value, "documentSearch")
         with pytest.raises(InstanceRejected):
             await app.store.model_context(fact.instance_id)
-        assert not await app.store.search(
-            InstanceSearch(symbol="FactAssessment")
-        )
+        with pytest.raises(InstanceRejected):
+            await refresh()
+        assert {
+            row.instance_id
+            for row in await app.store.search(
+                InstanceSearch(symbol="FactAssessment", limit=4)
+            )
+        } == {companion_fact.instance_id}
         print(
             "E2E stage: revoked fact absent from index and projection",
             flush=True,
@@ -551,7 +592,10 @@ async def _run() -> None:
 
         original = await project_session(Mode.ORIGINAL)
         enriched = await project_session(Mode.ENRICHED)
-        assert original.workspace != enriched.workspace
+        public = await project_session(Mode.PUBLIC)
+        assert (
+            len({original.workspace, enriched.workspace, public.workspace}) == 3
+        )
         first, source, case, docket, link, scope = await _exercise(
             original, Mode.ORIGINAL, "Tramontane", "Mistral"
         )
@@ -563,20 +607,31 @@ async def _run() -> None:
             other_link,
             other_scope,
         ) = await _exercise(enriched, Mode.ENRICHED, "Mistral", "Tramontane")
-        assert source != other
+        third, supplement, *_ = await _exercise(
+            public, Mode.PUBLIC, "Alizé", "Tramontane"
+        )
+        assert len({source, other, supplement}) == 3
         for app, local, foreign, query in (
             (original, first, second, "Mistral"),
             (enriched, second, first, "Tramontane"),
+            (public, third, first, "Tramontane"),
+            (public, third, second, "Mistral"),
+            (original, first, third, "Alizé"),
+            (enriched, second, third, "Alizé"),
         ):
             with pytest.raises(InstanceRejected):
                 await app.store.get(foreign)
             assert not await app.app.evidence(
                 app.scenario, app.installation, app.selector, local, query
             )
-            (row,) = await app.store.search(
-                InstanceSearch(symbol="FactAssessment")
+            rows = await app.store.search(
+                InstanceSearch(symbol="FactAssessment", limit=4)
             )
-            assert row.instance_id == local
+            assert (
+                len(rows) == 2
+                and local in {row.instance_id for row in rows}
+                and foreign not in {row.instance_id for row in rows}
+            )
         await _tenant_boundary(original, http, first, "Tramontane")
         await _research(original, case, docket, link, scope, "Tramontane")
         await _research(

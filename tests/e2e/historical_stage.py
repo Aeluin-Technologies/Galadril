@@ -313,6 +313,47 @@ class HistoricalLaw:
         return tuple(receipts)
 
 
+async def check_transfer(
+    app: ApplicationSession,
+    anchor: Instance,
+    packet: Packet,
+    expected: str,
+    authorize: Callable[[Scope, str], bool],
+    facts: tuple[Instance, ...],
+) -> None:
+    """Bind all staged rows to the ordered approved passages on each transfer."""
+    _require_destination(app, anchor, packet, expected)
+    packet.reauthorize(expected, authorize)
+    if len(facts) != len(packet.entries) or len(
+        {row.instance_id for row in facts}
+    ) != len(facts):
+        raise PermissionError
+    await _check_anchor(app, anchor)
+
+    async def current(row: Instance) -> Instance:
+        return await app.store.get(row.instance_id)
+
+    rows = await ordered_map(facts, current)
+    for row, original, entry in zip(rows, facts, packet.entries, strict=True):
+        if (
+            row != original
+            or row.definition.symbol != "FactAssessment"
+            or entry.kind not in (Material.DOCUMENT, Material.ATTRIBUTION)
+        ):
+            raise PermissionError
+        status, prefix = _statement(
+            Passage(entry.kind, "", entry.attribution, "", None)
+        )
+        field = string(row.body.fields, "statement")
+        if (
+            row.body.fields.get("status") != status
+            or not field.startswith(prefix)
+            or _digest(field.removeprefix(prefix)) != entry.digest
+        ):
+            raise PermissionError
+    packet.reauthorize(expected, authorize)
+
+
 async def stage_facts(
     app: ApplicationSession,
     anchor: Instance,

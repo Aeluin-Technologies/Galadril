@@ -3,6 +3,7 @@
 import asyncio
 import hashlib
 import json
+from collections.abc import Awaitable, Callable
 from time import perf_counter
 from uuid import uuid4
 
@@ -18,7 +19,12 @@ from pengolo_library import execute_pengolo_object_mutation
 
 
 async def verify_field_projection(
-    app: ApplicationSession, root: Instance, fields: tuple[str, ...]
+    app: ApplicationSession,
+    root: Instance,
+    fields: tuple[str, ...],
+    *,
+    refresh: Callable[[], Awaitable[None]] | None = None,
+    revoke_source: Callable[[bool], None] | None = None,
 ) -> None:
     """Exercise Gateway field consent and revocation without a live provider."""
     session = app.scenario
@@ -42,6 +48,8 @@ async def verify_field_projection(
     async def send() -> dict[str, object]:
         # Sending reauthorizes the entire graph and persists a temporary turn.
         # Match the project API read budget without retrying this mutation.
+        if refresh:
+            await refresh()
         gateway = GatewayClient(read_timeout=60.0)
         try:
             return await execute_pengolo_object_mutation(
@@ -84,11 +92,18 @@ async def verify_field_projection(
 
         async def response() -> dict[str, object]:
             nonlocal delay
+            if refresh:
+                await refresh()
             await asyncio.sleep(delay)
             delay = min(delay * 2, 12)
-            return await completed_pengolo_generation(
+            if refresh:
+                await refresh()
+            result = await completed_pengolo_generation(
                 session.gateway, identifier, temporary=True
             )
+            if refresh:
+                await refresh()
+            return result
 
         page = await eventually(
             response,
@@ -116,6 +131,21 @@ async def verify_field_projection(
             f"E2E stage: selected field delivered ms={round((perf_counter() - started) * 1000)}",
             flush=True,
         )
+        if revoke_source:
+            assert refresh
+            revoke_source(True)
+            try:
+                with pytest.raises(PermissionError):
+                    await send()
+                with pytest.raises(PermissionError):
+                    await response()
+            finally:
+                revoke_source(False)
+            await refresh()
+            print(
+                "E2E stage: revoked batch source denied before repeat send and cached result",
+                flush=True,
+            )
     finally:
         for grant in grants:
             await session.spicedb.delete(grant)
