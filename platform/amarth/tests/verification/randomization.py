@@ -34,6 +34,20 @@ class Boundary:
         return Verdict.ABSTAIN
 
 
+def _reference_size(weights: tuple[int, ...]) -> int:
+    """Bound enumeration and require exact representation of all signed totals."""
+    if type(weights) is not tuple or not 2 <= len(weights) <= 18:
+        raise ValueError("Unbounded paired study")
+    if (
+        any(type(w) is not int or w < 0 for w in weights)
+        or sum(weights) >= 2**53
+    ):
+        raise ValueError(
+            "Expected bounded, exactly representable integer ticks"
+        )
+    return 1 << len(weights)
+
+
 def critical(weights: tuple[int, ...]) -> Boundary:
     """Invert the inclusive 1/20 tail of the official paired null distribution.
 
@@ -44,18 +58,9 @@ def critical(weights: tuple[int, ...]) -> Boundary:
     Raises:
         ValueError: Invalid size, units, provider version or null support.
     """
-    if type(weights) is not tuple or not 2 <= len(weights) <= 18:
-        raise ValueError("Unbounded paired study")
-    if (
-        any(type(w) is not int or w < 0 for w in weights)
-        or sum(weights) >= 2**53
-    ):
-        raise ValueError(
-            "Expected bounded, exactly representable integer ticks"
-        )
+    n = _reference_size(weights)
     if version("scipy") != "1.18.1":
         raise ValueError("Unreviewed randomization provider")
-    n = 1 << len(weights)
     sample = permutation_test(
         (np.asarray(weights, dtype=np.float64),),
         np.sum,
