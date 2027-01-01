@@ -415,6 +415,21 @@ class _ReviewControl:
                 )
                 assert '"revue_provisoire_obligatoire":false' in spec.prompt
                 assert "Contrôle humain" not in spec.prompt
+                for field in (
+                    '"actes_reçus":[',
+                    '"request_number":1',
+                    '"satisfies_numbers":[1]',
+                    '"submission_number":1',
+                    '"hearing_state":"scheduled"',
+                    '"hearing_state":"postponed"',
+                    '"hearing_state":"held"',
+                    '"rapporteur_direction":"Annulation proposée"',
+                    '"rapporteur_proposal":"Annulation et réexamen"',
+                    '"rapporteur_summary":"Vice de procédure"',
+                ):
+                    assert field in spec.prompt
+            else:
+                assert '"actes_reçus":' not in spec.prompt
             audit = JudgmentReview(
                 visas="Requête visée",
                 reasons="Motifs à examiner",
