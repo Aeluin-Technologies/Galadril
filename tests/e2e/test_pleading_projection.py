@@ -1046,7 +1046,20 @@ async def _exercise() -> None:
             )
             for reviewed in choices.saved:
                 assert await reopened.get(reviewed.instance_id) == reviewed
+            started = perf_counter()
             projection = await prepare_pleading(reopened, saved.selection)
+            print(
+                f"E2E stage: owner preview ms={round((perf_counter() - started) * 1000)}",
+                flush=True,
+            )
+            for _ in range(2):
+                started = perf_counter()
+                repeated = await prepare_pleading(reopened, saved.selection)
+                assert repeated == projection
+                print(
+                    f"E2E stage: fresh preview ms={round((perf_counter() - started) * 1000)}",
+                    flush=True,
+                )
             assert all(
                 reason not in value
                 for reason in reasons
