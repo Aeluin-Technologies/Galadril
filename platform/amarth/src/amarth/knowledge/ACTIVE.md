@@ -127,3 +127,16 @@ remote latency or world generation. Revocation can prevent a planned
 purchase. A misspecified support, correlated errors or miscalibration
 can reverse the nominal advantage. See the [locked comparison](../../../../../benchmarks/science/causal_memory/PAIR.md)
 and [retrospective results](../../../../../benchmarks/science/causal_memory/PAIR_RESULTS.md).
+
+## Scarce reviews across incidents
+
+[The industrial comparison](../../../../../benchmarks/science/causrca_eval/TRIAGE_RESULTS.md)
+evaluates an alternative ranking on each prefix. A shared, unit-cost cap
+permits a different decision from the sequential inspection model above.
+The host owns the common authorization cut, comparable utility scale and
+training provenance. The pure allocator only computes marginal inclusion
+probabilities for an offline comparison. It cannot authorize execution,
+guarantee realized benefit, identify a physical cause or validate a repair.
+A revoked input invalidates the batch because every seat can affect another
+case. Never reuse shares over a changed roster or spend by drawing each
+case independently.
