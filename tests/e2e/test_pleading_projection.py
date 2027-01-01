@@ -26,7 +26,11 @@ from clients import (
 )
 from evidence_budget import EvidenceBudget
 from galadril_plugin_runtime.instances import InstanceRejected
-from galadril_plugin_sdk.instances import InstanceBody, InstanceSearch
+from galadril_plugin_sdk.instances import (
+    InstanceBody,
+    InstanceSearch,
+    VaultReference,
+)
 from galadril_plugin_sdk.scribe import Question, TaskResult, TaskSpec
 from galadril_plugins.contentieux_administratif.litigation.calendar import (
     Act,
@@ -62,9 +66,11 @@ from galadril_plugins.contentieux_administratif.litigation.workspace import (
     Workspace,
 )
 from galadril_plugins.contentieux_administratif.pleadings import (
+    AdviceBindings,
     Dossier,
     Selection,
     Submission,
+    advice_request,
     prepare_pleading,
     record_draft,
 )
@@ -78,7 +84,12 @@ from galadril_plugins.contentieux_administratif.pleadings.linked import (
 )
 from galadril_plugins.law.links import CrossReference, ProceedingLink
 from galadril_plugins.law.proceedings import JoinderReview, WorkDocument
-from galadril_plugins.law.strategy import Assessment, SelectionReview
+from galadril_plugins.law.strategy import (
+    Advice,
+    AdviceParagraph,
+    Assessment,
+    SelectionReview,
+)
 from galadril_plugins.law.writing import Ground, Passage
 from gateway_scenario import GatewayScenario, gateway_scenario
 from gateway_scenario import require_nonempty_string_field as string
@@ -315,9 +326,50 @@ async def _motion(
     submission = Submission(
         kind="demande_instruction",
         subject="Communication du registre et calendrier",
+        advice=Advice(
+            subject="Contrôle interne",
+            paragraphs=(AdviceParagraph(points=("delai",), text=plan.reason),),
+            recommendation=plan.checks,
+        ),
         review=review,
     )
-    row = await record_draft(Writer(app, []), submission, dossier, served={})
+    writer = Writer(app, [])
+    row = await record_draft(writer, submission, dossier, served={})
+    (note,) = (
+        v
+        for v in writer.saved
+        if v.body.fields.get("argument") == "law.advice/1"
+    )
+    # These synthetic handles are never submitted to a vault or a court.
+    bindings = AdviceBindings(
+        activation_revision=opened.case.workspace_id,
+        template_id="b" * 32,
+        template_version="a" * 64,
+        tenant_name=VaultReference(reference=str(uuid4()), revision=1),
+    )
+
+    async def private_request(tenant: str) -> None:
+        payload = await advice_request(
+            app.store,
+            bindings,
+            tenant_id=tenant,
+            case_id=opened.case.instance_id,
+            proceeding_id=opened.proceeding.instance_id,
+            party_id=opened.claimant.instance_id,
+            position_id=note.instance_id,
+        )
+        doc = payload["document"]
+        assert isinstance(doc, dict)
+        assert doc["variables"] == {
+            "advice_subject": submission.advice.subject,
+            "advice_body": plan.reason,
+            "recommendation": plan.checks,
+        }
+
+    await private_request(opened.case.tenant_id)
+    with pytest.raises(ValueError):
+        await private_request("unrelated")
+    print("E2E stage: private advice reread under owner scope", flush=True)
     assert (await app.store.get(row.instance_id)).body.fields[
         "requested_measures"
     ] == list(plan.measures)
