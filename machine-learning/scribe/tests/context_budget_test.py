@@ -300,6 +300,29 @@ class PlanningTests(unittest.TestCase):
             )
         )
 
+    def test_record_delivery_requires_a_whole_nonempty_result_row(self) -> None:
+        import hashlib
+        import json
+
+        from galadril_scribe.context_budget import delivery_receipts
+
+        stamp = "entry" + "e" * 32
+        row = json.dumps({"receipt": stamp, "text": "contenu", "page": 3})
+        digest = hashlib.sha256(stamp.encode()).hexdigest()
+
+        def observed(text: str) -> set[str]:
+            page = {"hits": [{"text": text}]}
+            part = ToolReturnPart("document_search", page)
+            return delivery_receipts([ModelRequest(parts=[part])])
+
+        self.assertEqual(observed(row), {digest})
+        self.assertEqual(observed("other\n" + row + "\r\n" + row), {digest})
+        self.assertFalse(observed(row[:-1]))
+        self.assertFalse(observed(row.replace("contenu", " ")))
+        self.assertFalse(observed(json.dumps({"text": stamp})))
+        self.assertFalse(observed(stamp))
+        self.assertFalse(observed(row + "excess"))
+
     def test_reserve_writing_and_verification_before_a_provider_request(
         self,
     ) -> None:

@@ -267,7 +267,7 @@ async def ingest(
     page_receipts = previous.page_receipts.copy() if previous else {}
 
     def marker(alias: str) -> str:
-        value = "trace" + uuid4().hex
+        value = "entry" + uuid4().hex
         receipts[hashlib.sha256(value.encode()).hexdigest()] = alias
         return value
 

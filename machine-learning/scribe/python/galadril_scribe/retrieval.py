@@ -69,6 +69,40 @@ class Chunk:
     end: int
 
 
+def _record_chunks(text: str, limit: int, overlap: int) -> list[Chunk] | None:
+    """Pack bounded object lines once. Apply overlap only inside oversized rows.
+
+    A privacy mask may consume the end of one line. An opening object key
+    suffices for segmentation, never for validating the record or its receipt.
+    """
+    if not text.lstrip().startswith('{"') or "\n" not in text:
+        return None
+    chunks: list[Chunk] = []
+    start = cursor = 0
+    while cursor < len(text):
+        boundary = text.find("\n", cursor)
+        end = len(text) if boundary < 0 else boundary + 1
+        if not text[cursor:end].lstrip().startswith('{"'):
+            return None
+        if end - start > limit and start < cursor:
+            chunks.append(Chunk(text[start:cursor], start, cursor))
+            start = cursor
+        if end - cursor > limit:
+            for part in _windows(text[cursor:end], limit, overlap):
+                chunks.append(
+                    Chunk(part.text, cursor + part.start, cursor + part.end)
+                )
+            start = end
+        if len(chunks) > 2048:
+            raise ValueError("Document chunk count exceeded")
+        cursor = end
+    if start < len(text):
+        chunks.append(Chunk(text[start:], start, len(text)))
+    if len(chunks) > 2048:
+        raise ValueError("Document chunk count exceeded")
+    return chunks
+
+
 def structural_chunks(
     text: str, *, max_characters: int = 2048, overlap: int = 256
 ) -> list[Chunk]:
@@ -79,6 +113,14 @@ def structural_chunks(
         or not 0 <= overlap < max_characters // 2
     ):
         raise ValueError("Document chunking budget exceeded")
+    if len(text) > max_characters:
+        records = _record_chunks(text, max_characters, overlap)
+        if records is not None:
+            return records
+    return _windows(text, max_characters, overlap)
+
+
+def _windows(text: str, max_characters: int, overlap: int) -> list[Chunk]:
     chunks: list[Chunk] = []
     start = 0
     while start < len(text):

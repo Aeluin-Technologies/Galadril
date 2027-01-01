@@ -25,6 +25,7 @@ from benchmark_mail import collect_accounts
 from browser import run_browser_suite
 from business_documents import DocumentIndex, ExtractionCache
 from business_library import (
+    Library,
     compare,
     index_working_note,
     ingest,
@@ -76,6 +77,7 @@ from galadril_plugins.contentieux_administratif.research.piste_references import
 )
 from galadril_plugins.utils.models import Principal
 from galadril_scribe.activity import UsageActivity
+from galadril_scribe.context_budget import passage_receipts
 from gateway_scenario import (
     GatewayScenario,
     gateway_scenario,
@@ -152,6 +154,68 @@ def skill_fingerprint() -> str:
                 + hashlib.sha256(node.read_bytes()).digest()
             )
     return digest.hexdigest()
+
+
+async def projection_coverage(
+    session: GatewayScenario, library: Library, foreign: str
+) -> dict[str, int]:
+    """Probe only the owner's projected batches, never credit these as model reads.
+
+    Search for the common JSON field name separately in each bounded file.
+    This isolates record preservation from ranking a legal query across files.
+    """
+    operation = """query($input:DocumentSearchInput!){
+        documentSearch(input:$input){hits{sourceId text}}}"""
+    control = """query($input:DocumentSearchInput!){
+        documentSearch(input:$input){hits{sourceId}}}"""
+    observed: set[str] = set()
+    hits = 0
+    denied = 0
+    if not library.private_files:
+        raise ValueError("Missing private batches")
+    for source in sorted(library.private_files):
+        variables = {
+            "input": {
+                "projectId": library.writing_project,
+                "fileIds": [source],
+                "query": "batch",
+                "mode": "lexical",
+                "includeEskg": False,
+                "limit": 20,
+            }
+        }
+        page = await session.gateway.execute(
+            session.uploader_token, operation, variables
+        )
+        result = require_mapping(page.get("documentSearch"), "page")
+        rows = require_sequence(result.get("hits"), "hits")
+        if not 1 <= len(rows) <= 20:
+            raise ValueError("Missing or unbounded private search page")
+        for value in rows:
+            hit = require_mapping(value, "hit")
+            if string(hit, "sourceId") != source:
+                raise ValueError("Projection probe escaped its scope")
+            observed.update(passage_receipts(string(hit, "text")))
+            hits += 1
+        for actor in (foreign, session.outsider_token):
+            try:
+                probe = await session.gateway.execute(actor, control, variables)
+            except GraphQLOperationError as error:
+                error.require_search_rejection()
+            else:
+                scope = require_mapping(probe.get("documentSearch"), "page")
+                if require_sequence(scope.get("hits"), "hits"):
+                    raise AssertionError("Private batch escaped its scope")
+            denied += 1
+    aliases = library.delivered(observed)
+    return {
+        "hits": hits,
+        "negative_probes": denied,
+        "registered": len(library.receipts),
+        "matched": len(library.receipts.keys() & observed),
+        "mail": sum(key.startswith("M") for key in aliases),
+        "documents": sum(key.startswith("D") for key in aliases),
+    }
 
 
 async def selected_agents(
@@ -505,11 +569,13 @@ async def exercise(
         )
         await selected_agents(session, writing=False)
         await selected_agents(session, writing=True)
+        coverage = await projection_coverage(session, library, foreign)
         mark("lexical preflight only")
         write_artifact(
             output / "preflight.json",
             {
                 "complete": False,
+                "projection_probe": coverage,
                 "deployment_ms": deployment_ms,
                 "milestones_ms": milestones,
                 "consulted": library.budget.consulted,

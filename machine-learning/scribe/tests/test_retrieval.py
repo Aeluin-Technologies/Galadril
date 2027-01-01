@@ -798,6 +798,42 @@ def test_structural_chunks_preserve_exact_locations_and_reject_unbounded_input()
         structural_chunks("a" * 1048577)
 
 
+@pytest.mark.parametrize("separator", ["\n", "\r\n"])
+def test_record_rows_remain_complete_and_keep_source_offsets(
+    separator: str,
+) -> None:
+    for limit in (128, 256, 2048):
+        records = [
+            json.dumps(
+                {"key": n, "body": "é" * (limit * pct // 100)},
+                ensure_ascii=False,
+            )
+            for n, pct in enumerate(
+                (16, 68, 23, 12, 12, 72, 10, 22, 38, 48, 60)
+            )
+        ]
+        text = separator.join(records)
+        chunks = structural_chunks(
+            text, max_characters=limit, overlap=limit // 8
+        )
+        assert [row for c in chunks for row in c.text.splitlines()] == records
+        assert "".join(c.text for c in chunks) == text
+        for c in chunks:
+            assert text[c.start : c.end] == c.text
+            assert len(c.text) <= limit
+
+
+def test_record_rows_around_an_oversized_value_stay_whole() -> None:
+    rows = [json.dumps({"key": "x" * n}) for n in (110, 110, 800, 140, 180)]
+    source = "\n".join(rows)
+    chunks = structural_chunks(source, max_characters=256, overlap=32)
+    assert all(
+        c.text == source[c.start : c.end] and len(c.text) <= 256 for c in chunks
+    )
+    assert all(sum(row in c.text for c in chunks) == 1 for row in rows[3:])
+    assert any("x" * 256 in c.text for c in chunks)
+
+
 def test_rank_fusion_is_deterministic_without_comparing_incompatible_scores() -> (
     None
 ):
@@ -1510,6 +1546,29 @@ def test_private_projection_masks_contact_and_abbreviated_names() -> None:
         pseudonymize(source, detect)
         == "R. T. et D. R. écrivent à [REDACTED] ou au [REDACTED]."
     )
+
+
+def test_private_projection_isolates_a_masked_record_from_its_neighbors() -> (
+    None
+):
+    from galadril_scribe.context_budget import passage_receipts
+    from galadril_scribe.private_names import pseudonymize
+
+    secret = "17 avenue du Port"
+    stamps = ["entry" + digit * 32 for digit in "abcd"]
+    rows = [
+        json.dumps({"receipt": stamp, "text": secret if i == 1 else "x" * 115})
+        for i, stamp in enumerate(stamps)
+    ]
+    text = pseudonymize("\n".join(rows), lambda _: [])
+    assert secret not in text and "[REDACTED]" in text
+    chunks = structural_chunks(text, max_characters=256, overlap=32)
+    assert "".join(c.text for c in chunks) == text
+    assert {key for c in chunks for key in passage_receipts(c.text)} == {
+        hashlib.sha256(stamp.encode()).hexdigest()
+        for i, stamp in enumerate(stamps)
+        if i != 1
+    }
 
 
 def test_private_model_directory_refuses_symlinked_assets(

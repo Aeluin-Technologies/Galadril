@@ -6,7 +6,7 @@ import hashlib
 import json
 import os
 import re
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Protocol
 from uuid import uuid4
@@ -153,6 +153,46 @@ def instruction_receipts(
     }
 
 
+_RECORD = TypeAdapter(dict[str, JsonValue])
+
+
+def _delivery_markers(text: str) -> Iterable[str]:
+    """Accept legacy passage canaries or a complete structured evidence row.
+
+    A chunk ending after the metadata must never attest delivery of its body.
+    Distinct marker namespaces keep truncated records out of the legacy path.
+    """
+    for match in re.finditer(r"trace[a-f0-9]{32}\b", text):
+        yield match.group()
+    if "entry" not in text:
+        return
+    for line in text.split("\n"):
+        if "entry" not in line:
+            continue
+        try:
+            row = _RECORD.validate_json(line)
+        except ValueError:
+            continue
+        marker, body = row.get("receipt"), row.get("text")
+        if (
+            isinstance(marker, str)
+            and re.fullmatch(r"entry[a-f0-9]{32}", marker)
+            and isinstance(body, str)
+            and body.strip()
+        ):
+            yield marker
+
+
+def passage_receipts(text: str) -> set[str]:
+    """Resolve anonymous canaries in one bounded passage without logging content."""
+    result: set[str] = set()
+    for index, marker in enumerate(_delivery_markers(text)):
+        if index == 128:
+            break
+        result.add(hashlib.sha256(marker.encode()).hexdigest())
+    return result
+
+
 def delivery_receipts(messages: Sequence[ModelMessage]) -> set[str]:
     """Hash anonymous per-passage canaries from returned hits, never prompts or replies."""
     result: set[str] = set()
@@ -175,14 +215,7 @@ def delivery_receipts(messages: Sequence[ModelMessage]) -> set[str]:
             for hit in hits[:20]:
                 text = hit.get("text") if isinstance(hit, dict) else None
                 if isinstance(text, str):
-                    for index, match in enumerate(
-                        re.finditer(r"trace[a-f0-9]{32}\b", text)
-                    ):
-                        if index == 128:
-                            break
-                        result.add(
-                            hashlib.sha256(match.group().encode()).hexdigest()
-                        )
+                    result.update(passage_receipts(text))
     return result
 
 
