@@ -30,6 +30,21 @@ from opentelemetry import trace
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError
 from pydantic_ai.usage import RunUsage, UsageLimits
 
+# Mirrors Gateway's generation-scoped report state limit, including JSON framing.
+REPORT_STATE_BYTES = 1_572_864
+
+
+def _serialized_checkpoint(checkpoint: TaskCheckpoint) -> str:
+    """Budget private recovery after metering, including UTF-8 and wire escaping."""
+    text = checkpoint.model_dump_json()
+    if checkpoint.private_text is not None:
+        wire = json.dumps("t1:" + text, ensure_ascii=False)
+        if len(wire.encode()) > REPORT_STATE_BYTES:
+            checkpoint.discarded = True
+            checkpoint.private_text = None
+            return checkpoint.model_dump_json()
+    return text
+
 
 class Consumption(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -744,7 +759,7 @@ class TaskGraph:
             if checkpoint.status not in {"complete", "waiting", "review"}:
                 checkpoint.status = "interrupted"
             await self.storage(
-                "native:task:" + spec.id, checkpoint.model_dump_json()
+                "native:task:" + spec.id, _serialized_checkpoint(checkpoint)
             )
 
     async def _invoke(
@@ -793,12 +808,7 @@ class TaskGraph:
             await self._authorize_sources()
             self._fingerprint(spec, inputs)
             checkpoint.private_text = content
-            # Reserve room for Gateway serialization and consumption counters.
-            # Even an unarchivable response must not cause another paid call.
-            wire = json.dumps(checkpoint.model_dump_json(), ensure_ascii=False)
-            checkpoint.discarded = len(wire.encode()) > 320 * 1024
-            if checkpoint.discarded:
-                checkpoint.private_text = None
+            checkpoint.discarded = False
             trace.get_current_span().set_attribute(
                 "task.rejection", checkpoint.rejection
             )

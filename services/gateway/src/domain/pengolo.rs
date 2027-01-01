@@ -5,6 +5,39 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub const MAX_AGENT_STATE_BYTES: usize = 512 * 1024;
+pub const MAX_REPORT_CHARS: usize = 196_608;
+const MAX_REPORT_STATE_BYTES: usize = 3 * MAX_AGENT_STATE_BYTES;
+/// Space for the operation name, bounded key and JSON envelope.
+pub const MAX_REPORT_REQUEST_BYTES: usize = MAX_REPORT_STATE_BYTES + 16 * 1024;
+
+/// Keep the transport envelope below the internal chat body limit. Only
+/// generation-scoped reports and their recovery records need extra space.
+pub fn agent_state_limit(key: &str) -> usize {
+    if key.starts_with("native:task:") ||
+        key.starts_with("team_report:") ||
+        key.starts_with("public_report:")
+    {
+        MAX_REPORT_STATE_BYTES
+    } else {
+        MAX_AGENT_STATE_BYTES
+    }
+}
+
+#[test]
+fn report_limits_preserve_the_general_state_boundary() {
+    for key in [
+        "native:task:report",
+        "public_report:digest",
+        "team_report:one",
+    ] {
+        assert_eq!(agent_state_limit(key), 1_572_864);
+        assert!(agent_state_limit(key) < MAX_REPORT_REQUEST_BYTES);
+        assert!(MAX_REPORT_CHARS * 4 < agent_state_limit(key));
+    }
+    for key in ["checkpoint", "native:task", "other:public_report:id"] {
+        assert_eq!(agent_state_limit(key), 512 * 1024);
+    }
+}
 pub const MAX_INTERNAL_CHAT_TOOL_BYTES: usize = 1024 * 1024;
 pub const MAX_INTERNAL_CHAT_EVENT_BYTES: usize = 512 * 1024;
 pub const MAX_FILE_BYTES: i64 = 25 * 1024 * 1024;

@@ -467,6 +467,7 @@ class Settings(BaseSettings):
     max_concurrent_tasks: int = Field(default=4, ge=1, le=32)
     max_workflow_nodes: int = Field(default=4096, ge=1, le=65536)
     max_output_tokens: int = Field(default=4096, ge=1, le=8192)
+    research_output_tokens: int | None = Field(default=None, ge=1, le=24576)
     max_tool_calls: int = Field(default=32, ge=1, le=32)
     chat_tool_limit: int = Field(default=96, ge=1, le=65536)
     research_tool_limit: int = Field(default=512, ge=1, le=65536)
@@ -478,6 +479,15 @@ class Settings(BaseSettings):
     research_token_limit: int = Field(default=8000000, ge=1)
     chat_cost_limit_usd: Decimal | None = Field(default=None, ge=0)
     research_cost_limit_usd: Decimal | None = Field(default=None, ge=0)
+
+    @property
+    def research_output_limit(self) -> int:
+        """Use a larger research default without overriding a configured operator cap."""
+        if self.research_output_tokens is not None:
+            return self.research_output_tokens
+        if "max_output_tokens" in self.model_fields_set:
+            return self.max_output_tokens
+        return 3 * self.max_output_tokens
 
     def for_registry(self) -> "Settings":
         """Remove every provider selector and credential before creating workloads."""

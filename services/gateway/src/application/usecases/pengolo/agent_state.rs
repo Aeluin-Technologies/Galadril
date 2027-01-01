@@ -3,7 +3,9 @@
 use sha2::{Digest, Sha256};
 
 use super::*;
-use crate::domain::pengolo::{MAX_AGENT_STATE_BYTES, NORMAL_TTL_MS};
+use crate::domain::pengolo::{
+    MAX_REPORT_CHARS, NORMAL_TTL_MS, agent_state_limit,
+};
 
 fn state_id(generation: &str, key: &str) -> String {
     format!(
@@ -55,10 +57,9 @@ impl PengoloService {
                     .get("agentId")
                     .and_then(Value::as_str)
                     .is_some_and(|id| !id.is_empty() && id.len() <= 64) &&
-                report
-                    .get("content")
-                    .and_then(Value::as_str)
-                    .is_some_and(|content| content.chars().count() <= 65536),
+                report.get("content").and_then(Value::as_str).is_some_and(
+                    |content| content.chars().count() <= MAX_REPORT_CHARS
+                ),
             "Specialist report unavailable"
         );
         tracing::info!(event.name = "pengolo.specialist_report.read");
@@ -109,7 +110,7 @@ impl PengoloService {
                 "Generation is no longer active"
             );
             ensure!(
-                serde_json::to_vec(&value)?.len() <= MAX_AGENT_STATE_BYTES,
+                serde_json::to_vec(&value)?.len() <= agent_state_limit(key),
                 "State exceeds limit"
             );
             let id = state_id(&generation.id, key);

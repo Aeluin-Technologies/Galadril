@@ -204,7 +204,7 @@ class TaskResult(BaseModel):
         extra="forbid", frozen=True, hide_input_in_errors=True
     )
     id: TaskId
-    content: str = Field(max_length=65536)
+    content: str = Field(max_length=196608)
     output_kind: Literal["internal", "draft"] = "internal"
     report_id: str = Field(default="", max_length=64)
 

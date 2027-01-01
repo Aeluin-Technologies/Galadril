@@ -191,7 +191,7 @@ def _admit(runtime: Runtime, request: GenerationRequest) -> _TextExecutor:
         team_id=team.id,
         model=model,
         tenant=model_identity(),
-        output_limit=runtime.settings.max_output_tokens,
+        output_limit=runtime.settings.research_output_limit,
     )
 
 
@@ -296,7 +296,7 @@ class TextGeneration:
             self.executor.require_active()
             if await graph.storage("text_workflow", None) != self.pin:
                 raise ValueError("Text generation no longer authorized")
-            if not answer.strip() or len(answer.encode()) > 65536:
+            if not answer.strip() or len(answer.encode()) > 196608:
                 raise ValueError("Text generation output unavailable")
             content = self.executor.policy.public_text(answer)
         yield Chunk(kind="content", content=content)

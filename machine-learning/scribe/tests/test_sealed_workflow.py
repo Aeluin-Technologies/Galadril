@@ -67,10 +67,25 @@ class Recorder:
 
 
 class SealedWorkflowTest(unittest.IsolatedAsyncioTestCase):
+    async def test_report_at_new_boundary_replays_without_truncation(
+        self,
+    ) -> None:
+        self.agent.draft = "é" * 196607 + "終"
+        for _ in range(2):
+            graph = self._graph()
+            result = await graph.run(self.draft)
+            self.assertEqual(result.content, self.agent.draft)
+            self.assertEqual(graph.consumption().requests, 1)
+        self.assertEqual(len(self.agent.calls), 1)
+        report = self.state["public_report:" + result.report_id]
+        if not isinstance(report, dict):
+            self.fail("Missing report")
+        self.assertEqual(report["content"], self.agent.draft)
+
     async def test_long_private_response_reopens_without_rebilling(
         self,
     ) -> None:
-        secret = "PRIVATE" + "é" * 65536
+        secret = "PRIVATE" + "é" * 750000
         self.agent.draft = secret
         self.attachments = [Attachment(kind="text", text="controlled")]
         grants = {"a" * 64}
@@ -103,7 +118,7 @@ class SealedWorkflowTest(unittest.IsolatedAsyncioTestCase):
     async def test_invalid_draft_is_never_public_or_silently_reissued(
         self,
     ) -> None:
-        self.agent.draft = "é" * 200000
+        self.agent.draft = "é" * 786432
         for _ in range(2):
             graph = self._graph()
             with self.assertRaisesRegex(ValueError, "private recovery"):
@@ -115,7 +130,7 @@ class SealedWorkflowTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.agent.calls), 1)
 
     async def test_invalid_private_recovery_refuses_tampering(self) -> None:
-        self.agent.draft = "z" * 65537
+        self.agent.draft = "z" * 196609
         with self.assertRaisesRegex(ValueError, "private recovery"):
             await self._graph().run(self.draft)
         key = "native:task:published"

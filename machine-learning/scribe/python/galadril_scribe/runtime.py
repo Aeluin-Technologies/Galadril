@@ -164,6 +164,7 @@ from galadril_scribe.workflow_execution import (
     WorkflowExecutor,
 )
 from galadril_scribe.workflows import (
+    REPORT_STATE_BYTES,
     Consumption,
     StateAccess,
     TaskGraph,
@@ -1370,12 +1371,26 @@ class Runtime:
         async def gateway_state_access(
             key: str, value: JsonValue | None
         ) -> JsonValue:
+            stored = value
+            if isinstance(value, str) and key != "checkpoint":
+                stored = pack_text(value)
+                if (
+                    key.startswith(("native:task:", "team_report:"))
+                    and len(codec.dump_json(stored)) > REPORT_STATE_BYTES
+                ):
+                    # An incompressible value may grow under base64 encoding.
+                    stored = "t1:" + value
+            if (
+                key.startswith(
+                    ("native:task:", "team_report:", "public_report:")
+                )
+                and len(codec.dump_json(stored)) > REPORT_STATE_BYTES
+            ):
+                raise ValueError("Report state exceeds Gateway limit")
             payload: dict[str, JsonValue] = {
                 "operation": "agent_state",
                 "key": key,
-                "value": pack_text(value)
-                if isinstance(value, str) and key != "checkpoint"
-                else value,
+                "value": stored,
             }
             response = await self.client.post(
                 self.settings.gateway_tools_url,
@@ -1509,7 +1524,12 @@ class Runtime:
             ),
             request.execution_context,
         )
-        return self.select_model_options(alias, request.reasoning_effort)
+        selected, options = self.select_model_options(
+            alias, request.reasoning_effort
+        )
+        if request.execution_mode == "research":
+            options["max_tokens"] = self.settings.research_output_limit
+        return selected, options
 
     def select_model_options(
         self, alias: str | None, reasoning_effort: ReasoningEffort | None = None

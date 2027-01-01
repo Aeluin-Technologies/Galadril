@@ -8,6 +8,7 @@ from galadril_plugin_sdk.scribe import (
     ModelConfig,
     Question,
     RegisteredModel,
+    TaskResult,
     TaskSpec,
     TokenWindow,
     WorkflowToolset,
@@ -16,6 +17,14 @@ from pydantic_ai.models.test import TestModel
 
 
 class WorkflowContractTest(unittest.TestCase):
+    def test_character_budget_is_distinct_from_utf8_size(self) -> None:
+        payload = "é" * 196608
+        self.assertEqual(
+            TaskResult(id="task", content=payload).content, payload
+        )
+        with self.assertRaises(ValueError):
+            TaskResult(id="task", content=payload + "x")
+
     def test_extended_question_is_still_bounded_by_task_contract(self) -> None:
         issue = Question(
             id="q1",

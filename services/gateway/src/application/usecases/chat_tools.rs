@@ -643,8 +643,8 @@ impl ChatTools {
                 .await;
         }
         let output_limit =
-            if matches!(&request, ToolRequest::AgentState { .. }) {
-                crate::domain::pengolo::MAX_AGENT_STATE_BYTES
+            if let ToolRequest::AgentState { key, .. } = &request {
+                crate::domain::pengolo::agent_state_limit(key)
             } else {
                 MAX_TOOL_OUTPUT_BYTES
             };

@@ -244,9 +244,10 @@ fn request_body_limit(
         crate::domain::redaction::NATIVE_REDACTION_PATH => {
             crate::domain::redaction::MAX_WIRE_BYTES
         },
-        "/internal/chat/tools" |
-        "/internal/mcp/tools" |
-        "/internal/mcp/delegated" => {
+        "/internal/chat/tools" => {
+            crate::domain::pengolo::MAX_REPORT_REQUEST_BYTES
+        },
+        "/internal/mcp/tools" | "/internal/mcp/delegated" => {
             crate::domain::pengolo::MAX_INTERNAL_CHAT_TOOL_BYTES
         },
         "/internal/chat/events" => {
@@ -927,7 +928,9 @@ mod tests {
                 crate::domain::redaction::MAX_WIRE_BYTES,
             ),
             ("GET", crate::domain::redaction::NATIVE_REDACTION_PATH, 1024),
-            ("POST", "/internal/chat/tools", 1_048_576),
+            ("POST", "/internal/chat/tools", 1_589_248),
+            ("POST", "/internal/mcp/tools", 1_048_576),
+            ("POST", "/internal/mcp/delegated", 1_048_576),
             ("POST", "/internal/chat/events", 524_288),
             ("GET", "/internal/chat/tools", 1024),
             ("POST", "/graphql", 1024),
@@ -974,11 +977,12 @@ mod tests {
             let client = reqwest::Client::new();
             for (path, bytes, expected) in [
                 ("/internal/chat/tools", 8192, StatusCode::NO_CONTENT),
+                ("/internal/chat/tools", 1_572_864, StatusCode::NO_CONTENT),
                 ("/internal/chat/events", 8192, StatusCode::NO_CONTENT),
                 ("/graphql", 8192, StatusCode::PAYLOAD_TOO_LARGE),
                 (
                     "/internal/chat/tools",
-                    1_048_577,
+                    1_589_249,
                     StatusCode::PAYLOAD_TOO_LARGE,
                 ),
             ] {
@@ -991,7 +995,8 @@ mod tests {
             }
             for (bytes, expected) in [
                 (8192, StatusCode::NO_CONTENT),
-                (1_048_577, StatusCode::PAYLOAD_TOO_LARGE),
+                (1_572_864, StatusCode::NO_CONTENT),
+                (1_589_249, StatusCode::PAYLOAD_TOO_LARGE),
             ] {
                 let data = serde_json::to_vec(
                     &serde_json::json!({"value":"x".repeat(bytes)}),
