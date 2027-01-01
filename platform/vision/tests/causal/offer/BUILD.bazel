@@ -1,12 +1,21 @@
-load("@rules_python//python:defs.bzl", "py_test")
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
+
+py_library(
+    name = "scalar_offer",
+    testonly = True,
+    srcs = ["scalar_offer.py"],
+    imports = ["."],
+    visibility = ["//tests/e2e:__pkg__"],
+    deps = [
+        "//platform/amarth/src/amarth",
+        "//platform/vision/src/galadril_vision/causal",
+    ],
+)
 
 py_test(
     name = "test_study_offer",
     size = "medium",
-    srcs = [
-        "scalar_offer.py",
-        "test_study_offer.py",
-    ],
+    srcs = ["test_study_offer.py"],
     env = {
         "MKL_NUM_THREADS": "1",
         "OMP_NUM_THREADS": "1",
@@ -17,6 +26,7 @@ py_test(
     main = "test_study_offer.py",
     visibility = ["//visibility:private"],
     deps = [
+        ":scalar_offer",
         "//platform/amarth/src/amarth",
         "//platform/vision/src/galadril_vision/causal",
     ],

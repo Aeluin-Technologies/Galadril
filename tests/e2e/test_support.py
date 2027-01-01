@@ -35,6 +35,7 @@ import authentication as e2e_authentication
 import clients as e2e_clients
 import environment as e2e_environment
 import httpx
+import orjson
 import pipeline_causal as e2e_pipeline_causal
 import pipeline_ingestion as e2e_pipeline_ingestion
 import pytest
@@ -3488,6 +3489,119 @@ def _stub_collector_log(
         return ""
 
     monkeypatch.setattr(e2e_environment, "_run", copy_log)
+
+
+@pytest.mark.parametrize(
+    ("case", "stage"),
+    [
+        ("matching", "gateway live_binding"),
+        ("wrong", "unknown"),
+        ("missing", "unknown"),
+    ],
+)
+def test_review_failure_retains_the_exact_effect_denial(
+    monkeypatch: pytest.MonkeyPatch, case: str, stage: str
+) -> None:
+    """Refused requests stay refused. Never emit a foreign trace or raw header."""
+    occurrence = str(uuid4())
+    other = str(uuid4()) if case == "wrong" else occurrence
+    batch = _resolution_batch("wrong_code", other)
+
+    async def transport(command: Sequence[str], **_options: object) -> str:
+        if command[-3] == "cp":
+            if case != "missing":
+                Path(command[-1]).write_text(
+                    _resolution_copy(batch, "prior", 1), encoding="utf-8"
+                )
+            return ""
+        assert command[-2:] == ("effect", "review")
+        return "denied/" + occurrence
+
+    async def flush(delay: float) -> None:
+        assert delay == 6.0
+
+    monkeypatch.setattr(e2e_environment, "_run", transport)
+    monkeypatch.setattr(e2e_environment.asyncio, "sleep", flush)
+    with pytest.raises(CommandFailure) as failure:
+        asyncio.run(
+            ComposeEnvironment().review_request("effect", {"effects": []})
+        )
+    assert str(failure.value) == f"{stage} — GOL worker effect returned 403"
+
+
+@pytest.mark.parametrize(
+    ("reported", "expected"),
+    [
+        ("dependencies", "dependencies"),
+        ("provenance", "provenance"),
+        ("admission", "admission"),
+        ("unknown", None),
+    ],
+)
+def test_review_denial_requires_the_predicted_phase(
+    reported: str, expected: str | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An expired command or ambiguous telemetry cannot pass either control."""
+    occurrence = str(uuid4())
+    batch = _resolution_batch("wrong_code", occurrence)
+
+    async def transport(command: Sequence[str], **_options: object) -> str:
+        if command[-3] == "cp":
+            payload = _resolution_copy(batch, "prior", 1)
+            Path(command[-1]).write_text(
+                payload.replace('"live_binding"', json.dumps(reported)),
+                encoding="utf-8",
+            )
+            return ""
+        assert command[-2:] == ("effect", "review")
+        return "denied/" + occurrence
+
+    async def flush(delay: float) -> None:
+        assert delay == 6.0
+
+    monkeypatch.setattr(e2e_environment, "_run", transport)
+    monkeypatch.setattr(e2e_environment.asyncio, "sleep", flush)
+    with pytest.raises(CommandFailure) as failure:
+        asyncio.run(
+            ComposeEnvironment().review_request("effect", {"effects": []})
+        )
+    denied = failure.value
+    assert isinstance(denied, e2e_environment.ReviewDenied)
+    assert denied.phase == expected
+    for phase in ("dependencies", "provenance"):
+        if expected == phase:
+            denied.require_phase(phase)
+        else:
+            with pytest.raises(AssertionError):
+                denied.require_phase(phase)
+
+
+def test_review_preserves_the_worker_numeric_wire(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Gateway authenticates all proposal numbers, including unread fields."""
+    body = {
+        "effects": [
+            {
+                "proposal": {
+                    "licorne_residual": 1.0e-7,
+                    "resolution_scores": [1.0e-5, 0.125, -0.0],
+                }
+            }
+        ]
+    }
+    sent: list[bytes] = []
+
+    async def transport(
+        command: Sequence[str], *, input_bytes: bytes, **_options: object
+    ) -> str:
+        assert command[-2:] == ("effect", "review")
+        sent.append(input_bytes)
+        return "{}"
+
+    monkeypatch.setattr(e2e_environment, "_run", transport)
+    asyncio.run(ComposeEnvironment().review_request("effect", body))
+    assert sent == [orjson.dumps(body)]
 
 
 def _resolution_batch(case: str, occurrence: str) -> dict[str, object]:
