@@ -1,4 +1,4 @@
-load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
 load("//build/quality:rust.bzl", "engineering_rust_docs")
 
 package(default_visibility = ["//visibility:private"])
@@ -26,3 +26,22 @@ rust_test(
 )
 
 engineering_rust_docs(["study_receipts"])
+
+rust_binary(
+    name = "check_vision",
+    testonly = True,
+    srcs = glob(["qualification/*.rs"]),
+    crate_root = "qualification/check_vision.rs",
+    edition = "2024",
+    visibility = ["//tests/e2e:__pkg__"],
+    deps = [
+        ":study_receipts",
+        "@crates//:sha2",
+    ],
+)
+
+rust_test(
+    name = "check_vision_test",
+    size = "small",
+    crate = ":check_vision",
+)

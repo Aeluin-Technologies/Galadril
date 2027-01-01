@@ -212,6 +212,7 @@ extraPaths = [
     "platform/vision/science/live",
     "platform/vision/src",
     "platform/vision/tests/adapters",
+    "platform/vision/tests/causal/offer",
     "platform/plugin_sdk/src",
     "platform/plugin_clients/src",
     "platform/proposal_worker/src",

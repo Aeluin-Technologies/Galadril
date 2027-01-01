@@ -873,7 +873,109 @@ async def causal_upload_committed(source_key: str) -> bool:
     return len(rows) == 1 and rows[0][3] is True
 
 
-async def read_causal_cohort(*, subjects: int = 30) -> str | None:
+@dataclass(frozen=True, slots=True)
+class SourceObservation:
+    """Reference values from one local capture, never read from the sink."""
+
+    digest: str
+    utc_ms: int
+    role: str
+    signal: float
+    outcome: float
+
+    def matches(self, evidence: tuple[object, ...]) -> bool:
+        """Require the original evidence, allowing one binary32 relative unit."""
+        if len(evidence) != 7:
+            return False
+        (
+            digest,
+            stamp,
+            role,
+            signal,
+            outcome,
+            projected_signal,
+            projected_outcome,
+        ) = evidence
+        return (
+            digest == self.digest
+            and isinstance(stamp, Decimal)
+            and stamp == self.utc_ms
+            and role == self.role
+            and isinstance(signal, float)
+            and abs(signal - self.signal) <= self.signal * 2**-23
+            and isinstance(outcome, float)
+            and abs(outcome - self.outcome) <= self.outcome * 2**-23
+            and isinstance(projected_signal, float)
+            and projected_signal == signal
+            and isinstance(projected_outcome, float)
+            and projected_outcome == outcome
+        )
+
+
+async def verify_source_times(
+    expected: Mapping[str, SourceObservation],
+) -> None:
+    """Compare source, stored scalars and the exact GOL state projection.
+
+    Raises:
+        PipelineExecutionError: If bytes, event identity, origin, roles or
+            timestamps differ across any hop in the isolated test tenant.
+    """
+    async with await psycopg.AsyncConnection.connect(
+        POSTGRES_DSN
+    ) as connection:
+        cursor = await connection.execute(
+            """
+            SELECT run.result #>> '{output,record,storage_path}',
+                   run.result #>> '{output,record,payload_ref,content_hash}',
+                   EXTRACT(EPOCH FROM state.event_time) * 1000,
+                   state.state_value->>'source_field',
+                   (state.state_value #>> '{scalar_evidence,signal}')::double precision,
+                   (state.state_value->>'confidence')::double precision,
+                   (state.state_value #>> '{gol_state_value,scalar_values,0}')::double precision,
+                   (state.state_value #>> '{gol_state_value,confidence}')::double precision
+            FROM pipeline_executions AS run
+            JOIN eskg_events AS event ON event.tenant_id = run.tenant_id
+              AND event.properties->>'record_id' = run.result #>> '{output,record,record_id}'
+              AND event.properties->>'gol_receipt' <> ''
+            JOIN entity_states AS state ON state.tenant_id = event.tenant_id
+              AND state.event_id = event.event_id
+              AND state.event_time = event.event_time
+              AND state.state_type = 'E2E_OBSERVATION'
+              AND state.state_value->>'gol_state_receipt' <> ''
+              AND state.state_value #>> '{gol_state_value,tenant_id}' = state.tenant_id
+              AND state.state_value #>> '{gol_state_value,event_id}' = state.event_id
+              AND state.state_value #>> '{gol_state_value,entity_id}' = state.entity_id
+              AND state.state_value #>> '{gol_state_value,state_type}' = state.state_type
+              AND (state.state_value #>> '{gol_state_value,event_time}')::timestamptz = state.event_time
+              AND state.state_value #> '{gol_state_value,scalar_names}' = '["signal"]'::jsonb
+              AND jsonb_array_length(state.state_value #> '{gol_state_value,scalar_values}') = 1
+            WHERE run.tenant_id = %s
+              AND split_part(run.pipeline, '/', 1) = run.tenant_id
+              AND split_part(run.pipeline, '/', 2) = %s
+              AND run.step = 'sink' AND run.status = 'completed'
+              AND run.result #>> '{output,record,storage_path}' = ANY(%s)
+              AND run.result #>> '{output,record,source}' = 'e2e_measured'
+              AND run.result #>> '{output,record,payload_ref,hash_algorithm}' = 'SHA256'
+              AND run.result #>> '{output,record,quality,attributes,event_time_source}' = 'source_payload'
+              AND (run.result #>> '{output,record,timestamp}')::timestamptz = state.event_time
+            """,
+            (TENANT_ID, PIPELINE_ID, list(expected)),
+        )
+        rows = await fetch_probe_rows(cursor)
+    missing = dict(expected)
+    for row in rows:
+        path = row[0]
+        observation = missing.pop(path, None) if isinstance(path, str) else None
+        if observation is None or not observation.matches(row[1:]):
+            raise PipelineExecutionError("Inconsistent measured source lineage")
+    if len(expected) != 36 or missing:
+        raise PipelineExecutionError("Incomplete measured source lineage")
+
+
+async def read_causal_cohort(
+    *, subjects: int = 30, measured: bool = False
+) -> str | None:
     """Waits for resolved cohorts within Amarth's closed one-second buckets."""
     async with await psycopg.AsyncConnection.connect(
         POSTGRES_DSN
@@ -912,7 +1014,10 @@ async def read_causal_cohort(*, subjects: int = 30) -> str | None:
               AND result->'output'->'record'->>'storage_path'
                   LIKE %s
             """,
-            (TENANT_ID, "%/e2e-record-%.txt"),
+            (
+                TENANT_ID,
+                "%/e2e-record-%.json" if measured else "%/e2e-record-%.txt",
+            ),
         )
         completed_row: (
             tuple[object, ...] | None

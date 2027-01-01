@@ -1,8 +1,11 @@
 """Create the same signed adjusted study for disposable authority probes."""
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from hashlib import sha256
 from random import Random
-from uuid import UUID
+from time import monotonic
+from uuid import UUID, uuid5
 
 from assertions import require_mapping, require_sequence
 from clients import PIPELINE_ID, TENANT_ID, CausalScope
@@ -12,6 +15,15 @@ from pipeline_definition import pipeline_fixture
 from pipeline_publication import start_streaming_pipeline
 from study_checkpoint import Handoff
 from study_evidence import project_study
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class StudyOrigin:
+    """Input provenance and digest from the first verified projection."""
+
+    lineage: str
+    document_digest: bytes
+    dispatch_started: float
 
 
 def require_study_text(value: object) -> str:
@@ -48,39 +60,9 @@ def _recipient(
     )
 
 
-async def run_adjusted_study(
-    scenario: GatewayScenario,
-) -> tuple[Handoff, str, str]:
-    """Return handoff, entity and cache key after verifying the signed projection."""
-    scope = CausalScope()
-    requested = False
-    captured: list[tuple[str, str, UUID, object]] = []
-
-    async def dispatch(
-        phase: str, body: Mapping[str, object]
-    ) -> Mapping[str, object]:
-        nonlocal requested
-        if phase != "effect" or "effects" not in body:
-            return await scenario.environment.worker_request(phase, body)
-        if requested:
-            raise AssertionError("Unexpected causal handoff")
-        revision, source, command = _recipient(scope, body)
-        requested = True
-        reply = await scenario.environment.worker_request(phase, body)
-        if reply.get("allowed") is not True:
-            raise AssertionError("Unexpected causal handoff")
-        # The client owns settlement. Return even a malformed grant so its
-        # receipt check runs inside the client's permit cleanup block.
-        captured.append((revision, source, command, reply.get("receipts")))
-        return reply
-
-    def evidence(index: int) -> dict[str, float]:
-        rng = Random(3781 + index)
-        z = rng.gauss(0, 1)
-        x = z / 2 + rng.gauss(0, 1)
-        return {"z": z, "x": x, "y": x + z + rng.gauss(0, 0.01)}
-
-    design: dict[str, object] = {
+def adjusted_design() -> dict[str, object]:
+    """Resolve the original protocol independently of any reported result."""
+    return {
         "version": 1,
         "control": 0,
         "intervention": 1,
@@ -107,6 +89,54 @@ async def run_adjusted_study(
         "resamples": 64,
         "seed": 0,
     }
+
+
+async def run_adjusted_study(
+    scenario: GatewayScenario,
+    *,
+    capture_input: Callable[[StudyOrigin], None] | None = None,
+    on_subject: Callable[[str, bytes], None] | None = None,
+) -> tuple[Handoff, str, str]:
+    """Return handoff, entity and cache key after verifying the signed projection."""
+    scope = CausalScope()
+    requested = False
+    origins: list[Mapping[str, object]] = []
+    captured: list[tuple[str, str, UUID, object, float]] = []
+
+    async def dispatch(
+        phase: str, body: Mapping[str, object]
+    ) -> Mapping[str, object]:
+        nonlocal requested
+        if (
+            capture_input is not None
+            and phase == "runtime"
+            and "lineage" in body
+        ):
+            origins.append(dict(body))
+        if phase != "effect" or "effects" not in body:
+            return await scenario.environment.worker_request(phase, body)
+        if requested:
+            raise AssertionError("Unexpected causal handoff")
+        revision, source, command = _recipient(scope, body)
+        requested = True
+        started = monotonic()
+        reply = await scenario.environment.worker_request(phase, body)
+        if reply.get("allowed") is not True:
+            raise AssertionError("Unexpected causal handoff")
+        # The client owns settlement. Return even a malformed grant so its
+        # receipt check runs inside the client's permit cleanup block.
+        captured.append(
+            (revision, source, command, reply.get("receipts"), started)
+        )
+        return reply
+
+    def evidence(index: int) -> dict[str, float]:
+        rng = Random(3781 + index)
+        z = rng.gauss(0, 1)
+        x = z / 2 + rng.gauss(0, 1)
+        return {"z": z, "x": x, "y": x + z + rng.gauss(0, 0.01)}
+
+    design = adjusted_design()
     await start_streaming_pipeline(
         scenario,
         definition=pipeline_fixture(
@@ -119,8 +149,9 @@ async def run_adjusted_study(
         scenario.uploader_token,
         dispatch,
         evidence=evidence,
+        on_subject=on_subject,
     )
-    ((revision, source, command, receipts),) = captured
+    ((revision, source, command, receipts, began),) = captured
     (proof,) = require_sequence(receipts, "handoff")
     handoff = Handoff(
         scope.tenant,
@@ -133,4 +164,20 @@ async def run_adjusted_study(
         require_study_text(proof),
     )
     await project_study(scenario, entity, signed)
+    if capture_input is not None:
+        (origin,) = origins
+        expected = {
+            **handoff.resource(),
+            "commandId": str(uuid5(command, "dispatch")),
+        }
+        if any(origin.get(k) != v for k, v in expected.items()):
+            raise AssertionError("Study source dispatch changed")
+        report = require_study_text(signed.get("investigation"))
+        capture_input(
+            StudyOrigin(
+                require_study_text(origin.get("lineage")),
+                sha256(report.encode()).digest(),
+                began,
+            )
+        )
     return handoff, entity, require_study_text(signed["cache_key"])

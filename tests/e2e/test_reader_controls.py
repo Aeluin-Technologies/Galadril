@@ -254,8 +254,10 @@ def test_dispatch_scope(monkeypatch: pytest.MonkeyPatch, change: str) -> None:
         dispatch: WorkerRequest,
         *,
         evidence: Callable[[int], dict[str, float]],
+        on_subject: Callable[[str, bytes], None] | None,
     ) -> tuple[str, dict[str, object]]:
         assert gateway is db and token == gateway.uploader_token
+        assert on_subject is None
         assert set(evidence(0)) == {"x", "y", "z"}
         recipient = {
             "commandId": str(UUID(int=1)),

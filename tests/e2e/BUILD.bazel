@@ -5,6 +5,7 @@ load("@bazel_lib//lib:transitions.bzl", "platform_transition_filegroup")
 load("@rules_oci//oci:defs.bzl", "oci_load")
 load("@rules_python//python:defs.bzl", "py_library", "py_test")
 load("//build:testing.bzl", "DOCKER_E2E_TEST_EXEC_PROPERTIES", "DOCKER_TEST_EXEC_PROPERTIES")
+load("//platform/vision/plugin_launcher:launcher_coverage.bzl", "launcher_coverage_tools")
 load(":pipeline_test.bzl", "scientific_tests", "pipeline_e2e_test", "vision_cpu_e2e_tests", "vision_kafka_smoke_tests")
 
 py_library(
@@ -355,6 +356,7 @@ py_library(
         ":vision_cpu_fixture",
         "//infrastructure/envoy:testing",
         "//platform/pipeline/src/galadril_pipeline",
+        "@pip//orjson",
         "@pip//pydantic",
     ],
 )
@@ -580,9 +582,12 @@ py_test(
         ":e2e_clients",
         ":e2e_environment",
         ":embedding_fixture",
+        ":pipeline_causal",
         ":pipeline_ingestion",
+        ":pipeline_measurements",
         ":vision_cpu_fixture",
         "//platform/pipeline/src/galadril_pipeline",
+        "@pip//orjson",
         "@pip//pydantic",
         "@pip//pytest",
     ],
@@ -874,9 +879,17 @@ py_test(
     main = "test_pipeline_fixture.py",
     deps = [
         ":pipeline_definition",
+        ":pipeline_measurements",
         "//platform/pipeline/src/galadril_pipeline",
         "@pip//pytest",
     ],
+)
+
+py_library(
+    name = "pipeline_measurements",
+    testonly = True,
+    srcs = ["pipeline_measurements.py"],
+    imports = ["."],
 )
 
 py_library(
@@ -939,6 +952,7 @@ py_library(
     srcs = ["pipeline_ingestion.py"],
     imports = ["."],
     deps = [
+        ":pipeline_measurements",
         ":e2e_assertions",
         ":e2e_clients",
         ":e2e_environment",
@@ -961,7 +975,7 @@ py_library(
     testonly = True,
     srcs = ["pipeline_causal.py"],
     imports = ["."],
-    deps = [":e2e_assertions", ":e2e_clients", ":gateway_scenario"],
+    deps = [":e2e_assertions", ":e2e_clients", ":gateway_scenario", ":pipeline_measurements"],
 )
 
 py_library(
@@ -1192,25 +1206,34 @@ _PENGOLO_BROWSER_DATA = [
     "dashboard/package.json",
 ]
 
-pipeline_e2e_test(
-    name = "pipeline_assistant_test",
-    src = "test_pipeline_assistant.py",
-    data = _PENGOLO_BROWSER_DATA,
-    intake = True,
-    scribe = True,
-    vision = True,
-    tags = ["periodic"],
-    deps = [
-        "//tests/compatibility:contentieux_administratif",
-        ":chatbot_support",
-        ":empirical_scenario_support",
-        ":gateway_scenario",
-        ":pengolo_support",
-        ":pipeline_causal",
-        ":pipeline_ingestion",
-        ":pipeline_publication",
-    ],
-)
+[
+    pipeline_e2e_test(
+        name = target,
+        src = "test_pipeline_assistant.py",
+        data = _PENGOLO_BROWSER_DATA,
+        intake = True,
+        scribe = True,
+        vision = True,
+        environment = {"GALADRIL_E2E_ASSISTANT_CLOCK": clock},
+        tags = [schedule],
+        deps = [
+            "//tests/compatibility:contentieux_administratif",
+            ":chatbot_support",
+            ":e2e_clients",
+            ":empirical_scenario_support",
+            ":gateway_scenario",
+            ":pengolo_support",
+            ":pipeline_causal",
+            ":pipeline_definition",
+            ":pipeline_ingestion",
+            ":pipeline_publication",
+        ],
+    )
+    for target, clock, schedule in [
+        ("pipeline_assistant_test", "notification", "periodic"),
+        ("pipeline_measured_assistant_test", "source", "manual"),
+    ]
+]
 
 pipeline_e2e_test(
     name = "pipeline_lifecycle_benchmark",
@@ -1659,19 +1682,101 @@ py_library(
     ],
 )
 
+py_library(
+    name = "study_release",
+    testonly = True,
+    srcs = ["study_release.py"],
+    imports = ["."],
+    visibility = ["//visibility:private"],
+    deps = [
+        ":e2e_clients",
+        ":e2e_environment",
+        ":gateway_scenario",
+        ":study_trial",
+        "//platform/vision/science/live:checkpoint",
+        "@pip//psycopg",
+    ],
+)
+
+py_library(
+    name = "study_review",
+    testonly = True,
+    srcs = ["study_review.py"],
+    imports = ["."],
+    visibility = ["//visibility:private"],
+    deps = [
+        ":e2e_assertions",
+        ":e2e_clients",
+        ":e2e_environment",
+        ":study_manifest",
+        ":study_permit",
+        ":study_trial",
+        "//platform/amarth/src/amarth",
+        "//platform/vision/science/live:checkpoint",
+        "//platform/vision/tests/causal/offer:scalar_offer",
+        "@pip//psycopg",
+    ],
+)
+
+config_setting(
+    name = "coverage",
+    values = {"collect_code_coverage": "true"},
+)
+
+launcher_coverage_tools(
+    name = "review_coverage_tools",
+    testonly = True,
+)
+
+filegroup(
+    name = "review_llvm_cov",
+    testonly = True,
+    srcs = [":review_coverage_tools"],
+    output_group = "cov",
+)
+
+filegroup(
+    name = "review_llvm_profdata",
+    testonly = True,
+    srcs = [":review_coverage_tools"],
+    output_group = "profdata",
+)
+
 pipeline_e2e_test(
     name = "study_recovery_authority_test",
     src = "//platform/vision/science/live:study_recovery_authority.py",
     intake = True,
     vision = True,
     tags = ["manual"],
+    data = ["//platform/knowledge/receipts:check_vision"] + select({
+        ":coverage": [
+            ":review_coverage_tools",
+            ":review_llvm_cov",
+            ":review_llvm_profdata",
+            "@rules_rust//util/collect_coverage",
+        ],
+        "//conditions:default": [],
+    }),
+    # The Rust child emits a raw profile even under the Python test driver.
+    coverage_environment = {
+        "CC_CODE_COVERAGE_SCRIPT": "TEST_BINARY=$(rootpath //platform/knowledge/receipts:check_vision) $(execpath @rules_rust//util/collect_coverage)",
+        "GENERATE_LLVM_LCOV": "1",
+        "RUST_LLVM_COV": "$(rlocationpath :review_llvm_cov)",
+        "RUST_LLVM_PROFDATA": "$(rlocationpath :review_llvm_profdata)",
+    },
+    environment = {
+        "MKL_NUM_THREADS": "1",
+        "OMP_NUM_THREADS": "1",
+        "OPENBLAS_NUM_THREADS": "1",
+    },
     deps = [
         ":e2e_assertions",
         ":e2e_clients",
         ":gateway_scenario",
+        ":study_manifest",
+        ":study_release",
+        ":study_review",
         ":study_trial",
-        "//platform/vision/science/live:checkpoint",
-        "@pip//psycopg",
     ],
 )
 
@@ -1802,4 +1907,104 @@ py_test(
     ],
     main = "test_valdorne_incident_history.py",
     deps = [":valdorne_court", ":valdorne_incidents", "@pip//pydantic"],
+)
+
+py_library(
+    name = "study_permit",
+    testonly = True,
+    srcs = ["study_permit.py"],
+    imports = ["."],
+    visibility = ["//visibility:private"],
+    deps = ["//platform/vision/science/live:checkpoint"],
+)
+
+py_test(
+    name = "study_permit_test",
+    size = "small",
+    srcs = ["test_study_permit.py"],
+    main = "test_study_permit.py",
+    legacy_create_init = False,
+    deps = [":study_permit", "//platform/vision/science/live:checkpoint"],
+)
+
+py_library(
+    name = "study_manifest",
+    testonly = True,
+    srcs = ["study_manifest.py"],
+    imports = ["."],
+    visibility = ["//visibility:private"],
+    deps = [
+        "//platform/amarth/src/amarth",
+        "//platform/ontology/src/galadril_ontology",
+        "@pip//pydantic",
+    ],
+)
+
+py_test(
+    name = "study_manifest_test",
+    size = "medium",
+    srcs = ["test_study_manifest.py"],
+    data = ["//platform/knowledge/receipts:check_vision"],
+    env = {
+        "MKL_NUM_THREADS": "1",
+        "OMP_NUM_THREADS": "1",
+        "OPENBLAS_NUM_THREADS": "1",
+    },
+    main = "test_study_manifest.py",
+    legacy_create_init = False,
+    deps = [
+        ":study_manifest",
+        ":study_review",
+        ":study_trial",
+        "//platform/amarth/src/amarth",
+        "//platform/vision/science/live:checkpoint",
+        "//platform/vision/tests/causal/offer:scalar_offer",
+    ],
+)
+
+py_library(
+    name = "dependency_roster",
+    testonly = True,
+    srcs = ["dependency_roster.py"],
+    imports = ["."],
+    deps = [":e2e_clients"],
+)
+
+py_test(
+    name = "dependency_roster_test",
+    size = "small",
+    srcs = ["test_dependency_roster.py"],
+    main = "test_dependency_roster.py",
+    legacy_create_init = False,
+    deps = [":dependency_roster", ":e2e_clients", "@pip//pytest"],
+)
+
+pipeline_e2e_test(
+    name = "study_dependency_test",
+    src = "test_study_dependency.py",
+    intake = True,
+    vision = True,
+    tags = ["manual"],
+    environment = {
+        "MKL_NUM_THREADS": "1",
+        "OMP_NUM_THREADS": "1",
+        "OPENBLAS_NUM_THREADS": "1",
+    },
+    deps = [
+        ":dependency_roster",
+        ":e2e_assertions",
+        ":e2e_authentication",
+        ":e2e_clients",
+        ":empirical_scenario_support",
+        ":gateway_scenario",
+        ":study_evidence",
+        ":study_reader_contract",
+        ":study_manifest",
+        ":study_permit",
+        ":study_release",
+        ":study_review",
+        ":study_trial",
+        "//platform/vision/science/live:checkpoint",
+        "@pip//psycopg",
+    ],
 )

@@ -368,7 +368,11 @@ async def _exercise_private_specialist_send(gateway: GatewayClient) -> None:
 
 
 async def exercise_pengolo(
-    gateway: GatewayClient, state: DerivedPipelineState, *, administrator: str
+    gateway: GatewayClient,
+    state: DerivedPipelineState,
+    *,
+    administrator: str,
+    measured: bool = False,
 ) -> None:
     """Uses real auth, roles, S3, PostgreSQL and Scribe without provider credentials."""
     await _exercise_private_specialist_send(gateway)
@@ -576,7 +580,7 @@ async def exercise_pengolo(
         authenticated_token(OUTSIDER_ID), "query { pengoloProjects { id } }"
     )
     assert _text(shared, "id") in str(after.get("pengoloProjects"))
-    causal = await read_causal_cohort()
+    causal = await read_causal_cohort(measured=measured)
     assert causal is not None
     shared_prompt = json.dumps(
         {

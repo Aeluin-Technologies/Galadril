@@ -22,10 +22,12 @@ from collections.abc import (
     Mapping,
     Sequence,
 )
-from contextlib import asynccontextmanager, closing
+from contextlib import asynccontextmanager, closing, nullcontext
 from dataclasses import dataclass
+from decimal import Decimal
 from pathlib import Path
 from threading import Event
+from types import SimpleNamespace
 from typing import Literal, cast
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
@@ -33,6 +35,8 @@ import authentication as e2e_authentication
 import clients as e2e_clients
 import environment as e2e_environment
 import httpx
+import orjson
+import pipeline_causal as e2e_pipeline_causal
 import pipeline_ingestion as e2e_pipeline_ingestion
 import pytest
 from assertions import (
@@ -71,6 +75,7 @@ from galadril_pipeline.telemetry_contract import (
     ErrorCode,
     VisionPhase,
 )
+from pipeline_measurements import Measurement, capture
 from pydantic import JsonValue, TypeAdapter
 from vision_cpu_fixture import VisionCpuMode, vision_cpu_configuration
 
@@ -3514,6 +3519,119 @@ def _stub_collector_log(
     monkeypatch.setattr(e2e_environment, "_run", copy_log)
 
 
+@pytest.mark.parametrize(
+    ("case", "stage"),
+    [
+        ("matching", "gateway live_binding"),
+        ("wrong", "unknown"),
+        ("missing", "unknown"),
+    ],
+)
+def test_review_failure_retains_the_exact_effect_denial(
+    monkeypatch: pytest.MonkeyPatch, case: str, stage: str
+) -> None:
+    """Refused requests stay refused. Never emit a foreign trace or raw header."""
+    occurrence = str(uuid4())
+    other = str(uuid4()) if case == "wrong" else occurrence
+    batch = _resolution_batch("wrong_code", other)
+
+    async def transport(command: Sequence[str], **_options: object) -> str:
+        if command[-3] == "cp":
+            if case != "missing":
+                Path(command[-1]).write_text(
+                    _resolution_copy(batch, "prior", 1), encoding="utf-8"
+                )
+            return ""
+        assert command[-2:] == ("effect", "review")
+        return "denied/" + occurrence
+
+    async def flush(delay: float) -> None:
+        assert delay == 6.0
+
+    monkeypatch.setattr(e2e_environment, "_run", transport)
+    monkeypatch.setattr(e2e_environment.asyncio, "sleep", flush)
+    with pytest.raises(CommandFailure) as failure:
+        asyncio.run(
+            ComposeEnvironment().review_request("effect", {"effects": []})
+        )
+    assert str(failure.value) == f"{stage} — GOL worker effect returned 403"
+
+
+@pytest.mark.parametrize(
+    ("reported", "expected"),
+    [
+        ("dependencies", "dependencies"),
+        ("provenance", "provenance"),
+        ("admission", "admission"),
+        ("unknown", None),
+    ],
+)
+def test_review_denial_requires_the_predicted_phase(
+    reported: str, expected: str | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An expired command or ambiguous telemetry cannot pass either control."""
+    occurrence = str(uuid4())
+    batch = _resolution_batch("wrong_code", occurrence)
+
+    async def transport(command: Sequence[str], **_options: object) -> str:
+        if command[-3] == "cp":
+            payload = _resolution_copy(batch, "prior", 1)
+            Path(command[-1]).write_text(
+                payload.replace('"live_binding"', json.dumps(reported)),
+                encoding="utf-8",
+            )
+            return ""
+        assert command[-2:] == ("effect", "review")
+        return "denied/" + occurrence
+
+    async def flush(delay: float) -> None:
+        assert delay == 6.0
+
+    monkeypatch.setattr(e2e_environment, "_run", transport)
+    monkeypatch.setattr(e2e_environment.asyncio, "sleep", flush)
+    with pytest.raises(CommandFailure) as failure:
+        asyncio.run(
+            ComposeEnvironment().review_request("effect", {"effects": []})
+        )
+    denied = failure.value
+    assert isinstance(denied, e2e_environment.ReviewDenied)
+    assert denied.phase == expected
+    for phase in ("dependencies", "provenance"):
+        if expected == phase:
+            denied.require_phase(phase)
+        else:
+            with pytest.raises(AssertionError):
+                denied.require_phase(phase)
+
+
+def test_review_preserves_the_worker_numeric_wire(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Gateway authenticates all proposal numbers, including unread fields."""
+    body = {
+        "effects": [
+            {
+                "proposal": {
+                    "licorne_residual": 1.0e-7,
+                    "resolution_scores": [1.0e-5, 0.125, -0.0],
+                }
+            }
+        ]
+    }
+    sent: list[bytes] = []
+
+    async def transport(
+        command: Sequence[str], *, input_bytes: bytes, **_options: object
+    ) -> str:
+        assert command[-2:] == ("effect", "review")
+        sent.append(input_bytes)
+        return "{}"
+
+    monkeypatch.setattr(e2e_environment, "_run", transport)
+    asyncio.run(ComposeEnvironment().review_request("effect", body))
+    assert sent == [orjson.dumps(body)]
+
+
 def _resolution_batch(case: str, occurrence: str) -> dict[str, object]:
     """Build the Gateway records and any conflicting correlation evidence."""
     owner: dict[str, object] = {
@@ -4177,6 +4295,348 @@ def test_vision_database_probe_sets_transport_and_statement_deadlines(
     assert "graphid = namespace::oid" in query
 
 
+@pytest.mark.parametrize("measured", [False, True])
+@pytest.mark.parametrize("substitute", [False, True])
+def test_warmup_requires_the_hash_of_the_transmitted_bytes(
+    monkeypatch: pytest.MonkeyPatch, measured: bool, substitute: bool
+) -> None:
+    """Reject object substitution before accepting any derived state."""
+    name = "e2e-record.json" if measured else "e2e-record.txt"
+    original = b"Galadril E2E record crossing the complete pipeline.\n"
+    transferred: list[bytes] = []
+
+    async def upload(
+        scenario: e2e_pipeline_ingestion.GatewayScenario,
+        content: bytes,
+        target: str,
+        *,
+        mime: str,
+        check_upload_boundaries: bool,
+    ) -> str:
+        assert target == name and not check_upload_boundaries
+        assert mime == ("application/json" if measured else "text/plain")
+        if measured:
+            envelope = _json_object(content, "warmup")
+            assert envelope["content"] == original.decode()
+            assert type(envelope["timestamp"]) is int
+        else:
+            assert content == original
+        transferred.append(content)
+        return name
+
+    async def substituted(key: str) -> e2e_clients.S3ObjectEvidence:
+        assert key == name and len(transferred) == 1
+        return e2e_clients.S3ObjectEvidence(
+            metadata={
+                "authz-gol-admission": "fixture",
+                "authz-delegation-id": "d" * 32,
+                "tenant": e2e_clients.TENANT_ID,
+                "owner": e2e_clients.UPLOADER_ID,
+                "authz-origin": "gateway",
+                "ingestion-sha256": hashlib.sha256(
+                    transferred[0] + (b"x" if substitute else b"")
+                ).hexdigest(),
+                "authz-permission": "ingest",
+                "authz-resource": f"raw:{key}",
+                "authz-issuer": "https://aeluin.gravitalia.com",
+            },
+            tags={
+                "owner": e2e_clients.UPLOADER_ID,
+                "tenant": e2e_clients.TENANT_ID,
+            },
+        )
+
+    monkeypatch.setattr(e2e_pipeline_ingestion, "upload_fixture_text", upload)
+    monkeypatch.setattr(e2e_pipeline_ingestion, "read_s3_object", substituted)
+
+    async def exercise() -> None:
+        async with _gateway_client(
+            monkeypatch, lambda _: httpx.Response(500)
+        ) as gateway:
+            scenario = e2e_pipeline_ingestion.GatewayScenario(
+                ComposeEnvironment(),
+                gateway,
+                e2e_clients.SpiceDBProbe(),
+                "uploader",
+                "outsider",
+            )
+            accepted: list[bool] = []
+
+            async def accepted_state() -> e2e_clients.DerivedPipelineState:
+                accepted.append(True)
+                raise e2e_clients.PipelineExecutionError(
+                    "Downstream read reached"
+                )
+
+            monkeypatch.setattr(
+                e2e_pipeline_ingestion, "read_pipeline_state", accepted_state
+            )
+            with (
+                pytest.raises(AssertionError)
+                if substitute
+                else pytest.raises(
+                    e2e_clients.PipelineExecutionError,
+                    match="Downstream read reached",
+                )
+            ):
+                await e2e_pipeline_ingestion.ingest_record(
+                    scenario, measured=measured
+                )
+            assert len(transferred) == 1
+            assert accepted == ([] if substitute else [True])
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize(
+    "fault", ["none", "duplicate", "absent", "foreign", "signal"]
+)
+def test_source_time_verification_requires_a_bijection(
+    monkeypatch: pytest.MonkeyPatch,
+    fault: Literal["none", "duplicate", "absent", "foreign", "signal"],
+) -> None:
+    """A row count alone cannot cover a missing path or a changed GOL scalar."""
+    expected = {
+        str(i): e2e_clients.SourceObservation(
+            str(i), 1000 * i, "alpha" if i < 30 else "decoy", 0.75, 0.25
+        )
+        for i in range(36)
+    }
+    rows: list[tuple[object, ...]] = [
+        (
+            path,
+            sample.digest,
+            Decimal(sample.utc_ms),
+            sample.role,
+            0.75,
+            0.25,
+            0.75,
+            0.25,
+        )
+        for path, sample in reversed(expected.items())
+    ]
+    match fault:
+        case "none":
+            assert len(rows) == len(expected)
+        case "duplicate":
+            rows[-1] = rows[0]
+        case "absent":
+            rows.pop()
+        case "foreign":
+            rows[1] = ("foreign", *rows[1][1:])
+        case "signal":
+            rows[2] = (*rows[2][:-2], 0.5, 0.25)
+
+    class Probe:
+        async def __aenter__(self) -> Probe:
+            return self
+
+        async def __aexit__(self, *args: object) -> None:
+            return None
+
+        async def execute(
+            self, query: str, parameters: tuple[object, ...]
+        ) -> Probe:
+            assert parameters == (
+                e2e_clients.TENANT_ID,
+                e2e_clients.PIPELINE_ID,
+                list(expected),
+            )
+            return self
+
+        async def fetchall(self) -> list[tuple[object, ...]]:
+            return rows
+
+    async def connect(dsn: str) -> Probe:
+        return Probe()
+
+    monkeypatch.setattr(e2e_clients.psycopg.AsyncConnection, "connect", connect)
+    if fault == "none":
+        asyncio.run(e2e_clients.verify_source_times(expected))
+    else:
+        with pytest.raises(
+            e2e_clients.PipelineExecutionError, match="measured source lineage"
+        ):
+            asyncio.run(e2e_clients.verify_source_times(expected))
+    assert len(expected) == 36
+
+
+def test_wrong_state_value_prevents_causal_dispatch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Bind recordings to successful promotions before releasing any command."""
+    tenant = e2e_clients.TENANT_ID
+    transferred: dict[str, str] = {}
+    committed: list[str] = []
+    grants: list[str] = []
+
+    async def no_wait(seconds: float) -> None:
+        assert seconds >= 0.0
+
+    async def fixture_samples(
+        count: int, observe: Callable[[int], bytes]
+    ) -> tuple[Measurement, ...]:
+        times = iter(range(500, 38000, 1000))
+        return await capture(
+            count, observe, now_ms=lambda: next(times), wait=no_wait
+        )
+
+    async def stage(
+        gateway: e2e_clients.GatewayClient,
+        token: str,
+        content: bytes,
+        name: str,
+        *,
+        mime: str,
+        trace_id: str | None,
+    ) -> str:
+        assert mime == "application/json" and name.endswith(".json")
+        assert len(committed) == len(transferred)
+        nonce = f"{len(transferred):032x}"
+        key = f"{tenant}/raw/default/{nonce}/{name}"
+        transferred[key] = hashlib.sha256(content).hexdigest()
+        return f"staging/{nonce}"
+
+    def promote(request: httpx.Request) -> httpx.Response:
+        variables = require_mapping(
+            _json_object(request.content, "promotion")["variables"], "key"
+        )
+        key = f"{tenant}/raw/default/{str(variables['key']).split('/')[-1]}/{variables['name']}"
+        assert key in transferred
+        return httpx.Response(200, json={"data": {"completeUpload": key}})
+
+    async def commit(key: str) -> bool:
+        committed.append(key)
+        return True
+
+    async def cohort(*, subjects: int, measured: bool) -> str:
+        assert subjects == 30 and measured
+        return "alpha"
+
+    async def allowed(
+        self: e2e_clients.SpiceDBProbe, *, user_id: str, **scope: str
+    ) -> bool:
+        grants.append(user_id)
+        return user_id == e2e_clients.UPLOADER_ID
+
+    async def reject(
+        expected: Mapping[str, e2e_clients.SourceObservation],
+    ) -> None:
+        assert len(expected) == len(transferred) == 36
+        assert list(transferred) == committed
+        assert grants == [e2e_clients.UPLOADER_ID, e2e_clients.OUTSIDER_ID]
+        for i, key in enumerate(committed):
+            entry = expected[f"s3://lake/{key}"]
+            assert entry.digest == transferred[key]
+            assert entry.utc_ms == (i + 1) * 1000 + 500
+            assert entry.role == ("alpha" if i < 30 else "decoy")
+        raise e2e_clients.PipelineExecutionError("fixture state mismatch")
+
+    async def no_dispatch(
+        phase: str, body: Mapping[str, object]
+    ) -> Mapping[str, object]:
+        pytest.fail("A failed measurement check reached the authority")
+
+    monkeypatch.setattr(e2e_pipeline_causal, "capture", fixture_samples)
+    monkeypatch.setattr(e2e_pipeline_causal, "stage_upload", stage)
+    monkeypatch.setattr(e2e_pipeline_causal, "causal_upload_committed", commit)
+    monkeypatch.setattr(e2e_pipeline_causal, "read_causal_cohort", cohort)
+    monkeypatch.setattr(e2e_pipeline_causal, "verify_source_times", reject)
+    monkeypatch.setattr(e2e_clients.SpiceDBProbe, "allowed", allowed)
+    monkeypatch.setattr(
+        e2e_pipeline_causal, "asyncio", SimpleNamespace(sleep=no_wait)
+    )
+
+    async def exercise() -> None:
+        async with _gateway_client(monkeypatch, promote) as gateway:
+            with pytest.raises(
+                e2e_clients.PipelineExecutionError,
+                match="fixture state mismatch",
+            ):
+                await e2e_pipeline_causal.exercise_causal_branch(
+                    gateway,
+                    e2e_clients.SpiceDBProbe(),
+                    "uploader",
+                    no_dispatch,
+                    outsider_token="outsider",
+                    measured=True,
+                )
+
+    asyncio.run(asyncio.wait_for(exercise(), timeout=10.0))
+
+
+@pytest.mark.parametrize("validated", [0, 1])
+def test_feedback_cannot_be_promoted_to_a_validated_effect(
+    monkeypatch: pytest.MonkeyPatch,
+    validated: int,
+) -> None:
+    """The measured route must refuse a causal claim from delayed feedback."""
+
+    async def cohort(
+        *args: object, measured: bool
+    ) -> tuple[str, dict[str, object]]:
+        if not measured:
+            pytest.fail("Lost source clock mode")
+        return "alpha", dict(
+            observation_count=30,
+            entity_scope_size=1,
+            event_scope_size=30,
+            causal_links=2,
+            validated_effects=validated,
+            counterfactual_ready=False,
+            root_estimates=[
+                {"supports_counterfactual": False, "time_lag_seconds": lag}
+                for lag in (1, 2)
+            ],
+        )
+
+    projected: list[bool] = []
+
+    async def project(*args: object) -> None:
+        projected.append(True)
+
+    monkeypatch.setattr(e2e_pipeline_causal, "run_causal_cohort", cohort)
+    monkeypatch.setattr(e2e_pipeline_causal, "_verify_causal_snapshot", project)
+
+    async def exercise() -> None:
+        async with _gateway_client(
+            monkeypatch, lambda _: httpx.Response(500)
+        ) as gateway:
+            with pytest.raises(AssertionError) if validated else nullcontext():
+                await e2e_pipeline_causal.exercise_causal_branch(
+                    gateway,
+                    e2e_clients.SpiceDBProbe(),
+                    "uploader",
+                    ComposeEnvironment().worker_request,
+                    outsider_token="outsider",
+                    measured=True,
+                )
+
+    asyncio.run(exercise())
+    assert projected == ([] if validated else [True])
+
+
+def test_measured_evidence_cannot_be_substituted() -> None:
+    """A valid timestamp alone cannot justify a mismatched persisted row."""
+    expected = e2e_clients.SourceObservation("hash", 1500, "alpha", 0.75, 0.25)
+    valid = ("hash", Decimal(1500), "alpha", 0.75, 0.25, 0.75, 0.25)
+    assert expected.matches(valid)
+    assert not expected.matches(valid[:-1])
+    changes: tuple[object, ...] = (
+        "other",
+        Decimal(1501),
+        "decoy",
+        0.5,
+        0.5,
+        0.625,
+        0.125,
+    )
+    for position, change in enumerate(changes):
+        assert not expected.matches(
+            (*valid[:position], change, *valid[position + 1 :])
+        )
+
+
 @dataclass(frozen=True, slots=True)
 class _CausalCohortEvidence:
     rows: tuple[tuple[str, str, str | None, int], ...] = (
@@ -4247,8 +4707,10 @@ class _CausalCohortEvidence:
         ),
     ],
 )
+@pytest.mark.parametrize("measured", [False, True])
 def test_causal_cohort_requires_complete_distinct_observations(
     monkeypatch: pytest.MonkeyPatch,
+    measured: bool,
     evidence: _CausalCohortEvidence,
     entity: str | None,
     error: str | None,
@@ -4281,6 +4743,12 @@ def test_causal_cohort_requires_complete_distinct_observations(
         async def execute(
             self, query: str, parameters: tuple[str, ...]
         ) -> Cursor:
+            if "storage_path" in query:
+                suffix = "json" if measured else "txt"
+                assert parameters == (
+                    e2e_clients.TENANT_ID,
+                    f"%/e2e-record-%.{suffix}",
+                )
             if "JOIN entity_embeddings" in query:
                 assert "MAX(state.event_time)" in query
                 assert "date_trunc('second', clock_timestamp())" in query
@@ -4292,9 +4760,12 @@ def test_causal_cohort_requires_complete_distinct_observations(
     monkeypatch.setattr(e2e_clients.psycopg.AsyncConnection, "connect", connect)
     if error is not None:
         with pytest.raises(AssertionError, match=error):
-            asyncio.run(e2e_clients.read_causal_cohort())
+            asyncio.run(e2e_clients.read_causal_cohort(measured=measured))
     else:
-        assert asyncio.run(e2e_clients.read_causal_cohort()) == entity
+        assert (
+            asyncio.run(e2e_clients.read_causal_cohort(measured=measured))
+            == entity
+        )
 
 
 def test_runfile_resolution_ignores_environment_roots(

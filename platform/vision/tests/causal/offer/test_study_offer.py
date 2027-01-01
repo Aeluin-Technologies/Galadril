@@ -9,9 +9,10 @@ from random import Random
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
+import scalar_offer
 from amarth import study
 from amarth.causal.alignment import grid
-from amarth.dossier import source_digest
+from amarth.dossier import assemble, source_digest
 from amarth.observations import (
     GraphRelationshipObservation,
     Observation,
@@ -96,6 +97,112 @@ def _design_window() -> ObservationWindow:
             for i in range(30)
         ),
     )
+
+
+def _changed_value(report: Report, kind: str) -> Report:
+    """Recommit a false number while preserving every roster and method."""
+    (proposal,) = report.dossier.proposals
+    records = tuple(
+        r.model_copy(update={"value": r.value + 0.125})
+        if r.kind == kind and r.value is not None
+        else r
+        for r in report.records
+    )
+    changed = report.model_copy(update={"records": records})
+    dossier = assemble(changed, report.dossier, (proposal.cohort,))
+    return Report.model_validate_json(
+        changed.model_copy(update={"dossier": dossier}).model_dump_json(),
+        strict=True,
+    )
+
+
+class ReplayTest(unittest.TestCase):
+    """Reuse the actual adjusted report, without exporting a new authority."""
+
+    plan: Investigation
+    window: ObservationWindow
+    prior: Report
+    document: str
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.plan = _plan()
+        cls.window = _window()
+        cls.prior = study.investigate(cls.plan, cls.window)
+        document = study_summary(
+            cls.prior, cls.plan, cls.window, source_digest(cls.window), None
+        )["investigation"]
+        if not isinstance(document, str):
+            raise TypeError("Expected a complete Vision document")
+        cls.document = document
+
+    def test_exact_native_replay_preserves_the_original_archive(self) -> None:
+        with patch.object(
+            scalar_offer, "investigate", wraps=study.investigate
+        ) as fit:
+            result = scalar_offer.replay(self.plan, self.window, self.document)
+            fit.assert_called_once_with(self.plan, self.window)
+        self.assertEqual(result.archive, self.document.encode())
+        self.assertEqual(result.plan, self.plan.model_dump_json().encode())
+        self.assertEqual(result.selection, result.roster)
+        self.assertEqual(result.ticks, tuple(range(1, 60, 2)))
+
+    def test_changed_inputs_and_documents_stop_before_dispatch(self) -> None:
+        plan, window, text = self.plan, self.window, self.document
+        shifted = window.model_copy(update={"end": window.end + window.bucket})
+        first, *rest = window.observations
+        altered = first.model_copy(
+            update={"scalar_values": {**first.scalar_values, "signal": 0.0}}
+        )
+        other = window.model_copy(update={"observations": (altered, *rest)})
+        with patch.object(scalar_offer, "investigate") as fit:
+            for request, source, archive in (
+                (plan, window, ""),
+                (plan, window, text + " "),
+                (plan, window, " " * 1_048_577),
+                (plan.model_copy(update={"seed": 1}), window, text),
+                (plan.model_copy(update={"scales": (1, 2)}), window, text),
+                (plan, shifted, text),
+                (plan, other, text),
+            ):
+                with self.assertRaises(ValueError):
+                    scalar_offer.replay(request, source, archive)
+            fit.assert_not_called()
+
+    def test_recommitted_placebo_requires_full_provider_replay(self) -> None:
+        changed = _changed_value(self.prior, "placebo")
+        study.verify_selection(changed, self.window)
+        with self.assertRaisesRegex(ValueError, "provider replay"):
+            scalar_offer.replay(
+                self.plan, self.window, changed.model_dump_json()
+            )
+
+    def test_shared_provider_error_fails_independent_projection(self) -> None:
+        for kind in ("total", "robustness"):
+            changed = _changed_value(self.prior, kind)
+            study.verify_selection(changed, self.window)
+            with (
+                self.subTest(kind=kind),
+                patch.object(scalar_offer, "investigate", return_value=changed),
+                self.assertRaisesRegex(ValueError, "adjusted contrast"),
+            ):
+                scalar_offer.replay(
+                    self.plan, self.window, changed.model_dump_json()
+                )
+
+    def test_projection_respects_nonunit_reverse_contrast(self) -> None:
+        plan = self.plan.model_copy(
+            update={"intervention": -0.5, "control": 0.75}
+        )
+        document = study.investigate(plan, self.window).model_dump_json()
+        result = scalar_offer.replay(plan, self.window, document)
+        self.assertEqual(result.archive, document.encode())
+
+    def test_abstention_has_no_estimable_effect_to_replay(self) -> None:
+        window = _design_window()
+        document = study.investigate(self.plan, window).model_dump_json()
+        with self.assertRaisesRegex(ValueError, "adjusted contrast"):
+            scalar_offer.replay(self.plan, window, document)
 
 
 class OfferTest(unittest.TestCase):
