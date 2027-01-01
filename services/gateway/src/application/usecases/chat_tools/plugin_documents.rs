@@ -38,6 +38,33 @@ struct SourcePin {
     instance_revision: u64,
 }
 
+#[derive(Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum SourcePins {
+    Direct(Vec<SourcePin>),
+    Paged {
+        count: usize,
+        pages: Vec<Vec<(String, u64)>>,
+    },
+}
+
+impl SourcePins {
+    fn origin(self, root: &str, revision: u64) -> Result<DocumentOrigin> {
+        match self {
+            Self::Direct(rows) => DocumentOrigin::parse(
+                root,
+                revision,
+                rows.into_iter()
+                    .map(|pin| (pin.instance_id, pin.instance_revision))
+                    .collect(),
+            ),
+            Self::Paged { count, pages } => {
+                DocumentOrigin::paged(root, revision, count, pages)
+            },
+        }
+    }
+}
+
 /// Input from the authenticated owner. No source overrides, job IDs or
 /// alternative output destinations can be supplied.
 #[derive(Deserialize)]
@@ -46,7 +73,7 @@ pub(crate) struct DocumentRequest {
     pub(crate) installation: Installation,
     instance_id: String,
     instance_revision: u64,
-    sources: Vec<SourcePin>,
+    sources: SourcePins,
     project_id: Option<String>,
     template_id: String,
     template_version: String,
@@ -320,15 +347,9 @@ impl ChatTools {
                 request.instance_revision > 0,
             "Wrong release"
         );
-        let origin = DocumentOrigin::parse(
-            &request.instance_id,
-            request.instance_revision,
-            request
-                .sources
-                .into_iter()
-                .map(|pin| (pin.instance_id, pin.instance_revision))
-                .collect(),
-        )?;
+        let origin = request
+            .sources
+            .origin(&request.instance_id, request.instance_revision)?;
         let plugin = selection
             .capability_id
             .split_once('.')
@@ -458,6 +479,49 @@ mod tests {
     use galadril_document_compiler::delegation::TemplatePolicy;
 
     use super::*;
+
+    #[test]
+    fn paged_source_sets_are_complete_ordered_and_bounded() -> Result<()> {
+        let pins: Vec<_> = (1..=257)
+            .map(|index| (Uuid::from_u128(index).to_string(), 1_u64))
+            .collect();
+        let root = Uuid::from_u128(1).to_string();
+        let parse = |rows: &[(String, u64)],
+                     size: usize,
+                     count: usize|
+         -> Result<DocumentOrigin> {
+            let pages = rows.chunks(size).collect::<Vec<_>>();
+            let value = serde_json::json!({"count":count,"pages":pages});
+            serde_json::from_value::<SourcePins>(value)?.origin(&root, 1)
+        };
+        for size in [65, 86, 128, 129, 256] {
+            let rows = pins.get(..size).context("Missing sources")?;
+            parse(rows, 64, size)?;
+            ensure!(parse(rows, 63, size).is_err());
+            ensure!(parse(rows, 64, size + 1).is_err());
+        }
+        ensure!(parse(&pins, 64, 257).is_err());
+        ensure!(
+            parse(pins.get(1..).context("Missing pins")?, 64, 256).is_err()
+        );
+        let mut rows = pins.into_iter().take(65).collect::<Vec<_>>();
+        rows.reverse();
+        ensure!(parse(&rows, 64, 65).is_err());
+        rows.reverse();
+        rows.truncate(64);
+        let mut duplicate = rows.clone();
+        duplicate.push(rows.last().context("Missing last pin")?.clone());
+        ensure!(parse(&duplicate, 64, 65).is_err());
+        ensure!(parse(&rows, 64, 64).is_err());
+        for invalid in [
+            serde_json::json!({"count":65,"pages":[],"tenant":"other"}),
+            serde_json::json!({"count":65,"pages":[[[root,1,"other"]]]}),
+            serde_json::json!({"count":65,"pages":[[[root,true]]]}),
+        ] {
+            ensure!(serde_json::from_value::<SourcePins>(invalid).is_err());
+        }
+        Ok(())
+    }
 
     #[test]
     fn only_optional_vault_fields_may_be_omitted() {

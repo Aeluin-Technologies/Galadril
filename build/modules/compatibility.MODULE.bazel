@@ -30,8 +30,8 @@ _fixture(
 _fixture(
     name = "application_contentieux_administratif",
     dev_dependency = True,
-    urls = ["https://raw.githubusercontent.com/Aeluin-Technologies/plugins/30de0965bb9e55574dd1aae0aac623b2b3625a0f/qualification/instance/v38/galadril_plugin_contentieux_administratif-0.5.0-py3-none-any.whl"],
-    sha256 = "a8cfda05199f8545c817e92d437ea4da3e9d73ddbb2cc050a9e36a75b05ca345",
+    urls = ["https://raw.githubusercontent.com/Aeluin-Technologies/plugins/9e3645f1fdc3efd6bcd50587879d19398576cae6/qualification/instance/v39/galadril_plugin_contentieux_administratif-0.5.0-py3-none-any.whl"],
+    sha256 = "f797926c5580c7784ac286597f5eb919e90fb19938846ce74ef1864a7c161ae8",
     type = "zip",
     build_file = "//tests/compatibility:wheel.BUILD.bazel",
 )

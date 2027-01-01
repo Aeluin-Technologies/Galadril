@@ -848,6 +848,69 @@ async fn relation_search_bounds_live_endpoint_and_document_checks()
 }
 
 #[tokio::test]
+async fn paged_document_reauthorizes_the_last_record_and_file() -> Result<()> {
+    let selection = install();
+    let installation_id = Uuid::parse_str(&selection.revision)?;
+    let mut rows = (0..86).map(|_| item(&selection)).collect::<Vec<_>>();
+    rows.sort_by(|a, b| a.instance_id.cmp(&b.instance_id));
+    let last = rows
+        .last_mut()
+        .ok_or_else(|| anyhow::anyhow!("No last source"))?;
+    last.body.documents.push("a".repeat(32));
+    let denied = last.instance_id.clone();
+    let root = rows.first().ok_or_else(|| anyhow::anyhow!("No root"))?;
+    let pins: Vec<_> = rows
+        .iter()
+        .map(|r| (r.instance_id.clone(), r.revision))
+        .collect();
+    let pages = || pins.chunks(64).map(<[_]>::to_vec).collect();
+    let origin = DocumentOrigin::paged(
+        &root.instance_id,
+        root.revision,
+        rows.len(),
+        pages(),
+    )?;
+    let mut stale: Vec<Vec<_>> = pages();
+    if let Some((_, revision)) =
+        stale.last_mut().and_then(|page| page.last_mut())
+    {
+        *revision += 1;
+    }
+    let outdated = DocumentOrigin::paged(
+        &root.instance_id,
+        root.revision,
+        rows.len(),
+        stale,
+    )?;
+    let context = QueryContext::default();
+    let user = actor(&context);
+    let (api, store) = service(rows, 64, None);
+    api.document_sources(&user, &selection, &origin, installation_id)
+        .await?;
+    assert_eq!(store.admissions.load(Ordering::SeqCst), 86);
+    assert_eq!(store.document_reads.load(Ordering::SeqCst), 1);
+    ensure!(
+        api.document_sources(&user, &selection, &outdated, installation_id)
+            .await
+            .is_err()
+    );
+    store.deny_document_at.store(2, Ordering::SeqCst);
+    ensure!(
+        api.document_sources(&user, &selection, &origin, installation_id)
+            .await
+            .is_err()
+    );
+    ensure!(store.revoked_read.set(denied).is_ok());
+    ensure!(
+        api.document_sources(&user, &selection, &origin, installation_id)
+            .await
+            .is_err()
+    );
+    assert!(store.concurrent_reads.load(Ordering::SeqCst) <= 4);
+    Ok(())
+}
+
+#[tokio::test]
 async fn document_pin_batches_do_not_multiply_endpoint_concurrency()
 -> Result<()> {
     let selection = install();
