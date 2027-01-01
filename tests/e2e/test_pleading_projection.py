@@ -160,6 +160,13 @@ async def _instruct(
             ],
         }
     )
+    assert inquiry.review_consultations([]).follow_up == {
+        f"q{index}": ("not_in_catalog",) for index in range(1, 7)
+    }
+    resolution = inquiry.review_consultations(inquiry.versions)
+    assert not resolution.follow_up
+    assert resolution.inquiry == inquiry
+    inquiry = resolution.inquiry
     started = perf_counter()
     prepared = await record_inquiry(
         Writer(app, []),
