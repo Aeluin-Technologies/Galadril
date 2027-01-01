@@ -59,7 +59,7 @@ class Question:
         original = complete(self.names, self.matrix)
         premises, contested = restrictions(self.scope, rows, pins)
         eligible = tuple(g for g in original if set(premises) <= directions(g))
-        contested |= not eligible or _challenged(
+        contested |= not eligible or challenged(
             rows, self.scope.target, unanimous(eligible)
         )
         if contested:
@@ -80,8 +80,8 @@ class Question:
         )
 
 
-def _challenged(rows: Snapshot, target: str, forced: frozenset[Arrow]) -> bool:
-    # Objections at the receiver include implications of imported premises.
+def challenged(rows: Snapshot, target: str, forced: frozenset[Arrow]) -> bool:
+    """Check local objections even to an implied or hypothetical direction."""
     for row in rows:
         if row.context != target or row.predicate != "edge":
             continue
