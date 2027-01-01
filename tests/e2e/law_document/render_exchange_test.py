@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 from tests.e2e.law_document.render_exchange import (
     Receipt,
+    check_authorities,
     check_relief,
     exchange,
     public_fields,
@@ -16,6 +17,37 @@ from tests.e2e.law_document.render_exchange import (
 
 
 class ExchangeTests(unittest.TestCase):
+    def test_links_match_distinct_sources_and_repeated_occurrences(
+        self,
+    ) -> None:
+        norm = "LEGIARTI000000000001"
+        case = "CETATEXT000000000002"
+        civil = "JURITEXT000000000003"
+        host = "https://www.legifrance.gouv.fr/"
+        a = host + "codes/article_lc/" + norm
+        b = host + "ceta/id/" + case
+        c = host + "juri/id/" + civil
+        source = f"||N|{norm}|Article|| ||A|{case}|Arrêt|| ||N|{norm}|Article|| ||A|{civil}|Arrêt||"
+        links = [(1, a), (1, b), (1, b), (2, a), (2, c)]
+        check_authorities(source, links, 2)
+        check_authorities("Texte sans référence.", [], 1)
+        for invalid in (
+            links[1:],
+            links[:-1],
+            [(1, a), (2, a), (2, c)],
+            [*links, (3, a)],
+            [*links, (1, b + "?extra")],
+            [*links, (1, b.replace("ceta", "juri"))],
+            [*links, (1, c.replace(".gouv.fr", ".gouv.fr.example"))],
+        ):
+            with (
+                self.subTest(annotations=invalid),
+                self.assertRaises(ValueError),
+            ):
+                check_authorities(source, invalid, 2)
+        with self.assertRaises(ValueError):
+            check_authorities(source.replace("||N|", "||A|"), links, 2)
+
     def test_numbered_relief_is_compared_to_the_complete_approved_text(
         self,
     ) -> None:

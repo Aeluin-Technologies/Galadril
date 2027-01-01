@@ -219,7 +219,7 @@ async def _instruct(
 
 
 async def _verify_reuse(app: ApplicationSession, graph: WorkingRecord) -> None:
-    """Concurrent recalls may share an active read, never the next request."""
+    """A single projection must not confer continuing rights on any of its rows."""
     from galadril_plugin_sdk.instances import Instance
 
     class Meter:
@@ -234,18 +234,44 @@ async def _verify_reuse(app: ApplicationSession, graph: WorkingRecord) -> None:
             return await app.store.get(identifier)
 
     meter = Meter()
+    started = perf_counter()
     reports = await working_rows(graph, meter)
+    duration = round((perf_counter() - started) * 1000)
     assert len(reports) == len(graph.questions) == 6
     assert all(b"LEGIARTI000000000123" in report for report in reports)
     assert all(meter.reads[p.instance_id] < len(reports) for p in graph.anchors)
     assert len(graph.notes) == 1
-    assert meter.reads[graph.notes["LEGIARTI000000000123"].instance_id] >= 1
+    authority = graph.notes["LEGIARTI000000000123"]
+    assert meter.reads[authority.instance_id] == 1
+    assert all(meter.reads[row.instance_id] == 1 for row in graph.records)
+    assert all(meter.reads[row.instance_id] == 2 for row in graph.anchors)
+    print(
+        f"E2E stage: combined recall rows={len(reports)} reads={sum(meter.reads.values())} ms={duration}",
+        flush=True,
+    )
     before = sum(meter.reads.values())
     meter.revoked = True
-    with pytest.raises(ExceptionGroup) as rejected:
+    with pytest.raises(PermissionError):
         await working_rows(graph, meter)
-    assert rejected.value.subgroup(PermissionError) is not None
     assert sum(meter.reads.values()) > before
+    grant = replace(app.grant(authority, "readers"), relation="writers")
+    token = await app.scenario.spicedb.delete_fenced(grant)
+    try:
+        assert not await app.scenario.spicedb.allowed_since(
+            resource_type="gol_resource",
+            resource_id=grant.resource_id,
+            permission="read",
+            user_id=UPLOADER_ID,
+            minimum_revision=token,
+        )
+        with pytest.raises(InstanceRejected):
+            await working_rows(graph, app.store)
+    finally:
+        await app.scenario.spicedb.touch(grant)
+    assert await working_rows(graph, app.store) == reports
+    print(
+        "E2E stage: shared research denial and restoration verified", flush=True
+    )
 
 
 async def _recall(app: ApplicationSession, saved: Saved) -> None:

@@ -1,6 +1,6 @@
 //! Check PDF objects independently of text extraction and page rasterization.
 
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 
 use anyhow::{Context, Result, bail, ensure};
 use lopdf::{Dictionary, Document, LoadOptions, ObjectId};
@@ -111,6 +111,44 @@ fn inspect(document: &Document, slot: &str, indexed: bool) -> Result<()> {
     Ok(())
 }
 
+/// Extract external destinations without resolving links or exposing the PDF text.
+fn destinations(document: &Document, mut output: impl Write) -> Result<()> {
+    for (index, page_id) in document.page_iter().enumerate() {
+        let page = document.get_dictionary(page_id)?;
+        if !page.has(b"Annots") {
+            continue;
+        }
+        for item in page.get_deref(b"Annots", document)?.as_array()? {
+            let (_, object) = document.dereference(item)?;
+            let annotation = object.as_dict()?;
+            if annotation.get(b"Subtype")?.as_name()? != b"Link" {
+                continue;
+            }
+            let action = annotation.get_deref(b"A", document)?.as_dict()?;
+            ensure!(!action.has(b"Next"), "Chained PDF action");
+            match action.get(b"S")?.as_name()? {
+                b"GoTo" => continue,
+                b"URI" => {
+                    let url = action.get(b"URI")?.as_str()?;
+                    ensure!(
+                        url.len() <= 256 &&
+                            url.iter().all(u8::is_ascii_graphic),
+                        "Invalid legal link"
+                    );
+                    writeln!(
+                        output,
+                        "{} {}",
+                        index + 1,
+                        std::str::from_utf8(url)?
+                    )?;
+                },
+                _ => bail!("Unexpected action"),
+            }
+        }
+    }
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
     let slot = args.next().context("Missing signature role")?;
@@ -121,5 +159,8 @@ fn main() -> Result<()> {
     ensure!(bytes.len() as u64 <= LIMIT, "Oversized PDF");
     let options = LoadOptions::with_max_decompressed_size(16 * 1024 * 1024);
     let document = Document::load_mem_with_options(&bytes, options)?;
+    if slot == "destinations" {
+        return destinations(&document, io::stdout().lock());
+    }
     inspect(&document, &slot, indexed)
 }

@@ -213,6 +213,42 @@ _CALLOUT = re.compile(
 )
 
 
+_LINK = re.compile(r"\|\|([NA])\|([^|]+)\|[^|\r\n]+\|\|")
+_FONDS = {
+    "LEGIARTI": ("N", "codes/article_lc"),
+    "CETATEXT": ("A", "ceta/id"),
+    "JURITEXT": ("A", "juri/id"),
+}
+
+
+def check_authorities(
+    source: str, links: list[tuple[int, str]], main_pages: int
+) -> None:
+    """Compare native URI annotations to structured authorities, excluding the inventory.
+
+    TeX can split a link at a line break. Require the exact set of official
+    destinations and a lower bound on each count, never infer legal relevance.
+    """
+    required: Counter[str] = Counter()
+    for match in _LINK.finditer(source):
+        kind, key = match.group(1), match.group(2)
+        if not re.fullmatch(r"(?:LEGIARTI|CETATEXT|JURITEXT)[0-9]{12}", key):
+            raise ValueError("Malformed legal reference")
+        expected, path = _FONDS[key[:8]]
+        if kind != expected:
+            raise ValueError("Inconsistent legal reference")
+        required[f"https://www.legifrance.gouv.fr/{path}/{key}"] += 1
+    if len(re.findall(r"\|\|[NA]\|", source)) != required.total():
+        raise ValueError("Malformed authority token")
+    observed = Counter(url for page, url in links if 1 <= page <= main_pages)
+    if (
+        observed.total() != len(links)
+        or required.keys() != observed.keys()
+        or required - observed
+    ):
+        raise ValueError("Unbound or missing legal link")
+
+
 def check_callouts(source: str, rendered: str) -> None:
     """Check page-specific references within the same section, counting repeated mentions.
 

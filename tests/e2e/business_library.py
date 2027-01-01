@@ -21,7 +21,6 @@ from business_retrieval import (
 )
 from clients import GatewayClient, GraphQLOperationError
 from evidence_budget import EvidenceBudget
-from galadril_plugin_sdk.instances import Instance
 from galadril_plugins.contentieux_administratif.litigation.inquiry import (
     PassageKey,
     attachment_leads,
@@ -434,53 +433,19 @@ async def ingest(
     )
 
 
-class _PendingReads:
-    """Coalesce concurrent reads through one principal's port, never completed results."""
-
-    def __init__(self, store: ReadingPort, owner: asyncio.TaskGroup) -> None:
-        self._store = store
-        self._owner = owner
-        self._live: dict[str, asyncio.Task[Instance]] = {}
-        self._slots = asyncio.Semaphore(4)
-
-    async def _read(self, identifier: str) -> Instance:
-        async with self._slots:
-            return await self._store.get(identifier)
-
-    async def get(self, identifier: str, /) -> Instance:
-        """Share only a still-running request. Always check new or repeated reads."""
-        task = self._live.get(identifier)
-        if task is None or task.done():
-            task = self._owner.create_task(self._read(identifier))
-            self._live[identifier] = task
-        try:
-            return await asyncio.shield(task)
-        finally:
-            if task.done() and self._live.get(identifier) is task:
-                del self._live[identifier]
-
-
 async def working_rows(graph: WorkingRecord, store: ReadingPort) -> list[bytes]:
-    """Collect a bounded group in order, failing before upload on any stale pin."""
-
-    async def read_one(port: ReadingPort, key: str) -> bytes:
-        finding = await graph.recall(port, key)
-        return json.dumps(
+    """Project one authenticated set of questions without retaining access decisions."""
+    findings = await graph.recall_many(
+        store, tuple(q.key for q in graph.questions)
+    )
+    return [
+        json.dumps(
             {"kind": "instruction préparatoire", "finding": finding},
             ensure_ascii=False,
             separators=(",", ":"),
         ).encode()
-
-    rows: list[bytes] = []
-    for start in range(0, len(graph.questions), 4):
-        async with asyncio.TaskGroup() as group:
-            port = _PendingReads(store, group)
-            tasks = [
-                group.create_task(read_one(port, question.key))
-                for question in graph.questions[start : start + 4]
-            ]
-        rows.extend(task.result() for task in tasks)
-    return rows
+        for finding in findings
+    ]
 
 
 async def index_working_note(

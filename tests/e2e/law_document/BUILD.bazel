@@ -52,7 +52,7 @@ py_library(
     name = "native_pleading",
     testonly = True,
     srcs = ["pdf_test.py", "render_exchange.py"],
-    data = _ASSETS + [":native_paths"],
+    data = _ASSETS + [":native_paths", ":inspect_pdf"],
     deps = ["//tests/compatibility:applications", "@pip//pypdfium2", "@pip//pillow", "@pip//pydantic"],
     visibility = ["//tests/e2e:__pkg__"],
 )
@@ -67,7 +67,7 @@ py_test(
         "$(rootpath //services/document-compiler:worker_logic_bundle)",
         "$(rootpath //build/document_compiler:marker)",
     ],
-    data = _ASSETS + [":native_paths"],
+    data = _ASSETS + [":native_paths", ":inspect_pdf"],
     exec_properties = {
         "test.EstimatedCPU": "2",
         "test.EstimatedMemory": "3GB",

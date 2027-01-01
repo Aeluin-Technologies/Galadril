@@ -14,6 +14,7 @@ import pypdfium2 as pdfium
 from galadril_plugin_runtime import PluginRegistry
 
 from tests.e2e.law_document.render_exchange import (
+    check_authorities,
     check_callouts,
     check_relief,
     exchange,
@@ -198,6 +199,26 @@ def inspect_pleading(
             raise ValueError("Unexpected inventory")
         else:
             main = " ".join(pages)
+        inspected = subprocess.run(
+            [
+                str(Path(__file__).absolute().with_name("inspect_pdf")),
+                "destinations",
+                "public",
+            ],
+            input=content,
+            timeout=30,
+            capture_output=True,
+            check=True,
+        )
+        external: list[tuple[int, str]] = []
+        for line in inspected.stdout.decode("ascii").splitlines():
+            page_number, _, url = line.partition(" ")
+            external.append((int(page_number), url))
+        check_authorities(
+            variables["facts"] + "\n" + variables["body"],
+            external,
+            inventories[0] if inventories else len(pages),
+        )
         _check_sections(main, variables)
         with (output / "requete.pdf").open("xb") as stream:
             stream.write(content)
