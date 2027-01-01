@@ -42,6 +42,10 @@ pub struct SearchParameters {
     /// searches.
     #[serde(skip)]
     pub(crate) isolated: bool,
+    /// Set only after the host resolves project privacy. Never client
+    /// supplied.
+    #[serde(skip)]
+    private_project: bool,
     #[serde(default)]
     pub mime_types: Vec<String>,
     #[serde(default)]
@@ -121,7 +125,34 @@ impl SearchInput {
 
     /// Limits private projects to lexical retrieval without graph enrichment.
     pub fn restrict_to_private_project(&mut self) {
+        self.0.private_project = true;
         self.restrict_to_lexical();
+    }
+
+    /// Keep the first two hits per source in relevance order. In private
+    /// projects a file can bundle many separately masked records. Fill only
+    /// otherwise empty slots from the same authorized candidate list, in rank
+    /// order. Never expand the scope, page budget or public library exposure.
+    pub(crate) fn select_page(&self, hits: &mut Vec<SearchHit>) {
+        let limit = self.0.limit;
+        let mut counts = std::collections::HashMap::<String, usize>::new();
+        let mut deferred = Vec::new();
+        let mut selected = Vec::with_capacity(limit.min(hits.len()));
+        for hit in hits.drain(..) {
+            let count = counts.entry(hit.source_id.clone()).or_default();
+            if *count < 2 {
+                *count += 1;
+                selected.push(hit);
+                if selected.len() == limit {
+                    break;
+                }
+            } else if self.0.private_project && deferred.len() < limit {
+                deferred.push(hit);
+            }
+        }
+        let remaining = limit.saturating_sub(selected.len());
+        selected.extend(deferred.into_iter().take(remaining));
+        *hits = selected;
     }
 
     /// Disable graph expansion and model inference for the current search.

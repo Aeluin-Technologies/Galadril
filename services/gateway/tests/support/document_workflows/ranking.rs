@@ -132,3 +132,56 @@ fn visual_inputs_follow_passages_but_not_extracted_facts() {
     );
     assert!(image_slots(2, None).is_empty());
 }
+
+#[test]
+fn private_pages_keep_diversity_then_fill_remaining_places() -> Result<()> {
+    for limit in 1..=20 {
+        let mut input =
+            SearchInput::parse(json!({"query":"note","limit":limit}))?;
+        let original: Vec<_> = ["a", "a", "a", "a", "b", "c", "b", "c", "c"]
+            .into_iter()
+            .enumerate()
+            .map(|(index, source)| {
+                let mut hit = graph_hit(&index.to_string());
+                hit.source_id = source.to_owned();
+                hit
+            })
+            .collect();
+        let mut public = original.clone();
+        input.select_page(&mut public);
+        let mut expected = vec!["0", "1", "4", "5", "6", "7"];
+        assert!(
+            public
+                .iter()
+                .map(|hit| hit.unit_id.as_str())
+                .eq(expected.iter().copied().take(limit))
+        );
+        input.restrict_to_private_project();
+        let mut private = original.clone();
+        input.select_page(&mut private);
+        expected.extend(["2", "3", "8"]);
+        assert!(
+            private
+                .iter()
+                .map(|hit| hit.unit_id.as_str())
+                .eq(expected.iter().copied().take(limit))
+        );
+        let mut single: Vec<_> = original
+            .into_iter()
+            .filter(|hit| hit.source_id == "a")
+            .collect();
+        input.select_page(&mut single);
+        assert!(
+            single.iter().map(|hit| hit.unit_id.as_str()).eq([
+                "0", "1", "2", "3"
+            ]
+            .into_iter()
+            .take(limit))
+        );
+    }
+    assert!(
+        SearchInput::parse(json!({"query":"note","privateProject":true}))
+            .is_err()
+    );
+    Ok(())
+}
