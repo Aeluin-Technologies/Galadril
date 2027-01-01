@@ -329,3 +329,43 @@ py_test(
         "//benchmarks/science/causrca",
     ],
 )
+
+py_library(
+    name = "sensitivity",
+    testonly = True,
+    srcs = ["sensitivity.py"],
+    imports = ["../.."],
+    deps = [
+        ":active",
+        "//benchmarks/science:evidence",
+        "//platform/amarth/src/amarth/knowledge",
+        "@pip//pydantic",
+    ],
+)
+
+py_test(
+    name = "sensitivity_test",
+    size = "small",
+    srcs = ["sensitivity_test.py"],
+    deps = [":active", ":sensitivity"],
+)
+
+py_test(
+    name = "support_audit",
+    size = "medium",
+    srcs = ["sensitivity.py"],
+    main = "sensitivity.py",
+    data = [":freeze_active"],
+    exec_properties = {
+        "test.container-image": LINUX_IMAGE,
+        "test.network": "off",
+        "test.workload-isolation-type": "firecracker",
+    },
+    tags = ["manual", "benchmark"],
+    deps = [
+        ":active",
+        "//benchmarks/science:evidence",
+        "//platform/amarth/src/amarth/knowledge",
+        "@pip//pydantic",
+    ],
+)

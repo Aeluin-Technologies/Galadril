@@ -68,7 +68,12 @@ def _bounded(value: Fraction) -> bool:
     )
 
 
-def _law(values: Distribution, n: int) -> None:
+def validate_rates(values: Distribution, n: int) -> None:
+    """Check n bounded rational probabilities without assuming normalization.
+
+    Raises:
+        ValueError: Width, probability or arithmetic budget is invalid.
+    """
     if type(values) is not tuple or len(values) != n:
         raise ValueError("Invalid likelihood width")
     denominator = 1
@@ -104,7 +109,7 @@ def _menu(problem: Problem) -> dict[str, Offer]:
     ):
         raise ValueError("Invalid model or resource limits")
     n = len(problem.prior)
-    _law(problem.prior, n)
+    validate_rates(problem.prior, n)
     if sum(problem.prior) != 1 or _ZERO in problem.prior:
         raise ValueError("Expected positive normalized prior")
     targets = problem.targets
@@ -128,7 +133,7 @@ def _menu(problem: Problem) -> dict[str, Offer]:
             or original.intersection(_lineage(offer.lineage))
         ):
             raise ValueError("Invalid, duplicate or circular question")
-        _law(offer.positive, n)
+        validate_rates(offer.positive, n)
         menu[offer.key] = offer
     return menu
 
