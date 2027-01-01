@@ -5,11 +5,15 @@ py_library(
     testonly = True,
     srcs = glob(["*.py"], exclude = ["*_test.py"]),
     imports = ["../.."],
-    visibility = ["//benchmarks/science/causal_memory:__pkg__"],
+    visibility = [
+        "//benchmarks/science/causal_memory:__pkg__",
+        "//benchmarks/science/causrca_eval:__pkg__",
+    ],
     deps = [
         "//platform/amarth/src/amarth",
         "//platform/amarth/src/amarth/discovery:static_provider",
         "//platform/amarth/src/amarth/estimation",
+        "//platform/amarth/src/amarth/reassessment",
         "@pip//networkx",
         "@pip//pydantic",
     ],
@@ -29,4 +33,28 @@ py_test(
     srcs = ["reuse_test.py"],
     legacy_create_init = False,
     deps = [":knowledge"],
+)
+
+py_test(
+    name = "acquisition_test",
+    size = "small",
+    srcs = ["acquisition_test.py"],
+    legacy_create_init = False,
+    deps = [":knowledge"],
+)
+
+py_test(
+    name = "projection_test",
+    size = "small",
+    srcs = ["projection_test.py"],
+    legacy_create_init = False,
+    deps = [":knowledge"],
+)
+
+py_test(
+    name = "investigation_test",
+    size = "small",
+    srcs = ["investigation_test.py"],
+    legacy_create_init = False,
+    deps = [":knowledge", "//platform/amarth/src/amarth/reassessment"],
 )

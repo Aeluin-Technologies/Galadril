@@ -7,6 +7,7 @@ py_library(
     imports = ["../.."],
     visibility = [
         "//benchmarks/science/cooperation:__pkg__",
+        "//platform/amarth/src/amarth/knowledge:__pkg__",
         "//platform/amarth/tests/verification:__pkg__",
     ],
 )
