@@ -130,7 +130,7 @@ def trials() -> tuple[Trial, ...]:
                 **_REQUEST,
                 "body": _REQUEST["body"].replace(
                     "Texte de contrôle.",
-                    "Texte de contrôle (||I|1|2||) puis la suite.",
+                    "Texte de contrôle (||I|1|2||) puis la suite (||P|1|-|| ; ||P|2|6||).||D|2|-||",
                 ),
             },
         ),
@@ -364,6 +364,11 @@ def _check_text(trial: Trial, pages: list[str]) -> None:
             raise ValueError(
                 f"Missing inline reference {text.partition('texte de contrôle')[2][:100]!r}"
             )
+        if trial.name == "rep" and not re.search(
+            r"puis la suite \(pièce n\s*[oº°]\s*1\s*;\s*pièce n\s*[oº°]\s*2,\s*p\.\s*6\)\.\s*pièce n\s*[oº°]\s*2\s*:\s*notification",
+            text,
+        ):
+            raise ValueError("Missing grouped or displayed reference")
         prose = text.partition("faits et procédure")[2].partition(
             "par ces motifs"
         )[0]

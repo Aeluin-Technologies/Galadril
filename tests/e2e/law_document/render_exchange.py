@@ -74,7 +74,7 @@ def has_inventory(fields: dict[str, str]) -> bool:
         not body.strip()
         or any(
             marker in field
-            for marker in ("||P|", "||C|", "||I|", "[piece:")
+            for marker in ("||P|", "||C|", "||I|", "||D|", "[piece:")
             for field in (body, facts)
         )
         or any(row and not row.startswith("0|") for row in facts.split("\n\n"))
@@ -155,11 +155,31 @@ def check_callouts(source: str, rendered: str) -> None:
     Include earlier filings so they cannot mask a dropped current reference
     with the same number. Ownership and authorization are checked before rendering.
     """
+    label = r"pièce\s+n\s*[o°º]\s*(\d+)\b"
+    plain = re.compile(label + r"(?!\s*:)", re.IGNORECASE)
+    numbers = Counter(plain.findall(source))
+    numbers.update(re.findall(r"\|\|P\|(\d+)\|(?:-|\d+)\|\|", source))
+    if numbers - Counter(plain.findall(rendered)):
+        raise ValueError("Missing or altered exhibit number")
+    titles = Counter(re.findall(r"\|\|[ID]\|(\d+)\|(?:-|\d+)\|\|", source))
+    if titles - Counter(
+        re.findall(label + r"\s*:\s*\S", rendered, re.IGNORECASE)
+    ):
+        raise ValueError("Missing exhibit title")
+    pin = r"\|\|P\|(\d+)\|(?:-|\d+)\|\|"
+    pairs = Counter(re.findall(pin + r"(?= ; " + pin + ")", source))
+    adjacent = re.findall(
+        label + r"(?:,\s*p\.\s*\d+)?(?=\s*;\s*" + label + ")",
+        rendered,
+        re.IGNORECASE,
+    )
+    if pairs - Counter(adjacent):
+        raise ValueError("Split or reordered exhibit group")
     required = Counter(_CALLOUT.findall(source))
     required.update(re.findall(r"\|\|P\|(\d+)\|(\d+)\|\|", source))
     if required - Counter(_CALLOUT.findall(rendered)):
         raise ValueError("Missing or altered exhibit page")
-    named = Counter(re.findall(r"\|\|I\|(\d+)\|(\d+)\|\|", source))
+    named = Counter(re.findall(r"\|\|[ID]\|(\d+)\|(\d+)\|\|", source))
     printed = re.findall(
         r"pièce\s+n\s*[o°º]\s*(\d+)\s*:\s*(?:(?!pièce\s+n).){1,600}?\(p\.\s*(\d+)\)",
         rendered,

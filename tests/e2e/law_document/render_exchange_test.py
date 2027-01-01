@@ -42,6 +42,25 @@ class ExchangeTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             check_callouts(source + source, copy)
 
+    def test_compact_and_display_references_preserve_counts(self) -> None:
+        from tests.e2e.law_document.render_exchange import check_callouts
+
+        source = "Avis (||P|4|-|| ; ||P|7|9||). (Ville, pièce n° 4).||D|8|-||"
+        copy = "Avis (pièce no 4 ; pièce no 7, p. 9). (Ville, pièce n° 4). Pièce no 8 : Note"
+        check_callouts(source, copy)
+        for missing in (
+            copy.replace("pièce no 4 ; ", ""),
+            copy.replace("pièce no 4", "pièce no 41"),
+            copy.replace("Pièce no 8 : Note", "(pièce no 8)"),
+            copy.replace("p. 9", "p. 8"),
+            copy.replace("pièce no 4 ;", "pièce no 4) ("),
+        ):
+            with self.subTest(missing=missing), self.assertRaises(ValueError):
+                check_callouts(source, missing)
+        check_callouts("Acte.||D|8|9||", "Acte. Pièce no 8 : Arrêté (p. 9)")
+        with self.assertRaises(ValueError):
+            check_callouts("Acte.||D|8|9||", "Acte. Pièce no 8 : Arrêté (p. 2)")
+
     def test_refuse_nonpublic_fields(self) -> None:
         for extra in (
             "tenant_id",
@@ -74,6 +93,7 @@ class ExchangeTests(unittest.TestCase):
             {"nature": "requete"},
             {"exhibits": "  "},
             {"body": "Renvoi||P|1|1"},
+            {"body": "Constat.||D|1|-||"},
             {"body": "Renvoi (||I|1|2||)."},
             {"facts": "1|Production."},
             {"facts": "0|Justificatif (||P|1|1||)."},
