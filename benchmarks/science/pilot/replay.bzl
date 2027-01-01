@@ -200,6 +200,9 @@ def upstream_controls():
     replies = []
     anonymous_test = []
     expert_panels = []
+    training = []
+    planning = []
+    evaluation = []
     counts = [13, 6, 6, 33, 5, 3, 26, 3, 5]
     for i, count in enumerate(counts + counts):
         directory = "replay/batches/%s/" % i
@@ -209,6 +212,12 @@ def upstream_controls():
         batches.extend(cases)
         response = "replay/batches/%s.out" % i
         replies.append(response)
+        if i % 3 == 0:
+            training.extend(cases + [response])
+        elif i < len(counts):
+            planning.extend(cases + [response])
+        else:
+            evaluation.extend(cases + [response])
         if i % 3 == 2:
             anonymous_test.append(response)
             if i < len(counts):
@@ -235,6 +244,9 @@ def upstream_controls():
     )
     # Keep the blinded replay and the custodian's archive in separate actions.
     for label, inputs in [
+        ("triage_training", training),
+        ("triage_autonomous", planning),
+        ("triage_expert", evaluation),
         ("diagnosis_rankings", anonymous_test),
         ("diagnosis_panels", expert_panels),
         ("diagnosis_archive", [":fetch_causrca"]),

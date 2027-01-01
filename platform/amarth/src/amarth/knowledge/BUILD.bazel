@@ -82,3 +82,11 @@ py_test(
     legacy_create_init = False,
     deps = [":knowledge"],
 )
+
+py_test(
+    name = "triage_test",
+    size = "small",
+    srcs = ["triage_test.py"],
+    legacy_create_init = False,
+    deps = [":knowledge"],
+)
