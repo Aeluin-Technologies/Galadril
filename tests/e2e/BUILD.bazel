@@ -1769,6 +1769,7 @@ pipeline_e2e_test(
         ":e2e_assertions",
         ":e2e_clients",
         ":gateway_scenario",
+        ":study_manifest",
         ":study_release",
         ":study_review",
         ":study_trial",

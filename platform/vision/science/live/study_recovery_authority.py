@@ -12,6 +12,7 @@ from clients import (
 )
 from environment import CommandFailure
 from gateway_scenario import gateway_scenario
+from study_manifest import Upload
 from study_release import (
     authorize_transfer,
     can_execute,
@@ -35,11 +36,16 @@ async def test_study_recovery_authority() -> None:
     """Reauthorize the exact checkpoint and each subsequent release."""
     async with gateway_scenario() as scenario:
         origins: list[StudyOrigin] = []
+        uploads: list[Upload] = []
+
+        def record(key: str, content: bytes) -> None:
+            uploads.append(Upload.capture(key, content))
+
         handoff, entity, key = await run_adjusted_study(
-            scenario, capture_input=origins.append
+            scenario, capture_input=origins.append, on_subject=record
         )
         (origin,) = origins
-        review = StudyReview(handoff, entity, key, origin)
+        review = StudyReview(handoff, entity, key, origin, tuple(uploads))
         row = await read_ledger(handoff, key)
         restore = handoff.restore(row)
         call = scenario.environment.worker_request

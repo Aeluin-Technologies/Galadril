@@ -97,9 +97,14 @@ async def run_causal_cohort(
     *,
     subjects: int = 30,
     evidence: Callable[[int], dict[str, float]] | None = None,
+    on_subject: Callable[[str, bytes], None] | None = None,
     measured: bool = False,
 ) -> tuple[str, dict[str, object]]:
-    """Submit subjects and six decoys, then resolve one signed analysis."""
+    """Submit subjects and six decoys, then resolve one signed analysis.
+
+    The optional fixture-owner callback observes only successfully promoted
+    subject keys and their original immutable upload bytes. It grants no access.
+    """
     deadline = time.monotonic() + 1800.0
     if measured and (subjects != 30 or evidence is not None):
         raise ValueError("Measured witness requires the original cohort")
@@ -150,6 +155,8 @@ async def run_causal_cohort(
         nonce = staging_key.rsplit("/", 1)[-1]
         raw_key = f"{TENANT_ID}/raw/default/{nonce}/{name}"
         assert promoted.get("completeUpload") == raw_key
+        if on_subject is not None and index < subjects:
+            on_subject(raw_key, content)
         if measured:
             sample = samples[index]
             expected[f"s3://lake/{raw_key}"] = SourceObservation(

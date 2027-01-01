@@ -52,6 +52,34 @@ a journal epoch from a deployment, claim a publication grant, or backfill
 an already completed execution. ESKG v2 activation under a distributed
 revocation fence remains a separate requirement.
 
+## From a promoted source to a reviewed observation
+
+After each confirmed promotion the fixture owner pairs the raw path
+with the byte count and SHA-256 digest of the original immutable upload.
+Parse those same bytes independently of the inference model and commit
+to the ordered binary64 encodings of z, x and y. Retain only the path,
+size and digests. Keep all six decoys out of this manifest. Join the thirty subject witnesses to the completed sink
+records, events and observation states in the study snapshot. Require a
+bijection at this tenant, pipeline revision, step and event time. Bind
+the dispatch to the first upload. Reject duplicate records, missing
+occurrences and any inconsistent object metadata.
+
+Within each state permit, recompute the expected projection identifier
+using the matched source and local coordinates. Match the three admitted
+scalars by name to the producer commitment without rounding. A change of
+one binary64 step in y must fail with all coordinates intact. Preserve the order
+required by Amarth. For the first two states, also require a local
+source mismatch when exchanging their bindings before model replay.
+This negative control leaves both signed proposals intact. It exercises the
+fixture check. Only the separate signed report test checks a Gateway
+provenance refusal. Settle the grants as usual.
+
+The fixture reads private metadata under the test owner's authority.
+The witness is ephemeral and conveys no right to read an object. The
+check covers the unchanged three study values in this deterministic
+model. It does not reread object storage, authenticate a physical
+measurement, certify events outside the join, or authorize publication.
+
 ## Dependency carried between authorized reads
 
 Use a separate disposable stack for `//tests/e2e:study_dependency_test`.

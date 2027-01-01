@@ -95,6 +95,7 @@ async def run_adjusted_study(
     scenario: GatewayScenario,
     *,
     capture_input: Callable[[StudyOrigin], None] | None = None,
+    on_subject: Callable[[str, bytes], None] | None = None,
 ) -> tuple[Handoff, str, str]:
     """Return handoff, entity and cache key after verifying the signed projection."""
     scope = CausalScope()
@@ -148,6 +149,7 @@ async def run_adjusted_study(
         scenario.uploader_token,
         dispatch,
         evidence=evidence,
+        on_subject=on_subject,
     )
     ((revision, source, command, receipts, began),) = captured
     (proof,) = require_sequence(receipts, "handoff")

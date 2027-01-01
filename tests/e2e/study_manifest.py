@@ -5,14 +5,24 @@ and fields. Compare every coordinate to the admitted value before use.
 """
 
 import json
+import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
+from struct import pack
 from typing import Literal
 
 from amarth.observations import Observation
 from galadril_ontology import GolEffect
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    JsonValue,
+    TypeAdapter,
+    ValidationError,
+)
 
 _STATE = TypeAdapter(tuple[datetime, str, str, str, dict[str, JsonValue]])
 _STUDY = TypeAdapter(tuple[datetime, datetime, dict[str, JsonValue]])
@@ -35,6 +45,146 @@ _REPORT_FIELDS = (
     "observation_count",
     "investigation",
 )
+
+
+_SINK = TypeAdapter(tuple[str, str, str, str, str])
+
+
+class _Subject(BaseModel):
+    """Bound the adjusted fixture at its producer, before any inference."""
+
+    model_config = ConfigDict(
+        strict=True,
+        extra="forbid",
+        allow_inf_nan=False,
+        hide_input_in_errors=True,
+    )
+    cohort: Literal["alpha"]
+    signal: float = Field(ge=0, le=1)
+    outcome: float = Field(ge=0, le=1)
+    decoy: bool
+    measurements: dict[Literal["z", "x", "y"], float] = Field(
+        min_length=3, max_length=3
+    )
+
+
+def _measurement_digest(z: float, x: float, y: float) -> bytes:
+    """Commit to the ordered adjustment, treatment and outcome in binary64."""
+    return sha256(pack("!ddd", z, x, y)).digest()
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class Upload:
+    """One promoted subject object under fixture-owner custody, never a grant."""
+
+    key: str
+    digest: str
+    size: int
+    measurement: bytes
+
+    @classmethod
+    def capture(cls, key: str, content: bytes) -> "Upload":
+        """Commit to the immutable payload that was staged, after promotion.
+
+        Raises:
+            ValueError: If the subject is malformed or outside the study.
+        """
+        try:
+            subject = _Subject.model_validate_json(content)
+        except ValidationError:
+            raise ValueError("Malformed adjusted subject") from None
+        if subject.decoy:
+            raise ValueError("Unexpected decoy")
+        values = subject.measurements
+        return cls(
+            key,
+            sha256(content).hexdigest(),
+            len(content),
+            _measurement_digest(values["z"], values["x"], values["y"]),
+        )
+
+    def verify(self, scalars: dict[str, float]) -> None:
+        """Check the three study inputs inside a successful state permit."""
+        if self.measurement != _measurement_digest(
+            scalars["z"], scalars["x"], scalars["y"]
+        ):
+            raise ValueError("Source measurement changed")
+
+    def path(self, tenant: str, index: int) -> str:
+        """Check the exact namespace, ordinal and bounded SHA-256 reference."""
+        prefix = f"{tenant}/raw/default/"
+        nonce, _, name = self.key.removeprefix(prefix).partition("/")
+        if (
+            not self.key.startswith(prefix)
+            or re.fullmatch(r"[a-zA-Z0-9_-]+", nonce) is None
+            or name != f"e2e-record-{index:02d}.txt"
+            or re.fullmatch(r"[0-9a-f]{64}", self.digest) is None
+            or type(self.size) is not int
+            or self.size <= 0
+        ):
+            raise ValueError("Invalid study upload reference")
+        return "s3://lake/" + self.key
+
+
+def _instance(source: str, local: str) -> str:
+    """Reconstruct Vision's GOL identifier without entering a worker context."""
+    return (
+        "gol:"
+        + sha256(source.encode()).hexdigest()
+        + ":"
+        + sha256(local.encode()).hexdigest()
+    )
+
+
+def bind_sources(
+    tenant: str,
+    command: str,
+    uploads: tuple[Upload, ...],
+    sink_rows: Sequence[tuple[object, ...]],
+    events: tuple[str, ...],
+) -> dict[str, Upload]:
+    """Bind the subject set without changing the order used by Amarth.
+
+    The host supplies only the original promoted subjects and the corresponding
+    completed sink records from one tenant and pipeline revision. No release
+    or statistical evidence follows from these private metadata checks.
+
+    Raises:
+        ValueError: If any occurrence, bytes or source coordinates disagree.
+    """
+    if len(uploads) != 30 or len(sink_rows) != 30 or len(events) != 30:
+        raise ValueError("Incomplete source evidence")
+    expected = {item.path(tenant, i): item for i, item in enumerate(uploads)}
+    if command != "raw:" + uploads[0].key:
+        raise ValueError("Foreign dispatch source")
+    bound: dict[str, Upload] = {}
+    records: set[str] = set()
+    for row in sink_rows:
+        try:
+            path, digest, size, record, event = _SINK.validate_python(
+                row, strict=True
+            )
+        except ValidationError:
+            raise ValueError("Malformed private sink coordinates") from None
+        item = expected.pop(path, None)
+        if item is None or digest != item.digest or size != str(item.size):
+            raise ValueError("Unexpected promoted payload")
+        source = "raw:" + item.key
+        if (
+            not record
+            or record in records
+            or event != _instance(source, "evt_" + record)
+        ):
+            raise ValueError("Unexpected event occurrence")
+        records.add(record)
+        bound[event] = item
+    if expected or len(bound) != 30 or set(events) != bound.keys():
+        raise ValueError("Unexpected source selection")
+    return bound
+
+
+class SourceMismatch(ValueError):
+    """The signed state and the independently selected source disagree."""
 
 
 class _Values(BaseModel):
@@ -165,9 +315,19 @@ class ObservationRow:
             ),
         )
 
-    def observation(self, tenant: str, entity: str) -> Observation:
+    def observation(
+        self, tenant: str, entity: str, *, source: Upload | None = None
+    ) -> Observation:
         """Resolve the authorized scalar row or reject inconsistent scope."""
         point = _Values.model_validate(self.read.admitted())
+        if source is not None:
+            local = (
+                f"state:{entity}:{self.event}:{self.kind}:{point.event_time}"
+            )
+            if self.read.request().get("instanceId") != _instance(
+                "raw:" + source.key, local
+            ):
+                raise SourceMismatch("Unexpected observation source")
         if (
             point.tenant_id != tenant
             or self.entity != entity
@@ -178,12 +338,15 @@ class ObservationRow:
             or datetime.fromisoformat(point.event_time) != self.time
         ):
             raise ValueError("Observation identity changed")
+        scalars = point.scalars()
+        if source is not None:
+            source.verify(scalars)
         return Observation(
             observation_id=f"state:{self.event}:{self.kind}",
             graph_node_id=entity,
             observed_at=self.time.astimezone(UTC),
             observation_type=self.kind,
-            scalar_values=point.scalars(),
+            scalar_values=scalars,
         )
 
 

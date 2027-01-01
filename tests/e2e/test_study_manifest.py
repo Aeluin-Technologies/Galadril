@@ -10,7 +10,7 @@ from unittest import TestCase
 from amarth.observations import Observation, ObservationWindow
 from amarth.study import Investigation
 from scalar_offer import produce
-from study_manifest import ObservationRow, StudyRow
+from study_manifest import ObservationRow, StudyRow, Upload, bind_sources
 from study_review import replay_commitment
 from study_trial import adjusted_design
 
@@ -30,7 +30,11 @@ def _metadata(
 
 
 def _row(
-    *, instant: datetime = _TICK, event: str = "e1", **changes: object
+    *,
+    instant: datetime = _TICK,
+    event: str = "e1",
+    instance: str = "instance",
+    **changes: object,
 ) -> tuple[object, ...]:
     values: dict[str, object] = {
         "tenant_id": "lab",
@@ -48,8 +52,142 @@ def _row(
         _KIND,
         "one",
         event,
-        _metadata("gol_state", "ObservationState", values),
+        {
+            **_metadata("gol_state", "ObservationState", values),
+            "gol_state_id": instance,
+        },
     )
+
+
+class UploadTest(TestCase):
+    """The host binds promoted bytes to every selected state before replay."""
+
+    @staticmethod
+    def subject(index: int) -> bytes:
+        return json.dumps(
+            {
+                "cohort": "alpha",
+                "signal": 0.125,
+                "outcome": 0.75,
+                "decoy": False,
+                "measurements": {"z": 1.0, "x": 2.0, "y": 3.0 + index},
+            },
+            separators=(",", ":"),
+        ).encode()
+
+    def setUp(self) -> None:
+        self.files = tuple(
+            Upload.capture(
+                f"lab/raw/default/key{i}/e2e-record-{i:02d}.txt",
+                self.subject(i),
+            )
+            for i in range(30)
+        )
+        self.first = "raw:" + self.files[0].key
+        self.sinks = tuple(
+            ("s3://lake/" + f.key, f.digest, str(f.size), str(i), self.event(i))
+            for i, f in enumerate(self.files)
+        )
+
+    def scoped(self, index: int, local: str) -> str:
+        root = sha256(("raw:" + self.files[index].key).encode()).hexdigest()
+        return "gol:" + root + ":" + sha256(local.encode()).hexdigest()
+
+    def event(self, index: int) -> str:
+        return self.scoped(index, f"evt_{index}")
+
+    def state(self, index: int, sender: int) -> ObservationRow:
+        event = self.event(index)
+        local = f"state:one:{event}:{_KIND}:{_TICK.isoformat()}"
+        return ObservationRow.parse(
+            _row(event=event, instance=self.scoped(sender, local)), "test"
+        )
+
+    def test_invalid_upload_cannot_authorize_measurements(self) -> None:
+        original = self.subject(0)
+        for malformed in (
+            original.replace(b'"alpha"', b'"decoy"'),
+            original.replace(b"false", b"true"),
+            original.replace(b'"z":1.0', b'"z":NaN'),
+            original.replace(b'"z":1.0', b'"x":1.0'),
+            original.replace(b'"x":2.0', b'"x":false'),
+            original.replace(b'"y":3.0', b'"w":3.0'),
+        ):
+            self.assertNotEqual(original, malformed)
+            with self.assertRaises(ValueError):
+                Upload.capture(self.files[0].key, malformed)
+
+    def test_exact_membership_preserves_query_order(self) -> None:
+        events = tuple(self.event(i) for i in reversed(range(30)))
+        roots = bind_sources("lab", self.first, self.files, self.sinks, events)
+        self.assertEqual(len(roots), 30)
+        state = self.state(0, 0)
+        self.assertEqual(
+            state.observation("lab", "one", source=roots[state.event]),
+            state.observation("lab", "one"),
+        )
+
+    def test_changed_measurement_with_untouched_coordinates_is_refused(
+        self,
+    ) -> None:
+        roots = bind_sources(
+            "lab",
+            self.first,
+            self.files,
+            self.sinks,
+            tuple(self.event(i) for i in range(30)),
+        )
+        event = self.event(0)
+        instance = self.scoped(
+            0, f"state:one:{event}:{_KIND}:{_TICK.isoformat()}"
+        )
+        changed = ObservationRow.parse(
+            _row(
+                event=event,
+                instance=instance,
+                scalar_values=[1.0, 2.0, 3.0000000000000004],
+            ),
+            "test",
+        )
+        with self.assertRaisesRegex(ValueError, "measurement"):
+            changed.observation("lab", "one", source=roots[event])
+
+    def test_foreign_instance_or_scope_is_not_an_authorized_source(
+        self,
+    ) -> None:
+        state = self.state(0, 1)
+        with self.assertRaises(ValueError):
+            state.observation("lab", "one", source=self.files[0])
+        with self.assertRaises(ValueError):
+            self.state(0, 0).observation("lab", "one", source=self.files[1])
+
+    def test_ambiguous_or_substituted_receipt_refused(self) -> None:
+        events = tuple(self.event(i) for i in range(30))
+        first, second = self.sinks[:2]
+        rest = self.sinks[2:]
+        for changed in (
+            self.sinks[:-1],
+            (first, first, *rest),
+            ((*first[:3], *second[3:]), (*second[:3], *first[3:]), *rest),
+            ((first[0], second[1], *first[2:]), second, *rest),
+            ((first[0], first[1], "2", *first[3:]), second, *rest),
+            ((first[0].replace("00.txt", "33.txt"), *first[1:]), second, *rest),
+        ):
+            with self.assertRaises(ValueError):
+                bind_sources("lab", self.first, self.files, changed, events)
+        for roster in (
+            events[:-1],
+            (*events[:-1], events[0]),
+            (*events[:-1], "unrelated"),
+        ):
+            with self.assertRaises(ValueError):
+                bind_sources("lab", self.first, self.files, self.sinks, roster)
+        for tenant, command in (
+            ("elsewhere", self.first),
+            ("lab", "raw:" + self.files[1].key),
+        ):
+            with self.assertRaises(ValueError):
+                bind_sources(tenant, command, self.files, self.sinks, events)
 
 
 class ManifestTest(TestCase):
