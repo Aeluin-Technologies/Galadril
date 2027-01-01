@@ -1646,7 +1646,7 @@ pipeline_e2e_test(
     src = "test_pengolo_execution.py",
     scribe = True,
     vision_database = True,
-    deps = [":e2e_assertions", ":e2e_authentication", ":e2e_clients"],
+    deps = [":e2e_assertions", ":e2e_authentication", ":e2e_clients", "@pip//psycopg"],
 )
 
 exports_files(["environment/compose.yaml"], visibility = ["//infrastructure/docker/tests:__pkg__"])

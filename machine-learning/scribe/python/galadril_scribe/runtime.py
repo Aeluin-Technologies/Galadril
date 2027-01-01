@@ -215,6 +215,38 @@ async def _initial_message_history(
     return history
 
 
+async def _recovery_links(
+    disclosed: dict[str, str], state_access: StateAccess
+) -> str:
+    """Recover only acknowledged public references when synthesis produced no text.
+
+    Reopen every report under the generation grant. A failed or inconsistent read
+    withholds the entire list. Never inspect private checkpoints for this purpose.
+    """
+    links: list[str] = []
+    try:
+        async with asyncio.timeout(5):
+            for identifier, member in disclosed.items():
+                report = await state_access("public_report:" + identifier, None)
+                if (
+                    not isinstance(report, dict)
+                    or report.get("id") != identifier
+                    or report.get("agentId") != member
+                    or not isinstance(content := report.get("content"), str)
+                    or hashlib.sha256(
+                        (member + "\0" + content).encode()
+                    ).hexdigest()
+                    != identifier
+                ):
+                    return ""
+                links.append(
+                    f"[Rapport {len(links) + 1}](#report-{identifier})"
+                )
+    except (httpx.HTTPError, TimeoutError, ValueError, PermissionError):
+        return ""
+    return " · ".join(links)
+
+
 async def _restore_team_reports(
     checkpoint: ExecutionState, state_access: StateAccess
 ) -> tuple[AgentReport, ...]:
@@ -1926,6 +1958,8 @@ class Runtime:
             deps.public_search = None
         accounting = _GenerationAccounting(resumed, emit)
         usage = accounting.usage
+        disclosed: dict[str, str] = {}
+        wrote_content = False
         saved_reports = resumed.team_reports if resumed else '{"reports":[]}'
         saved_report_ids = resumed.team_report_ids if resumed else ()
         memory = ResearchMemory()
@@ -2152,7 +2186,7 @@ class Runtime:
                                 (report.agent_id + "\0" + content).encode()
                             ).hexdigest()
                             if durable:
-                                await state_access(
+                                saved = await state_access(
                                     "public_report:" + identifier,
                                     {
                                         "id": identifier,
@@ -2160,6 +2194,8 @@ class Runtime:
                                         "content": content,
                                     },
                                 )
+                                if saved is True and output_contract is None:
+                                    disclosed[identifier] = report.agent_id
                             return {
                                 "agent_id": report.agent_id,
                                 "report_id": identifier,
@@ -2621,6 +2657,8 @@ class Runtime:
                             )
                         ) as publication:
                             async for chunk in publication:
+                                if chunk.kind == "content" and chunk.content:
+                                    wrote_content = True
                                 yield chunk
                 await accounting.publish()
                 self.runs.add(1, {"status": "completed"})
@@ -2658,6 +2696,10 @@ class Runtime:
                     if isinstance(error, TimeoutError)
                     else "error"
                 )
+                if disclosed and not wrote_content:
+                    links = await _recovery_links(disclosed, state_access)
+                    if links:
+                        yield Chunk(kind="content", content=links)
                 yield Chunk(kind="failed", content="Agent generation failed")
             finally:
                 accounting.record(self, alias, request.execution_mode)
